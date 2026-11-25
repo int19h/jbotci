@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "recognition_work_counter"))]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -22,6 +24,65 @@ use crate::{
     ReplacementQuoteWord, Selmaho, Verbatim, Word, WordKind, WordLike, WordLikeData,
     ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text, morphology_error_recovery_start,
 };
+
+/// Record one candidate end whose scan body runs.
+///
+/// The word-start loops load the cancellation flag, then inspect that end.
+/// A test reads the count. A normal build leaves the counter out.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_candidate_end() {
+    #[cfg(any(test, feature = "recognition_work_counter"))]
+    CANDIDATE_ENDS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Record one source index a boundary walk reads.
+///
+/// A pause test with no comma reads one index. Each comma adds one index.
+/// A test compares the total with the number of candidate ends.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_boundary_char() {
+    #[cfg(any(test, feature = "recognition_work_counter"))]
+    BOUNDARY_CHARS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Record one slot of a normalized-candidate prefix table.
+///
+/// One candidate stores three tables. Each table has one slot for every
+/// source character and one slot at zero. A test compares the total with
+/// that shape.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_prefix_slot() {
+    #[cfg(any(test, feature = "recognition_work_counter"))]
+    PREFIX_SLOTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(any(test, feature = "recognition_work_counter"))]
+thread_local! {
+    static CANDIDATE_ENDS: Cell<u64> = const { Cell::new(0) };
+    static BOUNDARY_CHARS: Cell<u64> = const { Cell::new(0) };
+    static PREFIX_SLOTS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Candidate ends, boundary indexes, and prefix-table slots since the last read.
+///
+/// The next read starts all three at zero. Search tests and morphology tests
+/// compare the totals with the scan shape. A normal build leaves this out.
+#[cfg(any(test, feature = "recognition_work_counter"))]
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn take_word_start_work() -> (u64, u64, u64) {
+    let ends = CANDIDATE_ENDS.with(|count| count.replace(0));
+    let boundary_chars = BOUNDARY_CHARS.with(|count| count.replace(0));
+    let prefix_slots = PREFIX_SLOTS.with(|count| count.replace(0));
+    (ends, boundary_chars, prefix_slots)
+}
 
 /// One plain word, or `Ok(None)` when the text is not one plain word.
 ///
@@ -1335,6 +1396,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            note_candidate_end();
             if normalized
                 .stripped_cmavo_phonemes(word_start, boundary)
                 .is_none()
@@ -1392,6 +1454,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            note_candidate_end();
             let end = start + boundary.relative_end();
             if !self.relaxed_brivla_boundary_ok(end, boundary, normalized) {
                 continue;
@@ -1651,6 +1714,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            note_candidate_end();
             let end = start + boundary.relative_end();
             if !self.post_word_ok_for_brivla(end, boundary, normalized) {
                 continue;
@@ -1729,6 +1793,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            note_candidate_end();
             let end = start + boundary.relative_end();
             if !self.pause_at(end) {
                 continue;
@@ -1845,6 +1910,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            note_candidate_end();
             // The cluster after a stressed final nucleus can start in the next word.
             let Some(phonemes) = normalized.stripped_cmavo_phonemes(word_start, boundary) else {
                 continue;
@@ -2913,6 +2979,7 @@ impl<'a> Segmenter<'a> {
     #[ensures(ret >= index && ret <= self.chars.len())]
     fn skip_commas_index(&self, index: usize) -> usize {
         let mut cursor = index;
+        note_boundary_char();
         while cursor < self.chars.len()
             && self
                 .chars
@@ -2920,6 +2987,7 @@ impl<'a> Segmenter<'a> {
                 .is_some_and(|source_char| source_char.value == ',')
         {
             cursor += 1;
+            note_boundary_char();
         }
         cursor
     }
@@ -3502,6 +3570,14 @@ mod candidate {
             // `inside[position]` is true when a unit covers the source characters
             // on both sides of `position`.
             let mut inside = vec![false; source_char_count + 1];
+            // The unit-end table and the inside-unit table are two of the
+            // three prefix tables. The boundary table is the third.
+            for _ in 0..unit_ends.len() {
+                note_prefix_slot();
+            }
+            for _ in 0..inside.len() {
+                note_prefix_slot();
+            }
             let mut unit_start = None::<usize>;
 
             for source_char in chars {
@@ -3544,6 +3620,7 @@ mod candidate {
                 .zip(inside)
                 .enumerate()
                 .map(|(position, (unit_end, inside))| {
+                    note_prefix_slot();
                     if let Some(unit_end) = unit_end {
                         current = unit_end;
                     }

@@ -80,6 +80,9 @@ pub use dialect::{
     DialectExpansionFailureData, DialectExpansionLimit, DialectExpansionLimitData,
     DialectExpansionViolation, DialectExpansionViolationData,
 };
+#[cfg(any(test, feature = "recognition_work_counter"))]
+#[doc(hidden)]
+pub use grammar::take_word_start_work;
 pub use lujvo::{
     ConsonantPairClass, GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoBuildPartData,
     LujvoCandidate, LujvoCandidateData, RafsiShape, ShortRafsiForm, ShortRafsiFormData,
@@ -92,6 +95,9 @@ pub use lujvo::{
 pub use segment::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, awaits_next_unit, transcribe_lookup_run,
 };
+#[cfg(any(test, feature = "recognition_work_counter"))]
+#[doc(hidden)]
+pub use segment::take_recognition_work;
 pub use surface::{
     LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause,
     word_needs_leading_pause_in_context,
