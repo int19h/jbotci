@@ -519,6 +519,182 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(events[-1], {"event": "complete", "errors": 0})
         self.assertNotIn("trace-error", [event["event"] for event in events])
 
+        parser, events = self._parse([
+            '1 execve("/bin/true", <unfinished ...>',
+            "1 +++ killed by SIGKILL +++",
+            '1 <... execve resumed>["true"], []) = 0',
+            '1 <... execve resumed>["true"], []) = 0',
+        ])
+        resumed = [event for event in events if event["event"] == "process" and event.get("exe") == "/bin/true"]
+        self.assertEqual(len(resumed), 1)
+        self.assertEqual(parser.processes[1].exe, "/bin/true")
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("trace-error", [event["event"] for event in events])
+
+    def _reuse_owners(self, parser: Parser) -> None:
+        parser.processes[1] = Process(str(self.workspace), "root-unit", exe="/bin/sh", argument_count=1)
+        parser.processes[10] = Process("/old-dir", "unit-ten", exe="/bin/sh", argument_count=2, parent=1)
+        parser.processes[20] = Process("/new-dir", "unit-twenty", exe="/bin/sh", argument_count=2, parent=1)
+        parser.root_pid = 1
+
+    def _open_units(self, events: list[dict]) -> list[tuple[str, str | None]]:
+        return [(event["path"], event["unit"]) for event in events if event["event"] == "open"]
+
+    def test_reused_pid_clone_results_keep_each_generation_unit(self) -> None:
+        prefix = [
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "2 +++ exited with 0 +++",
+            "10 +++ killed by SIGKILL +++",
+        ]
+        new_process = [
+            '2 execve("/bin/newtool", ["newtool"], []) = 0',
+            '2 openat(AT_FDCWD, "/source/new-input", O_RDONLY) = 4</source/new-input>',
+        ]
+        late_ten = "10 <... clone resumed>) = 2"
+        result_twenty = "20 clone(child_stack=NULL, flags=SIGCHLD) = 2"
+        orders = {
+            "late-result-first": [*new_process, late_ten, result_twenty],
+            "new-parent-first": [result_twenty, *new_process, late_ten],
+            "child-before-either-result": [*new_process, result_twenty, late_ten],
+        }
+        for name, tail in orders.items():
+            for second_parent in (99, 20):
+                with self.subTest(order=name, second_parent=second_parent):
+                    seen = {"count": 0}
+
+                    def inspect(pid: int, parent: int = second_parent) -> dict:
+                        self.assertEqual(pid, 2)
+                        seen["count"] += 1
+                        if seen["count"] == 1:
+                            return {"parent": 10, "tgid": 2, "exe": "/bin/oldchild", "source": "proc-snapshot"}
+                        return {"parent": parent, "tgid": 2, "exe": "/bin/newtool", "source": "proc-snapshot"}
+
+                    parser, events = self._parse([*prefix, *tail, "2 +++ exited with 0 +++"],
+                                                  inspect=inspect, preset=self._reuse_owners)
+                    self.assertEqual(self._open_units(events), [
+                        ("/source/old-input", "unit-ten"),
+                        ("/source/new-input", "unit-twenty"),
+                    ])
+                    self.assertEqual(parser.processes[2].parent, 20)
+                    self.assertEqual(parser.processes[2].exe, "/bin/newtool")
+                    self.assertEqual(parser.processes[2].cwd, "/new-dir")
+                    self.assertEqual(parser.processes[2].unit, "unit-twenty")
+                    self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                    self.assertNotIn("incomplete-processes", [event["event"] for event in events])
+
+    def test_reused_pid_without_a_clone_result_fails(self) -> None:
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 2)
+            if not hasattr(inspect, "called"):
+                inspect.called = True
+                return {"parent": 10, "tgid": 2, "exe": "/bin/oldchild", "source": "proc-snapshot"}
+            return {"parent": 99, "tgid": 2, "exe": "/bin/newtool", "source": "proc-snapshot"}
+
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "2 +++ exited with 0 +++",
+            "10 +++ killed by SIGKILL +++",
+            '2 execve("/bin/newtool", ["newtool"], []) = 0',
+            '2 openat(AT_FDCWD, "/source/new-input", O_RDONLY) = 4</source/new-input>',
+            "2 +++ exited with 0 +++",
+        ], inspect=inspect, preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [("/source/old-input", "unit-ten")])
+        self.assertNotIn("/source/new-input", [event.get("path") for event in events])
+        failure = next(event for event in events if event["event"] == "incomplete-processes")
+        self.assertIn(2, failure["waiting"])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertIsNone(parser.processes.get(2))
+
+    def test_two_unfinished_clones_do_not_choose_a_reused_pid(self) -> None:
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "2 +++ exited with 0 +++",
+            "10 +++ killed by SIGKILL +++",
+            "20 +++ killed by SIGKILL +++",
+            '2 execve("/bin/newtool", ["newtool"], []) = 0',
+            '2 openat(AT_FDCWD, "/source/new-input", O_RDONLY) = 4</source/new-input>',
+            "10 <... clone resumed>) = 2",
+            "20 <... clone resumed>) = 2",
+            "2 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [])
+        self.assertNotIn("unit-ten", [event.get("unit") for event in events if event["event"] == "open"])
+        self.assertNotIn("unit-twenty", [event.get("unit") for event in events if event["event"] == "open"])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertIn("incomplete-processes", [event["event"] for event in events])
+        self.assertIsNone(parser.processes.get(2))
+
+    def test_reused_parent_pid_does_not_keep_the_old_clone(self) -> None:
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 2)
+            return {"parent": 10, "tgid": 2, "exe": "/bin/oldchild"}
+
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "2 +++ exited with 0 +++",
+            "10 +++ killed by SIGKILL +++",
+            "20 clone(child_stack=NULL, flags=SIGCHLD) = 10",
+            "10 <... clone resumed>) = 2",
+        ], inspect=inspect, preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [("/source/old-input", "unit-ten")])
+        self.assertEqual(parser.processes[10].unit, "unit-twenty")
+        self.assertEqual(parser.processes[10].parent, 20)
+        self.assertEqual(parser.processes[10].cwd, "/new-dir")
+        self.assertEqual(parser.processes[2].parent, 10)
+        self.assertEqual(parser.processes[2].unit, "unit-ten")
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+
+    def test_reused_thread_leader_does_not_keep_the_old_unit(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "unit-root")
+            parser.processes[5] = Process("/leader-dir", "unit-ten")
+            parser.root_pid = 1
+
+        parser, events = self._parse([
+            '9 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "9 +++ exited with 0 +++",
+            "5 +++ exited with 0 +++",
+            "1 clone(child_stack=NULL, flags=SIGCHLD) = 5",
+            '9 openat(AT_FDCWD, "/source/new-input", O_RDONLY) = 4</source/new-input>',
+            "9 +++ exited with 0 +++",
+        ], inspect=lambda pid: {"parent": 1, "tgid": 5, "exe": "/fixture/worker"}, preset=preset)
+        self.assertEqual(self._open_units(events), [
+            ("/source/old-input", "unit-ten"),
+            ("/source/new-input", "unit-root"),
+        ])
+        self.assertEqual(parser.processes[9].parent, 5)
+        self.assertEqual(parser.processes[9].unit, "unit-root")
+        self.assertEqual(parser.processes[5].unit, "unit-root")
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+
+    def test_unfinished_text_does_not_cross_a_reused_pid(self) -> None:
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 2)
+            if not hasattr(inspect, "called"):
+                inspect.called = True
+                return {"parent": 10, "tgid": 2, "exe": "/bin/oldchild"}
+            return {"parent": 99, "tgid": 2, "exe": "/bin/newtool"}
+
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY <unfinished ...>',
+            "2 +++ killed by SIGKILL +++",
+            "10 +++ killed by SIGKILL +++",
+            '2 openat(AT_FDCWD, "/source/new-input", O_RDONLY) = 4</source/new-input>',
+            "2 <... openat resumed>) = 3</source/old-input>",
+        ], inspect=inspect, preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [])
+        self.assertNotIn("/source/old-input", [event.get("path") for event in events])
+        self.assertNotIn("/source/new-input", [event.get("path") for event in events])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertNotIn(2, parser.pending)
+        self.assertNotIn(2, parser.resumable)
+
     def test_unknown_teardown_without_an_exit_remains_incomplete(self) -> None:
         output = io.StringIO()
         parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)

@@ -286,6 +286,12 @@ It never discards an exec, directory change, file open, or other unknown operati
 Those events remain buffered until a traced parent or a reported clone result is known.
 When neither is known, the trace fails.
 
+An exit ends that process generation.
+A later event for the same PID starts a new generation.
+The new generation does not keep the old unit, the old working directory, or the old buffered events.
+A clone result for the old generation does not claim the new generation.
+When no traced owner is known for the new generation, the trace fails.
+
 An abbreviated or genuinely incomplete trace still fails CI and prevents a cache save.
 When the tests pass, an undeclared read must still fail the input contract.
 Missing coverage cannot establish that contract, so CI does not replace this failure with a cache warning.

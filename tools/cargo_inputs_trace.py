@@ -614,9 +614,24 @@ class Parser:
         # Children already attached from a snapshot or a clone result. A later
         # clone result for the same child must not replay those events again.
         self.attached: set[int] = set()
+        # One pid can name more than one process. An exit ends the current
+        # generation. The next real event starts another and does not keep this state.
+        self.generation_of: dict[int, int] = {}
+        self.exited_generation: dict[int, int] = {}
+        self.owner_generation: dict[int, dict[str, int]] = {}
+        self.buffer_closed: set[int] = set()
+        self.retired_waiting: dict[tuple[int, int], list[str]] = {}
+        self.retired_fork_snapshots: dict[tuple[int, int], Process] = {}
+        # The child generation a parent's in-flight clone already created.
+        self.clone_birth: dict[int, tuple[int, int]] = {}
+        # The first unseen pid that appeared while that clone was still unresolved.
+        self.inflight_claim: dict[int, tuple[int, int]] = {}
+        self.snapshot_unresolved: set[int] = set()
+        self.ambiguous: set[tuple[int, int]] = set()
         self.inspect_process = inspect_process
         self.errors = 0
         self.root_pid: int | None = None
+        self.root_generation: int | None = None
         self.cargo_home: Path | None = None
         self.compiler = Path(os.path.realpath(compiler))
         self.rustup = rustup
@@ -668,19 +683,124 @@ class Parser:
             event["path"] = relative
         self.emit(event)
 
+    def current_generation(self, pid: int) -> int:
+        return self.generation_of.setdefault(pid, 1)
+
+    def generation_has_exited(self, pid: int) -> bool:
+        return self.exited_generation.get(pid) == self.generation_of.get(pid)
+
+    def begin_new_generation(self, pid: int) -> None:
+        """Drop every pid-keyed record so the next event cannot inherit it."""
+        old = self.current_generation(pid)
+        if pid == self.root_pid and self.root_generation is None:
+            self.root_generation = old
+        waiting = self.waiting.pop(pid, [])
+        if waiting:
+            self.retired_waiting[(pid, old)] = waiting
+        snapshot = self.fork_snapshots.pop(pid, None)
+        if snapshot is not None:
+            self.retired_fork_snapshots[(pid, old)] = snapshot
+        self.fork_states.pop(pid, None)
+        self.pending.pop(pid, None)
+        self.resumable.pop(pid, None)
+        self.processes.pop(pid, None)
+        self.identities.pop(pid, None)
+        self.owner_generation.pop(pid, None)
+        self.attached.discard(pid)
+        self.exited_generation.pop(pid, None)
+        self.buffer_closed.discard(pid)
+        self.snapshot_unresolved.discard(pid)
+        self.clone_birth.pop(pid, None)
+        self.inflight_claim.pop(pid, None)
+        self.generation_of[pid] = old + 1
+
+    def close_buffered_generation(self, pid: int) -> None:
+        """A buffered exit ended this generation before it had a process record."""
+        old = self.current_generation(pid)
+        waiting = self.waiting.pop(pid, [])
+        if waiting:
+            self.retired_waiting[(pid, old)] = waiting
+        self.identities.pop(pid, None)
+        self.owner_generation.pop(pid, None)
+        self.buffer_closed.discard(pid)
+        self.generation_of[pid] = old + 1
+
+    def generation_gate(self, pid: int, body: str) -> str:
+        """Return `ignore`, or start a new generation when this line is not a resume.
+
+        A `<... syscall resumed>` line keeps the exited generation when that
+        syscall's text was saved. A resume with no saved text does not start a
+        generation. Any other line after an exit starts one.
+        """
+        if self.generation_has_exited(pid):
+            if body.startswith("<... ") and (pid in self.pending or pid in self.resumable):
+                return "same"
+            if body.startswith("<... "):
+                return "ignore"
+            self.begin_new_generation(pid)
+            return "new"
+        if pid in self.buffer_closed and pid not in self.processes:
+            self.close_buffered_generation(pid)
+            return "new"
+        return "same"
+
+    def unresolved_cloners(self) -> set[int]:
+        return set(self.fork_states) | set(self.snapshot_unresolved)
+
+    def note_generation_start(self, pid: int) -> None:
+        """Remember which in-flight clone could have created this generation.
+
+        Two unresolved clones can both name the same pid. A later result then
+        does not choose between them. One unresolved clone claims only the first
+        generation that appears while it is open.
+        """
+        cloners = self.unresolved_cloners()
+        generation = self.current_generation(pid)
+        if len(cloners) > 1:
+            self.ambiguous.add((pid, generation))
+            return
+        if len(cloners) == 1:
+            parent = next(iter(cloners))
+            self.inflight_claim.setdefault(parent, (generation, pid))
+
+    def earlier_clone_record(self, parent_pid: int, child_pid: int) -> tuple[int, int] | None:
+        for record in (self.clone_birth.get(parent_pid), self.inflight_claim.get(parent_pid)):
+            if record is not None and record[1] == child_pid:
+                return record
+        return None
+
+    def remember_owner_generation(self, child_pid: int) -> None:
+        identity = self.identities.get(child_pid) or {}
+        record = self.owner_generation.setdefault(child_pid, {})
+        tgid = identity.get("tgid")
+        parent = identity.get("parent")
+        if type(tgid) is int:
+            record["tgid"] = self.current_generation(tgid)
+        if type(parent) is int:
+            record["parent"] = self.current_generation(parent)
+
+    def owner_still_current(self, child_pid: int, role: str, owner: int) -> bool:
+        record = self.owner_generation.get(child_pid) or {}
+        generation = record.get(role)
+        return generation is not None and generation == self.generation_of.get(owner)
+
     def named_owner(self, child_pid: int) -> int | None:
         """Return a traced process that this child's own events already name.
 
         A thread's proc parent is the parent of the thread group, not the thread
         that called clone. `tgid` names the leader, so a thread follows that leader.
         A process uses its parent. A later `clone` result is the other way to name it.
+        The named pid must still be the generation recorded when the child was seen.
         """
         identity = self.identities.get(child_pid) or {}
         tgid = identity.get("tgid")
-        if type(tgid) is int and tgid != child_pid and tgid in self.processes:
-            return tgid
+        if type(tgid) is int and tgid != child_pid:
+            if tgid in self.processes and self.owner_still_current(child_pid, "tgid", tgid):
+                return tgid
+            if tgid in self.processes:
+                return None
         parent = identity.get("parent")
-        if type(parent) is int and parent in self.processes:
+        if type(parent) is int and parent in self.processes and self.owner_still_current(child_pid, "parent", parent):
             return parent
         return None
 
@@ -703,13 +823,18 @@ class Parser:
         if child_pid in self.processes or owner_pid not in self.processes:
             return
         self.processes[child_pid] = replace(self.inherited_process(owner_pid), parent=owner_pid)
+        self.generation_of.setdefault(child_pid, 1)
         self.attached.add(child_pid)
+        self.buffer_closed.discard(child_pid)
         identity = self.identities.setdefault(child_pid, {})
         reported = self.processes[child_pid].identity()
         if not identity.get("exe"):
             identity.update(exe=reported["exe"], cmdline=reported["cmdline"])
         identity["parent"] = owner_pid
         identity.setdefault("source", "journal")
+        self.remember_owner_generation(child_pid)
+        if owner_pid in self.fork_states or owner_pid in self.fork_snapshots or owner_pid in self.snapshot_unresolved:
+            self.clone_birth[owner_pid] = (self.current_generation(child_pid), child_pid)
         self.emit({"event": "process", "pid": child_pid, **identity})
         self.replay(self.waiting.pop(child_pid, []))
 
@@ -735,27 +860,75 @@ class Parser:
             if not adopted:
                 return
 
+    def release_clone(self, parent_pid: int, *, keep_snapshot: bool) -> None:
+        """The clone syscall has finished. A kept snapshot still has no child pid."""
+        self.snapshot_unresolved.discard(parent_pid)
+        self.inflight_claim.pop(parent_pid, None)
+        self.clone_birth.pop(parent_pid, None)
+        self.fork_states.pop(parent_pid, None)
+        if not keep_snapshot:
+            self.fork_snapshots.pop(parent_pid, None)
+
+    def bind_clone_result(self, parent_pid: int, child_pid: int) -> None:
+        """Attach `child_pid` only when this result belongs to its current generation.
+
+        A result whose clone already created an earlier generation of this pid
+        does not adopt the generation that is live now. Two unresolved clones
+        do not choose an owner. A result after the current generation exited,
+        from a parent that did not create it, starts the next generation.
+        """
+        record = self.earlier_clone_record(parent_pid, child_pid)
+        generation = self.current_generation(child_pid)
+        if record is not None and record[0] != generation:
+            return
+        if record is not None and self.generation_has_exited(child_pid):
+            return
+        if (child_pid, generation) in self.ambiguous and child_pid not in self.attached:
+            return
+        if self.generation_has_exited(child_pid) and child_pid in self.processes:
+            self.begin_new_generation(child_pid)
+            self.adopt_child(parent_pid, child_pid)
+            return
+        if child_pid in self.attached and not self.generation_has_exited(child_pid):
+            self.replay(self.waiting.pop(child_pid, []))
+            return
+        if child_pid in self.buffer_closed and child_pid not in self.processes:
+            self.buffer_closed.discard(child_pid)
+            self.adopt_child(parent_pid, child_pid)
+            return
+        if child_pid in self.processes and not self.generation_has_exited(child_pid):
+            self.processes.pop(child_pid, None)
+        self.adopt_child(parent_pid, child_pid)
+
     def consume(self, line: str) -> None:
         match = LINE.fullmatch(line)
         if not match:
             return
         pid, name, body = int(match[1]), match[2], match[3]
+        self.generation_of.setdefault(pid, 1)
+        if self.generation_gate(pid, body) == "ignore":
+            return
         identity = self.identities.setdefault(pid, {"exe": None, "cmdline": None, "parent": None})
         if name:
             identity["comm"] = name
         if pid not in self.processes:
-            if not self.processes:
+            if self.root_pid is None and not self.processes:
                 self.processes[pid] = Process(str(self.workspace))
                 self.root_pid = pid
+                self.root_generation = self.generation_of[pid]
             else:
-                if pid not in self.waiting and self.inspect_process is not None:
-                    identity.update(self.inspect_process(pid))
-                    self.emit({"event": "process", "pid": pid, **identity})
+                if pid not in self.waiting:
+                    self.note_generation_start(pid)
+                    if self.inspect_process is not None:
+                        identity.update(self.inspect_process(pid))
+                        self.remember_owner_generation(pid)
+                        self.emit({"event": "process", "pid": pid, **identity})
                 if body.startswith("execve(") and body.endswith("= 0"):
                     executable, end = string_at(body)
                     arguments, _ = array_at(body, end)
                     identity.update(exe=executable, cmdline={"arguments": "<redacted>",
                                                            "argument_count": max(0, len(arguments) - 1)})
+                    self.remember_owner_generation(pid)
                     self.emit({"event": "process", "pid": pid, **identity})
                 buffered = self.waiting.get(pid, [])
                 if (EXIT.fullmatch(body) and self.named_owner(pid) is None
@@ -764,19 +937,26 @@ class Parser:
                     # proof that every observed event is teardown, with no exec,
                     # directory change, or file open. Any other event stays queued.
                     # A child that names a traced parent is not in this group.
+                    # The next event for this pid is a new generation.
                     self.emit({"event": "unattributed-exit", "pid": pid, **identity,
                                "teardown_events": len(buffered),
                                "observed_teardown": [LINE.fullmatch(item)[3] for item in buffered],
                                "termination": body})
                     self.waiting.pop(pid, None)
+                    self.identities.pop(pid, None)
+                    self.owner_generation.pop(pid, None)
+                    self.generation_of[pid] = self.current_generation(pid) + 1
                     return
                 self.waiting.setdefault(pid, []).append(line)
+                if EXIT.fullmatch(body):
+                    self.buffer_closed.add(pid)
                 self.resolve_named_children()
                 return
         if EXIT.fullmatch(body):
             # strace can show an unfinished syscall when a thread exits.
             # An explicit exit proves that the operation cannot return or read.
             # Keep the prefix so a resume printed after the kill can still be joined.
+            # The exit ends this generation. A later non-resume line starts another.
             pending_body = self.pending.pop(pid, None)
             if pending_body is not None:
                 self.resumable[pid] = pending_body
@@ -787,21 +967,30 @@ class Parser:
                 self.interrupted_forks.append(event)
                 self.emit(event)
             self.attached.discard(pid)
+            self.exited_generation[pid] = self.current_generation(pid)
             self.resolve_named_children()
             return
         if "<unfinished ...>" in body:
             self.pending[pid] = body.split("<unfinished ...>", 1)[0]
             if re.match(r"(?:clone3?|fork|vfork)\(", body):
+                if pid not in self.fork_states:
+                    self.clone_birth.pop(pid, None)
+                    self.inflight_claim.pop(pid, None)
                 snapshot = replace(self.processes[pid])
                 self.fork_states[pid] = snapshot
                 self.fork_snapshots[pid] = snapshot
+                self.snapshot_unresolved.add(pid)
             return
+        stitched = False
         if body.startswith("<... "):
             resumed = re.match(r"<\.\.\. \w+ resumed>(.*)", body)
             if resumed:
                 prefix = self.pending.pop(pid, None)
                 if prefix is None:
                     prefix = self.resumable.pop(pid, "")
+                    stitched = bool(prefix)
+                else:
+                    stitched = True
                 body = prefix + resumed[1]
             else:
                 return
@@ -810,22 +999,19 @@ class Parser:
             saved = self.fork_states.pop(pid, None)
             if saved is not None:
                 self.fork_snapshots[pid] = saved
-            elif pid not in self.fork_snapshots:
+            elif not stitched:
+                # This is a new clone, not the delayed result of an earlier one.
+                self.clone_birth.pop(pid, None)
+                self.inflight_claim.pop(pid, None)
                 self.fork_snapshots[pid] = replace(process)
             child = re.search(r"= (\d+)(?:<[^>]*>)?\s*$", body)
             if child:
-                child_pid = int(child[1])
-                if child_pid in self.attached:
-                    # The child was already attributed. Do not apply its events again.
-                    self.replay(self.waiting.pop(child_pid, []))
-                else:
-                    # A reused pid is no longer the process that last exited.
-                    self.processes.pop(child_pid, None)
-                    self.adopt_child(pid, child_pid)
+                self.bind_clone_result(pid, int(child[1]))
                 self.resolve_named_children()
-                self.fork_snapshots.pop(pid, None)
+                self.release_clone(pid, keep_snapshot=False)
             else:
                 # `= ?` names no child. Keep the snapshot for a child that names this parent.
+                self.release_clone(pid, keep_snapshot=True)
                 self.resolve_named_children()
             return
         if body.startswith("chdir(") and body.endswith("= 0"):
@@ -871,7 +1057,8 @@ class Parser:
         self.emit({"event": "process", "pid": pid, **identity})
 
         env = dict(item.split("=", 1) for item in environment if "=" in item)
-        if pid == self.root_pid and env.get("CARGO_HOME"):
+        same_root = self.root_generation is None or self.generation_of.get(pid) == self.root_generation
+        if pid == self.root_pid and same_root and env.get("CARGO_HOME"):
             self.cargo_home = normalized_path(env["CARGO_HOME"], process.cwd)
         wrapper = self.compiler_wrapper(process.cwd, env)
         path = normalized_path(executable, process.cwd)
@@ -1037,14 +1224,18 @@ class Parser:
             self.resolve_named_children()
         except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
             self.note_trace_error(b"", error)
-        if self.pending or self.waiting:
-            self.errors += len(self.pending) + len(self.waiting)
-            self.emit({"event": "incomplete-processes",
-                       "pending": {pid: {"unit": self.processes[pid].unit,
-                                         "operation": operation_name(body)} for pid, body in self.pending.items()},
-                       "waiting": list(self.waiting),
-                       "waiting_processes": {pid: self.identities[pid] for pid in self.waiting},
-                       "interrupted_forks": self.interrupted_forks})
+        retired = list(self.retired_waiting)
+        if self.pending or self.waiting or retired:
+            self.errors += len(self.pending) + len(self.waiting) + len(retired)
+            event = {"event": "incomplete-processes",
+                     "pending": {pid: {"unit": self.processes[pid].unit,
+                                       "operation": operation_name(body)} for pid, body in self.pending.items()},
+                     "waiting": list(self.waiting),
+                     "waiting_processes": {pid: self.identities[pid] for pid in self.waiting},
+                     "interrupted_forks": self.interrupted_forks}
+            if retired:
+                event["retired"] = [pid for pid, _generation in retired]
+            self.emit(event)
         self.emit({"event": "complete", "errors": self.errors})
 
 
