@@ -8,12 +8,10 @@ use jbotci_dictionary::{
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
-    GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoBuildPartData, LujvoPart, MorphologyOptions,
-    Phonemes, WordKind, WordLike, canonicalize_text,
-    choose_best_lujvo_candidate_from_parts_with_filter, ends_with_consonant, ensure_cmevla_word,
-    is_bonding_hyphen, is_fuhivla_rafsi_form, normalize_lojban_input_text,
-    parse_cmevla_lujvo_word_part_candidates,
-    segment_words_with_modifiers_with_options_and_source_id, single_bare_word,
+    GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoBuildPartData, LujvoPart, Phonemes, WordKind,
+    canonicalize_text, choose_best_lujvo_candidate_from_parts_with_filter, ends_with_consonant,
+    ensure_cmevla_word, is_bonding_hyphen, is_fuhivla_rafsi_form, normalize_lojban_input_text,
+    parse_cmevla_lujvo_word_part_candidates, single_bare_word,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -393,8 +391,14 @@ fn build_best_jvozba_with_evaluator(
     let candidate = match candidate {
         Some(candidate) => Some(candidate),
         None => {
+            // A switched final rafsi changes the joint before it too: the
+            // hyphen the input wrote was chosen for the kept rafsi (an
+            // `n` before `rai`), so at that one joint the builder chooses
+            // the hyphen for the switched rafsi (`li'ertraj`, not the
+            // unparseable `li'entraj`). Every kept rafsi itself stays.
+            let fallback_inputs = fallback_expanded_inputs(&expanded_inputs);
             let fallback_lists =
-                build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation, true)?;
+                build_candidate_lists(mode, dictionary, &fallback_inputs, cancellation, true)?;
             if fallback_lists == candidate_lists {
                 None
             } else {
@@ -413,7 +417,7 @@ fn build_best_jvozba_with_evaluator(
                         limit: limits.max_placements,
                     });
                 }
-                evaluate(mode.into(), &fallback_lists, &expanded_inputs, cancellation)?
+                evaluate(mode.into(), &fallback_lists, &fallback_inputs, cancellation)?
             }
         }
     };
@@ -938,14 +942,18 @@ fn decomposition_pieces(
                 }))),
                 None => {
                     // An unsourced final part is its own source only as
-                    // a full gismu or fu'ivla form.
+                    // a full gismu or fu'ivla form. A form that is itself
+                    // a dictionary word names that entry as its source
+                    // (`rimna` inside `gimrafrimna`), so the claimed-stem
+                    // refusal for unlisted gismu does not fire for it.
                     if kind != FinalPartKind::Gismu && kind != FinalPartKind::FullBrivla {
                         return Err(missing());
                     }
+                    let source = dictionary.lookup_word_index(&LookupKey::from_stored(&form));
                     pieces.push(ExpandedInput::FinalPart(new!(FinalPart {
                         form,
                         kind,
-                        source: None,
+                        source,
                     })));
                 }
             }
@@ -1138,6 +1146,33 @@ fn final_part_candidates(
 fn kept_fuivla_stem(dictionary: &Dictionary<'_>, form: &str, source: EntryIndex) -> Option<String> {
     let stem = fuivla_stem_rafsi(form)?;
     fuivla_rafsi_names_entry(dictionary, &stem, source).then_some(stem)
+}
+
+/// The expanded inputs for the fallback attempt: before every non-final
+/// final part that may switch to another rafsi of its source, the kept
+/// piece's written hyphen is dropped, because that hyphen was chosen for
+/// the kept rafsi and the builder chooses the hyphen for the switched one.
+#[requires(true)]
+#[ensures(ret.len() == expanded.len())]
+fn fallback_expanded_inputs<'a>(expanded: &[ExpandedInput<'a>]) -> Vec<ExpandedInput<'a>> {
+    let mut fallback = expanded.to_vec();
+    for index in 1..expanded.len() {
+        let ExpandedInput::FinalPart(part) = &expanded[index] else {
+            continue;
+        };
+        if part.kind != FinalPartKind::Rafsi || index + 1 == expanded.len() {
+            continue;
+        }
+        if let ExpandedInput::KeptRafsi(kept) = &fallback[index - 1]
+            && kept.hyphen_after.is_some()
+        {
+            let kept = kept.clone().with_data(data! {
+                hyphen_after: None,
+            });
+            fallback[index - 1] = ExpandedInput::KeptRafsi(kept);
+        }
+    }
+    fallback
 }
 
 #[requires(true)]
@@ -3507,6 +3542,17 @@ mod tests {
         // in the final position never switches.
         assert_eq!(built(&[word("klasi'o"), word("bajra")]), "klasi'obajra");
         assert_eq!(built(&[word("klama"), word("jbobau")]), "klajbobau");
+        // A switch can also require a new hyphen at the joint before
+        // it: `li'enrai` writes `n` before `rai`, and `li'entraj` does
+        // not parse back into its parts, so the builder chooses `r`
+        // for the switched `traj` (`li'ertrajy'onji`, as on main).
+        assert_eq!(built(&[word("li'enrai"), word("onji")]), "li'ertrajy'onji");
+        assert_eq!(built(&[word("rainrai"), word("onji")]), "rairtrajy'onji");
+        assert_eq!(built(&[word("saunrai"), word("iismu")]), "saurtrajyiismu");
+        assert_eq!(
+            built(&[word("zanrainrai"), word("actce")]),
+            "zanraitrajy'actce"
+        );
     }
 
     #[test]
@@ -5022,3 +5068,4 @@ mod tests {
         );
     }
 }
+
