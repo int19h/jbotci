@@ -310,7 +310,7 @@ fn choose_best_candidate_from_parts<'a>(
         if !is_valid {
             return Ok(best);
         }
-        return Ok(Some(select_better_candidate(best, candidate)));
+        return Ok(Some(select_better_candidate(mode, best, candidate)));
     };
 
     let mut current_best = best;
@@ -332,12 +332,27 @@ fn choose_best_candidate_from_parts<'a>(
 #[requires(true)]
 #[ensures(true)]
 fn select_better_candidate(
+    mode: LujvoBuildMode,
     current_best: Option<LujvoCandidate>,
     candidate: LujvoCandidate,
 ) -> LujvoCandidate {
     let Some(current_best) = current_best else {
         return candidate;
     };
+    // In cmevla mode a form that ends in a consonant on its own beats a
+    // vowel-final one before scores compare: the added `s` is used only
+    // when no consonant-final valid form exists.
+    if mode == LujvoBuildMode::Cmevla {
+        let candidate_consonant_final = ends_with_consonant(&candidate.word);
+        let best_consonant_final = ends_with_consonant(&current_best.word);
+        if candidate_consonant_final != best_consonant_final {
+            return if candidate_consonant_final {
+                candidate
+            } else {
+                current_best
+            };
+        }
+    }
     if candidate.score < current_best.score
         || (candidate.score == current_best.score && candidate.word < current_best.word)
     {
