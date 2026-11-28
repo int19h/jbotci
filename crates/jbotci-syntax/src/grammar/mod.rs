@@ -1805,16 +1805,6 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
-    #[ensures(ret == self.syntax_memo_rule_frames.last().is_some_and(|frame| frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective))]
-    fn syntax_memo_rule_is_directive_sensitive(&self) -> bool {
-        self.syntax_memo_rule_frames
-            .last()
-            .expect("syntax memo rule frame is active")
-            .sensitivity
-            == SyntaxMemoSensitivity::RecoveryDirective
-    }
-
-    #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(ret == self.syntax_memo_rule_frames.last().is_some_and(|frame| frame.sensitivity != SyntaxMemoSensitivity::Insensitive))]
     fn syntax_memo_rule_blocks_memo_replay(&self) -> bool {
         self.syntax_memo_rule_frames
@@ -3462,12 +3452,6 @@ impl<'tokens> ParserState<'tokens> {
             }));
         }
         Some((item, directive.resume_token_index))
-    }
-
-    #[requires(true)]
-    #[ensures(ret <= self.recovery_directives().len())]
-    pub(super) fn unconsumed_recovery_directives(&self) -> usize {
-        self.recovery_directives().len() - self.consumed_recovery_directives()
     }
 
     #[requires(true)]
@@ -6445,7 +6429,12 @@ mod tests {
         let (mut trial, _store) = boundary_recovery_test_state();
         trial.begin_syntax_memo_rule_frame();
         trial.mark_syntax_memo_rule_directive_sensitive();
-        assert!(trial.syntax_memo_rule_is_directive_sensitive());
+        assert!(
+            trial
+                .syntax_memo_rule_frames
+                .last()
+                .is_some_and(|frame| frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective)
+        );
         let _ = trial.syntax_memo_context();
         trial.finish_syntax_memo_rule_frame();
     }
