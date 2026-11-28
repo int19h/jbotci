@@ -1436,6 +1436,11 @@ pub(super) struct ParserState<'tokens> {
         .all(|ranges| ranges[0].end_location <= ranges[1].start_location)),
     "abandoned recovery ranges are ordered and disjoint"
 )]
+#[expensive_invariant(
+    self.recovery_trial.is_some()
+        || self.syntax_memo_rule_frames.iter().all(|frame| frame.sensitivity != SyntaxMemoSensitivity::RecoveryDirective),
+    "a directive-sensitive memo frame exists only inside a recovery trial"
+)]
 impl<'tokens> ParserState<'tokens> {
     #[requires(true)]
     #[ensures(ret.anchor_token_identities.len() == words.len())]
@@ -2520,13 +2525,8 @@ impl<'tokens> ParserState<'tokens> {
         }
         // The store tables are chosen by whether replay is blocked, for
         // either sensitivity reason, exactly as the single pre-split flag
-        // chose them. Only the directive reason implies a trial: it is
-        // marked only from recovery directive state or a sensitive memo
-        // replay, both of which exist only inside a recovery trial.
-        debug_assert!(
-            !self.syntax_memo_rule_is_directive_sensitive() || self.recovery_trial.is_some(),
-            "a directive-sensitive rule runs only in a recovery trial"
-        );
+        // chose them. That a directive-sensitive frame implies a trial is
+        // stated as a ParserState expensive invariant, not asserted here.
         let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let effective_fail_token_indices = if sensitive {
             self.recovery_trial.as_ref().map_or_else(Vec::new, |trial| {
@@ -6420,6 +6420,34 @@ mod tests {
         assert!(tracked.recovery_checkpoints.is_some());
         let _ = tracked.tracked_recovery_checkpoints();
         assert!(tracked.recovery_checkpoints.is_none());
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_directive_sensitive_frame_is_rejected() {
+        // The ParserState expensive invariant states the directive-trial
+        // rule in release contract builds: marking a strict frame
+        // directive-sensitive must be rejected, while the same mark inside
+        // a recovery trial is accepted.
+        let mut strict = ParserState::new(&[], &ParseOptions::default());
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            strict.begin_syntax_memo_rule_frame();
+            strict.mark_syntax_memo_rule_directive_sensitive();
+            let _ = strict.syntax_memo_context();
+        }));
+        assert!(
+            rejected.is_err(),
+            "a directive-sensitive frame without a trial must be rejected"
+        );
+
+        let (mut trial, _store) = boundary_recovery_test_state();
+        trial.begin_syntax_memo_rule_frame();
+        trial.mark_syntax_memo_rule_directive_sensitive();
+        assert!(trial.syntax_memo_rule_is_directive_sensitive());
+        let _ = trial.syntax_memo_context();
+        trial.finish_syntax_memo_rule_frame();
     }
 
     #[requires(true)]
