@@ -1150,8 +1150,10 @@ fn kept_fuivla_stem(dictionary: &Dictionary<'_>, form: &str, source: EntryIndex)
 
 /// The expanded inputs for the fallback attempt: before every non-final
 /// final part that may switch to another rafsi of its source, the kept
-/// piece's written hyphen is dropped, because that hyphen was chosen for
-/// the kept rafsi and the builder chooses the hyphen for the switched one.
+/// piece's written `r` or `n` hyphen is dropped, because that hyphen was
+/// chosen for the kept rafsi and the builder chooses the hyphen for the
+/// switched one. A `y` hyphen stays: the left piece chooses it (a
+/// fu'ivla rafsi, a CVC rafsi), whatever follows.
 #[requires(true)]
 #[ensures(ret.len() == expanded.len())]
 fn fallback_expanded_inputs<'a>(expanded: &[ExpandedInput<'a>]) -> Vec<ExpandedInput<'a>> {
@@ -1164,7 +1166,10 @@ fn fallback_expanded_inputs<'a>(expanded: &[ExpandedInput<'a>]) -> Vec<ExpandedI
             continue;
         }
         if let ExpandedInput::KeptRafsi(kept) = &fallback[index - 1]
-            && kept.hyphen_after.is_some()
+            && kept
+                .hyphen_after
+                .as_deref()
+                .is_some_and(|hyphen| !matches!(hyphen, "y" | "'y" | "y'"))
         {
             let kept = kept.clone().with_data(data! {
                 hyphen_after: None,
@@ -3553,6 +3558,17 @@ mod tests {
             built(&[word("zanrainrai"), word("actce")]),
             "zanraitrajy'actce"
         );
+        // The hyphen before a switched rafsi stays when the left piece
+        // chooses it: a fu'ivla rafsi keeps its `y`/`'y`, and the switch
+        // happens only at the final joint.
+        assert_eq!(
+            built(&[word("abniienybau"), word("onji")]),
+            "abniienybany'onji"
+        );
+        assert_eq!(
+            built(&[word("actce'ybau"), word("iismu")]),
+            "actce'ybanyiismu"
+        );
     }
 
     #[test]
@@ -5068,4 +5084,3 @@ mod tests {
         );
     }
 }
-
