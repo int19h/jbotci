@@ -377,6 +377,42 @@ class CargoUnitTests(unittest.TestCase):
         self.assertGreaterEqual(events[-1]["errors"], 1)
         self.assertIn("incomplete-processes", [event["event"] for event in events])
 
+    def test_clone_result_adopts_only_one_eligible_generation(self) -> None:
+        # A clone result may replay a buffer only when line order names one
+        # generation and one creator. Issue #1166.
+        orders = {
+            "new-parent-after-exit": [
+                "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+                "2 +++ exited with 0 +++",
+                "10 +++ killed by SIGKILL +++",
+                "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                "20 <... clone resumed>) = 2",
+            ],
+            "accepted-then-live": [
+                "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                '2 execve("/bin/oldtool", ["oldtool"], <unfinished ...>',
+                "2 +++ killed by SIGKILL +++",
+                '2 openat(AT_FDCWD, "/source/gen2-input", O_RDONLY) = 3</source/gen2-input>',
+                "10 <... clone resumed>) = 2",
+                "2 +++ exited with 0 +++",
+            ],
+            "accepted-then-closed": [
+                "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                '2 execve("/bin/oldtool", ["oldtool"], <unfinished ...>',
+                "2 +++ killed by SIGKILL +++",
+                '2 openat(AT_FDCWD, "/source/gen2-input", O_RDONLY) = 3</source/gen2-input>',
+                "2 +++ exited with 0 +++",
+                "10 <... clone resumed>) = 2",
+            ],
+        }
+        for name, lines in orders.items():
+            with self.subTest(order=name):
+                _parser, events = self._parse(lines, preset=self._reuse_owners)
+                self.assertEqual(self._open_units(events), [])
+                self.assertGreaterEqual(events[-1]["errors"], 1)
+                self.assertIn("unbound-clone", [event["event"] for event in events])
+
     def test_reused_pid_orders_do_not_guess_a_unit(self) -> None:
         prefix = [
             "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
