@@ -1,12 +1,11 @@
 //! Structures used as an input for the library.
 
-use alloc::borrow::{Cow, ToOwned};
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
 use crate::Level;
-use crate::renderer::source_map::{TrimmedPatch, as_substr};
 
 pub(crate) const ERROR_TXT: &str = "error";
 pub(crate) const HELP_TXT: &str = "help";
@@ -161,6 +160,7 @@ pub struct Padding;
 pub struct Title<'a> {
     pub(crate) level: Level<'a>,
     pub(crate) id: Option<Id<'a>>,
+    pub(crate) footnote_marker: Option<Cow<'a, str>>,
     pub(crate) text: Cow<'a, str>,
     pub(crate) allows_styling: bool,
 }
@@ -194,6 +194,22 @@ impl<'a> Title<'a> {
         self
     }
 
+    /// Append a footnote marker to the title
+    ///
+    /// The caller is responsible for rendering the footnote.
+    ///
+    /// <div class="warning">
+    ///
+    /// Text passed to this function is considered "untrusted input", as such
+    /// all text is passed through a normalization function. Styled text is
+    /// not allowed to be passed to this function.
+    ///
+    /// </div>
+    pub fn footnote(mut self, marker: impl Into<OptionCow<'a>>) -> Self {
+        self.footnote_marker = marker.into().0;
+        self
+    }
+
     /// Append an [`Element`] that adds context to the [`Title`]
     pub fn element(self, section: impl Into<Element<'a>>) -> Group<'a> {
         Group::with_title(self).element(section)
@@ -224,9 +240,11 @@ pub struct Message<'a> {
 #[derive(Clone, Debug)]
 pub struct Snippet<'a, T> {
     pub(crate) path: Option<Cow<'a, str>>,
+    pub(crate) section: Option<Cow<'a, str>>,
     pub(crate) line_start: usize,
     pub(crate) source: Cow<'a, str>,
     pub(crate) markers: Vec<T>,
+    pub(crate) line_numbering: bool,
     pub(crate) fold: bool,
 }
 
@@ -243,11 +261,21 @@ impl<'a, T: Clone> Snippet<'a, T> {
     pub fn source(source: impl Into<Cow<'a, str>>) -> Self {
         Self {
             path: None,
+            section: None,
             line_start: 1,
             source: source.into(),
             markers: vec![],
+            line_numbering: true,
             fold: true,
         }
+    }
+
+    /// Whether to show the line number for each line (default: `true`)
+    ///
+    /// The default is `line_numbering(true)`, showing line numbers
+    pub fn line_numbering(mut self, yes: bool) -> Self {
+        self.line_numbering = yes;
+        self
     }
 
     /// When manually [`fold`][Self::fold]ing,
@@ -271,6 +299,14 @@ impl<'a, T: Clone> Snippet<'a, T> {
         self
     }
 
+    /// A named section that [`Origin::line`] is relative to within a container format
+    ///
+    /// e.g. Jupyter cells can be `"cell 1"`
+    pub fn section(mut self, section: impl Into<OptionCow<'a>>) -> Self {
+        self.section = section.into().0;
+        self
+    }
+
     /// Control whether lines without [`Annotation`]s are shown
     ///
     /// The default is `fold(true)`, collapsing uninteresting lines.
@@ -280,11 +316,23 @@ impl<'a, T: Clone> Snippet<'a, T> {
         self.fold = fold;
         self
     }
+
+    pub(crate) fn to_origin(&self) -> Option<Origin<'_>> {
+        if self.path.is_none() && self.section.is_none() {
+            return None;
+        }
+        Some(Origin {
+            path: self.path.clone(),
+            section: self.section.clone(),
+            line: None,
+            char_column: None,
+        })
+    }
 }
 
 impl<'a> Snippet<'a, Annotation<'a>> {
     /// Highlight and describe a span of text within the [`source`][Self::source]
-    pub fn annotation(mut self, annotation: Annotation<'a>) -> Snippet<'a, Annotation<'a>> {
+    pub fn annotation(mut self, annotation: Annotation<'a>) -> Self {
         self.markers.push(annotation);
         self
     }
@@ -298,7 +346,7 @@ impl<'a> Snippet<'a, Annotation<'a>> {
 
 impl<'a> Snippet<'a, Patch<'a>> {
     /// Suggest to the user an edit to the [`source`][Self::source]
-    pub fn patch(mut self, patch: Patch<'a>) -> Snippet<'a, Patch<'a>> {
+    pub fn patch(mut self, patch: Patch<'a>) -> Self {
         self.markers.push(patch);
         self
     }
@@ -403,7 +451,7 @@ impl AnnotationKind {
     }
 
     pub(crate) fn is_primary(&self) -> bool {
-        matches!(self, AnnotationKind::Primary)
+        matches!(self, Self::Primary)
     }
 }
 
@@ -441,30 +489,6 @@ impl<'a> Patch<'a> {
             replacement: replacement.into(),
         }
     }
-
-    /// Try to turn a replacement into an addition when the span that is being
-    /// overwritten matches either the prefix or suffix of the replacement.
-    pub(crate) fn trim_trivial_replacements(self, source: &str) -> TrimmedPatch<'a> {
-        let mut trimmed = TrimmedPatch {
-            original_span: self.span.clone(),
-            span: self.span,
-            replacement: self.replacement,
-        };
-
-        if trimmed.replacement.is_empty() {
-            return trimmed;
-        }
-        let Some(snippet) = source.get(trimmed.original_span.clone()) else {
-            return trimmed;
-        };
-
-        if let Some((prefix, substr, suffix)) = as_substr(snippet, &trimmed.replacement) {
-            trimmed.span = trimmed.original_span.start + prefix
-                ..trimmed.original_span.end.saturating_sub(suffix);
-            trimmed.replacement = Cow::Owned(substr.to_owned());
-        }
-        trimmed
-    }
 }
 
 /// A source location [`Element`] in a [`Group`]
@@ -484,7 +508,8 @@ impl<'a> Patch<'a> {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Origin<'a> {
-    pub(crate) path: Cow<'a, str>,
+    pub(crate) path: Option<Cow<'a, str>>,
+    pub(crate) section: Option<Cow<'a, str>>,
     pub(crate) line: Option<usize>,
     pub(crate) char_column: Option<usize>,
 }
@@ -499,10 +524,19 @@ impl<'a> Origin<'a> {
     /// </div>
     pub fn path(path: impl Into<Cow<'a, str>>) -> Self {
         Self {
-            path: path.into(),
+            path: Some(path.into()),
+            section: None,
             line: None,
             char_column: None,
         }
+    }
+
+    /// A named section that [`Origin::line`] is relative to within a container format
+    ///
+    /// e.g. Jupyter cells can be `"cell 1"`
+    pub fn section(mut self, section: impl Into<OptionCow<'a>>) -> Self {
+        self.section = section.into().0;
+        self
     }
 
     /// Set the default line number to display

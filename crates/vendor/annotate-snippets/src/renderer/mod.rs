@@ -18,21 +18,23 @@
 //! anstream::println!("{output}");
 //! ```
 
-pub(crate) mod render;
+pub(crate) mod graphics;
+pub(crate) mod no_graphics;
 pub(crate) mod source_map;
 pub(crate) mod stylesheet;
 
 mod margin;
+mod preprocess;
 mod styled_buffer;
 
 use alloc::string::String;
 
 use crate::Report;
 
-pub(crate) use render::normalize_whitespace;
-pub(crate) use render::ElementStyle;
-pub(crate) use render::UnderlineParts;
-pub(crate) use render::{char_width, num_overlap, LineAnnotation, LineAnnotationType};
+pub(crate) use graphics::ElementStyle;
+pub(crate) use graphics::UnderlineParts;
+pub(crate) use graphics::normalize_whitespace;
+pub(crate) use graphics::{LineAnnotation, LineAnnotationType, char_width, num_overlap};
 pub(crate) use stylesheet::Stylesheet;
 
 pub use anstyle::*;
@@ -40,40 +42,24 @@ pub use anstyle::*;
 /// See [`Renderer::term_width`]
 pub const DEFAULT_TERM_WIDTH: usize = 140;
 
-const USE_WINDOWS_COLORS: bool = cfg!(windows) && !cfg!(feature = "testing-colors");
-const BRIGHT_BLUE: Style = if USE_WINDOWS_COLORS {
-    AnsiColor::BrightCyan.on_default()
-} else {
-    AnsiColor::BrightBlue.on_default()
-};
 /// [`Renderer::error`] applied by [`Renderer::styled`]
 pub const DEFAULT_ERROR_STYLE: Style = AnsiColor::BrightRed.on_default().effects(Effects::BOLD);
 /// [`Renderer::warning`] applied by [`Renderer::styled`]
-pub const DEFAULT_WARNING_STYLE: Style = if USE_WINDOWS_COLORS {
-    AnsiColor::BrightYellow.on_default()
-} else {
-    AnsiColor::Yellow.on_default()
-}
-.effects(Effects::BOLD);
+pub const DEFAULT_WARNING_STYLE: Style = AnsiColor::Yellow.on_default().effects(Effects::BOLD);
 /// [`Renderer::info`] applied by [`Renderer::styled`]
-pub const DEFAULT_INFO_STYLE: Style = BRIGHT_BLUE.effects(Effects::BOLD);
+pub const DEFAULT_INFO_STYLE: Style = AnsiColor::BrightBlue.on_default().effects(Effects::BOLD);
 /// [`Renderer::note`] applied by [`Renderer::styled`]
 pub const DEFAULT_NOTE_STYLE: Style = AnsiColor::BrightGreen.on_default().effects(Effects::BOLD);
 /// [`Renderer::help`] applied by [`Renderer::styled`]
 pub const DEFAULT_HELP_STYLE: Style = AnsiColor::BrightCyan.on_default().effects(Effects::BOLD);
 /// [`Renderer::line_num`] applied by [`Renderer::styled`]
-pub const DEFAULT_LINE_NUM_STYLE: Style = BRIGHT_BLUE.effects(Effects::BOLD);
+pub const DEFAULT_LINE_NUM_STYLE: Style = AnsiColor::BrightBlue.on_default().effects(Effects::BOLD);
 /// [`Renderer::emphasis`] applied by [`Renderer::styled`]
-pub const DEFAULT_EMPHASIS_STYLE: Style = if USE_WINDOWS_COLORS {
-    AnsiColor::BrightWhite.on_default()
-} else {
-    Style::new()
-}
-.effects(Effects::BOLD);
+pub const DEFAULT_EMPHASIS_STYLE: Style = Style::new().effects(Effects::BOLD);
 /// [`Renderer::none`] applied by [`Renderer::styled`]
 pub const DEFAULT_NONE_STYLE: Style = Style::new();
 /// [`Renderer::context`] applied by [`Renderer::styled`]
-pub const DEFAULT_CONTEXT_STYLE: Style = BRIGHT_BLUE.effects(Effects::BOLD);
+pub const DEFAULT_CONTEXT_STYLE: Style = AnsiColor::BrightBlue.on_default().effects(Effects::BOLD);
 /// [`Renderer::addition`] applied by [`Renderer::styled`]
 pub const DEFAULT_ADDITION_STYLE: Style = AnsiColor::BrightGreen.on_default();
 /// [`Renderer::removal`] applied by [`Renderer::styled`]
@@ -106,22 +92,28 @@ pub const DEFAULT_REMOVAL_STYLE: Style = AnsiColor::BrightRed.on_default();
 /// ```
 #[derive(Clone, Debug)]
 pub struct Renderer {
-    anonymized_line_numbers: bool,
+    anonymized_origin_line_numbers: bool,
+    anonymized_snippet_line_numbers: bool,
     term_width: usize,
     decor_style: DecorStyle,
     stylesheet: Stylesheet,
+    hyperlink: bool,
     short_message: bool,
+    no_graphics: bool,
 }
 
 impl Renderer {
     /// No terminal styling
     pub const fn plain() -> Self {
         Self {
-            anonymized_line_numbers: false,
+            anonymized_origin_line_numbers: false,
+            anonymized_snippet_line_numbers: false,
             term_width: DEFAULT_TERM_WIDTH,
             decor_style: DecorStyle::Ascii,
             stylesheet: Stylesheet::plain(),
+            hyperlink: false,
             short_message: false,
+            no_graphics: false,
         }
     }
 
@@ -130,10 +122,6 @@ impl Renderer {
     /// If ANSI escape codes are not supported, either
     /// - Call [`Renderer::plain`] instead
     /// - Strip them after the fact, like with [`anstream`](https://docs.rs/anstream/latest/anstream/)
-    ///
-    /// # Note
-    ///
-    /// When testing styled terminal output, see the [`testing-colors` feature](crate#features)
     pub const fn styled() -> Self {
         Self {
             stylesheet: Stylesheet {
@@ -149,8 +137,36 @@ impl Renderer {
                 addition: DEFAULT_ADDITION_STYLE,
                 removal: DEFAULT_REMOVAL_STYLE,
             },
+            hyperlink: true,
             ..Self::plain()
         }
+    }
+
+    /// Render a `Report` without source snippets or graphical decorations
+    ///
+    /// The output is primarily designed for Text-To-Speech and Braille
+    /// displays. It also provides a more detailed alternative to
+    /// [`Renderer::short_message`].
+    ///
+    /// We recommend that applications enable this format when `NO_GRAPHICS=1`
+    /// is set in the environment.
+    ///
+    /// <div class="warning">
+    ///
+    /// This format supports colors and hyperlinks.
+    ///
+    /// [`Renderer::plain`] can be used to disable colors and hyperlinks.
+    ///
+    /// </div>
+    ///
+    /// # Example output
+    ///
+    /// ```text
+    #[doc = include_str!("../../examples/no_graphics.txt")]
+    /// ```
+    pub const fn no_graphics(mut self, no_graphics: bool) -> Self {
+        self.no_graphics = no_graphics;
+        self
     }
 
     /// Abbreviate the message
@@ -173,7 +189,7 @@ impl Renderer {
         self
     }
 
-    /// Anonymize line numbers
+    /// Anonymize snippet line numbers
     ///
     /// When enabled, line numbers are replaced with `LL` which is useful for tests.
     ///
@@ -186,8 +202,36 @@ impl Renderer {
     ///    |                                   ^^ expected (), found integer
     ///    |
     /// ```
-    pub const fn anonymized_line_numbers(mut self, anonymized_line_numbers: bool) -> Self {
-        self.anonymized_line_numbers = anonymized_line_numbers;
+    pub const fn anonymized_snippet_line_numbers(mut self, yes: bool) -> Self {
+        self.anonymized_snippet_line_numbers = yes;
+        self
+    }
+
+    /// Deprecated, replaced with [`Self::anonymized_snippet_line_numbers`]
+    #[deprecated(
+        since = "0.12.17",
+        note = "replaced with `Renderer::anonymized_snippet_line_numbers`"
+    )]
+    pub const fn anonymized_line_numbers(mut self, yes: bool) -> Self {
+        self.anonymized_snippet_line_numbers = yes;
+        self
+    }
+
+    /// Anonymize origin line numbers
+    ///
+    /// When enabled, line numbers are replaced with `LL` which is useful for tests.
+    ///
+    /// # Example
+    ///
+    /// ```text
+    ///   --> $DIR/whitespace-trimming.rs:LL:193
+    ///   |
+    /// 4 | ...                   let _: () = 42;
+    ///   |                                   ^^ expected (), found integer
+    ///   |
+    /// ```
+    pub const fn anonymized_origin_line_numbers(mut self, yes: bool) -> Self {
+        self.anonymized_origin_line_numbers = yes;
         self
     }
 }
@@ -195,18 +239,11 @@ impl Renderer {
 impl Renderer {
     /// Render a diagnostic [`Report`]
     pub fn render(&self, groups: Report<'_>) -> String {
-        render::render(self, groups)
-    }
-
-    /// Render into a writer with a byte limit on each diagnostic layout.
-    /// The writer must also enforce the aggregate encoded byte limit.
-    pub fn render_into(
-        &self,
-        groups: Report<'_>,
-        output: &mut impl core::fmt::Write,
-        layout_limit: usize,
-    ) -> core::fmt::Result {
-        render::render_into(self, groups, output, layout_limit)
+        if self.no_graphics {
+            no_graphics::render_no_graphics(self, groups).unwrap()
+        } else {
+            graphics::render(self, groups)
+        }
     }
 }
 
@@ -278,6 +315,12 @@ impl Renderer {
         self.stylesheet.none = style;
         self
     }
+
+    /// Override whether hyperlinks should be emitted
+    pub const fn hyperlink(mut self, hyperlink: bool) -> Self {
+        self.hyperlink = hyperlink;
+        self
+    }
 }
 
 /// The character set for rendering for decor
@@ -290,53 +333,53 @@ pub enum DecorStyle {
 impl DecorStyle {
     fn col_separator(&self) -> char {
         match self {
-            DecorStyle::Ascii => '|',
-            DecorStyle::Unicode => '│',
+            Self::Ascii => '|',
+            Self::Unicode => '│',
         }
     }
 
     fn note_separator(&self, is_cont: bool) -> &str {
         match self {
-            DecorStyle::Ascii => "= ",
-            DecorStyle::Unicode if is_cont => "├ ",
-            DecorStyle::Unicode => "╰ ",
+            Self::Ascii => "= ",
+            Self::Unicode if is_cont => "├ ",
+            Self::Unicode => "╰ ",
         }
     }
 
     fn multi_suggestion_separator(&self) -> &'static str {
         match self {
-            DecorStyle::Ascii => "|",
-            DecorStyle::Unicode => "├╴",
+            Self::Ascii => "|",
+            Self::Unicode => "├╴",
         }
     }
 
     fn file_start(&self, is_first: bool, alone: bool) -> &'static str {
         match self {
-            DecorStyle::Ascii => "--> ",
-            DecorStyle::Unicode if is_first && alone => " ─▸ ",
-            DecorStyle::Unicode if is_first => " ╭▸ ",
-            DecorStyle::Unicode => " ├▸ ",
+            Self::Ascii => "--> ",
+            Self::Unicode if is_first && alone => " ─▸ ",
+            Self::Unicode if is_first => " ╭▸ ",
+            Self::Unicode => " ├▸ ",
         }
     }
 
     fn secondary_file_start(&self) -> &'static str {
         match self {
-            DecorStyle::Ascii => "::: ",
-            DecorStyle::Unicode => " ⸬  ",
+            Self::Ascii => "::: ",
+            Self::Unicode => " ⸬  ",
         }
     }
 
     fn diff(&self) -> char {
         match self {
-            DecorStyle::Ascii => '~',
-            DecorStyle::Unicode => '±',
+            Self::Ascii => '~',
+            Self::Unicode => '±',
         }
     }
 
     fn margin(&self) -> &'static str {
         match self {
-            DecorStyle::Ascii => "...",
-            DecorStyle::Unicode => "…",
+            Self::Ascii => "...",
+            Self::Unicode => "…",
         }
     }
 
@@ -366,7 +409,7 @@ impl DecorStyle {
         //                        ┗━━┛ < bottom_right
 
         match (self, is_primary) {
-            (DecorStyle::Ascii, true) => UnderlineParts {
+            (Self::Ascii, true) => UnderlineParts {
                 style: ElementStyle::UnderlinePrimary,
                 underline: '^',
                 label_start: '^',
@@ -383,7 +426,7 @@ impl DecorStyle {
                 multiline_end_same_line: '^',
                 multiline_bottom_right_with_text: '|',
             },
-            (DecorStyle::Ascii, false) => UnderlineParts {
+            (Self::Ascii, false) => UnderlineParts {
                 style: ElementStyle::UnderlineSecondary,
                 underline: '-',
                 label_start: '-',
@@ -400,7 +443,7 @@ impl DecorStyle {
                 multiline_end_same_line: '-',
                 multiline_bottom_right_with_text: '|',
             },
-            (DecorStyle::Unicode, true) => UnderlineParts {
+            (Self::Unicode, true) => UnderlineParts {
                 style: ElementStyle::UnderlinePrimary,
                 underline: '━',
                 label_start: '┯',
@@ -417,7 +460,7 @@ impl DecorStyle {
                 multiline_end_same_line: '┛',
                 multiline_bottom_right_with_text: '┥',
             },
-            (DecorStyle::Unicode, false) => UnderlineParts {
+            (Self::Unicode, false) => UnderlineParts {
                 style: ElementStyle::UnderlineSecondary,
                 underline: '─',
                 label_start: '┬',
