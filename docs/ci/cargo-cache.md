@@ -282,11 +282,15 @@ Those events remain buffered until the reported parent context arrives.
 An exit ends that process generation.
 A later event for the same PID starts a new generation.
 The new generation does not keep the old unit, the old working directory, the old identity, or the old buffered events.
+
 The trace does not fail for one unknown generation.
 That generation has no known owner.
 It exits with no file open, no directory change, and no completed exec.
 The killed child of `sh -c sleep` is in this group.
 Strace shows an unfinished exec and a kill.
+
+The same child can resume that exec with an unknown result.
+That result is not a completed exec.
 The child reads no build input.
 When a resumed file read has no saved call, the trace fails.
 

@@ -334,6 +334,49 @@ class CargoUnitTests(unittest.TestCase):
             'execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
         ])
 
+    def test_killed_exec_with_an_unknown_result_has_no_cache_input(self) -> None:
+        # The third local trace of issue #1166. The clone result is `= ?`.
+        # The child resumes execve as `= ?` and then dies. The snapshot is empty.
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 2)
+            return {"exe": None, "cmdline": None, "parent": None, "source": "proc-snapshot"}
+
+        parser, events = self._parse([
+            '1 execve("/usr/bin/sh", ["sh", "-c", "sleep 30"], []) = 0',
+            "1<r2_publish::tes> clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD <unfinished ...>",
+            '2<sh> execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
+            "1<r2_publish::tes> <... clone resumed>) = ?",
+            "1<r2_publish::tes> +++ killed by SIGKILL +++",
+            "2<sh> <... execve resumed>) = ?",
+            "2<sh> +++ killed by SIGKILL +++",
+        ], inspect=inspect)
+        self.assertEqual(self._open_units(events), [])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("incomplete-processes", [event["event"] for event in events])
+        self.assertEqual(parser.waiting, {})
+        exits = [event for event in events if event["event"] == "unattributed-exit"]
+        self.assertEqual(len(exits), 1)
+        proof = exits[0]
+        self.assertEqual(proof["pid"], 2)
+        self.assertEqual(proof["source"], "proc-snapshot")
+        self.assertIsNone(proof["exe"])
+        self.assertIsNone(proof["cmdline"])
+        self.assertIsNone(proof["parent"])
+        forks = [event for event in events if event["event"] == "interrupted-fork"]
+        self.assertEqual(len(forks), 1)
+        self.assertEqual(forks[0]["pid"], 1)
+        self.assertEqual(forks[0]["exe"], "/usr/bin/sh")
+
+        _parser, events = self._parse([
+            '1 execve("/bin/true", ["true"], []) = 0',
+            '2<sh> execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
+            "2<sh> <... execve resumed>) = 0",
+            "2<sh> +++ exited with 0 +++",
+        ], inspect=inspect)
+        self.assertEqual(self._open_units(events), [])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertIn("incomplete-processes", [event["event"] for event in events])
+
     def test_reused_pid_orders_do_not_guess_a_unit(self) -> None:
         prefix = [
             "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",

@@ -663,11 +663,12 @@ class Parser:
     def _no_cache_input(self, bodies: list[str]) -> bool:
         """Return true when an unknown generation records nothing the cache needs.
 
-        Issue #1166. The killed child of `sh -c sleep` is still the shell.
-        Strace shows an unfinished exec and a kill. The child opens no file,
-        changes no directory, and completes no exec. Those lines are not an
-        input error. A completed open, a directory change, a completed exec,
-        or an unfinished call with no exit is not in this group.
+        Issue #1166. The decision uses the recorded lines only. A missing
+        snapshot does not matter. The killed child of `sh -c sleep` opens no
+        file, changes no directory, and completes no exec. Strace can show an
+        unfinished exec, a resumed exec whose result is unknown, and a kill.
+        A completed open, a directory change, a completed exec, or an
+        unfinished call with no exit is not in this group.
         """
         saw_exit = False
         for body in bodies:
@@ -675,6 +676,9 @@ class Parser:
                 saw_exit = True
                 continue
             if TEARDOWN.fullmatch(body) or "<unfinished ...>" in body:
+                continue
+            # `= ?` means the process died during exec. That is not a completed exec.
+            if body.startswith(("execve(", "<... execve resumed>")) and not re.search(r"= 0\s*$", body):
                 continue
             return False
         return saw_exit
@@ -741,12 +745,12 @@ class Parser:
                 bodies = [LINE.fullmatch(item)[3] for item in buffered]
                 if EXIT.fullmatch(body) and self._no_cache_input(bodies + [body]):
                     # A dying thread can have no reported clone result. The same
-                    # rule covers the killed child of `sh -c sleep` (issue #1166):
-                    # the child is still the shell, and the trace is an unfinished
-                    # exec plus the kill. Neither line records a file the cache
-                    # needs. A completed open, a directory change, or a completed
-                    # exec stays queued. The next event for this pid is a new
-                    # generation, so this identity does not cross.
+                    # rule covers the killed child of `sh -c sleep` (issue #1166).
+                    # The trace is an unfinished exec, a resumed exec whose result
+                    # is unknown, and the kill. None of those lines records a file
+                    # the cache needs. A completed open, a directory change, or a
+                    # completed exec stays queued. The next event for this pid is
+                    # a new generation, so this identity does not cross.
                     teardown = [item for item in bodies if TEARDOWN.fullmatch(item)]
                     event = {"event": "unattributed-exit", "pid": pid, **identity,
                              "teardown_events": len(teardown),
