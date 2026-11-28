@@ -275,8 +275,13 @@ When one buffered generation has a certain owner, the clone result adopts that g
 The clone entry is before that generation's first event.
 No exit of that generation is before the clone entry.
 A live generation has one creator, and the clone result names that creator.
+When another unsettled clone can still create that live generation, the trace does not adopt it yet.
+When a second result names that same generation, the trace fails and records no open for it.
+
 When that generation has no cache input, the result does not fail the run.
 Every other result retires the buffer and fails the run.
+An adoption records the unit on that generation.
+A later generation of the same pid keeps its own unit.
 
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
 

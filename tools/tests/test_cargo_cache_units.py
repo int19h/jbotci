@@ -487,6 +487,68 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(parser.processes[2].parent, 10)
         self.assertEqual(parser.processes[4].parent, 20)
 
+    def test_two_results_cannot_keep_the_first_claimant_unit(self) -> None:
+        # Two results name one live pid. The trace must not keep the first
+        # claimant's unit. Issue #1166.
+        forms = {
+            "clone": "10 clone(child_stack=NULL, flags=SIGCHLD) = 2",
+            "clone3": "10 clone3({flags=SIGCHLD}, 88) = 2",
+            "fork": "10 fork() = 2",
+            "vfork": "10 vfork() = 2",
+            "clone-thread": (
+                "10 clone(child_stack=0x7ffd0000, flags=CLONE_VM|CLONE_FS|CLONE_FILES|"
+                "CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|"
+                "CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, tls=0x7ffd0010, "
+                "ctid=0x7ffd0020) = 2"
+            ),
+            "clone-parent": "10 clone(child_stack=NULL, flags=CLONE_PARENT|SIGCHLD) = 2",
+        }
+        opened = '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>'
+        started = "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>"
+        resumed = "20 <... clone resumed>) = 2"
+        for form, claim in forms.items():
+            for order in ("stale-first", "true-first"):
+                with self.subTest(form=form, order=order):
+                    if order == "stale-first":
+                        lines = [started, opened, claim, resumed, "2 +++ exited with 0 +++"]
+                        expected = []
+                    else:
+                        lines = [started, opened, resumed, claim, "2 +++ exited with 0 +++"]
+                        expected = [("/source/input", "unit-twenty")]
+                    parser, events = self._parse(lines, preset=self._reuse_owners)
+                    self.assertEqual(self._open_units(events), expected)
+                    for path, unit in self._open_units(events):
+                        self.assertEqual(unit, "unit-twenty", path)
+                    self.assertGreaterEqual(events[-1]["errors"], 1)
+                    self.assertIn("unbound-clone", [event["event"] for event in events])
+                    if order == "true-first":
+                        self.assertEqual(parser.processes[2].parent, 20)
+                        self.assertEqual(parser.processes[2].unit, "unit-twenty")
+
+    def test_older_adoption_does_not_replace_the_live_generation(self) -> None:
+        # Generation 1 exits. Generation 2 is live under parent 20. Parent 10's
+        # late result adopts generation 1 and must not take generation 2's unit.
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/old-input", O_RDONLY) = 3</source/old-input>',
+            "2 +++ exited with 0 +++",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/new-input-first", O_RDONLY) = 4</source/new-input-first>',
+            "20 <... clone resumed>) = 2",
+            "10 <... clone resumed>) = 2",
+            '2 openat(AT_FDCWD, "/source/new-input-second", O_RDONLY) = 5</source/new-input-second>',
+            "2 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [
+            ("/source/new-input-first", "unit-twenty"),
+            ("/source/old-input", "unit-ten"),
+            ("/source/new-input-second", "unit-twenty"),
+        ])
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertNotIn("unbound-clone", [event["event"] for event in events])
+        self.assertEqual(parser.processes[2].parent, 20)
+        self.assertEqual(parser.processes[2].unit, "unit-twenty")
+
     def test_exited_generation_with_another_open_clone_stays_unbound(self) -> None:
         # The child has exited. Another open clone call can still be its creator.
         _parser, events = self._parse([
