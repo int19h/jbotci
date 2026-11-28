@@ -492,6 +492,7 @@ fn input_can_enter_jvozba_pane(
             JvozbaMode::Lujvo,
             dictionary,
             is_last_input,
+            true,
             input.clone(),
             cancellation,
             false,
@@ -789,10 +790,16 @@ fn first_error_before_failed_plan(
     for plan in earlier {
         plan.append_to(&mut expanded);
     }
-    for input in expanded {
-        if let Err(error) =
-            candidate_list_for_input(mode, dictionary, false, input, cancellation, false)
-        {
+    for (index, input) in expanded.into_iter().enumerate() {
+        if let Err(error) = candidate_list_for_input(
+            mode,
+            dictionary,
+            false,
+            index == 0,
+            input,
+            cancellation,
+            false,
+        ) {
             return error;
         }
     }
@@ -1198,6 +1205,7 @@ fn build_candidate_lists(
                 mode,
                 dictionary,
                 index + 1 == total_count,
+                index == 0,
                 input.clone(),
                 cancellation,
                 allow_final_rafsi_fallback,
@@ -1212,6 +1220,7 @@ fn candidate_list_for_input(
     mode: JvozbaMode,
     dictionary: &Dictionary<'_>,
     is_last_input: bool,
+    is_first_piece: bool,
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
     allow_final_rafsi_fallback: bool,
@@ -1271,7 +1280,24 @@ fn candidate_list_for_input(
             }) = kept.into_data();
             // A hyphen the input wrote is prescribed, so this joint is
             // copied as the input wrote it. Without one, the builder
-            // chooses the hyphen for the joint.
+            // chooses the hyphen for the joint. One exception, in cmevla
+            // mode: the name reader accepts a written `r` or `n` hyphen
+            // only after the first rafsi, and that hyphen belongs to the
+            // pair it was written for, which the build may change on
+            // either side (a switched final rafsi, a re-chosen neighbor).
+            // After the first piece the builder therefore chooses that
+            // joint in cmevla mode too, on the first attempt already, so
+            // a built name always decomposes back into its parts. A
+            // valid hyphen after the first rafsi stays prescribed, and
+            // a `y` hyphen stays everywhere: the left piece chooses it.
+            let hyphen_after = match (&hyphen_after, mode, is_first_piece) {
+                (Some(hyphen), JvozbaMode::Cmevla, false)
+                    if matches!(hyphen.as_str(), "r" | "n") =>
+                {
+                    None
+                }
+                _ => hyphen_after,
+            };
             Ok(vec![match hyphen_after {
                 Some(hyphen) => new!(LujvoBuildPart::RafsiWithHyphen { text: form, hyphen }),
                 None => new!(LujvoBuildPart::Rafsi(form)),
@@ -3574,6 +3600,116 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn cmevla_names_with_kept_hyphens_decompose_and_reuse() {
+        // A written `r` or `n` hyphen belongs to the pair of rafsi it
+        // was written between. In cmevla mode the name reader accepts
+        // it only after the first rafsi, so after the first piece the
+        // builder chooses that joint: a switched final rafsi
+        // (`rainrai`), a non-first CVV rafsi with no switch
+        // (`bairgau` between two `klama`), and the same pair inside a
+        // longer name all build the spelling main builds. Each name
+        // segments as one cmevla, decomposes into the intended rafsi
+        // naming the intended sources, and works again as an input.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let check = |inputs: &[JvozbaInput], expected_word: &str, expected_rafsi: &[&str]| {
+            let result = build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, inputs, &token)
+                .unwrap_or_else(|error| panic!("{inputs:?} does not build: {error}"));
+            assert_eq!(result.word, expected_word, "build of {inputs:?}");
+            assert!(
+                is_cmevla_word(&result.word, &token).expect("segmenting is not interrupted"),
+                "{} is not one cmevla word",
+                result.word
+            );
+            let decomposition = decompose_lujvo_like(dictionary, &result.word, &token)
+                .expect("decomposition is not interrupted")
+                .unwrap_or_else(|| panic!("{} does not decompose", result.word));
+            let surfaces = decomposition
+                .segments
+                .iter()
+                .filter(|segment| segment.kind.is_rafsi())
+                .map(|segment| canonicalize_text(segment.segment.phonemes().as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(surfaces, expected_rafsi, "rafsi of {}", result.word);
+            let mut expanded = Vec::new();
+            for input in inputs {
+                plan_expansion(dictionary, input, &token)
+                    .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
+                    .append_to(&mut expanded);
+            }
+            let parsed = decomposition
+                .segments
+                .iter()
+                .map(|segment| segment.segment.clone())
+                .collect::<Vec<_>>();
+            assert!(
+                sources_match(dictionary, &expanded, &parsed),
+                "the parts of {} name the sources that built it",
+                result.word
+            );
+            for reuse in [
+                vec![word(&result.word), word("klama")],
+                vec![word("klama"), word(&result.word)],
+            ] {
+                assert!(
+                    build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &reuse, &token)
+                        .is_ok(),
+                    "{} does not work again as an input in {reuse:?}",
+                    result.word
+                );
+            }
+        };
+        check(
+            &[word("klama"), word("rainrai")],
+            "klaraitraj",
+            &["kla", "rai", "traj"],
+        );
+        check(
+            &[word("klama"), word("saunrai")],
+            "klasautraj",
+            &["kla", "sau", "traj"],
+        );
+        check(
+            &[word("klama"), word("li'enrai")],
+            "klali'etraj",
+            &["kla", "li'e", "traj"],
+        );
+        check(
+            &[word("klama"), word("sairgau")],
+            "klasaigasn",
+            &["kla", "sai", "gasn"],
+        );
+        check(
+            &[word("klama"), word("ca'irvei")],
+            "klaca'irej",
+            &["kla", "ca'i", "rej"],
+        );
+        check(
+            &[word("klama"), word("gaurki'u")],
+            "klagaurin",
+            &["kla", "gau", "rin"],
+        );
+        check(
+            &[word("klama"), word("bairgau")],
+            "klabaigasn",
+            &["kla", "bai", "gasn"],
+        );
+        check(
+            &[word("klama"), word("bairgau"), word("klama")],
+            "klabaigauklam",
+            &["kla", "bai", "gau", "klam"],
+        );
+        check(
+            &[word("klama"), word("li'enrai"), word("klama")],
+            "klali'eraiklam",
+            &["kla", "li'e", "rai", "klam"],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn an_unlisted_gismu_whose_long_rafsi_is_claimed_is_refused() {
         // `rimne` and `rimno` are unlisted gismu whose long rafsi
         // `rimn` is `rimni`'s own long rafsi, so a built word would
@@ -3858,6 +3994,7 @@ mod tests {
                                     JvozbaMode::Cmevla,
                                     dictionary,
                                     true,
+                                    false,
                                     last_piece,
                                     &token,
                                     false,
