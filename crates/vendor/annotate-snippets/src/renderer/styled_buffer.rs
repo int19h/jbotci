@@ -2,7 +2,6 @@
 //!
 //! [styled_buffer]: https://github.com/rust-lang/rust/blob/894f7a4ba6554d3797404bbf550d9919df060b97/compiler/rustc_errors/src/styled_buffer.rs
 
-use alloc::string::String;
 use alloc::{vec, vec::Vec};
 use core::fmt::{self, Write};
 
@@ -13,6 +12,9 @@ use crate::renderer::stylesheet::Stylesheet;
 #[derive(Debug)]
 pub(crate) struct StyledBuffer {
     lines: Vec<Vec<StyledChar>>,
+    limit: usize,
+    bytes: usize,
+    exceeded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,41 +32,73 @@ impl StyledChar {
 }
 
 impl StyledBuffer {
-    pub(crate) fn new() -> Self {
-        Self { lines: vec![] }
+    /// `limit` is the maximum UTF-8 size of the layout text, including padding and newlines.
+    /// Style codes are not counted here. The caller bounds those on the output writer.
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            lines: vec![],
+            limit,
+            bytes: 0,
+            exceeded: false,
+        }
     }
 
-    fn ensure_lines(&mut self, line: usize) {
-        if line >= self.lines.len() {
-            self.lines.resize(line + 1, Vec::new());
+    fn set_bytes(&mut self, bytes: Option<usize>) -> bool {
+        match bytes {
+            Some(bytes) if bytes <= self.limit && !self.exceeded => {
+                self.bytes = bytes;
+                true
+            }
+            _ => {
+                self.exceeded = true;
+                false
+            }
         }
+    }
+
+    fn ensure_lines(&mut self, line: usize) -> bool {
+        if self.exceeded {
+            return false;
+        }
+        if line >= self.lines.len() {
+            let Some(count) = line.checked_add(1) else {
+                self.exceeded = true;
+                return false;
+            };
+            let extra_newlines = line.saturating_sub(self.lines.len().saturating_sub(1));
+            if !self.set_bytes(self.bytes.checked_add(extra_newlines)) {
+                return false;
+            }
+            self.lines.resize(count, Vec::new());
+        }
+        true
     }
 
     pub(crate) fn render(
         &self,
         level: &Level<'_>,
         stylesheet: &Stylesheet,
-        str: &mut String,
+        output: &mut impl Write,
     ) -> Result<(), fmt::Error> {
-        let capacity = self.lines.iter().map(|line| line.len()).sum();
-        str.reserve(capacity);
-
+        if self.exceeded {
+            return Err(fmt::Error);
+        }
         for (i, line) in self.lines.iter().enumerate() {
             let mut current_style = stylesheet.none;
             for StyledChar { ch, style } in line {
                 let ch_style = style.color_spec(level, stylesheet);
                 if ch_style != current_style {
                     if !line.is_empty() {
-                        write!(str, "{current_style:#}")?;
+                        write!(output, "{current_style:#}")?;
                     }
                     current_style = ch_style;
-                    write!(str, "{current_style}")?;
+                    write!(output, "{current_style}")?;
                 }
-                str.push(*ch);
+                write!(output, "{ch}")?;
             }
-            write!(str, "{current_style:#}")?;
+            write!(output, "{current_style:#}")?;
             if i != self.lines.len() - 1 {
-                str.push('\n');
+                writeln!(output)?;
             }
         }
         Ok(())
@@ -74,9 +108,25 @@ impl StyledBuffer {
     /// If `line` does not exist in our buffer, adds empty lines up to the given
     /// and fills the last line with unstyled whitespace.
     pub(crate) fn putc(&mut self, line: usize, col: usize, chr: char, style: ElementStyle) {
-        self.ensure_lines(line);
-        if col >= self.lines[line].len() {
-            self.lines[line].resize(col + 1, StyledChar::SPACE);
+        if !self.ensure_lines(line) {
+            return;
+        }
+        let Some(count) = col.checked_add(1) else {
+            self.exceeded = true;
+            return;
+        };
+        let padding = count.saturating_sub(self.lines[line].len());
+        let replaced = self.lines[line].get(col).map_or(1, |old| old.ch.len_utf8());
+        let bytes = self
+            .bytes
+            .checked_add(padding)
+            .and_then(|bytes| bytes.checked_sub(replaced))
+            .and_then(|bytes| bytes.checked_add(chr.len_utf8()));
+        if !self.set_bytes(bytes) {
+            return;
+        }
+        if padding > 0 {
+            self.lines[line].resize(count, StyledChar::SPACE);
         }
         self.lines[line][col] = StyledChar::new(chr, style);
     }
@@ -89,18 +139,39 @@ impl StyledBuffer {
             // don't add trailing whitespace (from column offset) for blank strings
             return;
         }
-
-        self.ensure_lines(line);
-        let line = &mut self.lines[line];
-
-        let new_len = col + string.chars().count();
-        if new_len > line.len() {
-            line.resize(new_len, StyledChar::SPACE);
+        if !self.ensure_lines(line) {
+            return;
         }
-
+        let char_count = string.chars().count();
+        let Some(new_len) = col.checked_add(char_count) else {
+            self.exceeded = true;
+            return;
+        };
+        let line_len = self.lines[line].len();
+        let gap = col.saturating_sub(line_len);
+        let overlap_end = new_len.min(line_len);
+        let removed = if col < overlap_end {
+            self.lines[line][col..overlap_end]
+                .iter()
+                .map(|cell| cell.ch.len_utf8())
+                .sum::<usize>()
+        } else {
+            0
+        };
+        let bytes = self
+            .bytes
+            .checked_add(gap)
+            .and_then(|bytes| bytes.checked_add(string.len()))
+            .and_then(|bytes| bytes.checked_sub(removed));
+        if !self.set_bytes(bytes) {
+            return;
+        }
+        let row = &mut self.lines[line];
+        if new_len > row.len() {
+            row.resize(new_len, StyledChar::SPACE);
+        }
         for (offset, chr) in string.chars().enumerate() {
-            let col = col + offset;
-            line[col] = StyledChar::new(chr, style);
+            row[col + offset] = StyledChar::new(chr, style);
         }
     }
 
@@ -116,7 +187,7 @@ impl StyledBuffer {
     }
 
     pub(crate) fn replace(&mut self, line: usize, start: usize, end: usize, string: &str) {
-        if start == end {
+        if self.exceeded || line >= self.lines.len() || start == end {
             return;
         }
         // If the replacement range would be out of bounds, do nothing, as we
@@ -124,6 +195,17 @@ impl StyledBuffer {
         if start > self.lines[line].len() || end > self.lines[line].len() {
             return;
         };
+        let removed = self.lines[line][start..end]
+            .iter()
+            .map(|cell| cell.ch.len_utf8())
+            .sum::<usize>();
+        let bytes = self
+            .bytes
+            .checked_sub(removed)
+            .and_then(|bytes| bytes.checked_add(string.len()));
+        if !self.set_bytes(bytes) {
+            return;
+        }
         self.lines[line].splice(
             start..end,
             string
@@ -168,5 +250,55 @@ impl StyledBuffer {
         {
             *s = style;
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    #[test]
+    fn layout_counts_utf8_and_refuses_growth_at_the_boundary() {
+        let mut buffer = StyledBuffer::new(5);
+        buffer.putc(0, 0, '😀', ElementStyle::NoStyle);
+        buffer.putc(0, 1, 'a', ElementStyle::NoStyle);
+        assert_eq!(buffer.bytes, 5);
+        assert!(!buffer.exceeded);
+        let capacity = buffer.lines[0].capacity();
+        buffer.putc(0, 2, 'b', ElementStyle::NoStyle);
+        assert!(buffer.exceeded);
+        assert_eq!(buffer.lines[0].len(), 2);
+        assert_eq!(buffer.lines[0].capacity(), capacity);
+    }
+
+    #[test]
+    fn layout_refuses_padding_before_it_resizes_a_line() {
+        let mut buffer = StyledBuffer::new(1);
+        buffer.putc(0, 1000, 'x', ElementStyle::NoStyle);
+        assert!(buffer.exceeded);
+        assert_eq!(buffer.lines[0].capacity(), 0);
+        let mut buffer = StyledBuffer::new(1);
+        buffer.putc(1000, 0, 'x', ElementStyle::NoStyle);
+        assert!(buffer.exceeded);
+        assert!(buffer.lines.is_empty());
+    }
+
+    #[test]
+    fn replacing_a_character_accounts_for_its_utf8_size() {
+        let mut buffer = StyledBuffer::new(4);
+        buffer.puts(0, 0, "aa", ElementStyle::NoStyle);
+        buffer.putc(0, 0, '😀', ElementStyle::NoStyle);
+        assert!(buffer.exceeded);
+        assert_eq!(buffer.bytes, 2);
+        assert_eq!(buffer.lines[0][0].ch, 'a');
+    }
+
+    #[test]
+    fn puts_counts_a_gap_and_refuses_before_resize() {
+        let mut buffer = StyledBuffer::new(3);
+        buffer.puts(0, 2, "ab", ElementStyle::NoStyle);
+        assert!(buffer.exceeded);
+        assert_eq!(buffer.lines[0].capacity(), 0);
+        assert_eq!(buffer.bytes, 0);
     }
 }

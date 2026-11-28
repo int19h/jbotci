@@ -5,7 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::{format, vec, vec::Vec};
 use core::cmp::{Ordering, Reverse, max, min};
-use core::fmt;
+use core::fmt::{self, Write};
 
 use anstyle::Style;
 
@@ -27,14 +27,31 @@ use crate::{
 pub(crate) const ANONYMIZED_LINE_NUM: &str = "LL";
 
 pub(crate) fn render(renderer: &Renderer, groups: Report<'_>) -> String {
+    let mut output = String::new();
+    render_into(renderer, groups, &mut output, usize::MAX)
+        .expect("unrestricted diagnostic rendering");
+    output
+}
+
+pub(crate) fn render_into(
+    renderer: &Renderer,
+    groups: Report<'_>,
+    output: &mut impl Write,
+    limit: usize,
+) -> fmt::Result {
     if renderer.short_message {
-        render_short_message(renderer, groups).unwrap()
+        render_short_message(renderer, groups, output, limit)
     } else {
-        render_full_message(renderer, groups)
+        render_full_message(renderer, groups, output, limit)
     }
 }
 
-pub(crate) fn render_full_message(renderer: &Renderer, groups: Report<'_>) -> String {
+pub(crate) fn render_full_message(
+    renderer: &Renderer,
+    groups: Report<'_>,
+    output: &mut impl Write,
+    limit: usize,
+) -> fmt::Result {
     let Preprocessed {
         max_line_num,
         report_primary_path,
@@ -45,7 +62,6 @@ pub(crate) fn render_full_message(renderer: &Renderer, groups: Report<'_>) -> St
     } else {
         num_decimal_digits(max_line_num)
     };
-    let mut out_string = String::new();
     let group_len = groups.len();
     for (
         g,
@@ -57,7 +73,7 @@ pub(crate) fn render_full_message(renderer: &Renderer, groups: Report<'_>) -> St
         },
     ) in groups.into_iter().enumerate()
     {
-        let mut buffer = StyledBuffer::new();
+        let mut buffer = StyledBuffer::new(limit);
         let level = group.primary_level.clone();
         let mut message_iter = elements.into_iter().enumerate().peekable();
         if let Some(title) = &group.title {
@@ -226,18 +242,21 @@ pub(crate) fn render_full_message(renderer: &Renderer, groups: Report<'_>) -> St
                 }
             }
         }
-        buffer
-            .render(&level, &renderer.stylesheet, &mut out_string)
-            .unwrap();
+        buffer.render(&level, &renderer.stylesheet, output)?;
         if g != group_len - 1 {
-            out_string.push('\n');
+            writeln!(output)?;
         }
     }
-    out_string
+    Ok(())
 }
 
-fn render_short_message(renderer: &Renderer, groups: &[Group<'_>]) -> Result<String, fmt::Error> {
-    let mut buffer = StyledBuffer::new();
+fn render_short_message(
+    renderer: &Renderer,
+    groups: &[Group<'_>],
+    output: &mut impl Write,
+    limit: usize,
+) -> Result<(), fmt::Error> {
+    let mut buffer = StyledBuffer::new(limit);
     let mut labels = None;
     let group = groups.first().expect("Expected at least one group");
 
@@ -309,10 +328,7 @@ fn render_short_message(renderer: &Renderer, groups: &[Group<'_>]) -> Result<Str
         buffer.append(0, &format!(": {labels}"), ElementStyle::NoStyle);
     }
 
-    let mut out_string = String::new();
-    buffer.render(&title.level, &renderer.stylesheet, &mut out_string)?;
-
-    Ok(out_string)
+    buffer.render(&title.level, &renderer.stylesheet, output)
 }
 
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]

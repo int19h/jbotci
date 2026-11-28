@@ -245,6 +245,27 @@ impl Renderer {
             graphics::render(self, groups)
         }
     }
+
+    /// Render into a writer with a byte limit on each diagnostic layout.
+    /// The writer must also enforce the aggregate encoded byte limit.
+    pub fn render_into(
+        &self,
+        groups: Report<'_>,
+        output: &mut impl core::fmt::Write,
+        layout_limit: usize,
+    ) -> core::fmt::Result {
+        if self.no_graphics {
+            // This renderer has no layout buffer. The text is allocated first,
+            // and the limit is then applied to that finished text.
+            let rendered = no_graphics::render_no_graphics(self, groups)?;
+            if rendered.len() > layout_limit {
+                return Err(core::fmt::Error);
+            }
+            output.write_str(&rendered)
+        } else {
+            graphics::render_into(self, groups, output, layout_limit)
+        }
+    }
 }
 
 /// Customize [`Renderer::styled`]
