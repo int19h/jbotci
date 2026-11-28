@@ -1857,8 +1857,7 @@ impl<'tokens> ParserState<'tokens> {
                     && frame.child_recovery_checkpoint_observations.is_empty()),
             "a recovered memo frame finalizes every checkpoint observation",
         );
-        let rule_observation_node = if frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective
-        {
+        let rule_observation_node = if frame.sensitivity != SyntaxMemoSensitivity::Insensitive {
             None
         } else {
             self.recovery_trial.as_ref().and_then(|trial| {
@@ -1895,7 +1894,7 @@ impl<'tokens> ParserState<'tokens> {
             self.root_diagnostic_observations
                 .push(new!(SyntaxDiagnosticObservation::Nested(replay)));
         }
-        frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective
+        frame.sensitivity != SyntaxMemoSensitivity::Insensitive
     }
 
     #[requires(true)]
@@ -2230,7 +2229,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(self.recovery_trial.is_some())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
-    #[ensures(ret.0.is_some() == !self.syntax_memo_rule_is_directive_sensitive())]
+    #[ensures(ret.0.is_some() == !self.syntax_memo_rule_blocks_memo_replay())]
     fn current_syntax_memo_observations(
         &mut self,
     ) -> (Option<usize>, Option<SyntaxDiagnosticReplay<'tokens>>) {
@@ -2246,8 +2245,7 @@ impl<'tokens> ParserState<'tokens> {
             .syntax_memo_rule_frames
             .last_mut()
             .expect("syntax memo rule frame is active");
-        let rule_observation_node = if frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective
-        {
+        let rule_observation_node = if frame.sensitivity != SyntaxMemoSensitivity::Insensitive {
             None
         } else {
             Some(
@@ -2520,18 +2518,22 @@ impl<'tokens> ParserState<'tokens> {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
         }
-        let sensitive = self.syntax_memo_rule_is_directive_sensitive();
+        // The store tables are chosen by whether replay is blocked, for
+        // either sensitivity reason, exactly as the single pre-split flag
+        // chose them. Only the directive reason implies a trial: it is
+        // marked only from recovery directive state or a sensitive memo
+        // replay, both of which exist only inside a recovery trial.
+        debug_assert!(
+            !self.syntax_memo_rule_is_directive_sensitive() || self.recovery_trial.is_some(),
+            "a directive-sensitive rule runs only in a recovery trial"
+        );
+        let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let effective_fail_token_indices = if sensitive {
-            // Directive sensitivity is marked only from recovery directive
-            // state or a sensitive memo replay, both of which exist only
-            // inside a recovery trial; tracing marks its own reason and
-            // never reaches this branch.
-            let trial = self
-                .recovery_trial
-                .as_ref()
-                .expect("a directive-sensitive rule runs only in a recovery trial");
-            trial.effective_fail_token_indices[context.recovery_index..trial.consumed_directives]
-                .to_vec()
+            self.recovery_trial.as_ref().map_or_else(Vec::new, |trial| {
+                trial.effective_fail_token_indices
+                    [context.recovery_index..trial.consumed_directives]
+                    .to_vec()
+            })
         } else {
             debug_assert_eq!(
                 context.recovery_index,
@@ -2603,7 +2605,7 @@ impl<'tokens> ParserState<'tokens> {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
         }
-        let sensitive = self.syntax_memo_rule_is_directive_sensitive();
+        let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let observations = self
             .recovery_trial
             .is_some()

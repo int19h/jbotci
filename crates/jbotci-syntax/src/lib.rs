@@ -3375,6 +3375,22 @@ mod tests {
         }
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_event_stream(trace: &TraceReport) -> String {
+        trace
+            .events
+            .iter()
+            .map(|event| {
+                format!(
+                    "{:?} {} {} {} {}",
+                    event.kind, event.depth, event.byte_start, event.byte_end, event.label
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -3383,11 +3399,14 @@ mod tests {
         // results. It used to mark every memo frame with the
         // recovery-directive sensitivity reason, and a traced strict parse
         // then panicked where trial-only memo code read that reason.
+        // Round 6: the complete trace event streams are also pinned against
+        // expectations recorded from main, so a traced parse must produce
+        // main's exact memo store and replay behavior, not only its tree.
         let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
             TraceLevel::Top,
             None,
             TracePhase::Syntax,
-            1,
+            100_000,
         ));
         for source in ["mi klama", "gleki ku klama zei klama"] {
             let words =
@@ -3422,6 +3441,96 @@ mod tests {
             format!("{:?}", strict.parse_tree),
             format!("{:?}", untraced_strict.parse_tree),
         );
+
+        // The complete event streams, recorded from main: a traced parse
+        // must store and replay memo entries exactly as main does.
+        let strict_attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced_options,
+        );
+        assert!(strict_attempt.result.is_ok());
+        let strict_stream = traced_event_stream(
+            strict_attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events"),
+        );
+        let recovered_words =
+            jbotci_morphology::segment_words_with_modifiers("gleki ku klama zei klama")
+                .expect("valid words");
+        let recovered_attempt = parse_syntax_tree_recovered_with_source_and_options_attempt(
+            &recovered_words,
+            "gleki ku klama zei klama",
+            &traced_options,
+        );
+        let recovered_stream = traced_event_stream(
+            recovered_attempt
+                .trace
+                .as_ref()
+                .expect("the traced recovered parse reports its events"),
+        );
+        let snapshot = format!(
+            "== strict mi klama ==\n{strict_stream}\n== recovered gleki ku klama zei klama ==\n{recovered_stream}\n"
+        );
+        let snapshot_path = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/traced-events.snapshot.txt"
+        ));
+        if std::env::var_os("JBOTCI_UPDATE_TRACED_EVENTS_SNAPSHOT").is_some() {
+            std::fs::write(snapshot_path, &snapshot).expect("snapshot can be updated");
+        }
+        let expected =
+            std::fs::read_to_string(snapshot_path).expect("checked-in traced events snapshot");
+        assert_eq!(snapshot, expected);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_recovery_of_connective_inputs_finishes() {
+        // Regression for #1089 round 6: with the sensitivity reasons split
+        // the wrong way, traced recovery reclassified trial memo entries
+        // and these connective inputs did not finish in 60 seconds; on
+        // main each takes well under a second.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        for source in [
+            "ba ko'a .a ca ko'e .e bo vi ko'i broda",
+            "pu ko'a .e bo ba ko'e broda",
+            "pu ko'a .e bo ba ko'e .a vi ko'i broda",
+        ] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let started = std::time::Instant::now();
+            let traced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &traced_options,
+            )
+            .expect("traced recovered parse");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{source} took {:?}",
+                started.elapsed(),
+            );
+            let untraced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("untraced recovered parse");
+            assert_eq!(traced.errors.len(), untraced.errors.len(), "{source}");
+            assert_eq!(
+                format!("{:?}", traced.parse_tree),
+                format!("{:?}", untraced.parse_tree),
+                "{source}",
+            );
+        }
     }
 
     #[test]
