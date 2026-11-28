@@ -28,6 +28,9 @@ pub(crate) struct TestProcess {
     joined: Arc<AtomicBool>,
     /// Set only after `wait` reaps the child.
     reaped: Arc<AtomicBool>,
+    /// Set after one stop or after a poll error that must not kill.
+    /// A second stop can hit a pid that the OS reused.
+    stop_started: bool,
 }
 
 impl TestProcess {
@@ -39,6 +42,7 @@ impl TestProcess {
             readers: Vec::new(),
             joined: Arc::new(AtomicBool::new(false)),
             reaped: Arc::new(AtomicBool::new(false)),
+            stop_started: false,
         }
     }
 
@@ -84,16 +88,43 @@ impl TestProcess {
         Ok(status)
     }
 
-    /// Kill the child and wait for it.
+    /// Stop the child once and report a stop error.
     ///
     /// The caller uses this when the test is finished with a live server.
+    /// The reap stops at the drain bound.
+    /// An unreaped child stays unreaped.
+    /// A second call does not kill.
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn kill_and_wait(&mut self) {
-        self.child.kill().expect("kill server");
-        if self.child.wait().is_ok() {
+        if let Some(error) = self.stop_once() {
+            panic!("kill server: {error}");
+        }
+    }
+
+    /// One bounded stop.
+    /// The text is a group-kill error, a process-kill error, or one poll error.
+    /// The caller leaves an unreaped child unreaped.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn stop_once(&mut self) -> Option<String> {
+        if self.stop_started || self.reaped.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.stop_started = true;
+        let reap = jbotci_interrupt::reap_after_kill(
+            &mut self.child,
+            std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+            false,
+        );
+        let reaped = matches!(
+            reap.as_data(),
+            jbotci_interrupt::ReapAfterKillData::Reaped { .. }
+        );
+        if reaped {
             self.reaped.store(true, Ordering::SeqCst);
         }
+        stop_failure_text(reap)
     }
 
     /// Join every reader.
@@ -136,20 +167,63 @@ impl TestProcess {
     #[requires(true)]
     #[ensures(true)]
     fn reap_quiet(&mut self) {
+        if self.stop_started || self.reaped.load(Ordering::SeqCst) {
+            return;
+        }
         match self.try_wait() {
             Ok(Some(_)) => {}
             Ok(None) => {
-                let _ = self.child.kill();
-                if self.child.wait().is_ok() {
-                    self.reaped.store(true, Ordering::SeqCst);
-                }
+                // The same bounded stop as `kill_and_wait`.
+                // This path ignores the text so unwind does not panic again.
+                let _ = self.stop_once();
             }
             Err(_) => {
+                // `try_wait` failed, so the child may already be reaped.
+                // Do not kill. A kill here can hit a reused pid.
+                self.stop_started = true;
                 if self.child.wait().is_ok() {
                     self.reaped.store(true, Ordering::SeqCst);
                 }
             }
         }
+    }
+}
+
+/// Text for a stop that failed.
+/// A group-kill error stays in the text.
+/// A process-kill error stays in the text.
+/// One poll error stays in the text.
+#[requires(true)]
+#[ensures(true)]
+fn stop_failure_text(
+    reap: jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>,
+) -> Option<String> {
+    let (group_error, kill_error, poll_error) = match reap.into_data() {
+        jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
+            (group_error, None, None)
+        }
+        jbotci_interrupt::ReapAfterKillData::Unreaped {
+            kill_error,
+            group_error,
+        } => (group_error, kill_error, None),
+        jbotci_interrupt::ReapAfterKillData::PollFailed { error, group_error } => {
+            (group_error, None, Some(error))
+        }
+    };
+    let mut parts = Vec::new();
+    if let Some(error) = group_error {
+        parts.push(format!("the group kill failed: {error}"));
+    }
+    if let Some(error) = kill_error {
+        parts.push(format!("the process kill failed: {error}"));
+    }
+    if let Some(error) = poll_error {
+        parts.push(error.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(". "))
     }
 }
 

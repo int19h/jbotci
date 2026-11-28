@@ -2065,20 +2065,6 @@ pub fn download_model_file(spec: &EmbeddingModelSpec, path: &Path) -> Result<(),
     download_model_file_with_progress(spec, path, &mut progress)
 }
 
-/// Read one chunk.
-/// An interrupt retries the same buffer.
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|count| *count <= buffer.len()) || ret.is_err())]
-fn read_retrying_interrupt<R: Read>(reader: &mut R, buffer: &mut [u8]) -> std::io::Result<usize> {
-    loop {
-        match reader.read(buffer) {
-            Ok(count) => return Ok(count),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[requires(!source.is_empty())]
 #[requires(!partial_path.as_os_str().is_empty())]
@@ -2114,7 +2100,7 @@ fn stream_reader_to_file_with_progress<R: Read>(
         ));
     }
     loop {
-        let read = match read_retrying_interrupt(reader, buffer) {
+        let read = match jbotci_interrupt::read_retrying_interrupt(reader, buffer) {
             Ok(count) => count,
             Err(error) => {
                 return Err(EmbeddingError::Io {
@@ -3420,19 +3406,14 @@ fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
         })?;
     let mut reader = response.into_body().into_reader();
     let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 8192];
-    loop {
-        match read_retrying_interrupt(&mut reader, &mut buffer) {
-            Ok(0) => break,
-            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-            Err(source) => {
-                return Err(EmbeddingError::Io {
-                    context: format!("failed to read `{url}`"),
-                    source,
-                });
-            }
-        }
-    }
+    // `read_to_end` retries an interrupt inside std.
+    // A local file does not use this path.
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|source| EmbeddingError::Io {
+            context: format!("failed to read `{url}`"),
+            source,
+        })?;
     serde_json::from_slice(&bytes).map_err(|source| EmbeddingError::Json {
         context: format!("failed to parse `{url}`"),
         source,

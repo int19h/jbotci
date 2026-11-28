@@ -293,20 +293,6 @@ fn local_proof(path: &Path) -> Result<LocalProof> {
     local_proof_with(path, |_| {})
 }
 
-/// Read one chunk.
-/// An interrupt retries the same buffer.
-#[requires(true)]
-#[ensures(true)]
-fn read_some(reader: &mut impl std::io::Read, buffer: &mut [u8]) -> std::io::Result<usize> {
-    loop {
-        match reader.read(buffer) {
-            Ok(count) => return Ok(count),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn local_proof_with(path: &Path, mut observe: impl FnMut(&[u8])) -> Result<LocalProof> {
@@ -315,7 +301,8 @@ pub(super) fn local_proof_with(path: &Path, mut observe: impl FnMut(&[u8])) -> R
     let mut size = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let count = read_some(&mut file, &mut buffer)?;
+        // A local file read does not retry an interrupt.
+        let count = file.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -583,23 +570,19 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn read_some_retries_an_interrupted_read() {
+    fn an_interrupted_local_read_is_returned() {
+        // A local file read does not retry.
+        // The first interrupt is the error.
         let mut reader = InterruptBeforeEachByte {
             bytes: b"abc",
             offset: 0,
             interrupt: true,
         };
         let mut buffer = [0_u8; 8];
-        let mut collected = Vec::new();
-        loop {
-            let count = super::read_some(&mut reader, &mut buffer).expect("the read retries");
-            if count == 0 {
-                break;
-            }
-            collected.extend_from_slice(&buffer[..count]);
-        }
-        assert_eq!(collected, b"abc");
-        assert_eq!(reader.offset, 3);
+        let error =
+            std::io::Read::read(&mut reader, &mut buffer).expect_err("an interrupt is returned");
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(reader.offset, 0);
     }
 
     #[invariant(true)]

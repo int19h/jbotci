@@ -20,6 +20,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Each optional path selects an explicit location or the environment default. Missing locations are reported by the loader.",
     ),
     (
+        "apps/jbotci-server/src/stub_failure.rs:StubFailures",
+        "The slot is a shared list of handler failure texts. Any list is valid.",
+    ),
+    (
         "crates/jbotci-embeddings/src/client_corpus.rs:VerifiedCorpus",
         "LoadedCorpus enforces vector shape and item counts. The private constructor supplies identity and byte proofs, with no additional field relation.",
     ),
@@ -1224,7 +1228,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Both states of the shared flag are valid. The owner decides when the flag becomes set.",
     ),
     (
-        "crates/jbotci-interrupt/src/lib.rs:StuckChild",
+        "crates/jbotci-interrupt/src/process.rs:StuckChild",
         "The model stores a kill error, a kill count, a poll count, an optional status, a group id, a group-signal count, and an optional group argument. Any combination is a valid test control.",
     ),
     (

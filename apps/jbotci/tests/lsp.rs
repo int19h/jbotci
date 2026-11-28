@@ -20,17 +20,7 @@ use serde_json::{Value, json};
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn lsp_watchdog_panic(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<String>() {
-        if !message.is_empty() {
-            return format!("the lsp watchdog panicked: {message}");
-        }
-    }
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        if !message.is_empty() {
-            return format!("the lsp watchdog panicked: {message}");
-        }
-    }
-    "the lsp watchdog panicked".to_owned()
+    jbotci_interrupt::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
 }
 
 /// Recover a watchdog.
@@ -286,23 +276,34 @@ impl Drop for LspClient {
 /// Hold cleanup until `shutdown` returns, and run it if that wait expires.
 ///
 /// The child stays in the client.
-/// A timeout, or a dropped disarm sender, uses the same quiet cleanup as `Drop`.
+/// A timeout uses one bounded stop and returns that text.
+/// `Drop` does not stop the child again.
 #[requires(true)]
 #[ensures(true)]
 fn spawn_shutdown_watchdog(
     process: Arc<Mutex<test_process::TestProcess>>,
     timeout: Duration,
-) -> (mpsc::SyncSender<()>, thread::JoinHandle<bool>) {
+) -> (
+    mpsc::SyncSender<()>,
+    thread::JoinHandle<Option<String>>,
+) {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
     let watchdog = thread::spawn(move || {
-        let timed_out = disarm_receiver.recv_timeout(timeout).is_err();
-        if timed_out {
-            let mut process = process
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            process.finish_quiet();
+        if disarm_receiver.recv_timeout(timeout).is_ok() {
+            return None;
         }
-        timed_out
+        let mut process = process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let detail = process.stop_once();
+        process.join_readers_quiet();
+        Some(match detail {
+            Some(error) => format!(
+                "shutdown timed out after {} seconds. The stop failed: {error}",
+                timeout.as_secs_f64()
+            ),
+            None => format!("shutdown timed out after {} seconds", timeout.as_secs_f64()),
+        })
     });
     (disarm_sender, watchdog)
 }
@@ -1066,14 +1067,18 @@ fn shutdown_is_orderly_during_background_confirmation() {
     // The join is inspected first.
     // A watchdog panic is reported even when the disarm send fails.
     let send_result = disarm_sender.send(());
-    let timed_out = match watchdog.join() {
+    let timeout_message = match watchdog.join() {
         Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
-        Ok(timed_out) => {
+        Ok(timeout_message) => {
             send_result.expect("disarm confirmation shutdown watchdog");
-            timed_out
+            timeout_message
         }
     };
-    assert!(!timed_out, "shutdown timed out during confirming parse");
+    assert!(
+        timeout_message.is_none(),
+        "{}",
+        timeout_message.unwrap_or_default()
+    );
     client.exit_after_shutdown();
 }
 
@@ -1382,16 +1387,17 @@ fn shutdown_completes_during_an_in_flight_completion() {
     // The join is inspected first.
     // A watchdog panic is reported even when the disarm send fails.
     let send_result = disarm_sender.send(());
-    let timed_out = match watchdog.join() {
+    let timeout_message = match watchdog.join() {
         Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
-        Ok(timed_out) => {
+        Ok(timeout_message) => {
             send_result.expect("disarm the shutdown watchdog");
-            timed_out
+            timeout_message
         }
     };
     assert!(
-        !timed_out,
-        "shutdown response exceeded {SHUTDOWN_TIMEOUT:?}"
+        timeout_message.is_none(),
+        "{}",
+        timeout_message.unwrap_or_default()
     );
     client.exit_after_shutdown();
 }
@@ -2097,5 +2103,8 @@ fn server_survives_socketpair_stdio() {
         "utf-8"
     );
 
+    // The server already answered.
+    // One bounded stop reaps it.
+    // A stop error fails this test.
     process.kill_and_wait();
 }

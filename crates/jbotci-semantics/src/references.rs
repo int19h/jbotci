@@ -8379,26 +8379,45 @@ mod tests {
 
     /// The place-boundary probe process.
     ///
-    /// `Drop` reaps it when an assertion fails before the wait loop does.
+    /// `Drop` uses the same bounded stop when the wait loop does not.
+    /// A second stop does not run.
     #[invariant(true)]
     struct PlaceBoundaryProbe {
         child: std::process::Child,
+        /// True after a poll reaps the child, or after one stop.
+        settled: bool,
     }
 
     impl PlaceBoundaryProbe {
         #[requires(true)]
         #[ensures(true)]
-        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-            self.child.try_wait()
+        fn poll(&mut self) -> jbotci_interrupt::ChildPoll<std::process::ExitStatus> {
+            let poll = jbotci_interrupt::poll_child(&mut self.child);
+            if matches!(poll.as_data(), jbotci_interrupt::ChildPollData::Exited(_)) {
+                // `try_wait` already reaped this child.
+                // A later stop must not kill that pid.
+                self.settled = true;
+            }
+            poll
         }
 
+        /// One bounded stop.
+        /// `None` means the poll already reaped the child.
+        /// There is no grandchild, so the stop signals this one process.
         #[requires(true)]
         #[ensures(true)]
-        fn kill_and_wait(&mut self) {
-            self.child
-                .kill()
-                .expect("stop the stalled place-boundary probe");
-            self.child.wait().expect("reap the place-boundary probe");
+        fn stop(
+            &mut self,
+        ) -> Option<jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>> {
+            if self.settled {
+                return None;
+            }
+            self.settled = true;
+            Some(jbotci_interrupt::reap_after_kill(
+                &mut self.child,
+                std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+                false,
+            ))
         }
     }
 
@@ -8407,160 +8426,51 @@ mod tests {
         #[ensures(true)]
         fn drop(&mut self) {
             // A panic in the test skips the wait loop.
-            // Reap here, and ignore a second error.
-            match self.child.try_wait() {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                }
-                Err(_) => {
-                    let _ = self.child.wait();
-                }
+            // One bounded stop reaps the child.
+            // The text is ignored so unwind does not panic again.
+            if !self.settled {
+                let _ = self.stop();
             }
         }
     }
 
-    /// One observation from the place-boundary probe.
-    #[invariant(true)]
-    enum PlaceProbeKind {
-        Exited,
-        Running,
-        Interrupted,
-        Failed,
-    }
-
-    /// The next step for the place-boundary probe.
-    #[invariant(true)]
-    enum PlaceProbeStep {
-        Finished,
-        Sleep,
-        TimedOut,
-        Failed,
-    }
-
-    /// Choose the next step for the place-boundary probe.
-    /// The deadline is checked before a result is accepted.
-    /// An exit first observed at the deadline or later is a timeout.
-    /// A failed wait stays a failure.
+    /// Text for a stop that failed.
+    /// A group-kill error stays in the text.
+    /// A process-kill error stays in the text.
+    /// A poll error is included only when `include_poll` is true.
     #[requires(true)]
     #[ensures(true)]
-    fn place_probe_step(
-        kind: PlaceProbeKind,
-        now: std::time::Instant,
-        deadline: std::time::Instant,
-    ) -> PlaceProbeStep {
-        if now >= deadline {
-            return match kind {
-                PlaceProbeKind::Failed => PlaceProbeStep::Failed,
-                PlaceProbeKind::Exited | PlaceProbeKind::Running | PlaceProbeKind::Interrupted => {
-                    PlaceProbeStep::TimedOut
-                }
-            };
-        }
-        match kind {
-            PlaceProbeKind::Exited => PlaceProbeStep::Finished,
-            PlaceProbeKind::Failed => PlaceProbeStep::Failed,
-            PlaceProbeKind::Running | PlaceProbeKind::Interrupted => PlaceProbeStep::Sleep,
-        }
-    }
-
-    /// The pause before the next place-boundary poll.
-    /// The pause stops at the remaining time.
-    #[requires(true)]
-    #[ensures(ret <= std::time::Duration::from_millis(10))]
-    #[ensures(ret <= deadline.saturating_duration_since(now))]
-    fn place_probe_pause(
-        now: std::time::Instant,
-        deadline: std::time::Instant,
-    ) -> std::time::Duration {
-        std::time::Duration::from_millis(10).min(deadline.saturating_duration_since(now))
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn place_boundary_interrupted_poll_reaches_the_deadline() {
-        let deadline = std::time::Instant::now();
-        let before = deadline
-            .checked_sub(std::time::Duration::from_millis(100))
-            .expect("the clock has a past instant");
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Interrupted, before, deadline),
-            PlaceProbeStep::Sleep
-        ));
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Interrupted, deadline, deadline),
-            PlaceProbeStep::TimedOut
-        ));
-        let start = std::time::Instant::now();
-        let short_deadline = start + std::time::Duration::from_millis(100);
-        let mut now = start;
-        let mut steps = 0_u32;
-        let outcome = loop {
-            match place_probe_step(PlaceProbeKind::Interrupted, now, short_deadline) {
-                PlaceProbeStep::Sleep => {
-                    steps += 1;
-                    now += std::time::Duration::from_millis(10);
-                    assert!(steps < 50, "the probe did not reach the deadline");
-                }
-                outcome => break outcome,
+    fn place_probe_stop_text(
+        reap: jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>,
+        include_poll: bool,
+    ) -> Option<String> {
+        let (group_error, kill_error, poll_error) = match reap.into_data() {
+            jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
+                (group_error, None, None)
+            }
+            jbotci_interrupt::ReapAfterKillData::Unreaped {
+                kill_error,
+                group_error,
+            } => (group_error, kill_error, None),
+            jbotci_interrupt::ReapAfterKillData::PollFailed { error, group_error } => {
+                (group_error, None, include_poll.then_some(error))
             }
         };
-        assert!(matches!(outcome, PlaceProbeStep::TimedOut));
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn place_boundary_late_exit_is_a_timeout() {
-        // Interrupts use the capped pause until the deadline.
-        // Success is first observed 5 ms after that deadline.
-        // That exit is a timeout.
-        let start = std::time::Instant::now();
-        let deadline = start + std::time::Duration::from_millis(100);
-        let mut now = start;
-        let mut steps = 0_u32;
-        while now < deadline {
-            assert!(matches!(
-                place_probe_step(PlaceProbeKind::Interrupted, now, deadline),
-                PlaceProbeStep::Sleep
-            ));
-            let pause = place_probe_pause(now, deadline);
-            assert!(pause <= std::time::Duration::from_millis(10));
-            assert!(now + pause <= deadline);
-            now += pause;
-            steps += 1;
-            assert!(steps < 50, "the probe did not reach the deadline");
+        let mut parts = Vec::new();
+        if let Some(error) = group_error {
+            parts.push(format!("the group kill failed: {error}"));
         }
-        assert_eq!(now, deadline);
-        let near = deadline
-            .checked_sub(std::time::Duration::from_millis(4))
-            .expect("the clock has a past instant");
-        assert_eq!(
-            place_probe_pause(near, deadline),
-            std::time::Duration::from_millis(4)
-        );
-        let late = deadline + std::time::Duration::from_millis(5);
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Exited, late, deadline),
-            PlaceProbeStep::TimedOut
-        ));
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Exited, deadline, deadline),
-            PlaceProbeStep::TimedOut
-        ));
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Failed, late, deadline),
-            PlaceProbeStep::Failed
-        ));
-        let early = deadline
-            .checked_sub(std::time::Duration::from_millis(5))
-            .expect("the clock has a past instant");
-        assert!(matches!(
-            place_probe_step(PlaceProbeKind::Exited, early, deadline),
-            PlaceProbeStep::Finished
-        ));
+        if let Some(error) = kill_error {
+            parts.push(format!("the process kill failed: {error}"));
+        }
+        if let Some(error) = poll_error {
+            parts.push(error.to_string());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(". "))
+        }
     }
 
     #[test]
@@ -8576,6 +8486,9 @@ mod tests {
         }
 
         // A broken progression loop must not hang the workspace test process.
+        // The child runs both probes in this process and then exits.
+        // There is no grandchild, so the stop signals this one process.
+        // The test proves the probes finish within 30 seconds.
         let mut probe = PlaceBoundaryProbe {
             child: std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -8587,6 +8500,7 @@ mod tests {
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .expect("start the place-boundary probe"),
+            settled: false,
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         // A signal can interrupt try_wait.
@@ -8594,30 +8508,34 @@ mod tests {
         // That pass uses the same deadline as a running child.
         // Any other error fails this test.
         let status = loop {
-            let (kind, exited, failed) = match probe.try_wait() {
-                Ok(Some(status)) => (PlaceProbeKind::Exited, Some(status), None),
-                Ok(None) => (PlaceProbeKind::Running, None, None),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                    (PlaceProbeKind::Interrupted, None, None)
-                }
-                Err(error) => (PlaceProbeKind::Failed, None, Some(error)),
-            };
+            let poll = probe.poll();
             let now = std::time::Instant::now();
-            match place_probe_step(kind, now, deadline) {
-                PlaceProbeStep::Finished => break exited.expect("the probe exited"),
-                PlaceProbeStep::Sleep => {
-                    let pause = place_probe_pause(now, deadline);
-                    if !pause.is_zero() {
-                        std::thread::sleep(pause);
+            match jbotci_interrupt::wait_step(poll, now, deadline).into_data() {
+                jbotci_interrupt::WaitStepData::Finished(status) => break status,
+                jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
+                jbotci_interrupt::WaitStepData::TimedOut => {
+                    match probe
+                        .stop()
+                        .and_then(|reap| place_probe_stop_text(reap, true))
+                    {
+                        Some(error) => panic!(
+                            "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
+                        ),
+                        None => {
+                            panic!("The place-boundary probe did not finish within 30 seconds.")
+                        }
                     }
                 }
-                PlaceProbeStep::TimedOut => {
-                    probe.kill_and_wait();
-                    panic!("The place-boundary probe did not finish within 30 seconds.");
-                }
-                PlaceProbeStep::Failed => {
-                    let error = failed.expect("the probe status failed");
-                    panic!("the place-boundary probe status failed: {error}");
+                jbotci_interrupt::WaitStepData::Failed(poll_error) => {
+                    match probe
+                        .stop()
+                        .and_then(|reap| place_probe_stop_text(reap, false))
+                    {
+                        Some(error) => panic!(
+                            "the place-boundary probe status failed: {poll_error}. The stop failed: {error}"
+                        ),
+                        None => panic!("the place-boundary probe status failed: {poll_error}"),
+                    }
                 }
             }
         };

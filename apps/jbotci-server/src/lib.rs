@@ -15,6 +15,8 @@ mod discord;
 #[cfg(test)]
 mod embedding_tests;
 mod mcp;
+#[cfg(test)]
+mod stub_failure;
 
 pub use discord::register_discord_commands_from_env;
 

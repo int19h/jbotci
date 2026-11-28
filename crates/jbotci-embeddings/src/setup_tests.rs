@@ -332,21 +332,17 @@ fn read_pack_response_header_for(
 #[ensures(true)]
 fn read_pack_response_header(stream: &mut std::net::TcpStream) -> String {
     let started = std::time::Instant::now();
-    loop {
-        if started.elapsed() >= PACK_HANG_LIMIT {
-            panic!("this limit only stops a hang");
-        }
-        let remaining = PACK_HANG_LIMIT.saturating_sub(started.elapsed());
-        let poll = PACK_SOCKET_POLL.min(remaining);
-        if poll.is_zero() {
-            panic!("this limit only stops a hang");
-        }
-        match stream.set_read_timeout(Some(poll)) {
-            Ok(()) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => panic!("the pack client accepts a read timeout: {error}"),
-        }
+    if started.elapsed() >= PACK_HANG_LIMIT {
+        panic!("this limit only stops a hang");
     }
+    let remaining = PACK_HANG_LIMIT.saturating_sub(started.elapsed());
+    let poll = PACK_SOCKET_POLL.min(remaining);
+    if poll.is_zero() {
+        panic!("this limit only stops a hang");
+    }
+    stream
+        .set_read_timeout(Some(poll))
+        .unwrap_or_else(|error| panic!("the pack client accepts a read timeout: {error}"));
     let remaining = PACK_HANG_LIMIT.saturating_sub(started.elapsed());
     if remaining.is_zero() {
         panic!("this limit only stops a hang");
@@ -355,8 +351,8 @@ fn read_pack_response_header(stream: &mut std::net::TcpStream) -> String {
 }
 
 /// Read one file chunk.
-/// An interrupt returns to this loop.
-/// The stop flag is checked on every pass.
+/// The stop flag is checked once.
+/// A local file read does not retry an interrupt.
 /// `Ok(None)` means the stop flag is true.
 #[requires(true)]
 #[ensures(true)]
@@ -365,51 +361,18 @@ fn read_pack_file_chunk(
     buf: &mut [u8],
     stop: &AtomicBool,
 ) -> Result<Option<usize>, String> {
-    loop {
-        if stop.load(AtomicOrdering::Acquire) {
-            return Ok(None);
-        }
-        match file.read(buf) {
-            Ok(count) => return Ok(Some(count)),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(format!("the pack server file read failed: {error}")),
-        }
+    if stop.load(AtomicOrdering::Acquire) {
+        return Ok(None);
     }
-}
-
-/// Bind one local port.
-/// An interrupt retries the same port.
-/// An address that is already in use advances to the next port.
-/// Any other error names the address and the cause.
-#[requires(start <= end)]
-#[ensures(true)]
-fn select_local_port<T>(
-    start: u16,
-    end: u16,
-    mut bind_port: impl FnMut(u16) -> std::io::Result<T>,
-) -> Result<T, String> {
-    let mut port = start;
-    loop {
-        if port > end {
-            return Err(format!("no free port in {start}..={end}"));
-        }
-        match bind_port(port) {
-            Ok(value) => return Ok(value),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                port = match port.checked_add(1) {
-                    Some(next) => next,
-                    None => return Err(format!("no free port in {start}..={end}")),
-                };
-            }
-            Err(error) => return Err(format!("cannot bind 127.0.0.1:{port}: {error}")),
-        }
+    match file.read(buf) {
+        Ok(count) => Ok(Some(count)),
+        Err(error) => Err(format!("the pack server file read failed: {error}")),
     }
 }
 
 /// Apply one socket call.
-/// An interrupt returns to this loop.
-/// The stop flag is checked on every pass.
+/// The stop flag is checked once.
+/// `setsockopt` does not return an interrupt.
 /// `Ok(false)` means the stop flag is true.
 #[requires(true)]
 #[ensures(true)]
@@ -417,16 +380,10 @@ fn call_until_stop(
     stop: &AtomicBool,
     mut operation: impl FnMut() -> std::io::Result<()>,
 ) -> Result<bool, std::io::Error> {
-    loop {
-        if stop.load(AtomicOrdering::Acquire) {
-            return Ok(false);
-        }
-        match operation() {
-            Ok(()) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
+    if stop.load(AtomicOrdering::Acquire) {
+        return Ok(false);
     }
+    operation().map(|()| true)
 }
 
 /// A reader that returns Interrupted before each byte.
@@ -702,25 +659,26 @@ fn write_pack_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn read_pack_file_chunk_returns_to_the_stop_flag_on_persistent_interrupts() {
+fn read_pack_file_chunk_returns_an_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
     let mut reader = StopThenInterrupt {
         stop: Arc::clone(&stop),
         calls: 0,
     };
     let mut buf = [0_u8; 8];
-    let chunk = read_pack_file_chunk(&mut reader, &mut buf, &stop).expect("the file read returns");
-    assert!(chunk.is_none());
-    assert!(reader.calls < 5, "calls={}", reader.calls);
+    let error = read_pack_file_chunk(&mut reader, &mut buf, &stop)
+        .expect_err("one interrupt is the file read error");
+    assert!(error.contains("injected interrupt"), "{error}");
+    assert_eq!(reader.calls, 1);
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn call_until_stop_returns_on_persistent_interrupts() {
+fn call_until_stop_returns_one_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
     let mut calls = 0_u32;
-    let finished = call_until_stop(&stop, || {
+    let error = call_until_stop(&stop, || {
         calls += 1;
         stop.store(true, AtomicOrdering::Release);
         Err(std::io::Error::new(
@@ -728,9 +686,9 @@ fn call_until_stop_returns_on_persistent_interrupts() {
             "injected interrupt",
         ))
     })
-    .expect("the call returns to the stop flag");
-    assert!(!finished);
-    assert!(calls < 5, "calls={calls}");
+    .expect_err("one interrupt is the error");
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(calls, 1);
 }
 
 #[test]
@@ -738,7 +696,7 @@ fn call_until_stop_returns_on_persistent_interrupts() {
 #[ensures(true)]
 fn port_scan_reports_permission_denied_with_the_address() {
     let mut calls = 0_u32;
-    let error = select_local_port(18800, 18899, |port| {
+    let error = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
         calls += 1;
         assert_eq!(port, 18800);
         Err::<(), _>(std::io::Error::new(
@@ -757,7 +715,7 @@ fn port_scan_reports_permission_denied_with_the_address() {
 #[ensures(true)]
 fn port_scan_retries_the_same_port_after_an_interrupt() {
     let mut calls = 0_u32;
-    let listener = select_local_port(18800, 18899, |port| {
+    let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
         calls += 1;
         assert_eq!(port, 18800);
         if calls == 1 {
@@ -909,17 +867,13 @@ impl PackServer {
     #[requires(root.is_dir())]
     #[ensures(ret.worker.is_some())]
     fn start(root: PathBuf) -> Self {
-        let listener = select_local_port(18800, 18899, |port| {
+        let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         })
         .unwrap_or_else(|error| panic!("{error}"));
-        loop {
-            match listener.set_nonblocking(true) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => panic!("the pack server socket accepts nonblocking mode: {error}"),
-            }
-        }
+        listener.set_nonblocking(true).unwrap_or_else(|error| {
+            panic!("the pack server socket accepts nonblocking mode: {error}")
+        });
         let address = listener
             .local_addr()
             .expect("the pack server has a local address");
@@ -1169,17 +1123,7 @@ impl PackServer {
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn panic_payload_text(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<String>() {
-        if !message.is_empty() {
-            return message.clone();
-        }
-    }
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        if !message.is_empty() {
-            return (*message).to_owned();
-        }
-    }
-    "the worker panicked".to_owned()
+    jbotci_interrupt::panic_message(payload.as_ref(), "the worker panicked")
 }
 
 /// Publish a worker result and wake every pack wait.
@@ -1276,13 +1220,7 @@ fn wait_for_pack_milestone(
 #[requires(true)]
 #[ensures(ret.starts_with("the pack server thread panicked"))]
 fn pack_server_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return format!("the pack server thread panicked: {message}");
-    }
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return format!("the pack server thread panicked: {message}");
-    }
-    "the pack server thread panicked".to_owned()
+    jbotci_interrupt::prefixed_panic_message(payload.as_ref(), "the pack server thread panicked")
 }
 
 #[test]
@@ -1432,25 +1370,17 @@ fn pack_wait_keeps_a_worker_error_at_the_deadline() {
 #[ensures(true)]
 fn close_with_reset(stream: &std::net::TcpStream) {
     use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn setsockopt(
-            fd: i32,
-            level: i32,
-            name: i32,
-            value: *const core::ffi::c_void,
-            len: u32,
-        ) -> i32;
-    }
-    // Linux SOL_SOCKET is 1. Linux SO_LINGER is 13.
-    // Two i32 values match the Linux linger record.
-    let linger = [1_i32, 0_i32];
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
     let result = unsafe {
-        setsockopt(
+        libc::setsockopt(
             stream.as_raw_fd(),
-            1,
-            13,
-            linger.as_ptr().cast(),
-            std::mem::size_of_val(&linger) as u32,
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&linger as *const libc::linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
         )
     };
     assert_eq!(result, 0, "the pack client sets linger");
@@ -1493,10 +1423,7 @@ fn pack_server_read_error_wakes_the_request_wait() {
 #[requires(true)]
 #[ensures(true)]
 fn pack_test_euid_is_root() -> bool {
-    unsafe extern "C" {
-        fn geteuid() -> u32;
-    }
-    unsafe { geteuid() == 0 }
+    unsafe { libc::geteuid() == 0 }
 }
 
 /// One step of the pack client receive loop.

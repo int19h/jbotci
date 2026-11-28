@@ -498,22 +498,27 @@ mod tests {
         let execution = crate::execution::ServerExecution::new(crate::ServerPolicy::default());
         let context = execution.admit(None).await.unwrap();
         let response = Arc::new(Mutex::new(Some(context)));
-        let app = axum::Router::new().route(
-            "/",
-            axum::routing::get(move |ConnectInfo(connection): ConnectInfo<Connection>| {
-                let context = response.lock().unwrap().take().unwrap();
-                async move {
-                    let deadline = context.deadline;
-                    Response::new(Body::new(DeliveryBody {
-                        inner: crate::execution::owned_body(
-                            OWNED_BODY_PROBE.to_vec(),
-                            Some(context),
-                        ),
-                        registration: connection.register(deadline),
-                    }))
-                }
-            }),
-        );
+        let failures = crate::stub_failure::StubFailures::new();
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get(move |ConnectInfo(connection): ConnectInfo<Connection>| {
+                    let context = response.lock().unwrap().take().unwrap();
+                    async move {
+                        let deadline = context.deadline;
+                        Response::new(Body::new(DeliveryBody {
+                            inner: crate::execution::owned_body(
+                                OWNED_BODY_PROBE.to_vec(),
+                                Some(context),
+                            ),
+                            registration: connection.register(deadline),
+                        }))
+                    }
+                }),
+            )
+            .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                failures.on_panic(),
+            ));
         let buffered = Arc::new(tokio::sync::Notify::new());
         let (mut client, stream) = tokio::io::duplex(128);
         let stream = BlockedWrite {
@@ -523,12 +528,11 @@ mod tests {
         // Use the same deadline stream as the production listener, with deterministic backpressure.
         let listener = OneConnection(Some(stream));
         let server = tokio::spawn(async move {
-            axum::serve(
+            let _ = axum::serve(
                 DeadlineListener(listener),
                 app.into_make_service_with_connect_info::<Connection>(),
             )
-            .await
-            .unwrap();
+            .await;
         });
         let write_result = client
             .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -545,7 +549,7 @@ mod tests {
             }
             assert_eq!(execution.governor.snapshot().compute_active, 0);
         }
-        finish_probe_server(server).await;
+        finish_probe_server(server, &failures).await;
         write_result.expect("the probe client writes");
     }
 
@@ -699,17 +703,7 @@ mod tests {
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     fn task_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-        if let Some(message) = payload.downcast_ref::<String>() {
-            if !message.is_empty() {
-                return message.clone();
-            }
-        }
-        if let Some(message) = payload.downcast_ref::<&str>() {
-            if !message.is_empty() {
-                return (*message).to_owned();
-            }
-        }
-        "the server task panicked".to_owned()
+        jbotci_interrupt::panic_message(payload, "the server task panicked")
     }
 
     /// Await a probe server task.
@@ -734,7 +728,10 @@ mod tests {
     /// A task that stays after the limit is left stopped.
     #[requires(true)]
     #[ensures(true)]
-    async fn finish_probe_server(task: tokio::task::JoinHandle<()>) {
+    async fn finish_probe_server(
+        task: tokio::task::JoinHandle<()>,
+        failures: &crate::stub_failure::StubFailures,
+    ) {
         task.abort();
         match tokio::time::timeout(std::time::Duration::from_secs(1), task).await {
             Ok(Ok(())) => {}
@@ -745,6 +742,7 @@ mod tests {
             Ok(Err(error)) => panic!("the delivery probe server failed: {error}"),
             Err(_elapsed) => {}
         }
+        failures.report();
     }
 
     #[requires(true)]
@@ -754,6 +752,7 @@ mod tests {
             deadline: std::time::Duration::from_millis(20),
             error_delivery: std::time::Duration::from_secs(1),
         });
+        let failures = crate::stub_failure::StubFailures::new();
         let state = Arc::new(crate::AppState::new(
             crate::ServerConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
@@ -794,16 +793,18 @@ mod tests {
                 ),
             )
             .layer(axum::middleware::from_fn(enforce))
-            .layer(Extension(state));
+            .layer(Extension(state))
+            .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                failures.on_panic(),
+            ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            axum::serve(
+            let _ = axum::serve(
                 DeadlineListener(listener),
                 app.into_make_service_with_connect_info::<Connection>(),
             )
-            .await
-            .unwrap();
+            .await;
         });
         let client_result: io::Result<Vec<u8>> = async {
             let mut client = TcpStream::connect(address).await?;
@@ -820,7 +821,7 @@ mod tests {
             Ok(bytes)
         }
         .await;
-        finish_probe_server(server).await;
+        finish_probe_server(server, &failures).await;
         let bytes = client_result.expect("the probe client finishes");
         String::from_utf8(bytes).unwrap()
     }
@@ -1297,7 +1298,7 @@ mod tests {
     #[ensures(true)]
     async fn delivery_server_cancellation_is_normal() {
         let task = tokio::spawn(std::future::pending::<()>());
-        finish_probe_server(task).await;
+        finish_probe_server(task, &crate::stub_failure::StubFailures::new()).await;
     }
 
     #[tokio::test]
@@ -1309,7 +1310,7 @@ mod tests {
         while !task.is_finished() {
             tokio::task::yield_now().await;
         }
-        finish_probe_server(task).await;
+        finish_probe_server(task, &crate::stub_failure::StubFailures::new()).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
