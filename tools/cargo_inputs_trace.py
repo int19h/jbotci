@@ -776,6 +776,13 @@ class Parser:
             if pid != child:
                 info["eligible"].discard(call["id"])
 
+    def _competing_generation(self, child: int, current: dict) -> bool:
+        """Return true when another generation of `child` still has no creator."""
+        for (pid, _generation), info in self.generation_info.items():
+            if pid == child and info is not current and not info["owned"]:
+                return True
+        return False
+
     def _eligible_generations(self, call: dict, child: int) -> list[dict]:
         """Return generations of `child` that this clone call can still own.
 
@@ -860,9 +867,10 @@ class Parser:
             # When another call can create an exited generation, leave it unowned.
             live = info["exit"] is None
             sole = info["eligible"] == {call["id"]}
-            if info["accepted"] and sole:
+            # This generation recorded no cache input. There is nothing to adopt.
+            if info["accepted"]:
                 return
-            if not info["accepted"] and (live or sole):
+            if live or sole:
                 info["owned"] = True
                 self._adopt_generation(parent, child, call)
                 return
@@ -874,6 +882,15 @@ class Parser:
         generation = self.generation_of.get(child)
         info = None if generation is None else self.generation_info.get((child, generation))
         if info is not None and info["exit"] is None:
+            # Strace can print the completed clone after the child has run.
+            # The printed line is then after the first event. The result still
+            # names the one live generation of this pid.
+            if (not info["blocked"] and not info["accepted"]
+                    and not self._competing_generation(child, info)):
+                info["eligible"].add(call["id"])
+                info["owned"] = True
+                self._adopt_generation(parent, child, call)
+                return
             self._refuse_clone(parent, child, call, attach=False)
             return
         if child in self.waiting or child in self.buffer_closed:

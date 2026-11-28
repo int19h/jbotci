@@ -452,6 +452,41 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(parser.processes[2].parent, 10)
         self.assertEqual(parser.processes[10].parent, 1)
 
+    def test_accepted_generation_with_another_open_clone_is_not_an_error(self) -> None:
+        # The child exits with no cache input while another clone call is open.
+        # The result does not adopt an input, and the trace does not fail.
+        _parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
+            "2 +++ killed by SIGKILL +++",
+            "10 <... clone resumed>) = 2",
+            "20 <... clone resumed>) = 3",
+            "3 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("unbound-clone", [event["event"] for event in events])
+        self.assertNotIn("incomplete-processes", [event["event"] for event in events])
+
+    def test_one_line_clone_after_a_live_child_adopts_that_child(self) -> None:
+        # Strace can print the completed clone after the child has run.
+        # The child is still alive, and it has one generation. That result is
+        # the creator. Another open clone call is not a second creator.
+        parser, events = self._parse([
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 2",
+            "20 <... clone resumed>) = 4",
+            "2 +++ exited with 0 +++",
+            "4 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [("/source/input", "unit-ten")])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("unbound-clone", [event["event"] for event in events])
+        self.assertEqual(parser.processes[2].parent, 10)
+        self.assertEqual(parser.processes[4].parent, 20)
+
     def test_exited_generation_with_another_open_clone_stays_unbound(self) -> None:
         # The child has exited. Another open clone call can still be its creator.
         _parser, events = self._parse([

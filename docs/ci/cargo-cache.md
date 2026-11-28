@@ -275,7 +275,7 @@ When one buffered generation has a certain owner, the clone result adopts that g
 The clone entry is before that generation's first event.
 No exit of that generation is before the clone entry.
 A live generation has one creator, and the clone result names that creator.
-When another clone call can create an exited generation, the result leaves it unowned.
+When that generation has no cache input, the result does not fail the run.
 Every other result retires the buffer and fails the run.
 
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
