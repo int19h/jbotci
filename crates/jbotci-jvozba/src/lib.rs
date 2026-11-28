@@ -13,7 +13,7 @@ use jbotci_morphology::{
     choose_best_lujvo_candidate_from_parts_with_filter, ends_with_consonant, ensure_cmevla_word,
     is_bonding_hyphen, is_fuhivla_rafsi_form, normalize_lojban_input_text,
     parse_cmevla_lujvo_word_part_candidates,
-    segment_words_with_modifiers_with_options_and_source_id,
+    segment_words_with_modifiers_with_options_and_source_id, single_bare_word,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1025,13 +1025,9 @@ fn word_kind_of_form(
     form: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<WordKind>, JvozbaError> {
-    let Some(words) = segment_for_jvozba(form, cancellation)? else {
-        return Ok(None);
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(None);
-    };
-    Ok(word_like.bare_word().map(|word| word.kind()))
+    // The morphology helper errors only on an interrupt.
+    let word = single_bare_word(form, cancellation).map_err(|_| JvozbaError::Interrupted)?;
+    Ok(word.map(|word| word.kind()))
 }
 
 /// The long (4-letter) rafsi of a gismu form: the form without its final
@@ -1349,13 +1345,9 @@ fn non_dictionary_word_candidates(
     canonical_word: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<Vec<LujvoBuildPart>>, JvozbaError> {
-    let Some(words) = segment_for_jvozba(canonical_word, cancellation)? else {
-        return Ok(None);
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(None);
-    };
-    let Some(word) = word_like.bare_word() else {
+    let Some(word) =
+        single_bare_word(canonical_word, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    else {
         return Ok(None);
     };
     // In a build, a lujvo never comes here, because it always expands into
@@ -1550,13 +1542,9 @@ fn morphology_lujvo_parts(
 ) -> Result<Option<Vec<LujvoPart>>, JvozbaError> {
     // `parse_lujvo_word_parts` classifies through a cache that cannot see this
     // flag. The shared segmenter is the morphology this piece is allowed to run.
-    let Some(words) = segment_for_jvozba(normalized, cancellation)? else {
-        return Ok(None);
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(None);
-    };
-    let Some(word) = word_like.bare_word() else {
+    let Some(word) =
+        single_bare_word(normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    else {
         return Ok(None);
     };
     Ok(word
@@ -1609,16 +1597,8 @@ fn all_rafsi_segments_have_sources(decomposition: &LujvoDecomposition<'_>) -> bo
 #[requires(true)]
 #[ensures(true)]
 fn is_cmevla_word(normalized: &str, cancellation: &CancellationToken) -> Result<bool, JvozbaError> {
-    let Some(words) = segment_for_jvozba(normalized, cancellation)? else {
-        return Ok(false);
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(false);
-    };
-    let Some(word) = word_like.bare_word() else {
-        return Ok(false);
-    };
-    Ok(word.kind() == WordKind::Cmevla)
+    let word = single_bare_word(normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?;
+    Ok(word.is_some_and(|word| word.kind() == WordKind::Cmevla))
 }
 
 #[requires(true)]

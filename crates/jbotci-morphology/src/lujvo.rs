@@ -419,18 +419,37 @@ fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> 
     Some(bonded)
 }
 
+/// Segment `text` into at most one bare word.
+///
+/// An interrupt is propagated as an error, never turned into "no word":
+/// a cancelled segmentation says nothing about the spelling.
+#[requires(true)]
+#[ensures(true)]
+pub fn single_bare_word(
+    text: &str,
+    cancellation: &CancellationToken,
+) -> Result<Option<crate::Word>, crate::MorphologyError> {
+    let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
+    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
+        text, &options, None,
+    ) {
+        Ok(words) => words,
+        Err(error) if error.is_interrupted() => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let [word_like] = words.as_slice() else {
+        return Ok(None);
+    };
+    Ok(word_like.bare_word().cloned())
+}
+
 #[requires(true)]
 #[ensures(ret -> !word_text.is_empty())]
 pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
-    let Ok(words) = crate::segment_words_with_modifiers(word_text) else {
-        return false;
-    };
-    let [word_like] = words.as_slice() else {
-        return false;
-    };
-    word_like
-        .bare_word()
-        .is_some_and(|word| word.kind() == crate::WordKind::Lujvo)
+    matches!(
+        single_bare_word(word_text, &CancellationToken::never()),
+        Ok(Some(word)) if word.kind() == crate::WordKind::Lujvo
+    )
 }
 
 #[requires(!candidate.word.is_empty())]
@@ -442,20 +461,7 @@ fn is_valid_lujvo_candidate(
 ) -> Result<bool, crate::MorphologyError> {
     // An interrupt is not an invalid spelling. The search must stop instead
     // of treating the flag as "try the next candidate".
-    let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
-        &candidate.word,
-        &options,
-        None,
-    ) {
-        Ok(words) => words,
-        Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => return Ok(false),
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(false);
-    };
-    let Some(word) = word_like.bare_word() else {
+    let Some(word) = single_bare_word(&candidate.word, cancellation)? else {
         return Ok(false);
     };
     if word.kind() != crate::WordKind::Lujvo {
@@ -476,19 +482,7 @@ fn is_valid_cmevla_candidate(
     cancellation: &CancellationToken,
 ) -> Result<bool, crate::MorphologyError> {
     let word_text = ensure_cmevla_word(&candidate.word);
-    let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
-        &word_text, &options, None,
-    ) {
-        Ok(words) => words,
-        Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => return Ok(false),
-    };
-    let [word_like] = words.as_slice() else {
-        return Ok(false);
-    };
-    Ok(word_like
-        .bare_word()
+    Ok(single_bare_word(&word_text, cancellation)?
         .is_some_and(|word| word.kind() == crate::WordKind::Cmevla))
 }
 

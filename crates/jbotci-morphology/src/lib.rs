@@ -87,7 +87,8 @@ pub use lujvo::{
     choose_best_lujvo_candidate_from_parts, choose_best_lujvo_candidate_from_parts_with_filter,
     consonant_pair_class, ends_with_consonant, ends_with_vowel, ensure_cmevla_word,
     is_bonding_hyphen, is_cmevla, is_consonant, is_valid_lujvo_candidate_word, is_vowel,
-    permissible_consonant_pair, possible_short_rafsi_forms, rafsi_shape, syllables_pattern,
+    permissible_consonant_pair, possible_short_rafsi_forms, rafsi_shape, single_bare_word,
+    syllables_pattern,
 };
 pub use segment::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, awaits_next_unit, transcribe_lookup_run,
