@@ -299,7 +299,7 @@ fn build_best_jvozba_with_evaluator(
     raw_inputs: &[JvozbaInput],
     limits: JvozbaBuildLimits,
     cancellation: &CancellationToken,
-    evaluate: impl FnOnce(
+    evaluate: impl Fn(
         LujvoBuildMode,
         &[Vec<LujvoBuildPart>],
         &[ExpandedInput<'_>],
@@ -353,7 +353,8 @@ fn build_best_jvozba_with_evaluator(
     for plan in plans {
         plan.append_to(&mut expanded_inputs);
     }
-    let candidate_lists = build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation)?;
+    let candidate_lists =
+        build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation, false)?;
     // A short choice list can still carry long pieces, and every spelling is
     // assembled and scored in full, so the spelling's own size is bounded
     // apart from how many spellings there are.
@@ -379,13 +380,44 @@ fn build_best_jvozba_with_evaluator(
     if cancellation.is_cancelled() {
         return Err(JvozbaError::Interrupted);
     }
-    let Some(candidate) = evaluate(
+    let candidate = evaluate(
         mode.into(),
         &candidate_lists,
         &expanded_inputs,
         cancellation,
-    )?
-    else {
+    )?;
+    // A kept vowel-final rafsi cannot join a vowel-initial next piece, so
+    // at that one joint the build switches to another rafsi of the same
+    // source word. The strict lists are tried first, so the switch
+    // happens only when the kept form has no spelling at all.
+    let candidate = match candidate {
+        Some(candidate) => Some(candidate),
+        None => {
+            let fallback_lists =
+                build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation, true)?;
+            if fallback_lists == candidate_lists {
+                None
+            } else {
+                let letters = longest_spelling_letters(&fallback_lists);
+                if letters.is_none_or(|letters| letters > limits.max_spelling_letters) {
+                    return Err(JvozbaError::TooMuchWork {
+                        measure: JvozbaWorkMeasure::SpellingLetters,
+                        amount: letters.unwrap_or(usize::MAX) as u64,
+                        limit: limits.max_spelling_letters as u64,
+                    });
+                }
+                if placements_exceed_limit(&fallback_lists, limits.max_placements) {
+                    return Err(JvozbaError::TooMuchWork {
+                        measure: JvozbaWorkMeasure::Placements,
+                        amount: limits.max_placements.saturating_add(1),
+                        limit: limits.max_placements,
+                    });
+                }
+                evaluate(mode.into(), &fallback_lists, &expanded_inputs, cancellation)?
+            }
+        }
+    };
+    let Some(candidate) = candidate else {
         return Err(match mode {
             JvozbaMode::Lujvo => JvozbaError::CouldNotBuildLujvo,
             JvozbaMode::Cmevla => JvozbaError::CouldNotBuildCompound,
@@ -458,6 +490,7 @@ fn input_can_enter_jvozba_pane(
             is_last_input,
             input.clone(),
             cancellation,
+            false,
         ))? {
             return Ok(true);
         }
@@ -509,18 +542,28 @@ pub fn decompose_lujvo_like<'a>(
     }
 
     if let Some(parts) = morphology_lujvo_parts(&normalized, cancellation)? {
-        return Ok(decomposition_from_parts(dictionary, parts));
+        return Ok(decomposition_from_parts(
+            dictionary,
+            parts,
+            LujvoDecompositionOrigin::Lujvo,
+        ));
     }
 
     if !is_cmevla_word(&normalized, cancellation)? {
         return Ok(None);
     }
 
+    // A cmevla gets the same treatment as an input lujvo: it decomposes
+    // exactly when its parts expand into kept pieces.
     for parts in fallback_lujvo_part_candidates(&normalized) {
-        if let Some(decomposition) = decomposition_from_parts(dictionary, parts)
-            && all_rafsi_segments_have_sources(&decomposition)
+        if let Some(decomposition) =
+            decomposition_from_parts(dictionary, parts, LujvoDecompositionOrigin::Cmevla)
         {
-            return Ok(Some(decomposition));
+            match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
+                Ok(_) => return Ok(Some(decomposition)),
+                Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
+                Err(_) => {}
+            }
         }
     }
     Ok(None)
@@ -544,6 +587,20 @@ pub fn decompose_lujvo_like<'a>(
 pub struct LujvoDecomposition<'a> {
     pub segments: Vec<LujvoSegmentInfo<'a>>,
     pub source_words: Vec<&'a str>,
+    /// Which path read this word: the morphology as a lujvo, or the
+    /// cmevla fallback for a name built from rafsi.
+    pub origin: LujvoDecompositionOrigin,
+}
+
+/// Which path read a decomposition: the morphology as a lujvo, or the
+/// cmevla fallback for a name built from rafsi.
+#[invariant(true)]
+#[invariant(::Lujvo => true)]
+#[invariant(::Cmevla => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LujvoDecompositionOrigin {
+    Lujvo,
+    Cmevla,
 }
 
 #[invariant(matches!(segment, LujvoPart::Rafsi(_)) == kind.is_rafsi())]
@@ -569,86 +626,57 @@ pub struct LujvoSegmentInfo<'a> {
 #[invariant(::Gismu => true)]
 #[invariant(::FullBrivla => true)]
 #[invariant(::Rafsi => true)]
+#[invariant(::NameRafsi => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinalPartKind {
     Gismu,
     FullBrivla,
     Rafsi,
+    /// The consonant-final rafsi that ends a cmevla name (`bang` in
+    /// `lojbang`). It is kept in every non-final position; it takes the
+    /// source word's scored forms only when it must end a lujvo.
+    NameRafsi,
 }
 
-/// A rafsi of an input lujvo, kept in the form the input used.
+/// A non-final rafsi of an input lujvo, kept in the form the input used.
 ///
 /// The form is the surface the morphology decomposition produced, so the
-/// builder offers it as the only candidate and the scorer cannot re-choose
-/// a different rafsi of the source word. `source` is the dictionary entry
-/// the rafsi names; a fu'ivla stem is kept apart because its candidate is
-/// a `FuhivlaStem`, whose bonding restores the hyphen.
+/// builder offers it as the only candidate and the scorer cannot
+/// re-choose a different rafsi of the source word. `source` is the
+/// dictionary entry the rafsi names, when it names one. With no source
+/// the form is a long gismu rafsi pinned by its written `y` hyphen
+/// (`golf` in `golfyjvi`): without a dictionary entry the gismu's final
+/// vowel is unknown, but the 4-letter form is one valid rafsi whatever
+/// the gismu is. A fu'ivla stem is always followed by its hyphen
+/// segment, so a sourced fu'ivla stem always has `hyphen_after` set.
 #[invariant(!form.is_empty())]
 #[invariant(hyphen_after.as_deref().is_none_or(is_bonding_hyphen), "a kept joint is a bonding hyphen")]
+#[invariant(source.is_some() || (matches!(hyphen_after.as_deref(), Some("y" | "y'")) && GismuShape::classify(&format!("{form}a")).is_some()), "a sourceless kept rafsi is a pinned long gismu rafsi before its y hyphen")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KeptRafsi {
     form: String,
-    source: EntryIndex,
+    source: Option<EntryIndex>,
     /// The hyphen the input wrote after this rafsi, when it wrote one.
     /// The joint between two kept parts of one input is copied as the
     /// input wrote it; the builder chooses hyphens only between inputs.
     hyphen_after: Option<String>,
 }
 
-/// A fu'ivla rafsi of an input lujvo, kept as its stem and its hyphen.
+/// The final part of an input lujvo, kept in the form the input used
+/// (see [`FinalPartKind`]).
 ///
-/// A fu'ivla rafsi segment is always followed by its hyphen segment, so
-/// the hyphen is part of the piece, not an option.
-#[invariant(!form.is_empty())]
-#[invariant(
-    is_bonding_hyphen(hyphen),
-    "a kept fu'ivla stem carries its bonding hyphen"
-)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct KeptFuhivlaStem {
-    form: String,
-    source: EntryIndex,
-    hyphen: String,
-}
-
-/// The final part of an input lujvo that names a dictionary word, kept in
-/// the form the input used (see [`FinalPartKind`]).
+/// `source` is the dictionary entry the part names. With no source the
+/// part is its own source: the form is a valid gismu or fu'ivla, so it
+/// can end a lujvo as itself.
 #[invariant(!form.is_empty())]
 #[invariant(*kind != FinalPartKind::Gismu || GismuShape::classify(form).is_some(), "a gismu final part is a gismu form")]
+#[invariant(source.is_some() || (*kind != FinalPartKind::Rafsi && *kind != FinalPartKind::NameRafsi), "a self-sourced final part is a full word form")]
+#[invariant(*kind != FinalPartKind::NameRafsi || source.is_some(), "a name rafsi names a dictionary word")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct KeptFinalPart {
+struct FinalPart {
     form: String,
     kind: FinalPartKind,
-    source: EntryIndex,
-}
-
-/// The final part of an input lujvo that is its own source.
-///
-/// It needs no dictionary entry: the form is a valid gismu or fu'ivla, so
-/// it can end a lujvo as itself. `kind` is the morphology's classification
-/// of the form alone.
-#[invariant(!form.is_empty())]
-#[invariant(kind != &FinalPartKind::Rafsi)]
-#[invariant(*kind != FinalPartKind::Gismu || GismuShape::classify(form).is_some(), "a gismu final part is a gismu form")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SelfSourcedFinalPart {
-    form: String,
-    kind: FinalPartKind,
-}
-
-/// A long gismu rafsi pinned by its `y` hyphen (`golf` in `golfyjvi`).
-///
-/// Without a dictionary entry the gismu's final vowel is unknown, but the
-/// 4-letter form is one valid rafsi whatever the gismu is, so it is pinned
-/// like a `--rafsi` form. It is built only in a non-final position, so it
-/// never has to end a lujvo.
-#[invariant(GismuShape::classify(&format!("{stem}a")).is_some(), "the stem with a final vowel is a gismu form")]
-#[invariant(matches!(hyphen.as_str(), "y" | "y'"), "a pinned long rafsi carries its y hyphen")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PinnedLongRafsi {
-    stem: String,
-    /// The `y` hyphen the input wrote after this rafsi.
-    hyphen: String,
+    source: Option<EntryIndex>,
 }
 
 /// The source chosen before the builder generates any candidate spellings.
@@ -657,20 +685,14 @@ struct PinnedLongRafsi {
 #[invariant(::UnlistedWord(_) => true)]
 #[invariant(::DictionaryWord(_) => true)]
 #[invariant(::KeptRafsi(_) => true)]
-#[invariant(::KeptFuhivlaStem(_) => true)]
-#[invariant(::KeptFinalPart(_) => true)]
-#[invariant(::SelfSourcedFinalPart(_) => true)]
-#[invariant(::PinnedLongRafsi(_) => true)]
+#[invariant(::FinalPart(_) => true)]
 #[derive(Debug, Clone)]
 enum ExpandedInput<'a> {
     FixedRafsi(&'a str),
     UnlistedWord(&'a str),
     DictionaryWord(EntryIndex),
     KeptRafsi(KeptRafsi),
-    KeptFuhivlaStem(KeptFuhivlaStem),
-    KeptFinalPart(KeptFinalPart),
-    SelfSourcedFinalPart(SelfSourcedFinalPart),
-    PinnedLongRafsi(PinnedLongRafsi),
+    FinalPart(FinalPart),
 }
 
 impl<'a> ExpandedInput<'a> {
@@ -764,7 +786,9 @@ fn first_error_before_failed_plan(
         plan.append_to(&mut expanded);
     }
     for input in expanded {
-        if let Err(error) = candidate_list_for_input(mode, dictionary, false, input, cancellation) {
+        if let Err(error) =
+            candidate_list_for_input(mode, dictionary, false, input, cancellation, false)
+        {
             return error;
         }
     }
@@ -823,7 +847,9 @@ fn plan_expansion<'input>(
 /// word.
 #[requires(true)]
 #[ensures(match &ret {
-    Ok(pieces) => pieces.len() == decomposition.segments.iter().filter(|segment| segment.kind.is_rafsi()).count(),
+    Ok(pieces) => pieces.len() == decomposition.segments.iter().filter(|segment| segment.kind.is_rafsi()).count()
+        && pieces.iter().take(pieces.len().saturating_sub(1)).all(|piece| !is_final_part_piece(piece))
+        && pieces.last().is_none_or(|piece| !piece_carries_prescribed_hyphen(piece)),
     Err(error) => matches!(error, JvozbaError::LujvoPartWithoutSource { .. } | JvozbaError::AmbiguousFuivlaRafsi { .. } | JvozbaError::Interrupted),
 })]
 fn decomposition_pieces(
@@ -862,18 +888,15 @@ fn decomposition_pieces(
             // A fu'ivla rafsi is never the final segment: that kind is
             // defined by the hyphen segment that follows it, so that
             // hyphen is always written here.
-            let hyphen = hyphen_after
-                .clone()
-                .expect("a fu'ivla rafsi segment is followed by its hyphen segment");
             match segment.sources.first() {
                 Some(first) => {
                     if single_word_key(&segment.sources).is_none() {
                         return Err(JvozbaError::AmbiguousFuivlaRafsi { stem: form });
                     }
-                    pieces.push(ExpandedInput::KeptFuhivlaStem(new!(KeptFuhivlaStem {
+                    pieces.push(ExpandedInput::KeptRafsi(new!(KeptRafsi {
                         form,
-                        source: first.entry_index,
-                        hyphen,
+                        source: Some(first.entry_index),
+                        hyphen_after,
                     })));
                 }
                 None => {
@@ -887,32 +910,43 @@ fn decomposition_pieces(
             continue;
         }
         if Some(index) == last_rafsi {
+            let entry = segment
+                .sources
+                .first()
+                .and_then(|source| dictionary.entry_for_index(source.entry_index));
+            let kind = final_part_kind(&form, entry, cancellation)?;
+            if decomposition.origin == LujvoDecompositionOrigin::Cmevla
+                && kind == FinalPartKind::Rafsi
+            {
+                // The last rafsi of a name is a name rafsi: kept in every
+                // non-final position, with a dictionary source required.
+                let Some(first) = segment.sources.first() else {
+                    return Err(missing());
+                };
+                pieces.push(ExpandedInput::FinalPart(new!(FinalPart {
+                    form,
+                    kind: FinalPartKind::NameRafsi,
+                    source: Some(first.entry_index),
+                })));
+                continue;
+            }
             match segment.sources.first() {
-                Some(first) => {
-                    let kind = dictionary
-                        .entry_for_index(first.entry_index)
-                        .map_or(FinalPartKind::Rafsi, |entry| final_part_kind(entry, &form));
-                    // A name built from rafsi (`lojban`, `latlat`) ends in
-                    // a CVC rafsi, which cannot end a lujvo. That part is
-                    // not a final lujvo part, so it stays a dictionary
-                    // piece whose final form the scorer chooses.
-                    if kind == FinalPartKind::Rafsi && ends_with_consonant(&form) {
-                        pieces.push(ExpandedInput::DictionaryWord(first.entry_index));
-                        continue;
+                Some(first) => pieces.push(ExpandedInput::FinalPart(new!(FinalPart {
+                    form,
+                    kind,
+                    source: Some(first.entry_index),
+                }))),
+                None => {
+                    // An unsourced final part is its own source only as
+                    // a full gismu or fu'ivla form.
+                    if kind != FinalPartKind::Gismu && kind != FinalPartKind::FullBrivla {
+                        return Err(missing());
                     }
-                    pieces.push(ExpandedInput::KeptFinalPart(new!(KeptFinalPart {
+                    pieces.push(ExpandedInput::FinalPart(new!(FinalPart {
                         form,
                         kind,
-                        source: first.entry_index,
+                        source: None,
                     })));
-                }
-                None => {
-                    let Some(kind) = self_sourced_final_kind(&form, cancellation)? else {
-                        return Err(missing());
-                    };
-                    pieces.push(ExpandedInput::SelfSourcedFinalPart(new!(
-                        SelfSourcedFinalPart { form, kind }
-                    )));
                 }
             }
             continue;
@@ -920,25 +954,18 @@ fn decomposition_pieces(
         match segment.sources.first() {
             Some(first) => pieces.push(ExpandedInput::KeptRafsi(new!(KeptRafsi {
                 form,
-                source: first.entry_index,
+                source: Some(first.entry_index),
                 hyphen_after,
             }))),
             None => {
-                let y_hyphen = match segments.get(index + 1) {
-                    Some(next) => match &next.segment {
-                        LujvoPart::Hyphen(phonemes) if phonemes.as_str().starts_with('y') => {
-                            Some(canonicalize_text(phonemes.as_str()))
-                        }
-                        _ => None,
-                    },
-                    None => None,
-                };
-                if let Some(hyphen) = y_hyphen
-                    && is_long_gismu_stem(&form)
-                {
-                    pieces.push(ExpandedInput::PinnedLongRafsi(new!(PinnedLongRafsi {
-                        stem: form,
-                        hyphen,
+                let y_hyphen = hyphen_after
+                    .clone()
+                    .filter(|hyphen| matches!(hyphen.as_str(), "y" | "y'"));
+                if y_hyphen.is_some() && is_long_gismu_stem(&form) {
+                    pieces.push(ExpandedInput::KeptRafsi(new!(KeptRafsi {
+                        form,
+                        source: None,
+                        hyphen_after: y_hyphen,
                     })));
                 } else {
                     return Err(missing());
@@ -949,38 +976,49 @@ fn decomposition_pieces(
     Ok(pieces)
 }
 
-/// How a sourced final part behaves: the full source word when the form is
-/// that word, and one rafsi otherwise.
+/// Whether a piece is a final part of its input.
 #[requires(true)]
 #[ensures(true)]
-fn final_part_kind(entry: &jbotci_dictionary::DictionaryEntry<'_>, form: &str) -> FinalPartKind {
-    let is_full_word = normalize_lookup_query(entry.word) == normalize_lookup_query(form);
-    if !is_full_word {
-        return FinalPartKind::Rafsi;
-    }
-    if entry.word_type.is_gismu_like() {
-        FinalPartKind::Gismu
-    } else if word_type_is_direct_brivla(entry.word_type) {
-        FinalPartKind::FullBrivla
-    } else {
-        FinalPartKind::Rafsi
+fn is_final_part_piece(piece: &ExpandedInput<'_>) -> bool {
+    matches!(piece, ExpandedInput::FinalPart(_))
+}
+
+/// Whether a piece carries a prescribed hyphen. Only a kept rafsi can:
+/// a final part is the last piece of its input, so it has no internal
+/// joint after it.
+#[requires(true)]
+#[ensures(true)]
+fn piece_carries_prescribed_hyphen(piece: &ExpandedInput<'_>) -> bool {
+    match piece {
+        ExpandedInput::KeptRafsi(kept) => kept.hyphen_after.is_some(),
+        _ => false,
     }
 }
 
-/// The kind of an unsourced final part, when it can end a lujvo as itself.
-///
-/// The morphology classifies the form alone: a gismu or a fu'ivla can end a
-/// lujvo, and each is then its own source. Any other form names no word.
+/// The kind of a final part, from the morphology alone: a gismu form,
+/// a fu'ivla form, or one rafsi otherwise. The dictionary supplies only
+/// the source. The one exception is a form the morphology reads as a
+/// whole lujvo: when it is the source word itself, it is that word's
+/// full brivla form.
 #[requires(true)]
-#[ensures(match &ret { Ok(kind) => kind.is_none_or(|kind| kind != FinalPartKind::Rafsi), Err(_) => true })]
-fn self_sourced_final_kind(
+#[ensures(match &ret { Ok(kind) => kind != &FinalPartKind::Gismu || GismuShape::classify(form).is_some(), Err(_) => true })]
+fn final_part_kind(
     form: &str,
+    entry: Option<&jbotci_dictionary::DictionaryEntry<'_>>,
     cancellation: &CancellationToken,
-) -> Result<Option<FinalPartKind>, JvozbaError> {
+) -> Result<FinalPartKind, JvozbaError> {
     Ok(match word_kind_of_form(form, cancellation)? {
-        Some(WordKind::Gismu) => Some(FinalPartKind::Gismu),
-        Some(WordKind::Fuhivla) => Some(FinalPartKind::FullBrivla),
-        _ => None,
+        Some(WordKind::Gismu) => FinalPartKind::Gismu,
+        Some(WordKind::Fuhivla) => FinalPartKind::FullBrivla,
+        Some(WordKind::Lujvo)
+            if entry.is_some_and(|entry| {
+                normalize_lookup_query(entry.word) == normalize_lookup_query(form)
+                    && word_type_is_direct_brivla(entry.word_type)
+            }) =>
+        {
+            FinalPartKind::FullBrivla
+        }
+        _ => FinalPartKind::Rafsi,
     })
 }
 
@@ -990,19 +1028,29 @@ fn self_sourced_final_kind(
 /// vowel after it through the morphology shape classifier: only a gismu
 /// shape passes.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret || form.chars().count() == 4)]
 fn is_long_gismu_stem(form: &str) -> bool {
     form.chars().count() == 4 && GismuShape::classify(&format!("{form}a")).is_some()
 }
 
-/// Whether `form` is an unknown fu'ivla rafsi: a fu'ivla rafsi form
-/// (a full fu'ivla word, or a stem that the morphology reads as a
-/// fu'ivla rafsi before its hyphen) that names no dictionary fu'ivla
-/// at all: not a dictionary word, not a short stem of one, and not any
-/// dictionary rafsi. Such a form cannot round-trip without a
-/// dictionary entry.
+/// Whether a dictionary gismu claims this long rafsi as its own: the
+/// rafsi index holds a universal-short claimant for it.
 #[requires(true)]
 #[ensures(true)]
+fn dictionary_gismu_claims_long_stem(dictionary: &Dictionary<'_>, stem: &str) -> bool {
+    dictionary
+        .lookup_rafsi(&LookupKey::from_stored(stem))
+        .any(|matched| matched.source == RafsiSource::UniversalShort)
+}
+
+/// Whether `form` is an unknown fu'ivla rafsi: a fu'ivla rafsi form
+/// (a full fu'ivla word, or a stem that the morphology reads as a
+/// fu'ivla rafsi before its hyphen) that the decomposition's one
+/// predicate, `fuivla_rafsi_source_set`, finds no dictionary fu'ivla
+/// for. Such a form cannot round-trip without a dictionary entry.
+#[requires(true)]
+#[ensures(true)]
+#[expensive_ensures(match &ret { Ok(unknown) => !unknown || fuivla_rafsi_source_set(dictionary, form).is_empty(), Err(_) => true })]
 fn is_unknown_fuhivla_form(
     dictionary: &Dictionary<'_>,
     form: &str,
@@ -1010,12 +1058,7 @@ fn is_unknown_fuhivla_form(
 ) -> Result<bool, JvozbaError> {
     let is_fuhivla_form = is_fuhivla_rafsi_form(form)
         || word_kind_of_form(form, cancellation)? == Some(WordKind::Fuhivla);
-    Ok(is_fuhivla_form
-        && fuivla_rafsi_source_set(dictionary, form).is_empty()
-        && dictionary
-            .lookup_rafsi(&LookupKey::from_stored(form))
-            .next()
-            .is_none())
+    Ok(is_fuhivla_form && fuivla_rafsi_source_set(dictionary, form).is_empty())
 }
 
 /// The morphology kind of one word form, or `None` when it is not one word.
@@ -1051,16 +1094,16 @@ fn long_gismu_stem(form: &str) -> String {
 /// self-sourced candidate made here is the final full word. Both forms
 /// of a sourced part are the same kept part, so the scorer still cannot
 /// re-choose a different rafsi.
-#[requires(!form.is_empty())]
+#[requires(part.kind != FinalPartKind::Gismu || GismuShape::classify(&part.form).is_some())]
 #[ensures(!ret.is_empty())]
 fn final_part_candidates(
-    form: &str,
-    kind: FinalPartKind,
+    part: &FinalPart,
     is_last_input: bool,
     stem: Option<String>,
     mode: JvozbaMode,
 ) -> Vec<LujvoBuildPart> {
-    match (kind, is_last_input, mode) {
+    let form = &part.form;
+    match (part.kind, is_last_input, mode) {
         (FinalPartKind::Gismu, _, JvozbaMode::Cmevla)
         | (FinalPartKind::Gismu, false, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::Rafsi(long_gismu_stem(form)))]
@@ -1078,7 +1121,11 @@ fn final_part_candidates(
         (FinalPartKind::FullBrivla, true, _) => {
             vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
         }
-        (FinalPartKind::Rafsi, _, _) => vec![new!(LujvoBuildPart::Rafsi(form.to_owned()))],
+        // A kept rafsi, and a name rafsi outside the one case the caller
+        // handles (ending a lujvo), are themselves in every position.
+        (FinalPartKind::Rafsi | FinalPartKind::NameRafsi, _, _) => {
+            vec![new!(LujvoBuildPart::Rafsi(form.to_owned()))]
+        }
     }
 }
 
@@ -1087,6 +1134,7 @@ fn final_part_candidates(
 /// entry. A self-sourced part has no stem candidate at all.
 #[requires(true)]
 #[ensures(true)]
+#[expensive_ensures(ret.as_ref().is_none_or(|stem| fuivla_rafsi_names_entry(dictionary, stem, source)))]
 fn kept_fuivla_stem(dictionary: &Dictionary<'_>, form: &str, source: EntryIndex) -> Option<String> {
     let stem = fuivla_stem_rafsi(form)?;
     fuivla_rafsi_names_entry(dictionary, &stem, source).then_some(stem)
@@ -1099,6 +1147,7 @@ fn build_candidate_lists(
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
     cancellation: &CancellationToken,
+    allow_final_rafsi_fallback: bool,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
     let total_count = inputs.len();
     inputs
@@ -1111,6 +1160,7 @@ fn build_candidate_lists(
                 index + 1 == total_count,
                 input.clone(),
                 cancellation,
+                allow_final_rafsi_fallback,
             )
         })
         .collect()
@@ -1124,6 +1174,7 @@ fn candidate_list_for_input(
     is_last_input: bool,
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
+    allow_final_rafsi_fallback: bool,
 ) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
     match input {
         ExpandedInput::FixedRafsi(typed) => {
@@ -1186,56 +1237,77 @@ fn candidate_list_for_input(
                 None => new!(LujvoBuildPart::Rafsi(form)),
             }])
         }
-        ExpandedInput::KeptFuhivlaStem(kept) => {
-            let data!(KeptFuhivlaStem { form, hyphen, .. }) = kept.into_data();
-            Ok(vec![new!(LujvoBuildPart::RafsiWithHyphen {
-                text: form,
-                hyphen,
-            })])
-        }
-        ExpandedInput::KeptFinalPart(kept) => {
-            let data!(KeptFinalPart { form, kind, source }) = kept.into_data();
-            let stem = if kind == FinalPartKind::FullBrivla && !is_last_input {
-                kept_fuivla_stem(dictionary, &form, source)
-            } else {
-                None
-            };
-            Ok(final_part_candidates(
-                &form,
-                kind,
-                is_last_input,
-                stem,
-                mode,
-            ))
-        }
-        ExpandedInput::SelfSourcedFinalPart(part) => {
-            let data!(SelfSourcedFinalPart { form, kind }) = part.into_data();
+        ExpandedInput::FinalPart(part) => {
             // An unlisted fu'ivla is accepted only as the final part, as
             // the word itself. In a non-final position it is refused as a
             // word with no dictionary entry.
-            if kind == FinalPartKind::FullBrivla && !is_last_input {
-                return Err(JvozbaError::NoDictionaryEntry { offending: form });
+            if part.source.is_none() && part.kind == FinalPartKind::FullBrivla && !is_last_input {
+                return Err(JvozbaError::NoDictionaryEntry {
+                    offending: part.form.clone(),
+                });
             }
-            Ok(final_part_candidates(
-                &form,
-                kind,
-                is_last_input,
-                None,
-                mode,
-            ))
-        }
-        ExpandedInput::PinnedLongRafsi(pinned) => {
-            let data!(PinnedLongRafsi { stem, hyphen }) = pinned.into_data();
-            Ok(vec![new!(LujvoBuildPart::RafsiWithHyphen {
-                text: stem,
-                hyphen,
-            })])
+            // An unlisted gismu whose long rafsi is a dictionary gismu's
+            // long rafsi reads back as that gismu, so it is refused
+            // wherever it would supply the long rafsi.
+            if part.source.is_none()
+                && part.kind == FinalPartKind::Gismu
+                && (mode == JvozbaMode::Cmevla || !is_last_input)
+                && dictionary_gismu_claims_long_stem(dictionary, &long_gismu_stem(&part.form))
+            {
+                return Err(JvozbaError::NoDictionaryEntry {
+                    offending: part.form.clone(),
+                });
+            }
+            // A name rafsi that must end a lujvo takes the source word's
+            // scored final forms, as a dictionary piece does.
+            if part.kind == FinalPartKind::NameRafsi && is_last_input && mode == JvozbaMode::Lujvo {
+                let source = part.source.expect("a name rafsi names a dictionary word");
+                let entry = dictionary
+                    .entry_for_index(source)
+                    .expect("resolved entry index");
+                return candidate_list_for_entry(mode, dictionary, true, source, entry);
+            }
+            let stem = match part.source {
+                Some(source) if part.kind == FinalPartKind::FullBrivla && !is_last_input => {
+                    kept_fuivla_stem(dictionary, &part.form, source)
+                }
+                _ => None,
+            };
+            let mut candidates = final_part_candidates(&part, is_last_input, stem, mode);
+            // In cmevla mode a kept rafsi also offers its source word's
+            // forms, so the consonant-final preference has them to pick.
+            // In lujvo mode they are offered only on the fallback attempt,
+            // when the kept form could not join the next input.
+            if part.kind == FinalPartKind::Rafsi
+                && part.source.is_some()
+                && (mode == JvozbaMode::Cmevla || (allow_final_rafsi_fallback && !is_last_input))
+            {
+                let source = part.source.expect("a kept rafsi names a source");
+                let entry = dictionary
+                    .entry_for_index(source)
+                    .expect("resolved entry index");
+                candidates.extend(candidate_list_for_entry(
+                    mode,
+                    dictionary,
+                    is_last_input,
+                    source,
+                    entry,
+                )?);
+                candidates = unique_preserving_order(candidates);
+            }
+            Ok(candidates)
         }
         ExpandedInput::UnlistedWord(word_text) => {
             let canonical_word = normalized_spelling(word_text);
             let offending = offending_spelling(word_text, &canonical_word);
-            non_dictionary_word_candidates(mode, is_last_input, &canonical_word, cancellation)?
-                .ok_or(JvozbaError::NoDictionaryEntry { offending })
+            non_dictionary_word_candidates(
+                mode,
+                dictionary,
+                is_last_input,
+                &canonical_word,
+                cancellation,
+            )?
+            .ok_or(JvozbaError::NoDictionaryEntry { offending })
         }
     }
 }
@@ -1341,6 +1413,7 @@ fn candidate_list_for_entry(
 })]
 fn non_dictionary_word_candidates(
     mode: JvozbaMode,
+    dictionary: &Dictionary<'_>,
     is_last_input: bool,
     canonical_word: &str,
     cancellation: &CancellationToken,
@@ -1358,6 +1431,15 @@ fn non_dictionary_word_candidates(
     // gismu non-finally and in cmevla mode, and the full fu'ivla in the
     // final position (an unlisted fu'ivla is accepted only there).
     let full = canonicalize_text(word.phonemes().as_str());
+    // An unlisted gismu whose long rafsi is a dictionary gismu's long
+    // rafsi reads back as that gismu, so it supplies no stem candidate
+    // and is refused as a word with no dictionary entry by the caller.
+    if word.kind() == WordKind::Gismu
+        && (mode == JvozbaMode::Cmevla || !is_last_input)
+        && dictionary_gismu_claims_long_stem(dictionary, &long_gismu_stem(&full))
+    {
+        return Ok(None);
+    }
     let candidate = match word.kind() {
         WordKind::Gismu if mode == JvozbaMode::Cmevla || !is_last_input => {
             new!(LujvoBuildPart::Rafsi(long_gismu_stem(&full)))
@@ -1370,21 +1452,6 @@ fn non_dictionary_word_candidates(
         _ => return Ok(None),
     };
     Ok(Some(vec![candidate]))
-}
-
-/// Segment one user piece. An interrupt is not "this is not a word".
-#[requires(true)]
-#[ensures(true)]
-fn segment_for_jvozba(
-    text: &str,
-    cancellation: &CancellationToken,
-) -> Result<Option<Vec<WordLike>>, JvozbaError> {
-    let options = MorphologyOptions::default().with_cancellation(cancellation);
-    match segment_words_with_modifiers_with_options_and_source_id(text, &options, None) {
-        Ok(words) => Ok(Some(words)),
-        Err(error) if error.is_interrupted() => Err(JvozbaError::Interrupted),
-        Err(_) => Ok(None),
-    }
 }
 
 #[requires(true)]
@@ -1557,6 +1624,7 @@ fn morphology_lujvo_parts(
 fn decomposition_from_parts<'a>(
     dictionary: &Dictionary<'a>,
     parts: Vec<LujvoPart>,
+    origin: LujvoDecompositionOrigin,
 ) -> Option<LujvoDecomposition<'a>> {
     let mut remaining = parts.into_iter().peekable();
     let segments = std::iter::from_fn(|| {
@@ -1581,17 +1649,8 @@ fn decomposition_from_parts<'a>(
     Some(new!(LujvoDecomposition {
         segments: segments,
         source_words: source_words,
+        origin: origin,
     }))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn all_rafsi_segments_have_sources(decomposition: &LujvoDecomposition<'_>) -> bool {
-    decomposition
-        .segments
-        .iter()
-        .filter(|segment| matches!(segment.segment, LujvoPart::Rafsi(_)))
-        .all(|segment| !segment.sources.is_empty())
 }
 
 #[requires(true)]
@@ -1793,36 +1852,32 @@ fn sources_match(
                 }
             }
             Some(ExpandedInput::KeptRafsi(kept)) => {
-                let pinned = surface == kept.form.as_str() || names_entry(kept.source);
+                // A sourced kept rafsi is checked by its source: the
+                // parsed surface already equals the candidate form
+                // (`lujvo_parts_match` ran first), so the entry test is
+                // the whole check. A sourceless one is a pinned long
+                // gismu rafsi, whose surface test is the whole check.
+                let pinned = match kept.source {
+                    Some(source) => names_entry(source),
+                    None => surface == kept.form.as_str(),
+                };
                 if !pinned {
                     return false;
                 }
             }
-            Some(ExpandedInput::KeptFuhivlaStem(kept)) => {
-                let pinned = surface == kept.form.as_str() || names_entry(kept.source);
+            Some(ExpandedInput::FinalPart(part)) => {
+                let pinned = match part.source {
+                    Some(source) => names_entry(source),
+                    // A self-sourced part has no source to test: its
+                    // full form, or its long stem for a gismu, is the
+                    // whole check.
+                    None => {
+                        surface == part.form.as_str()
+                            || (part.kind == FinalPartKind::Gismu
+                                && surface == long_gismu_stem(&part.form))
+                    }
+                };
                 if !pinned {
-                    return false;
-                }
-            }
-            Some(ExpandedInput::KeptFinalPart(kept)) => {
-                let pinned = surface == kept.form.as_str()
-                    || (kept.kind == FinalPartKind::Gismu
-                        && surface == long_gismu_stem(&kept.form))
-                    || names_entry(kept.source);
-                if !pinned {
-                    return false;
-                }
-            }
-            Some(ExpandedInput::SelfSourcedFinalPart(part_form)) => {
-                let pinned = surface == part_form.form.as_str()
-                    || (part_form.kind == FinalPartKind::Gismu
-                        && surface == long_gismu_stem(&part_form.form));
-                if !pinned {
-                    return false;
-                }
-            }
-            Some(ExpandedInput::PinnedLongRafsi(pinned)) => {
-                if surface != pinned.stem.as_str() {
                     return false;
                 }
             }
@@ -3385,6 +3440,9 @@ mod tests {
             })
         );
         assert!(built(&[word("kukte"), word("tciile")]).ends_with("tciiles"));
+        // Scoring prefers a form that ends in a consonant on its own;
+        // the added `s` is used only when no such valid form exists.
+        assert_eq!(built(&[word("klama"), word("jbobau")]), "klajboban");
         // A vowel-final rafsi before a vowel-initial fu'ivla takes the
         // `y'` joint, in every piece path, because the built word must
         // be one cmevla as the segmenter decides: the hiatus spelling
@@ -3415,6 +3473,130 @@ mod tests {
                 "{inputs:?}"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_kept_final_rafsi_switches_only_at_a_joint_that_cannot_join() {
+        // A kept vowel-final rafsi (`bau`, `gau`, `si'o`, `cku`) cannot
+        // join a vowel-initial next input. At that one joint the build
+        // switches to another rafsi of the same source word; every other
+        // kept rafsi stays kept, and the source of every part is
+        // unchanged.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let built = |inputs: &[JvozbaInput]| {
+            build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, inputs, &token)
+                .expect("the joint switches to another rafsi of the source")
+                .word
+                .clone()
+        };
+        assert_eq!(built(&[word("jbobau"), word("onji")]), "jbobany'onji");
+        assert_eq!(
+            built(&[word("bridi"), word("jbobau"), word("onji")]),
+            "brijbobany'onji"
+        );
+        assert_eq!(built(&[word("bairgau"), word("onji")]), "bairgasny'onji");
+        // `si'o` itself joins `cku` with its `r` hyphen, so it stays;
+        // only the `cku` joint switches, to `cukt`. (Main re-chose
+        // both, giving `sibycukty'onji`.)
+        assert_eq!(built(&[word("si'ocku"), word("onji")]), "si'orcukty'onji");
+        // A joint that can join keeps the kept form, and a kept rafsi
+        // in the final position never switches.
+        assert_eq!(built(&[word("klasi'o"), word("bajra")]), "klasi'obajra");
+        assert_eq!(built(&[word("klama"), word("jbobau")]), "klajbobau");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_unlisted_gismu_whose_long_rafsi_is_claimed_is_refused() {
+        // `rimne` and `rimno` are unlisted gismu whose long rafsi
+        // `rimn` is `rimni`'s own long rafsi, so a built word would
+        // read back as `rimni`. They are refused with the named error
+        // wherever they would supply that long rafsi, in every mode,
+        // while the full word in the final lujvo position is accepted.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        // Non-final in both modes, and final in cmevla mode (which
+        // supplies the long rafsi there too).
+        for (mode, inputs) in [
+            (JvozbaMode::Lujvo, vec![word("rimne"), word("bajra")]),
+            (JvozbaMode::Lujvo, vec![word("rimno"), word("bajra")]),
+            (JvozbaMode::Cmevla, vec![word("rimne"), word("bajra")]),
+            (JvozbaMode::Cmevla, vec![word("rimno"), word("bajra")]),
+            (JvozbaMode::Cmevla, vec![word("bajra"), word("rimne")]),
+            (JvozbaMode::Cmevla, vec![word("bajra"), word("rimno")]),
+        ] {
+            assert!(
+                matches!(
+                    build_best_jvozba_detailed(mode, dictionary, &inputs, &token),
+                    Err(JvozbaError::NoDictionaryEntry { .. })
+                ),
+                "{mode:?} {inputs:?}"
+            );
+        }
+        // The klarimne decomposition path (self-sourced final part).
+        assert_eq!(
+            build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[word("klarimne"), word("klama")],
+                &token,
+            ),
+            Err(JvozbaError::NoDictionaryEntry {
+                offending: "rimne".to_owned(),
+            })
+        );
+        // The full word finally is accepted as itself.
+        let built = build_best_jvozba_detailed(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &[word("bajra"), word("rimne")],
+            &token,
+        )
+        .expect("the full gismu form is its own final part");
+        assert!(built.word.ends_with("rimne"), "{}", built.word);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_cmevla_input_keeps_its_rafsi_like_an_input_lujvo() {
+        // A cmevla that decomposes like a lujvo gets the same treatment
+        // as an input lujvo: jvozba accepts what it builds, its rafsi
+        // are kept, and its long final rafsi stays long when it moves
+        // earlier.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let built = |mode: JvozbaMode, inputs: &[JvozbaInput]| {
+            build_best_jvozba_detailed(mode, dictionary, inputs, &token)
+                .expect("the cmevla input keeps its rafsi")
+                .word
+                .clone()
+        };
+        assert_eq!(
+            built(JvozbaMode::Lujvo, &[word("lefmybaj"), word("klama")]),
+            "lefmybajykla"
+        );
+        assert_eq!(
+            built(JvozbaMode::Lujvo, &[word("lojbang"), word("klama")]),
+            "lojbangykla"
+        );
+        // As the last part of a lujvo the name rafsi takes the source
+        // word's scored final forms, as a dictionary piece does.
+        assert_eq!(
+            built(JvozbaMode::Lujvo, &[word("klama"), word("lojbang")]),
+            "klalojbau"
+        );
+        assert_eq!(
+            built(JvozbaMode::Cmevla, &[word("lefmo"), word("bajra")]),
+            "lefmybaj"
+        );
     }
 
     #[test]
@@ -3452,6 +3634,189 @@ mod tests {
                     "{} is not one cmevla word",
                     result.word
                 );
+                // A built cmevla either decomposes back (the cmevla
+                // round-trip) or is a name with the added `s`: its
+                // spelling without the `s` is one word that is not a
+                // cmevla, which is why the `s` was added.
+                match decompose_lujvo_like(dictionary, &result.word, &token)
+                    .expect("a built word decomposes without interruption")
+                {
+                    Some(decomposition) => {
+                        // The joined spelling round-trips. Segment
+                        // granularity may differ: a built segment can be
+                        // a whole fu'ivla that itself decomposes into
+                        // rafsi. A named part error is a listed reason,
+                        // not a round-trip.
+                        match decomposition_pieces(dictionary, &result.word, &decomposition, &token)
+                        {
+                            Ok(_) => {
+                                let surfaces = decomposition
+                                    .segments
+                                    .iter()
+                                    .map(|segment| {
+                                        canonicalize_text(segment.segment.phonemes().as_str())
+                                    })
+                                    .collect::<String>();
+                                let expected = result
+                                    .segments
+                                    .iter()
+                                    .map(|segment| segment.text.clone())
+                                    .collect::<String>();
+                                assert_eq!(surfaces, expected, "decomposition of {}", result.word);
+                            }
+                            Err(JvozbaError::LujvoPartWithoutSource { .. })
+                            | Err(JvozbaError::AmbiguousFuivlaRafsi { .. }) => {}
+                            Err(error) => {
+                                panic!("decomposition of {} failed: {error}", result.word)
+                            }
+                        }
+                    }
+                    None => {
+                        // Two named reasons remain: the word is a name
+                        // with the added `s`, or its own decomposition
+                        // names a part with no source (or an ambiguous
+                        // fu'ivla rafsi).
+                        // A final consonant is name-forming when the
+                        // stem without it is not itself a cmevla: the
+                        // consonant was added, or a name rafsi supplies
+                        // it, and the stem has no name reading of its own.
+                        let added_s = result
+                            .word
+                            .char_indices()
+                            .next_back()
+                            .filter(|(_, last)| !"aeiou".contains(*last))
+                            .is_some_and(|(index, _)| {
+                                match single_bare_word(&result.word[..index], &token) {
+                                    Ok(Some(base)) => base.kind() != WordKind::Cmevla,
+                                    Ok(None) => true,
+                                    Err(_) => false,
+                                }
+                            });
+                        let has_named_part_error = |text: &str| {
+                            fallback_lujvo_part_candidates(text)
+                                .into_iter()
+                                .filter_map(|parts| {
+                                    decomposition_from_parts(
+                                        dictionary,
+                                        parts,
+                                        LujvoDecompositionOrigin::Cmevla,
+                                    )
+                                })
+                                .any(|decomposition| {
+                                    matches!(
+                                        decomposition_pieces(
+                                            dictionary,
+                                            text,
+                                            &decomposition,
+                                            &token
+                                        ),
+                                        Err(JvozbaError::LujvoPartWithoutSource { .. })
+                                            | Err(JvozbaError::AmbiguousFuivlaRafsi { .. })
+                                    )
+                                })
+                        };
+                        // The same check on the word without its final
+                        // consonant covers a name built by adding that
+                        // consonant to a lujvo-shaped stem.
+                        let stemmed = result
+                            .word
+                            .char_indices()
+                            .next_back()
+                            .filter(|(_, last)| !"aeiou".contains(*last))
+                            .map(|(index, _)| &result.word[..index]);
+                        let named_part_error = has_named_part_error(&result.word)
+                            || stemmed.is_some_and(|stem| has_named_part_error(stem))
+                            || stemmed.is_some_and(|stem| {
+                                decompose_lujvo_like(dictionary, stem, &token)
+                                    .is_ok_and(|parts| parts.is_some())
+                                    || fallback_lujvo_part_candidates(stem).into_iter().any(
+                                        |parts| {
+                                            decomposition_from_parts(
+                                                dictionary,
+                                                parts,
+                                                LujvoDecompositionOrigin::Cmevla,
+                                            )
+                                            .is_some()
+                                        },
+                                    )
+                            });
+                        // A name-final form is also a named reason: the
+                        // last segment is the final source word without
+                        // its final vowel (`klam` for `klama`), which is
+                        // a cmevla form, not a lujvo rafsi.
+                        let final_word = match &inputs[1] {
+                            JvozbaInput::Word(text) => text.trim_start_matches('.'),
+                            _ => "",
+                        };
+                        // Or the word is the lujvo build of the same
+                        // inputs with its final part in name form: the
+                        // final vowel dropped, or a consonant added
+                        // after it (`bau` -> `ban`, `spe` -> `spen`).
+                        let lujvo_counterpart = build_best_jvozba_detailed(
+                            JvozbaMode::Lujvo,
+                            dictionary,
+                            &inputs,
+                            &token,
+                        )
+                        .ok();
+                        let name_final = !final_word.is_empty()
+                            && (result.word.ends_with(final_word)
+                                || final_word
+                                    .strip_suffix(['a', 'e', 'i', 'o', 'u'])
+                                    .is_some_and(|stem| {
+                                        !stem.is_empty() && result.word.ends_with(stem)
+                                    }))
+                            || lujvo_counterpart.is_some_and(|counterpart| {
+                                // The two builds agree everywhere except
+                                // the final rafsi (at most five letters
+                                // with its hyphen), which the cmevla
+                                // carries in name form.
+                                let common = counterpart
+                                    .word
+                                    .bytes()
+                                    .zip(result.word.bytes())
+                                    .take_while(|(left, right)| left == right)
+                                    .count();
+                                common >= counterpart.word.len().saturating_sub(7)
+                                    && result.word.len() <= counterpart.word.len() + 1
+                            });
+                        // Or the final part is in name form: the word
+                        // ends in a consonant-final rafsi of the final
+                        // source entry (`gug` for `gu'e`), which a lujvo
+                        // decomposition does not read back as that entry.
+                        let name_rafsi_final = plan_expansion(dictionary, &inputs[1], &token)
+                            .ok()
+                            .and_then(|plan| {
+                                let mut expanded = Vec::new();
+                                plan.append_to(&mut expanded);
+                                expanded.last().cloned()
+                            })
+                            .and_then(|last_piece| {
+                                candidate_list_for_input(
+                                    JvozbaMode::Cmevla,
+                                    dictionary,
+                                    true,
+                                    last_piece,
+                                    &token,
+                                    false,
+                                )
+                                .ok()
+                            })
+                            .is_some_and(|candidates| {
+                                candidates.iter().any(|candidate| {
+                                    let text = candidate.as_text();
+                                    ends_with_consonant(text)
+                                        && (result.word.ends_with(text)
+                                            || result.word.ends_with(&format!("{text}s")))
+                                })
+                            });
+                        assert!(
+                            added_s || named_part_error || name_final || name_rafsi_final,
+                            "cmevla {} neither decomposes nor has a named reason",
+                            result.word
+                        );
+                    }
+                }
             }
         }
         assert!(built_count > 0, "the sweep must build some words");
@@ -3464,9 +3829,8 @@ mod tests {
     fn expected_source_entry(input: &ExpandedInput<'_>) -> Option<EntryIndex> {
         match input {
             ExpandedInput::DictionaryWord(entry) => Some(*entry),
-            ExpandedInput::KeptRafsi(kept) => Some(kept.source),
-            ExpandedInput::KeptFuhivlaStem(kept) => Some(kept.source),
-            ExpandedInput::KeptFinalPart(kept) => Some(kept.source),
+            ExpandedInput::KeptRafsi(kept) => kept.source,
+            ExpandedInput::FinalPart(part) => part.source,
             _ => None,
         }
     }
@@ -3476,8 +3840,8 @@ mod tests {
     #[ensures(true)]
     fn expected_self_source_form(input: &ExpandedInput<'_>) -> Option<String> {
         match input {
-            ExpandedInput::SelfSourcedFinalPart(part) => Some(part.form.clone()),
-            ExpandedInput::PinnedLongRafsi(pinned) => Some(pinned.stem.clone()),
+            ExpandedInput::FinalPart(part) if part.source.is_none() => Some(part.form.clone()),
+            ExpandedInput::KeptRafsi(kept) if kept.source.is_none() => Some(kept.form.clone()),
             ExpandedInput::FixedRafsi(text) => Some(canonicalize_text(text)),
             ExpandedInput::UnlistedWord(text) => Some(normalized_spelling(text)),
             _ => None,
@@ -3533,13 +3897,15 @@ mod tests {
             .filter(|segment| segment.kind.is_rafsi());
         for (segment, input) in rafsi_segments.zip(expanded.iter()) {
             match expected_source_entry(input) {
-                // A fu'ivla rafsi part must name its exact source in the
-                // decomposition too: that is where a full form was once
-                // hijacked to another fu'ivla (`tci'ilo` to `tci'ile`).
-                // An ordinary rafsi can be a shared universal form
-                // (`tend` for both `tendo` and `tende`), whose primary
-                // decomposition source is the higher-ranked claimant;
-                // `sources_match` above is its source check.
+                // Every sourced part is compared against its source
+                // entry. A fu'ivla rafsi part must name its exact source
+                // in the decomposition's source set: that is where a full
+                // form was once hijacked to another fu'ivla (`tci'ilo`
+                // to `tci'ile`). An ordinary rafsi can be a shared
+                // universal form (`tend` for both `tendo` and `tende`),
+                // whose decomposition lists only the higher-ranked
+                // claimant, so there the expected entry must be a
+                // claimant of the parsed form.
                 Some(entry) if segment.kind == DictionaryLujvoSegmentKind::FuivlaRafsi => {
                     assert!(
                         segment
@@ -3550,7 +3916,24 @@ mod tests {
                         result.word
                     )
                 }
-                Some(_) => {}
+                Some(entry) => {
+                    let surface = canonicalize_text(segment.segment.phonemes().as_str());
+                    let is_claimant = segment
+                        .sources
+                        .iter()
+                        .any(|source| source.entry_index == entry)
+                        || dictionary
+                            .lookup_rafsi(&LookupKey::from_stored(&surface))
+                            .any(|matched| matched.entry_index == entry)
+                        || fuivla_rafsi_source_set(dictionary, &surface)
+                            .iter()
+                            .any(|source| source.entry_index == entry);
+                    assert!(
+                        is_claimant,
+                        "a part of {} does not name its source entry",
+                        result.word
+                    );
+                }
                 None => {
                     // A self-sourced part names itself. Its stem can also
                     // be the shared universal form of a dictionary word
