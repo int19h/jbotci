@@ -636,7 +636,7 @@ mod tests {
             !cmevla_decompositions.is_empty(),
             "no cmevla entry carries a precomputed decomposition"
         );
-        // The cmevla fallback only accepts a split whose every rafsi names a
+        // The index only carries a cmevla split whose every rafsi names a
         // word, which is what keeps a name that merely splits cleanly out of
         // the index.
         for lujvo_entry in cmevla_decompositions {
