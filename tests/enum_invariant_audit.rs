@@ -48,24 +48,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The builder accepts raw rafsi text so it can report invalid input.",
     ),
     (
-        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::KeptFinalPart",
-        "The payload is a validated kept final part.",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::KeptFuhivlaStem",
-        "The payload is a validated kept fu'ivla stem.",
+        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::FinalPart",
+        "The payload is a validated final part.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::KeptRafsi",
         "The payload is a validated kept rafsi.",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::PinnedLongRafsi",
-        "The payload is a validated pinned long rafsi.",
-    ),
-    (
-        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::SelfSourcedFinalPart",
-        "The payload is a validated self-sourced final part.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::UnlistedWord",
@@ -84,8 +72,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The kind is a closed selector for a kept final part.",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameRafsi",
+        "The kind is a closed selector for a final part.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::Rafsi",
         "The kind is a closed selector for a kept final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:LujvoDecompositionOrigin::Cmevla",
+        "The origin is a closed selector for a decomposition.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:LujvoDecompositionOrigin::Lujvo",
+        "The origin is a closed selector for a decomposition.",
     ),
     (
         "crates/jbotci-output/src/lib.rs:OutputError::Limit",
