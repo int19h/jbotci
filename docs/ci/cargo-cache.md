@@ -268,14 +268,8 @@ When the executable matches the Cargo 1.100.0 build-script place, a missing comp
 
 Strace's `-Y` option supplies process names, including names for short-lived threads.
 For an unknown PID, the reader also attempts a live `/proc` snapshot for diagnostics.
-Unavailable identity fields remain null. A snapshot does not carry a Cargo unit.
-A thread names its leader with a thread group id.
-When that id is not the child, and this trace follows that leader, the parser attributes the child to that leader.
-A process is its own thread group.
-When the snapshot names a parent that this trace follows, the parser attributes that process to that parent.
-The unit then comes from that process.
-When the snapshot names neither, a later `clone`, `fork`, `vfork`, or `clone3` result attributes the child.
-The parser does not use an interrupted fork that the child itself does not name.
+Unavailable identity fields remain null. These snapshots never determine a Cargo unit's ownership.
+Only reported fork results supply the parent context for input accounting.
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
 
 A process-wide exit can interrupt a clone before strace reports the new thread ID.
@@ -283,23 +277,18 @@ The new thread then emits only teardown placeholders and a termination event.
 If every buffered event matches those exact forms, the parser closes that PID.
 Its journal records the accepted placeholders and the explicit termination as `unattributed-exit`.
 It never discards an exec, directory change, file open, or other unknown operation through this rule.
-Those events remain buffered until a traced parent or a reported clone result is known.
-When neither is known, the trace fails.
+Those events remain buffered until the reported parent context arrives.
 
 An exit ends that process generation.
 A later event for the same PID starts a new generation.
-The new generation does not keep the old unit, the old working directory, or the old buffered events.
-A clone result for the old generation does not claim the new generation.
-When no traced owner is known for the new generation, the trace fails.
-When that generation exits with no file open, no directory change, and no completed exec, the trace does not fail.
+The new generation does not keep the old unit, the old working directory, the old identity, or the old buffered events.
+The trace does not fail for one unknown generation.
+That generation has no known owner.
+It exits with no file open, no directory change, and no completed exec.
 The killed child of `sh -c sleep` is in this group.
 Strace shows an unfinished exec and a kill.
 The child reads no build input.
-A resumed file read stays with the generation that started the read.
-When the trace has no saved call for that read, the trace fails.
-An exited owner does not adopt a new process while that owner pid can still be reused.
-When the trace ends and that pid was not reused, the exited owner adopts the child.
-When the leader exits and the trace does not reuse that leader pid, a thread uses that leader.
+When a resumed file read has no saved call, the trace fails.
 
 An abbreviated or genuinely incomplete trace still fails CI and prevents a cache save.
 When the tests pass, an undeclared read must still fail the input contract.
