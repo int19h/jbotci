@@ -611,6 +611,12 @@ class Parser:
         self.interrupted_forks: list[dict] = []
         # Unfinished text kept after an exit, so a later resume can still be joined.
         self.resumable: dict[int, str] = {}
+        # The same text, kept with the process generation that started the call.
+        # A reused pid must not drop a resume of that call.
+        self.resumable_generation: dict[tuple[int, int], tuple[str, Process]] = {}
+        # An exited owner does not adopt a new child until the trace ends and
+        # that owner pid was not reused. A clone result can still adopt earlier.
+        self._accept_exited_owner = False
         # Children already attached from a snapshot or a clone result. A later
         # clone result for the same child must not replay those events again.
         self.attached: set[int] = set()
@@ -689,11 +695,84 @@ class Parser:
     def generation_has_exited(self, pid: int) -> bool:
         return self.exited_generation.get(pid) == self.generation_of.get(pid)
 
+    def bodies_of(self, lines: list[str]) -> list[str]:
+        bodies: list[str] = []
+        for line in lines:
+            match = LINE.fullmatch(line)
+            bodies.append(match[3] if match else line)
+        return bodies
+
+    def lines_have_no_cache_input(self, bodies: list[str]) -> bool:
+        """Return true when every line is an exit, teardown, or an unfinished call.
+
+        A killed `sh -c sleep` child is still the shell image. Its trace is an
+        unfinished exec and a kill. Those lines do not open a file, change
+        directory, or finish an exec, so the cache has nothing to record.
+        A completed open, a directory change, or a completed exec is not in
+        this group. An unfinished call with no exit is not in this group.
+        """
+        saw_exit = False
+        for body in bodies:
+            if EXIT.fullmatch(body):
+                saw_exit = True
+                continue
+            if TEARDOWN.fullmatch(body) or "<unfinished ...>" in body:
+                continue
+            return False
+        return saw_exit
+
+    def emit_unattributed(self, pid: int, bodies: list[str], identity: dict) -> None:
+        termination = next(body for body in bodies if EXIT.fullmatch(body))
+        observed = [body for body in bodies if TEARDOWN.fullmatch(body)]
+        event = {"event": "unattributed-exit", "pid": pid, **identity,
+                 "teardown_events": len(observed),
+                 "observed_teardown": observed,
+                 "termination": termination}
+        unfinished = [body for body in bodies if "<unfinished ...>" in body]
+        if unfinished:
+            event["unfinished_events"] = unfinished
+        self.emit(event)
+
+    def archive_resume(self, pid: int, prefix: str) -> None:
+        """Keep unfinished text with the generation that started the call."""
+        process = self.processes.get(pid)
+        if not prefix or process is None:
+            return
+        self.resumable_generation[(pid, self.current_generation(pid))] = (prefix, replace(process))
+
+    def archived_resume_matches(self, pid: int, body: str) -> bool:
+        match = re.match(r"<\.\.\. (\w+) resumed>", body)
+        if not match:
+            return False
+        syscall = match[1] + "("
+        return any(key[0] == pid and prefix.startswith(syscall)
+                   for key, (prefix, _process) in self.resumable_generation.items())
+
+    def take_archived_resume(self, pid: int, syscall: str):
+        """Return the one saved call for this resume, or `ambiguous`."""
+        name = syscall + "("
+        matches = [key for key, (prefix, _process) in self.resumable_generation.items()
+                   if key[0] == pid and prefix.startswith(name)]
+        if len(matches) > 1:
+            return "ambiguous"
+        if len(matches) == 1:
+            return self.resumable_generation.pop(matches[0])
+        return None
+
+    @staticmethod
+    def resume_is_completed_open(body: str) -> bool:
+        return bool(re.match(r"<\.\.\. (?:open|openat2?) resumed>", body)
+                    and re.search(r"= \d+<", body))
+
     def begin_new_generation(self, pid: int) -> None:
         """Drop every pid-keyed record so the next event cannot inherit it."""
         old = self.current_generation(pid)
         if pid == self.root_pid and self.root_generation is None:
             self.root_generation = old
+        # The resume belongs to this generation. Keep it after the pid is reused.
+        prefix = self.resumable.get(pid)
+        if prefix:
+            self.archive_resume(pid, prefix)
         waiting = self.waiting.pop(pid, [])
         if waiting:
             self.retired_waiting[(pid, old)] = waiting
@@ -733,9 +812,15 @@ class Parser:
         generation. Any other line after an exit starts one.
         """
         if self.generation_has_exited(pid):
-            if body.startswith("<... ") and (pid in self.pending or pid in self.resumable):
+            if body.startswith("<... ") and (
+                pid in self.pending or pid in self.resumable
+                or self.archived_resume_matches(pid, body)
+            ):
                 return "same"
             if body.startswith("<... "):
+                # A completed read with no saved call is evidence. Do not drop it.
+                if self.resume_is_completed_open(body):
+                    raise TraceError("A resumed read has no saved call")
                 return "ignore"
             self.begin_new_generation(pid)
             return "new"
@@ -854,6 +939,11 @@ class Parser:
                 owner = self.named_owner(child_pid)
                 if owner is None:
                     continue
+                # A dead owner's pid can be reused before this trace sees the new
+                # generation. Hold the child. Adopt at the end only when that
+                # generation is still current. A clone result can adopt sooner.
+                if self.generation_has_exited(owner) and not self._accept_exited_owner:
+                    continue
                 self.adopt_child(owner, child_pid)
                 adopted = True
                 break
@@ -893,7 +983,15 @@ class Parser:
             self.replay(self.waiting.pop(child_pid, []))
             return
         if child_pid in self.buffer_closed and child_pid not in self.processes:
-            self.buffer_closed.discard(child_pid)
+            record = self.earlier_clone_record(parent_pid, child_pid)
+            generation = self.current_generation(child_pid)
+            # Replay the closed buffer only when this result belongs to it.
+            # Another parent's clone names the reused pid, not this generation.
+            if record is not None and record[0] == generation:
+                self.buffer_closed.discard(child_pid)
+                self.adopt_child(parent_pid, child_pid)
+                return
+            self.close_buffered_generation(child_pid)
             self.adopt_child(parent_pid, child_pid)
             return
         if child_pid in self.processes and not self.generation_has_exited(child_pid):
@@ -911,6 +1009,12 @@ class Parser:
         identity = self.identities.setdefault(pid, {"exe": None, "cmdline": None, "parent": None})
         if name:
             identity["comm"] = name
+        # A resume can name an exited generation after this pid was reused.
+        # Apply it before the new generation buffers the line.
+        if (body.startswith("<... ") and pid not in self.pending and pid not in self.resumable
+                and self.archived_resume_matches(pid, body)):
+            self.consume_archived_resume(pid, body, identity)
+            return
         if pid not in self.processes:
             if self.root_pid is None and not self.processes:
                 self.processes[pid] = Process(str(self.workspace))
@@ -931,17 +1035,17 @@ class Parser:
                     self.remember_owner_generation(pid)
                     self.emit({"event": "process", "pid": pid, **identity})
                 buffered = self.waiting.get(pid, [])
+                buffered_bodies = self.bodies_of(buffered)
                 if (EXIT.fullmatch(body) and self.named_owner(pid) is None
-                        and all(TEARDOWN.fullmatch(LINE.fullmatch(item)[3]) for item in buffered)):
-                    # A dying thread can have no reported clone result. Retain the
-                    # proof that every observed event is teardown, with no exec,
-                    # directory change, or file open. Any other event stays queued.
-                    # A child that names a traced parent is not in this group.
-                    # The next event for this pid is a new generation.
-                    self.emit({"event": "unattributed-exit", "pid": pid, **identity,
-                               "teardown_events": len(buffered),
-                               "observed_teardown": [LINE.fullmatch(item)[3] for item in buffered],
-                               "termination": body})
+                        and self.lines_have_no_cache_input(buffered_bodies + [body])):
+                    # A dying thread can have no reported clone result. The same
+                    # rule covers the killed child of `sh -c sleep`: the child is
+                    # still the shell, and the trace is an unfinished exec plus
+                    # the kill. Neither line records a file the cache needs.
+                    # A completed open, a directory change, or a completed exec
+                    # stays queued. A child that names a traced parent is not
+                    # in this group. The next event for this pid is a new generation.
+                    self.emit_unattributed(pid, buffered_bodies + [body], identity)
                     self.waiting.pop(pid, None)
                     self.identities.pop(pid, None)
                     self.owner_generation.pop(pid, None)
@@ -960,6 +1064,7 @@ class Parser:
             pending_body = self.pending.pop(pid, None)
             if pending_body is not None:
                 self.resumable[pid] = pending_body
+                self.archive_resume(pid, pending_body)
             fork = self.fork_states.pop(pid, None)
             if fork is not None:
                 event = {"event": "interrupted-fork", "pid": pid, **fork.identity(),
@@ -983,16 +1088,21 @@ class Parser:
             return
         stitched = False
         if body.startswith("<... "):
-            resumed = re.match(r"<\.\.\. \w+ resumed>(.*)", body)
-            if resumed:
-                prefix = self.pending.pop(pid, None)
-                if prefix is None:
-                    prefix = self.resumable.pop(pid, "")
-                    stitched = bool(prefix)
-                else:
-                    stitched = True
-                body = prefix + resumed[1]
+            resumed = re.match(r"<\.\.\. (\w+) resumed>(.*)", body)
+            if not resumed:
+                return
+            syscall, tail = resumed[1], resumed[2]
+            prefix = self.pending.pop(pid, None)
+            from_current = prefix is not None
+            if prefix is None and pid in self.resumable:
+                prefix = self.resumable.pop(pid)
+                from_current = True
+            if from_current:
+                self.resumable_generation.pop((pid, self.current_generation(pid)), None)
+                stitched = True
+                body = prefix + tail
             else:
+                self.consume_archived_resume(pid, body, identity)
                 return
         process = self.processes.setdefault(pid, Process(str(self.workspace)))
         if re.match(r"(?:clone3?|fork|vfork)\(", body):
@@ -1014,6 +1124,32 @@ class Parser:
                 self.release_clone(pid, keep_snapshot=True)
                 self.resolve_named_children()
             return
+        self.apply_operation(pid, process, identity, body)
+
+    def consume_archived_resume(self, pid: int, body: str, identity: dict) -> None:
+        """Join a resume to the exited generation that saved the call."""
+        resumed = re.match(r"<\.\.\. (\w+) resumed>(.*)", body)
+        if not resumed:
+            return
+        syscall, tail = resumed[1], resumed[2]
+        saved = self.take_archived_resume(pid, syscall)
+        if saved == "ambiguous":
+            raise TraceError("A resumed call matches more than one generation")
+        if saved is None:
+            if syscall in {"open", "openat", "openat2"} and re.search(r"= \d+<", tail):
+                raise TraceError("A resumed read has no saved call")
+            return
+        saved_prefix, saved_process = saved
+        if not saved_prefix.startswith(("open(", "openat(", "openat2(", "chdir(", "execve(")):
+            return
+        self.apply_operation(pid, saved_process, dict(identity), saved_prefix + tail)
+
+    def apply_operation(self, pid: int, process: Process, identity: dict, body: str) -> None:
+        """Record one finished call against `process`.
+
+        A resumed call from an exited generation passes that generation's
+        process, so the open stays on its unit.
+        """
         if body.startswith("chdir(") and body.endswith("= 0"):
             directory, _ = string_at(body)
             process.cwd = str(Path(process.cwd) / directory)
@@ -1046,6 +1182,26 @@ class Parser:
             return
         self.emit({"event": "open", "unit": process.unit, "path": opened,
                    "write": writing, "read": access[1] != "WRONLY"})
+
+    def release_irrelevant_generations(self) -> None:
+        """Drop unknown generations that recorded nothing the cache needs.
+
+        See `lines_have_no_cache_input`. The journal keeps an
+        `unattributed-exit` event so the lines are not discarded quietly.
+        """
+        for pid, lines in list(self.waiting.items()):
+            if pid in self.processes:
+                continue
+            bodies = self.bodies_of(lines)
+            if self.lines_have_no_cache_input(bodies):
+                self.emit_unattributed(pid, bodies, self.identities.get(pid, {}))
+                self.waiting.pop(pid, None)
+        for key, lines in list(self.retired_waiting.items()):
+            bodies = self.bodies_of(lines)
+            if self.lines_have_no_cache_input(bodies):
+                pid, _generation = key
+                self.emit_unattributed(pid, bodies, {})
+                self.retired_waiting.pop(key, None)
 
     def consume_exec(self, pid: int, process: Process, identity: dict, body: str) -> None:
         executable, end = string_at(body)
@@ -1221,9 +1377,14 @@ class Parser:
                 # A raw line can contain credentials. Record no argument and no environment value.
                 self.note_trace_error(raw, error)
         try:
+            # Exited owners adopt now, after every reuse in the trace has been seen.
+            self._accept_exited_owner = True
             self.resolve_named_children()
+            self.release_irrelevant_generations()
         except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
             self.note_trace_error(b"", error)
+        finally:
+            self._accept_exited_owner = False
         retired = list(self.retired_waiting)
         if self.pending or self.waiting or retired:
             self.errors += len(self.pending) + len(self.waiting) + len(retired)

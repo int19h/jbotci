@@ -291,6 +291,15 @@ A later event for the same PID starts a new generation.
 The new generation does not keep the old unit, the old working directory, or the old buffered events.
 A clone result for the old generation does not claim the new generation.
 When no traced owner is known for the new generation, the trace fails.
+When that generation exits with no file open, no directory change, and no completed exec, the trace does not fail.
+The killed child of `sh -c sleep` is in this group.
+Strace shows an unfinished exec and a kill.
+The child reads no build input.
+A resumed file read stays with the generation that started the read.
+When the trace has no saved call for that read, the trace fails.
+An exited owner does not adopt a new process while that owner pid can still be reused.
+When the trace ends and that pid was not reused, the exited owner adopts the child.
+When the leader exits and the trace does not reuse that leader pid, a thread uses that leader.
 
 An abbreviated or genuinely incomplete trace still fails CI and prevents a cache save.
 When the tests pass, an undeclared read must still fail the input contract.
