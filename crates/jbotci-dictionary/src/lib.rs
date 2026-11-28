@@ -471,9 +471,7 @@ impl<'a> Dictionary<'a> {
             .into_iter()
             .filter_map(move |target| {
                 if let Some(raw) = source_spelling.as_deref() {
-                    self.rafsi_matches_from_targets(std::slice::from_ref(&target), raw)
-                        .into_iter()
-                        .next()
+                    self.first_rafsi_match_for_target(&target, raw)
                 } else {
                     Some(RafsiMatch {
                         entry_index: target.entry_index,
@@ -502,38 +500,36 @@ impl<'a> Dictionary<'a> {
         let mut seen = std::collections::HashSet::new();
         targets
             .into_iter()
-            .filter_map(|target| {
-                self.rafsi_matches_from_targets(std::slice::from_ref(&target), raw)
-                    .into_iter()
-                    .next()
-            })
+            .filter_map(|target| self.first_rafsi_match_for_target(&target, raw))
             .filter(move |matched| seen.insert(matched.entry_index))
     }
 
     #[requires(true)]
-    #[ensures(true)]
-    fn rafsi_matches_from_targets<'lookup>(
-        &'lookup self,
-        targets: &[RafsiIndexTarget],
-        raw: &str,
-    ) -> Vec<RafsiMatch<'lookup, 'a>> {
-        targets
-            .iter()
-            .flat_map(|target| {
-                let entry = self.entry_at(target.entry_index);
-                entry
-                    .rafsi
-                    .iter()
-                    .filter(move |rafsi| rafsi.form == raw)
-                    .map(move |rafsi| RafsiMatch {
-                        entry_index: target.entry_index,
-                        entry,
-                        source: RafsiSource::Listed {
-                            standing: rafsi.standing,
-                        },
-                    })
+    #[ensures(ret.as_ref().is_none_or(|matched| {
+        matched.entry_index == target.entry_index
+            && matches!(matched.source, RafsiSource::Listed { standing } if {
+                matched.entry.rafsi.iter().any(|rafsi| {
+                    rafsi.form == raw && rafsi.standing == standing
+                })
             })
-            .collect()
+    }))]
+    fn first_rafsi_match_for_target<'lookup>(
+        &'lookup self,
+        target: &RafsiIndexTarget,
+        raw: &str,
+    ) -> Option<RafsiMatch<'lookup, 'a>> {
+        let entry = self.entry_at(target.entry_index);
+        entry
+            .rafsi
+            .iter()
+            .find(|rafsi| rafsi.form == raw)
+            .map(|rafsi| RafsiMatch {
+                entry_index: target.entry_index,
+                entry,
+                source: RafsiSource::Listed {
+                    standing: rafsi.standing,
+                },
+            })
     }
 
     /// Return every short rafsi `gismu` could claim, with its availability.

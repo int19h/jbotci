@@ -57,10 +57,6 @@ fn run_semantic_vlacku(
     options: &VlackuSearchOptions,
     tool_context: Option<&mut ToolExecutionContext<'_>>,
 ) -> Result<VlackuSearchOutput> {
-    let query = query.to_owned();
-    if query.trim().is_empty() {
-        bail!("vlacku query text must be non-empty.");
-    }
     let dictionary = jbotci_dictionary_data::english();
     // Entry filters apply while ranking, so the fetch is bounded by the
     // requested count instead of ranking the whole dictionary first; the
@@ -148,6 +144,9 @@ fn semantic_vlacku_query(input: &VlackuInput) -> Option<String> {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_vlacku_input(input: &VlackuInput) -> Result<()> {
+    if input.has_blank_request {
+        bail!("vlacku query text must be non-empty.");
+    }
     if input.count == Some(0) {
         bail!("`--count` must be greater than 0");
     }
@@ -159,6 +158,9 @@ fn validate_vlacku_input(input: &VlackuInput) -> Result<()> {
     if input.requests.is_empty() {
         if input.query.is_empty() {
             bail!("No query provided for vlacku. Use --valsi, --rafsi, --lujvo, or --sound.");
+        }
+        if joined_query_text(&input.query).trim().is_empty() {
+            bail!("vlacku query text must be non-empty.");
         }
     }
     if !input.query.is_empty() && !input.requests.is_empty() {
@@ -197,26 +199,7 @@ fn validate_vlacku_input(input: &VlackuInput) -> Result<()> {
     {
         bail!("`--min-similarity` is only valid with `--sound` or semantic search");
     }
-    for request in &input.requests {
-        validate_vlacku_request_value(request)?;
-    }
     let _ = parse_vlacku_word_types(&input.word_types)?;
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn validate_vlacku_request_value(request: &VlackuRequest) -> Result<()> {
-    let (flag, value) = match request.as_data() {
-        data!(VlackuRequest::Valsi(value)) => ("--valsi", value),
-        data!(VlackuRequest::Rafsi(value)) => ("--rafsi", value),
-        data!(VlackuRequest::Lujvo(value)) => ("--lujvo", value),
-        data!(VlackuRequest::Sound(value)) => ("--sound", value),
-        data!(VlackuRequest::Meaning(value)) => ("semantic query", value),
-    };
-    if value.trim().is_empty() {
-        bail!("{flag} requires a non-empty value");
-    }
     Ok(())
 }
 

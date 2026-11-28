@@ -1046,8 +1046,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: Vec::new(),
-                valid_missing: false,
-                invalid: false,
+                outcome: jbotci_search::vlacku::VlackuOutcome::Found,
             },
             &request,
         );

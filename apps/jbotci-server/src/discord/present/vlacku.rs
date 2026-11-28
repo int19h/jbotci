@@ -5,7 +5,8 @@
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_output::{DefinitionPlaceMap, GlyphStyle};
 use jbotci_search::vlacku::{
-    INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind, format_vote_display,
+    INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind,
+    VlackuOutcome as SearchOutcome, format_vote_display,
 };
 
 use super::markdown::{
@@ -54,8 +55,7 @@ pub(crate) fn render_in_scope(
         VlackuOutcome::Results {
             results,
             diagnostics,
-            valid_missing,
-            invalid,
+            outcome,
         } => {
             let mut status = text_scope.buffer_with(&text_scope.format(format_args!(
                 "vlacku · {mode_label} · {}",
@@ -81,9 +81,11 @@ pub(crate) fn render_in_scope(
                     escape_in_scope(diagnostic, text_scope)
                 )));
             }
-            if results.is_empty() && !*invalid {
+            if results.is_empty() && *outcome != SearchOutcome::Invalid {
                 lines.push("**No matches found.**".to_owned());
-            } else if *valid_missing {
+            } else if *outcome == SearchOutcome::ValidMissing
+                || (*outcome == SearchOutcome::Found && results.is_empty())
+            {
                 lines.push("**No dictionary entry for this word.**".to_owned());
             }
             let mut full = Vec::new();
@@ -361,8 +363,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: Vec::new(),
-                valid_missing: false,
-                invalid: false,
+                outcome: SearchOutcome::Found,
             },
             &request("klama"),
         );
@@ -399,8 +400,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: Vec::new(),
-                valid_missing: true,
-                invalid: false,
+                outcome: SearchOutcome::ValidMissing,
             },
             &request("klabajra"),
         );
@@ -427,8 +427,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
-                valid_missing: false,
-                invalid: false,
+                outcome: SearchOutcome::Found,
             },
             &request("fa'onai"),
         );
@@ -447,8 +446,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
-                valid_missing: true,
-                invalid: false,
+                outcome: SearchOutcome::ValidMissing,
             },
             &request("fa'onai"),
         );
@@ -468,8 +466,7 @@ mod tests {
                 diagnostics: vec![
                     "Invalid Lojban word: klâma (unsupported character `â`)".to_owned(),
                 ],
-                valid_missing: false,
-                invalid: true,
+                outcome: SearchOutcome::Invalid,
             },
             &request("klâma"),
         );

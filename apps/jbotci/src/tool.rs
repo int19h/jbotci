@@ -845,7 +845,7 @@ impl TryFrom<ToolVlackuRequest> for Command {
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn try_from(request: ToolVlackuRequest) -> std::result::Result<Self, Self::Error> {
         let query = request.query;
-        if query.is_empty() {
+        if query.trim().is_empty() {
             bail!("vlacku query must not be empty");
         }
         let command_query = request.mode.command_query(query).into_data();
@@ -860,6 +860,7 @@ impl TryFrom<ToolVlackuRequest> for Command {
             show_etymology: request.show_etymology,
             requests: command_query.requests,
             query: command_query.query_text,
+            has_blank_request: false,
         }))
     }
 }

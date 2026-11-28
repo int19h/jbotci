@@ -962,6 +962,7 @@ pub struct VlackuInput {
     pub show_etymology: bool,
     pub requests: Vec<VlackuRequest>,
     pub query: Vec<String>,
+    pub has_blank_request: bool,
 }
 
 #[invariant(true)]
@@ -1129,29 +1130,34 @@ fn augment_vlacku_args(command: ClapCommand) -> ClapCommand {
 #[ensures(true)]
 fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     let mut ordered_requests = Vec::new();
+    let mut has_blank_request = false;
     collect_ordered_vlacku_requests(
         matches,
         "valsi",
         VlackuRequest::valsi,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "rafsi",
         VlackuRequest::rafsi,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "lujvo",
         VlackuRequest::lujvo,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "sound",
         VlackuRequest::sound,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     ordered_requests.sort_by_key(|(index, _)| *index);
     let query = matches
@@ -1161,7 +1167,7 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     let positional_meaning_request = ordered_requests
         .is_empty()
         .then(|| joined_query_text(&query))
-        .filter(|query| !query.is_empty())
+        .filter(|query| !query.trim().is_empty())
         .map(VlackuRequest::meaning);
     let has_positional_meaning_request = positional_meaning_request.is_some();
 
@@ -1189,6 +1195,7 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
         } else {
             query
         },
+        has_blank_request,
     }
 }
 
@@ -1199,6 +1206,7 @@ fn collect_ordered_vlacku_requests<F>(
     id: &'static str,
     make_request: F,
     output: &mut Vec<(usize, VlackuRequest)>,
+    has_blank_request: &mut bool,
 ) where
     F: Fn(String) -> VlackuRequest,
 {
@@ -1211,7 +1219,11 @@ fn collect_ordered_vlacku_requests<F>(
         .map(|indices| indices.collect::<Vec<_>>())
         .unwrap_or_default();
     for (index, value) in indices.into_iter().zip(values) {
-        output.push((index, make_request(value)));
+        if value.trim().is_empty() {
+            *has_blank_request = true;
+        } else {
+            output.push((index, make_request(value)));
+        }
     }
 }
 

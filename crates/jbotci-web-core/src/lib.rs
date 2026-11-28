@@ -2965,9 +2965,9 @@ fn build_vlacku_web_result_with_dictionary(
     }
 
     let request = match normalized_state.mode {
-        VlackuWebMode::Word => VlackuRequest::valsi(normalized_state.query.clone()),
-        VlackuWebMode::Rafsi => VlackuRequest::rafsi(normalized_state.query.clone()),
-        VlackuWebMode::Sound => VlackuRequest::sound(normalized_state.query.clone()),
+        VlackuWebMode::Word => VlackuRequest::valsi_normalized(&normalized_state.query),
+        VlackuWebMode::Rafsi => VlackuRequest::rafsi_normalized(&normalized_state.query),
+        VlackuWebMode::Sound => VlackuRequest::sound_normalized(&normalized_state.query),
         VlackuWebMode::Meaning => unreachable!("meaning mode returned above"),
     };
     let fetch_count = normalized_state
@@ -3626,8 +3626,8 @@ pub mod blocking {
             return None;
         }
         let request = match state.mode {
-            VlackuWebMode::Word => VlackuRequest::valsi(query.to_owned()),
-            VlackuWebMode::Rafsi => VlackuRequest::rafsi(query.to_owned()),
+            VlackuWebMode::Word => VlackuRequest::valsi_normalized(query),
+            VlackuWebMode::Rafsi => VlackuRequest::rafsi_normalized(query),
             VlackuWebMode::Meaning | VlackuWebMode::Sound => return None,
         };
         let output = run_vlacku_requests(
@@ -5962,7 +5962,7 @@ pub fn escape_html_text(input: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(word.trim().is_empty() -> ret.is_none())]
 pub fn dictionary_tooltip_for_word(base_path: &str, word: &str) -> Option<DictionaryTooltipCard> {
     dictionary_tooltip_search_card_for_word(word)
         .map(|card| dictionary_tooltip_card_from_search_card(base_path, card))
@@ -5991,6 +5991,9 @@ pub fn vlacku_dictionary_snapshot_sha256() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_tooltip_search_card_for_word(word: &str) -> Option<VlackuCard> {
+    if word.trim().is_empty() {
+        return None;
+    }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
         &[VlackuRequest::valsi(word.to_owned())],
@@ -6001,7 +6004,7 @@ fn dictionary_tooltip_search_card_for_word(word: &str) -> Option<VlackuCard> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(rafsi.trim().is_empty() -> ret.is_none())]
 pub fn dictionary_tooltip_for_rafsi(base_path: &str, rafsi: &str) -> Option<DictionaryTooltipCard> {
     dictionary_tooltip_search_card_for_rafsi(rafsi)
         .map(|card| dictionary_tooltip_card_from_search_card(base_path, card))
@@ -6010,6 +6013,9 @@ pub fn dictionary_tooltip_for_rafsi(base_path: &str, rafsi: &str) -> Option<Dict
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_tooltip_search_card_for_rafsi(rafsi: &str) -> Option<VlackuCard> {
+    if rafsi.trim().is_empty() {
+        return None;
+    }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
         &[VlackuRequest::rafsi(rafsi.to_owned())],
@@ -6404,12 +6410,12 @@ fn dictionary_tooltip_card_without_components(
             .into_iter()
             .map(|piece| web_composition_piece(base_path, piece))
             .collect(),
-        can_add_to_jvozba: !card.invalid_lojban_word
-            && dictionary_card_allows_jvozba(
-                jbotci_dictionary_data::english(),
-                card.entry_index,
-                &card.word,
-            ),
+        can_add_to_jvozba: dictionary_card_allows_jvozba(
+            jbotci_dictionary_data::english(),
+            card.entry_index,
+            &card.word,
+            card.invalid_lojban_word,
+        ),
         components: Vec::new(),
     })
 }
@@ -6782,12 +6788,12 @@ fn web_card_from_search_card(
             .into_iter()
             .map(|piece| web_composition_piece("", piece))
             .collect(),
-        can_add_to_jvozba: !card.invalid_lojban_word
-            && dictionary_card_allows_jvozba(
-                jbotci_dictionary_data::english(),
-                card.entry_index,
-                &card.word,
-            ),
+        can_add_to_jvozba: dictionary_card_allows_jvozba(
+            jbotci_dictionary_data::english(),
+            card.entry_index,
+            &card.word,
+            card.invalid_lojban_word,
+        ),
     })
 }
 
@@ -7391,11 +7397,20 @@ fn dictionary_card_allows_jvozba(
     dictionary: &Dictionary<'_>,
     entry_index: Option<EntryIndex>,
     word: &str,
+    invalid_lojban_word: bool,
 ) -> bool {
+    if invalid_lojban_word || !vlacku_headword_has_morphology(word) {
+        return false;
+    }
     match entry_index {
         Some(index) => entry_can_enter_jvozba_pane(dictionary, index, &CancellationToken::never())
             .expect("the browser token is never cancelled"),
-        None => dictionary_word_allows_jvozba(dictionary, word),
+        None => word_can_enter_jvozba_pane(
+            dictionary,
+            word,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("the browser token is never cancelled"),
     }
 }
 
@@ -9247,6 +9262,22 @@ mod tests {
             "{:?}",
             success.bracket_fragments
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_tooltips_return_none_for_blank_input() {
+        for blank in ["", " ", "\t\n"] {
+            assert!(
+                dictionary_tooltip_for_word("", blank).is_none(),
+                "{blank:?}"
+            );
+            assert!(
+                dictionary_tooltip_for_rafsi("", blank).is_none(),
+                "{blank:?}"
+            );
+        }
     }
 
     #[test]
@@ -12692,7 +12723,7 @@ mod tests {
     fn vlacku_vote_exemption_preserves_original_spelling_and_boundaries() {
         for (query, expected) in [
             ("lo.jban.girzu", None),
-            ("LOjbangirzu", None),
+            ("LOjbangirzu", Some("lojbangirzu")),
             ("me.hoi", None),
             ("ло.жбан.гирзу", None),
             (

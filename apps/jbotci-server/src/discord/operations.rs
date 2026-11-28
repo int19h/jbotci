@@ -465,10 +465,8 @@ pub(crate) enum VlackuOutcome {
         results: PagedResults<VlackuCard>,
         /// Search-layer diagnostics (pattern errors and the like).
         diagnostics: Vec<String>,
-        /// Whether the query was valid but matched nothing.
-        valid_missing: bool,
-        /// Whether the query was invalid, which suppresses the empty-result notice.
-        invalid: bool,
+        /// The typed search outcome, including invalid and valid-missing results.
+        outcome: SearchOutcome,
     },
     /// Meaning search needs the embedding index and this server cannot
     /// provide it; the reason is shown, no other search is substituted.
@@ -965,7 +963,7 @@ async fn run_vlacku(
     request: VlackuRequest,
     context: AdmittedOperationContext<'_>,
 ) -> Result<VlackuOutcome, OperationError> {
-    let query = request.query.as_str().trim().to_owned();
+    let query = request.query.as_str().to_owned();
     if request.options.mode == VlackuMode::Meaning {
         let dictionary = jbotci_dictionary_data::english();
         let Some(search_query) = SearchQuery::new(&query) else {
@@ -1026,11 +1024,15 @@ async fn run_vlacku(
                         options.decompose_lujvo,
                     )
                 });
+                let outcome = if results.is_empty() {
+                    SearchOutcome::ValidMissing
+                } else {
+                    SearchOutcome::Found
+                };
                 Ok(VlackuOutcome::Results {
-                    valid_missing: results.is_empty(),
-                    invalid: false,
                     results,
                     diagnostics: Vec::new(),
+                    outcome,
                 })
             })
             .await?;
@@ -1062,14 +1064,12 @@ async fn run_vlacku(
                 &options,
             )
             .map_err(|_| compute_deadline())?;
-            let valid_missing = output.outcome == SearchOutcome::ValidMissing
-                || (output.outcome == SearchOutcome::Found && output.cards.is_empty());
+            let outcome = output.outcome;
             let results = PagedResults::from_window(output.cards, request.options.page)?;
             Ok(VlackuOutcome::Results {
                 results,
                 diagnostics: output.diagnostics,
-                valid_missing,
-                invalid: output.outcome == SearchOutcome::Invalid,
+                outcome,
             })
         })
         .await?
@@ -2096,9 +2096,7 @@ mod tests {
     #[ensures(true)]
     async fn vlacku_word_search_pages_and_flags_missing_pages() {
         let ToolOutcome::Vlacku(VlackuOutcome::Results {
-            results,
-            valid_missing,
-            ..
+            results, outcome, ..
         }) = run(DiscordRequest::Vlacku(VlackuRequest {
             query: text("kla*"),
             options: VlackuOptions::default(),
@@ -2108,7 +2106,7 @@ mod tests {
         else {
             panic!("vlacku results");
         };
-        assert!(!valid_missing);
+        assert_eq!(outcome, SearchOutcome::Found);
         assert!(!results.items.is_empty());
         assert!(results.items.iter().all(|card| card.known));
         let missing = run(DiscordRequest::Vlacku(VlackuRequest {
@@ -2118,9 +2116,7 @@ mod tests {
         .await
         .expect("vlacku");
         let ToolOutcome::Vlacku(VlackuOutcome::Results {
-            results,
-            valid_missing,
-            ..
+            results, outcome, ..
         }) = missing
         else {
             panic!("vlacku results");
@@ -2128,8 +2124,9 @@ mod tests {
         // A valid lujvo absent from the dictionary yields a synthesized
         // analysis card flagged as such, followed (lujvo decomposition is the
         // default) by the attested cards of its components.
-        assert!(
-            valid_missing,
+        assert_eq!(
+            outcome,
+            SearchOutcome::ValidMissing,
             "klabajra is a valid lujvo absent from the dictionary"
         );
         let (first, components) = results.items.split_first().expect("synthesized card");

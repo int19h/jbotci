@@ -226,6 +226,26 @@ fn tool_vlacku_semantic_uses_supplied_embedding_context_error() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn tool_vlacku_rejects_blank_queries_without_a_contract_panic() {
+    for query in ["", "   "] {
+        let error = run_tool_vlacku(ToolVlackuRequest {
+            mode: ToolVlackuMode::Word,
+            query: query.to_owned(),
+            count: Some(1),
+            word_types: Vec::new(),
+            min_votes: None,
+            min_similarity: None,
+            decompose_lujvo: true,
+            show_etymology: false,
+        })
+        .expect_err("blank input is a tool error");
+        assert!(error.to_string().contains("query must not be empty"));
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn tool_vlacku_punctuation_only_query_reports_invalid_input_status() {
     let output = run_tool_vlacku(ToolVlackuRequest {
         mode: ToolVlackuMode::Word,
@@ -814,6 +834,26 @@ fn vlacku_positional_query_uses_semantic_search() {
     );
     assert_eq!(run.status, CliStatus::InvalidInput);
     assert!(run.stderr.contains("jbotci setup --embedding"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn rejects_blank_vlacku_positional_queries() {
+    for query in ["", "   "] {
+        let cli = Cli::try_parse_from(["jbotci", "vlacku", query]).expect("blank query parses");
+        let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
+            .expect_err("blank positional query is invalid");
+        assert!(error.to_string().contains("query text must be non-empty"));
+    }
+    for flag in ["--valsi", "--rafsi", "--lujvo", "--sound"] {
+        let cli = Cli::try_parse_from(["jbotci", "vlacku", flag, "   "])
+            .expect("blank flag value parses");
+        assert!(
+            run_cli(cli, &mut Vec::new(), &mut Vec::new(), false).is_err(),
+            "{flag}"
+        );
+    }
 }
 
 #[test]
@@ -5043,11 +5083,9 @@ fn vlacku_vote_exemption_uses_original_word_boundaries() {
             ],
             false,
         );
-        assert!(
-            run.stdout.contains("No matches found"),
-            "{query}: {}",
-            run.stdout
-        );
+        for word in ["lojbangirzu", "logji", "bangu", "girzu"] {
+            assert!(run.stdout.contains(word), "{query}: {}", run.stdout);
+        }
     }
     for (query, expected) in [
         (".klama.", "klama"),
