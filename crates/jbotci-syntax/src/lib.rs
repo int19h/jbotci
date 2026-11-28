@@ -3361,6 +3361,181 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn continuation_query_over_cmevla_seed_words_returns_expectations() {
+        // Regression for #1089: completion's Continue interpretation queries
+        // continuations over the recovered segmentation, which keeps the
+        // Cmevla seed as a word. Recovery over the resulting failure must
+        // see the strict parse's exact-site checkpoints.
+        for source in ["mi klama le bar", "mí klama le bar"] {
+            let segmentation = jbotci_morphology::segment_words_with_modifiers_recovered(source);
+            let words = segmentation.into_data().words;
+            let expectations = expected_continuations(&words, &ParseOptions::default())
+                .expect("complete grammar query");
+            assert!(!expectations.is_empty(), "{source}");
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_event_stream(trace: &TraceReport) -> String {
+        trace
+            .events
+            .iter()
+            .map(|event| {
+                format!(
+                    "{:?} {} {} {} {}",
+                    event.kind, event.depth, event.byte_start, event.byte_end, event.label
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_parses_match_untraced_trees() {
+        // Regression for #1089 round 5: tracing must not change parse
+        // results. It used to mark every memo frame with the
+        // recovery-directive sensitivity reason, and a traced strict parse
+        // then panicked where trial-only memo code read that reason.
+        // Round 6: the complete trace event streams are also pinned against
+        // expectations recorded from main, so a traced parse must produce
+        // main's exact memo store and replay behavior, not only its tree.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        for source in ["mi klama", "gleki ku klama zei klama"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let untraced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("untraced recovered parse");
+            let traced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &traced_options,
+            )
+            .expect("traced recovered parse");
+            assert_eq!(traced.errors.len(), untraced.errors.len(), "{source}");
+            assert_eq!(
+                format!("{:?}", traced.parse_tree),
+                format!("{:?}", untraced.parse_tree),
+                "{source}",
+            );
+        }
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        let strict = parse_syntax_tree_with_source_and_options(&words, "mi klama", &traced_options)
+            .expect("traced strict parse");
+        let untraced_strict =
+            parse_syntax_tree_with_source_and_options(&words, "mi klama", &ParseOptions::default())
+                .expect("untraced strict parse");
+        assert_eq!(
+            format!("{:?}", strict.parse_tree),
+            format!("{:?}", untraced_strict.parse_tree),
+        );
+
+        // The complete event streams, recorded from main: a traced parse
+        // must store and replay memo entries exactly as main does.
+        let strict_attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced_options,
+        );
+        assert!(strict_attempt.result.is_ok());
+        let strict_stream = traced_event_stream(
+            strict_attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events"),
+        );
+        let recovered_words =
+            jbotci_morphology::segment_words_with_modifiers("gleki ku klama zei klama")
+                .expect("valid words");
+        let recovered_attempt = parse_syntax_tree_recovered_with_source_and_options_attempt(
+            &recovered_words,
+            "gleki ku klama zei klama",
+            &traced_options,
+        );
+        let recovered_stream = traced_event_stream(
+            recovered_attempt
+                .trace
+                .as_ref()
+                .expect("the traced recovered parse reports its events"),
+        );
+        let snapshot = format!(
+            "== strict mi klama ==\n{strict_stream}\n== recovered gleki ku klama zei klama ==\n{recovered_stream}\n"
+        );
+        let snapshot_path = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/traced-events.snapshot.txt"
+        ));
+        if std::env::var_os("JBOTCI_UPDATE_TRACED_EVENTS_SNAPSHOT").is_some() {
+            std::fs::write(snapshot_path, &snapshot).expect("snapshot can be updated");
+        }
+        let expected =
+            std::fs::read_to_string(snapshot_path).expect("checked-in traced events snapshot");
+        assert_eq!(snapshot, expected);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_recovery_of_connective_inputs_finishes() {
+        // Regression for #1089 round 6: with the sensitivity reasons split
+        // the wrong way, traced recovery reclassified trial memo entries
+        // and these connective inputs did not finish in 60 seconds; on
+        // main each takes well under a second.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        for source in [
+            "ba ko'a .a ca ko'e .e bo vi ko'i broda",
+            "pu ko'a .e bo ba ko'e broda",
+            "pu ko'a .e bo ba ko'e .a vi ko'i broda",
+        ] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let started = std::time::Instant::now();
+            let traced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &traced_options,
+            )
+            .expect("traced recovered parse");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{source} took {:?}",
+                started.elapsed(),
+            );
+            let untraced = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("untraced recovered parse");
+            assert_eq!(traced.errors.len(), untraced.errors.len(), "{source}");
+            assert_eq!(
+                format!("{:?}", traced.parse_tree),
+                format!("{:?}", untraced.parse_tree),
+                "{source}",
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn complete_text_expects_tail_terms_and_following_statements() {
         let expectations = expected_continuations_for("mi klama le zarci");
 
