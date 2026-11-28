@@ -274,6 +274,251 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(parser.processes[2].parent, 1)
         self.assertEqual(events[-1]["errors"], 0)
 
+    def _parse(self, lines: list[str], inspect=None, preset=None):
+        output = io.StringIO()
+        parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER,
+                        inspect_process=inspect)
+        if preset is not None:
+            preset(parser)
+        parser.feed([f"{line}\n".encode() for line in lines])
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        return parser, events
+
+    def test_sigkill_during_clone_uses_the_child_parent_from_the_failed_log(self) -> None:
+        # The failed journal had waiting pid 8245, parent 8051, exe /usr/bin/dash,
+        # and one interrupted fork for pid 8051. It had no raw strace lines.
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 8245)
+            return {"parent": 8051, "tgid": 8245, "exe": "/usr/bin/dash", "source": "proc-snapshot",
+                    "cmdline": {"arguments": "<redacted>", "argument_count": 2}}
+
+        child = '8245<sh> execve("/usr/bin/dash", ["dash", "-c", "sleep 30"], []) = 0'
+        kill = "8051<r2_publish::tes> +++ killed by SIGKILL +++"
+        prefix = [
+            '8047<r2_publish::tes> execve("/fixture/r2_publish", ["r2_publish"], []) = 0',
+            "8047 clone(child_stack=NULL, flags=SIGCHLD) = 8051<r2_publish::tes>",
+            '8051 execve("/usr/bin/sh", ["sh", "-c", "sleep 30"], []) = 0',
+            "8051<r2_publish::tes> clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+        ]
+        for name, middle in (
+            ("child-before-kill", [child, kill]),
+            ("kill-before-child", [kill, child]),
+        ):
+            with self.subTest(order=name):
+                parser, events = self._parse([*prefix, *middle, "8245<sh> +++ killed by SIGKILL +++"],
+                                              inspect=inspect)
+                self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                self.assertNotIn("incomplete-processes", [event["event"] for event in events])
+                self.assertEqual(parser.waiting, {})
+                interrupted = [event for event in events if event["event"] == "interrupted-fork"]
+                self.assertEqual(len(interrupted), 1)
+                self.assertEqual(interrupted[0]["pid"], 8051)
+                self.assertEqual(interrupted[0]["parent"], 8047)
+                self.assertEqual(interrupted[0]["exe"], "/usr/bin/sh")
+                self.assertEqual(interrupted[0]["cmdline"]["argument_count"], 2)
+                self.assertEqual(interrupted[0]["comm"], "r2_publish::tes")
+                self.assertEqual(parser.processes[8245].parent, 8051)
+                self.assertEqual(parser.processes[8245].exe, "/usr/bin/dash")
+
+    def test_interrupted_fork_syscall_orders_attribute_the_child_open(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit", exe="/usr/bin/sh",
+                                           argument_count=2, parent=7)
+            parser.root_pid = 1
+
+        def inspect(pid: int) -> dict:
+            self.assertEqual(pid, 2)
+            return {"parent": 1, "tgid": 2, "exe": "/bin/true"}
+
+        unfinished = {
+            "clone": "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "fork": "1 fork( <unfinished ...>",
+            "vfork": "1 vfork( <unfinished ...>",
+            "clone3": "1 clone3({flags=SIGCHLD}, 88 <unfinished ...>",
+        }
+        child_open = '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>'
+        for syscall, start in unfinished.items():
+            for child_first in (True, False):
+                with self.subTest(syscall=syscall, child_first=child_first):
+                    middle = [child_open, "1 +++ killed by SIGKILL +++"] if child_first else [
+                        "1 +++ killed by SIGKILL +++", child_open]
+                    parser, events = self._parse([start, *middle, "2 +++ exited with 0 +++"],
+                                                  inspect=inspect, preset=preset)
+                    opened = [event for event in events if event["event"] == "open"]
+                    self.assertEqual(opened, [{"event": "open", "unit": "producing-unit",
+                                                "path": "/source/input", "write": False, "read": True}])
+                    self.assertEqual(parser.processes[2].parent, 1)
+                    self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                    self.assertEqual(len([event for event in events if event["event"] == "interrupted-fork"]), 1)
+
+    def test_clone_result_after_sigkill_attaches_once(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit", exe="/usr/bin/sh")
+            parser.root_pid = 1
+
+        def inspect(pid: int) -> dict:
+            return {"parent": 1, "tgid": pid, "exe": "/bin/true"}
+
+        child = '2 execve("/bin/true", ["true"], []) = 0'
+        opened = '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>'
+        start = "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>"
+        kill = "1 +++ killed by SIGKILL +++"
+        resume = "1 <... clone resumed>) = 2"
+        parser, events = self._parse(
+            [start, child, opened, kill, resume, "2 +++ exited with 0 +++"],
+            inspect=inspect, preset=preset)
+        opens = [event for event in events if event["event"] == "open"]
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(opens[0]["unit"], "producing-unit")
+        self.assertEqual(parser.processes[2].exe, "/bin/true")
+        self.assertEqual(parser.processes[2].parent, 1)
+        self.assertEqual(events[-1]["errors"], 0)
+
+        # No snapshot parent. The resume line after the kill is the only parent evidence.
+        parser, events = self._parse([
+            start, child, opened, kill, resume, "2 +++ exited with 0 +++",
+        ], preset=preset)
+        opens = [event for event in events if event["event"] == "open"]
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(opens[0]["unit"], "producing-unit")
+        self.assertEqual(parser.processes[2].parent, 1)
+        self.assertEqual(parser.processes[2].exe, "/bin/true")
+        self.assertEqual(events[-1]["errors"], 0)
+
+        # The result can also arrive before the child lines, still after the kill.
+        parser, events = self._parse([
+            start, kill, resume, child, opened, "2 +++ exited with 0 +++",
+        ], preset=preset)
+        self.assertEqual([event["path"] for event in events if event["event"] == "open"], ["/source/input"])
+        self.assertEqual(parser.processes[2].parent, 1)
+        self.assertEqual(events[-1]["errors"], 0)
+
+    def test_question_mark_clone_uses_the_named_parent_and_not_a_second_interrupt(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit")
+            parser.root_pid = 1
+
+        def inspect(pid: int) -> dict:
+            return {"parent": 1, "tgid": pid}
+
+        child = '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>'
+        for syscall in ("clone", "clone3"):
+            start = ("1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>" if syscall == "clone"
+                     else "1 clone3({flags=SIGCHLD}, 88 <unfinished ...>")
+            resume = f"1 <... {syscall} resumed>) = ?"
+            for child_first in (True, False):
+                with self.subTest(syscall=syscall, child_first=child_first):
+                    body = [start, child, resume] if child_first else [start, resume, child]
+                    parser, events = self._parse([*body, "2 +++ exited with 0 +++", "1 +++ exited with 0 +++"],
+                                                  inspect=inspect, preset=preset)
+                    self.assertEqual([event["unit"] for event in events if event["event"] == "open"],
+                                     ["producing-unit"])
+                    self.assertNotIn("interrupted-fork", [event["event"] for event in events])
+                    self.assertEqual(parser.waiting, {})
+                    self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+
+    def test_thread_group_leader_is_the_owner_when_the_parent_is_outside_the_trace(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit")
+            parser.root_pid = 1
+
+        parser, events = self._parse([
+            '9 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "9 +++ exited with 0 +++",
+        ], inspect=lambda pid: {"parent": 400, "tgid": 1, "exe": "/fixture/worker"}, preset=preset)
+        self.assertEqual([event["unit"] for event in events if event["event"] == "open"], ["producing-unit"])
+        self.assertEqual(parser.processes[9].parent, 1)
+        self.assertEqual(events[-1]["errors"], 0)
+
+        # The proc parent can be a traced process and still be the wrong owner.
+        # A thread follows its leader.
+        def both(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "cargo-unit")
+            parser.processes[5] = Process(str(self.workspace), "producing-unit")
+            parser.root_pid = 1
+
+        parser, events = self._parse([
+            '9 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "9 +++ exited with 0 +++",
+        ], inspect=lambda pid: {"parent": 1, "tgid": 5, "exe": "/fixture/worker"}, preset=both)
+        self.assertEqual([event["unit"] for event in events if event["event"] == "open"], ["producing-unit"])
+        self.assertEqual(parser.processes[9].parent, 5)
+        self.assertEqual(events[-1]["errors"], 0)
+
+    def test_grandchild_arriving_before_its_parent_still_inherits_the_unit(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit")
+            parser.root_pid = 1
+
+        def inspect(pid: int) -> dict:
+            return {"parent": 1 if pid == 2 else 2, "tgid": pid, "exe": "/bin/true"}
+
+        parser, events = self._parse([
+            '3 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            '2 execve("/bin/true", ["true"], []) = 0',
+            "3 +++ exited with 0 +++",
+            "2 +++ exited with 0 +++",
+        ], inspect=inspect, preset=preset)
+        self.assertEqual([event["unit"] for event in events if event["event"] == "open"], ["producing-unit"])
+        self.assertEqual(parser.processes[3].parent, 2)
+        self.assertEqual(parser.processes[2].parent, 1)
+        self.assertEqual(events[-1]["errors"], 0)
+
+    def test_an_unattributable_open_still_fails_when_another_fork_was_interrupted(self) -> None:
+        def preset(parser: Parser) -> None:
+            parser.processes[1] = Process(str(self.workspace), "producing-unit", exe="/usr/bin/sh")
+            parser.root_pid = 1
+
+        def inspect(pid: int) -> dict:
+            if pid == 30:
+                return {"parent": 20, "tgid": 30, "exe": "/bin/true"}
+            return {"parent": 99, "tgid": pid, "exe": "/bin/other"}
+
+        parser, events = self._parse([
+            "1 clone(child_stack=NULL, flags=SIGCHLD) = 10",
+            "1 clone(child_stack=NULL, flags=SIGCHLD) = 20",
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "10 +++ killed by SIGKILL +++",
+            "20 +++ killed by SIGKILL +++",
+            '30 openat(AT_FDCWD, "/source/kept", O_RDONLY) = 4</source/kept>',
+            '31 openat(AT_FDCWD, "/source/dropped", O_RDONLY) = 5</source/dropped>',
+            "30 +++ exited with 0 +++",
+            "31 +++ exited with 0 +++",
+        ], inspect=inspect, preset=preset)
+        self.assertEqual([event["path"] for event in events if event["event"] == "open"], ["/source/kept"])
+        self.assertEqual(parser.processes[30].parent, 20)
+        self.assertEqual(events[-1]["errors"], 1)
+        failure = next(event for event in events if event["event"] == "incomplete-processes")
+        self.assertEqual(failure["waiting"], [31])
+        self.assertEqual(failure["waiting_processes"]["31"]["parent"], 99)
+
+        # A self thread-group id is not a parent, and no clone result arrives.
+        parser, events = self._parse([
+            '2 openat(AT_FDCWD, "/source/orphan", O_RDONLY) = 3</source/orphan>',
+            "2 +++ exited with 0 +++",
+        ], inspect=lambda pid: {"parent": 50, "tgid": 2, "exe": "/bin/other"}, preset=preset)
+        self.assertNotIn("open", [event["event"] for event in events])
+        self.assertEqual(events[-1]["errors"], 1)
+        self.assertEqual(list(parser.waiting), [2])
+
+    def test_killed_exec_is_not_a_failure_and_a_later_resume_still_applies(self) -> None:
+        parser, events = self._parse([
+            '1 execve("/bin/true", <unfinished ...>',
+            "1 +++ killed by SIGKILL +++",
+        ])
+        self.assertEqual(events, [{"event": "complete", "errors": 0}])
+        self.assertEqual(parser.pending, {})
+
+        parser, events = self._parse([
+            '1 execve("/bin/true", <unfinished ...>',
+            "1 +++ killed by SIGKILL +++",
+            '1 <... execve resumed>["true"], []) = 0',
+        ])
+        self.assertEqual(parser.processes[1].exe, "/bin/true")
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("trace-error", [event["event"] for event in events])
+
     def test_unknown_teardown_without_an_exit_remains_incomplete(self) -> None:
         output = io.StringIO()
         parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)

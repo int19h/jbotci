@@ -268,8 +268,14 @@ When the executable matches the Cargo 1.100.0 build-script place, a missing comp
 
 Strace's `-Y` option supplies process names, including names for short-lived threads.
 For an unknown PID, the reader also attempts a live `/proc` snapshot for diagnostics.
-Unavailable identity fields remain null. These snapshots never determine a Cargo unit's ownership.
-Only reported fork results supply the parent context for input accounting.
+Unavailable identity fields remain null. A snapshot does not carry a Cargo unit.
+A thread names its leader with a thread group id.
+When that id is not the child, and this trace follows that leader, the parser attributes the child to that leader.
+A process is its own thread group.
+When the snapshot names a parent that this trace follows, the parser attributes that process to that parent.
+The unit then comes from that process.
+When the snapshot names neither, a later `clone`, `fork`, `vfork`, or `clone3` result attributes the child.
+The parser does not use an interrupted fork that the child itself does not name.
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
 
 A process-wide exit can interrupt a clone before strace reports the new thread ID.
@@ -277,7 +283,8 @@ The new thread then emits only teardown placeholders and a termination event.
 If every buffered event matches those exact forms, the parser closes that PID.
 Its journal records the accepted placeholders and the explicit termination as `unattributed-exit`.
 It never discards an exec, directory change, file open, or other unknown operation through this rule.
-Those events remain buffered until the reported parent context arrives.
+Those events remain buffered until a traced parent or a reported clone result is known.
+When neither is known, the trace fails.
 
 An abbreviated or genuinely incomplete trace still fails CI and prevents a cache save.
 When the tests pass, an undeclared read must still fail the input contract.

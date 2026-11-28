@@ -603,9 +603,17 @@ class Parser:
         self.processes: dict[int, Process] = {}
         self.pending: dict[int, str] = {}
         self.fork_states: dict[int, Process] = {}
+        # The process state from the last unfinished clone. A killed parent can
+        # exit before strace prints the child pid, so adoption still uses this copy.
+        self.fork_snapshots: dict[int, Process] = {}
         self.waiting: dict[int, list[str]] = {}
         self.identities: dict[int, dict] = {}
         self.interrupted_forks: list[dict] = []
+        # Unfinished text kept after an exit, so a later resume can still be joined.
+        self.resumable: dict[int, str] = {}
+        # Children already attached from a snapshot or a clone result. A later
+        # clone result for the same child must not replay those events again.
+        self.attached: set[int] = set()
         self.inspect_process = inspect_process
         self.errors = 0
         self.root_pid: int | None = None
@@ -647,6 +655,86 @@ class Parser:
         if event["event"] in ("trace-error", "incomplete-processes"):
             print(f"Input trace error: {encoded}", file=sys.stderr)
 
+    def note_trace_error(self, raw: bytes, error: Exception) -> None:
+        """Record one parse failure without keeping arguments or environment values."""
+        self.errors += 1
+        match = re.match(rb"\s*(\d+)(?:<[^>]*>)?\s+(\w+)\(", raw)
+        event = {"event": "trace-error", "pid": int(match[1]) if match else None,
+                 "operation": match[2].decode("ascii") if match else "resumed",
+                 "unit": self.processes.get(int(match[1]), Process(str(self.workspace))).unit if match else None,
+                 "reason": str(error) if isinstance(error, TraceError) else type(error).__name__}
+        relative = self.executable_in_target(raw)
+        if relative is not None:
+            event["path"] = relative
+        self.emit(event)
+
+    def named_owner(self, child_pid: int) -> int | None:
+        """Return a traced process that this child's own events already name.
+
+        A thread's proc parent is the parent of the thread group, not the thread
+        that called clone. `tgid` names the leader, so a thread follows that leader.
+        A process uses its parent. A later `clone` result is the other way to name it.
+        """
+        identity = self.identities.get(child_pid) or {}
+        tgid = identity.get("tgid")
+        if type(tgid) is int and tgid != child_pid and tgid in self.processes:
+            return tgid
+        parent = identity.get("parent")
+        if type(parent) is int and parent in self.processes:
+            return parent
+        return None
+
+    def inherited_process(self, owner_pid: int) -> Process:
+        """Return the owner state from before its unfinished clone, when that state exists."""
+        return (self.fork_snapshots.get(owner_pid)
+                or self.fork_states.get(owner_pid)
+                or self.processes[owner_pid])
+
+    def replay(self, lines: list[str]) -> None:
+        """Parse buffered lines after the child has a process record."""
+        for line in lines:
+            try:
+                self.consume(line)
+            except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
+                self.note_trace_error(line.encode("utf-8", errors="surrogateescape"), error)
+
+    def adopt_child(self, owner_pid: int, child_pid: int) -> None:
+        """Give child_pid the owner's state and parse the events already seen for it."""
+        if child_pid in self.processes or owner_pid not in self.processes:
+            return
+        self.processes[child_pid] = replace(self.inherited_process(owner_pid), parent=owner_pid)
+        self.attached.add(child_pid)
+        identity = self.identities.setdefault(child_pid, {})
+        reported = self.processes[child_pid].identity()
+        if not identity.get("exe"):
+            identity.update(exe=reported["exe"], cmdline=reported["cmdline"])
+        identity["parent"] = owner_pid
+        identity.setdefault("source", "journal")
+        self.emit({"event": "process", "pid": child_pid, **identity})
+        self.replay(self.waiting.pop(child_pid, []))
+
+    def resolve_named_children(self) -> None:
+        """Attribute every waiting child whose events name a traced owner.
+
+        One adoption can expose the next child, so this repeats until none remain.
+        A child with no such owner stays waiting.
+        """
+        while True:
+            adopted = False
+            for child_pid in list(self.waiting):
+                if child_pid in self.processes:
+                    self.replay(self.waiting.pop(child_pid, []))
+                    adopted = True
+                    break
+                owner = self.named_owner(child_pid)
+                if owner is None:
+                    continue
+                self.adopt_child(owner, child_pid)
+                adopted = True
+                break
+            if not adopted:
+                return
+
     def consume(self, line: str) -> None:
         match = LINE.fullmatch(line)
         if not match:
@@ -669,54 +757,76 @@ class Parser:
                     identity.update(exe=executable, cmdline={"arguments": "<redacted>",
                                                            "argument_count": max(0, len(arguments) - 1)})
                     self.emit({"event": "process", "pid": pid, **identity})
-                if EXIT.fullmatch(body) and all(
-                    TEARDOWN.fullmatch(LINE.fullmatch(buffered)[3])
-                    for buffered in self.waiting.get(pid, [])
-                ):
+                buffered = self.waiting.get(pid, [])
+                if (EXIT.fullmatch(body) and self.named_owner(pid) is None
+                        and all(TEARDOWN.fullmatch(LINE.fullmatch(item)[3]) for item in buffered)):
                     # A dying thread can have no reported clone result. Retain the
                     # proof that every observed event is teardown, with no exec,
                     # directory change, or file open. Any other event stays queued.
+                    # A child that names a traced parent is not in this group.
                     self.emit({"event": "unattributed-exit", "pid": pid, **identity,
-                               "teardown_events": len(self.waiting.get(pid, [])),
-                               "observed_teardown": [LINE.fullmatch(buffered)[3]
-                                                     for buffered in self.waiting.get(pid, [])],
+                               "teardown_events": len(buffered),
+                               "observed_teardown": [LINE.fullmatch(item)[3] for item in buffered],
                                "termination": body})
                     self.waiting.pop(pid, None)
                     return
                 self.waiting.setdefault(pid, []).append(line)
+                self.resolve_named_children()
                 return
         if EXIT.fullmatch(body):
             # strace can show an unfinished syscall when a thread exits.
             # An explicit exit proves that the operation cannot return or read.
-            self.pending.pop(pid, None)
+            # Keep the prefix so a resume printed after the kill can still be joined.
+            pending_body = self.pending.pop(pid, None)
+            if pending_body is not None:
+                self.resumable[pid] = pending_body
             fork = self.fork_states.pop(pid, None)
             if fork is not None:
                 event = {"event": "interrupted-fork", "pid": pid, **fork.identity(),
                          "comm": identity.get("comm")}
                 self.interrupted_forks.append(event)
                 self.emit(event)
+            self.attached.discard(pid)
+            self.resolve_named_children()
             return
         if "<unfinished ...>" in body:
             self.pending[pid] = body.split("<unfinished ...>", 1)[0]
             if re.match(r"(?:clone3?|fork|vfork)\(", body):
-                self.fork_states[pid] = replace(self.processes[pid])
+                snapshot = replace(self.processes[pid])
+                self.fork_states[pid] = snapshot
+                self.fork_snapshots[pid] = snapshot
             return
         if body.startswith("<... "):
             resumed = re.match(r"<\.\.\. \w+ resumed>(.*)", body)
             if resumed:
-                body = self.pending.pop(pid, "") + resumed[1]
+                prefix = self.pending.pop(pid, None)
+                if prefix is None:
+                    prefix = self.resumable.pop(pid, "")
+                body = prefix + resumed[1]
             else:
                 return
         process = self.processes.setdefault(pid, Process(str(self.workspace)))
         if re.match(r"(?:clone3?|fork|vfork)\(", body):
+            saved = self.fork_states.pop(pid, None)
+            if saved is not None:
+                self.fork_snapshots[pid] = saved
+            elif pid not in self.fork_snapshots:
+                self.fork_snapshots[pid] = replace(process)
             child = re.search(r"= (\d+)(?:<[^>]*>)?\s*$", body)
             if child:
                 child_pid = int(child[1])
-                self.processes[child_pid] = replace(self.fork_states.pop(pid, process), parent=pid)
-                self.identities.setdefault(child_pid, {}).update(self.processes[child_pid].identity(), source="journal")
-                self.emit({"event": "process", "pid": child_pid, **self.identities[child_pid]})
-                for buffered in self.waiting.pop(child_pid, []):
-                    self.consume(buffered)
+                if child_pid in self.attached:
+                    # The child was already attributed. Do not apply its events again.
+                    self.replay(self.waiting.pop(child_pid, []))
+                else:
+                    # A reused pid is no longer the process that last exited.
+                    self.processes.pop(child_pid, None)
+                    self.adopt_child(pid, child_pid)
+                self.resolve_named_children()
+                self.fork_snapshots.pop(pid, None)
+            else:
+                # `= ?` names no child. Keep the snapshot for a child that names this parent.
+                self.resolve_named_children()
             return
         if body.startswith("chdir(") and body.endswith("= 0"):
             directory, _ = string_at(body)
@@ -922,17 +1032,11 @@ class Parser:
                 self.consume(raw.decode("utf-8", errors="surrogateescape").rstrip("\n"))
             except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
                 # A raw line can contain credentials. Record no argument and no environment value.
-                # An executable under the traced target has no credential, so keep that relative path.
-                self.errors += 1
-                match = re.match(rb"\s*(\d+)(?:<[^>]*>)?\s+(\w+)\(", raw)
-                event = {"event": "trace-error", "pid": int(match[1]) if match else None,
-                         "operation": match[2].decode("ascii") if match else "resumed",
-                         "unit": self.processes.get(int(match[1]), Process(str(self.workspace))).unit if match else None,
-                         "reason": str(error) if isinstance(error, TraceError) else type(error).__name__}
-                relative = self.executable_in_target(raw)
-                if relative is not None:
-                    event["path"] = relative
-                self.emit(event)
+                self.note_trace_error(raw, error)
+        try:
+            self.resolve_named_children()
+        except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
+            self.note_trace_error(b"", error)
         if self.pending or self.waiting:
             self.errors += len(self.pending) + len(self.waiting)
             self.emit({"event": "incomplete-processes",
