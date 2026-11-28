@@ -603,7 +603,7 @@ class Parser:
         self.processes: dict[int, Process] = {}
         self.pending: dict[int, str] = {}
         self.fork_states: dict[int, Process] = {}
-        self.waiting: dict[int, list[str]] = {}
+        self.waiting: dict[int, list[tuple[int, str]]] = {}
         self.identities: dict[int, dict] = {}
         self.interrupted_forks: list[dict] = []
         self.inspect_process = inspect_process
@@ -615,7 +615,7 @@ class Parser:
         self.generation_of: dict[int, int] = {}
         self.exited_generation: dict[int, int] = {}
         self.buffer_closed: set[int] = set()
-        self.retired_waiting: dict[tuple[int, int], list[str]] = {}
+        self.retired_waiting: dict[tuple[int, int], list[tuple[int, str]]] = {}
         # A clone result may adopt a generation only when line order makes that
         # owner certain. `fork_states` records the parent's snapshot. It does
         # not decide which generation the result names. Issue #1166.
@@ -737,7 +737,7 @@ class Parser:
                 if not call["settled"] and call["entry"] < self.line_no
             }
             info = {"first": self.line_no, "exit": None, "eligible": eligible,
-                    "blocked": False, "accepted": False}
+                    "blocked": False, "accepted": False, "owned": False}
             self.generation_info[key] = info
         return info
 
@@ -756,6 +756,13 @@ class Parser:
                 "state": state, "settled": False, "child": None}
         self.clone_calls[clone_id] = call
         self.open_clone[parent] = clone_id
+        # A buffered parent records this call on replay. Bind generations that
+        # already started after this entry. Their first pass could not see it.
+        for info in self.generation_info.values():
+            if info["owned"] or info["blocked"]:
+                continue
+            if call["entry"] < info["first"] and (info["exit"] is None or call["entry"] <= info["exit"]):
+                info["eligible"].add(clone_id)
         return call
 
     def _settle_clone(self, call: dict, child: int | None) -> None:
@@ -777,7 +784,7 @@ class Parser:
         """
         found = []
         for (pid, _generation), info in self.generation_info.items():
-            if pid != child or info["blocked"]:
+            if pid != child or info["blocked"] or info["owned"]:
                 continue
             if call["id"] not in info["eligible"]:
                 continue
@@ -795,7 +802,7 @@ class Parser:
         generation = self.generation_of.setdefault(child, 1)
         self.generation_info[(child, generation)] = {
             "first": self.line_no, "exit": None, "eligible": {call["id"]},
-            "blocked": False, "accepted": False,
+            "blocked": False, "accepted": False, "owned": True,
         }
 
     def _adopt_generation(self, parent: int, child: int, call: dict) -> None:
@@ -805,8 +812,15 @@ class Parser:
         identity = self.identities.setdefault(child, {"exe": None, "cmdline": None, "parent": None})
         identity.update(self.processes[child].identity(), source="journal")
         self.emit({"event": "process", "pid": child, **identity})
-        for buffered in self.waiting.pop(child, []):
-            self.consume(buffered)
+        # Replay at the original line numbers. A clone entry stays before the
+        # child events that follow it in the trace.
+        for original, buffered in self.waiting.pop(child, []):
+            saved = self.line_no
+            self.line_no = original - 1
+            try:
+                self.consume(buffered)
+            finally:
+                self.line_no = saved
 
     def _refuse_clone(self, parent: int, child: int, call: dict, *, attach: bool) -> None:
         """Keep a buffer that this result cannot own, and fail the run."""
@@ -827,8 +841,10 @@ class Parser:
         self._attach_fresh(parent, child, call)
 
     def _resolve_clone(self, parent: int, child: int | None, call: dict) -> None:
-        """Adopt pid `child` only when one generation and one creator are certain.
+        """Adopt pid `child` only when one generation has a certain creator.
 
+        A live generation has one creator. The result names that creator.
+        An exited generation needs every other clone call ruled out.
         A result of `= ?` does not name a pid. The parent's clone snapshot stays
         in place, so a later kill still reports an interrupted fork.
         """
@@ -838,12 +854,18 @@ class Parser:
         self.fork_states.pop(parent, None)
         self._settle_clone(call, child)
         found = self._eligible_generations(call, child)
-        sole = [info for info in found if info["eligible"] == {call["id"]}]
-        if len(found) == 1 and len(sole) == 1:
-            if sole[0]["accepted"]:
+        if len(found) == 1:
+            info = found[0]
+            # A live pid has not been reused. This result names that generation.
+            # When another call can create an exited generation, leave it unowned.
+            live = info["exit"] is None
+            sole = info["eligible"] == {call["id"]}
+            if info["accepted"] and sole:
                 return
-            self._adopt_generation(parent, child, call)
-            return
+            if not info["accepted"] and (live or sole):
+                info["owned"] = True
+                self._adopt_generation(parent, child, call)
+                return
         if found:
             for info in found:
                 info["blocked"] = True
@@ -892,7 +914,7 @@ class Parser:
                                                            "argument_count": max(0, len(arguments) - 1)})
                     self.emit({"event": "process", "pid": pid, **identity})
                 buffered = self.waiting.get(pid, [])
-                bodies = [LINE.fullmatch(item)[3] for item in buffered]
+                bodies = [LINE.fullmatch(item)[3] for _line_no, item in buffered]
                 if EXIT.fullmatch(body) and self._no_cache_input(bodies + [body]):
                     # A dying thread can have no reported clone result. The same
                     # rule covers the killed child of `sh -c sleep` (issue #1166).
@@ -918,7 +940,7 @@ class Parser:
                     self.identities.pop(pid, None)
                     self.generation_of[pid] = self.generation_of.get(pid, 1) + 1
                     return
-                self.waiting.setdefault(pid, []).append(line)
+                self.waiting.setdefault(pid, []).append((self.line_no, line))
                 if EXIT.fullmatch(body):
                     self._mark_exit(pid)
                     self.buffer_closed.add(pid)

@@ -413,6 +413,58 @@ class CargoUnitTests(unittest.TestCase):
                 self.assertGreaterEqual(events[-1]["errors"], 1)
                 self.assertIn("unbound-clone", [event["event"] for event in events])
 
+    def test_live_generation_adopts_the_clone_that_returns_its_pid(self) -> None:
+        # Two clone calls are open when the child starts. The child is still
+        # alive when one call returns its pid. That call is the creator.
+        parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "10 <... clone resumed>) = 2",
+            "20 <... clone resumed>) = 3",
+            "2 +++ exited with 0 +++",
+            "3 +++ exited with 0 +++",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [("/source/input", "unit-ten")])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertNotIn("unbound-clone", [event["event"] for event in events])
+        self.assertEqual(parser.processes[2].parent, 10)
+        self.assertEqual(parser.processes[3].parent, 20)
+
+    def test_buffered_parent_clone_keeps_its_entry_line(self) -> None:
+        # The middle process is unknown, so its clone line stays buffered.
+        # Replay keeps that entry before the grandchild's first event.
+        def preset(target: Parser) -> None:
+            target.processes[1] = Process(str(self.workspace), "producing-unit")
+            target.root_pid = 1
+
+        parser, events = self._parse([
+            "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "1 <... clone resumed>) = 10",
+            "10 <... clone resumed>) = 2",
+            "2 +++ exited with 0 +++",
+            "10 +++ exited with 0 +++",
+        ], preset=preset)
+        self.assertEqual(self._open_units(events), [("/source/input", "producing-unit")])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual(parser.processes[2].parent, 10)
+        self.assertEqual(parser.processes[10].parent, 1)
+
+    def test_exited_generation_with_another_open_clone_stays_unbound(self) -> None:
+        # The child has exited. Another open clone call can still be its creator.
+        _parser, events = self._parse([
+            "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+            "2 +++ exited with 0 +++",
+            "10 <... clone resumed>) = 2",
+        ], preset=self._reuse_owners)
+        self.assertEqual(self._open_units(events), [])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertIn("unbound-clone", [event["event"] for event in events])
+
     def test_reused_pid_orders_do_not_guess_a_unit(self) -> None:
         prefix = [
             "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",

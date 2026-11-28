@@ -274,7 +274,8 @@ Only reported fork results supply the parent context for input accounting.
 When one buffered generation has a certain owner, the clone result adopts that generation.
 The clone entry is before that generation's first event.
 No exit of that generation is before the clone entry.
-That clone is the only possible creator of the generation.
+A live generation has one creator, and the clone result names that creator.
+When another clone call can create an exited generation, the result leaves it unowned.
 Every other result retires the buffer and fails the run.
 
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
