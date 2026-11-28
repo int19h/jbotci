@@ -1047,6 +1047,7 @@ mod tests {
                 results,
                 diagnostics: Vec::new(),
                 valid_missing: false,
+                invalid: false,
             },
             &request,
         );

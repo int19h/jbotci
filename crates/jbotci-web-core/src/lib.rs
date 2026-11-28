@@ -88,6 +88,7 @@ use jbotci_search::vlacku::{
     dictionary_entry_passes_vlacku_entry_filters, dictionary_entry_passes_vlacku_filters,
     dictionary_matches_for_word_likes, format_vote_display, grouped_word_type_filter_key,
     is_brivla_like, normalize_word_type_filter, run_vlacku_requests,
+    vlacku_headword_has_morphology,
 };
 use jbotci_semantics::references::{
     GeneratedReferenceAnalysis, PlaceSlot, RawSyntaxNodeId, SelbriPlaceFrameId,
@@ -5378,7 +5379,7 @@ fn normalize_cukta_search_query(mode: CuktaWebMode, query: &str) -> String {
 
 #[requires(true)]
 #[ensures(ret == query.trim())]
-fn normalize_vlacku_search_query(_mode: VlackuWebMode, query: &str) -> String {
+fn normalize_vlacku_search_query(query: &str) -> String {
     // Word identity depends on the written boundaries and stress. The search
     // retains lexical evidence before it creates a lookup key.
     query.trim().to_owned()
@@ -5414,7 +5415,7 @@ pub fn normalize_vlacku_state(state: &VlackuWebState) -> VlackuWebState {
     VlackuWebState {
         min_votes: state.min_votes,
         mode: state.mode,
-        query: normalize_vlacku_search_query(state.mode, &state.query),
+        query: normalize_vlacku_search_query(&state.query),
         count: state.count.clamp(1, VLACKU_WEB_MAX_COUNT),
         word_types,
     }
@@ -7401,12 +7402,13 @@ fn dictionary_card_allows_jvozba(
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_word_allows_jvozba(dictionary: &Dictionary<'_>, word: &str) -> bool {
-    word_can_enter_jvozba_pane(
-        dictionary,
-        word,
-        &jbotci_interrupt::CancellationToken::never(),
-    )
-    .expect("the browser token is never cancelled")
+    vlacku_headword_has_morphology(word)
+        && word_can_enter_jvozba_pane(
+            dictionary,
+            word,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("the browser token is never cancelled")
 }
 
 #[requires(true)]
@@ -11245,10 +11247,7 @@ mod tests {
             },
         ]));
         for query in [",", "\u{ed89}"] {
-            assert_eq!(
-                normalize_vlacku_search_query(VlackuWebMode::Rafsi, query),
-                query
-            );
+            assert_eq!(normalize_vlacku_search_query(query), query);
             let result = build_vlacku_web_result_with_dictionary(
                 &VlackuWebState {
                     min_votes: Default::default(),
@@ -11294,7 +11293,12 @@ mod tests {
             VlackuWebMode::Sound,
             VlackuWebMode::Meaning,
         ] {
-            assert_eq!(normalize_vlacku_search_query(mode, " kla "), "kla");
+            let state = VlackuWebState {
+                mode,
+                query: " kla ".to_owned(),
+                ..VlackuWebState::default()
+            };
+            assert_eq!(normalize_vlacku_state(&state).query, "kla");
         }
 
         let blank = VlackuWebState {
@@ -12178,6 +12182,28 @@ mod tests {
             span.as_data(),
             data!(VlackuInline::Text(text)) if text.contains("{two words}")
         )));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_headword_links_do_not_offer_jvozba() {
+        let spans = parse_vlacku_inline_text(
+            jbotci_dictionary_data::english(),
+            "{lengua} {djanua} {klama}",
+        );
+        for span in &spans {
+            let data!(VlackuInline::WordRef {
+                label,
+                can_add_to_jvozba,
+                ..
+            }) = span.as_data()
+            else {
+                continue;
+            };
+            let expected = label == "klama";
+            assert_eq!(*can_add_to_jvozba, expected, "{label}");
+        }
     }
 
     #[test]

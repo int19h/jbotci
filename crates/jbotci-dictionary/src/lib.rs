@@ -225,9 +225,7 @@ impl<'a> Dictionary<'a> {
         targets
             .iter()
             .copied()
-            .filter(|index| {
-                !query.is_empty() || self.entry_at(*index).word == query.source_spelling()
-            })
+            .filter(|index| query.matches_stored_spelling(self.entry_at(*index).word))
             .min_by(|left, right| {
                 self.entry_at(*right)
                     .score
@@ -253,10 +251,24 @@ impl<'a> Dictionary<'a> {
             .unwrap_or(&[])
             .to_vec();
         if query.is_empty() {
-            indices.retain(|index| self.entry_at(*index).word == query.source_spelling());
+            indices.retain(|index| query.matches_stored_spelling(self.entry_at(*index).word));
         }
         rank_entry_indices_by_score(self, &mut indices);
         indices.into_iter().map(|index| self.entry_at(index))
+    }
+
+    /// Return entries whose stored headword is exactly `raw`.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn words_with_stored_spelling<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+    ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
+        let key = LookupKey::from_stored(raw);
+        self.lookup_words(&key)
+            .filter(|entry| entry.word == raw)
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     /// Return the definition entries for one lookup key.
@@ -275,8 +287,7 @@ impl<'a> Dictionary<'a> {
             .filter(|index| {
                 index.0 < self.entries.len()
                     && self.entries[index.0].has_definition()
-                    && (!query.is_empty()
-                        || self.entries[index.0].word == query.source_spelling())
+                    && query.matches_stored_spelling(self.entries[index.0].word)
             })
             .collect::<Vec<_>>();
         let mut ranked = ret.clone();
@@ -292,7 +303,7 @@ impl<'a> Dictionary<'a> {
             .copied()
             .filter(|index| {
                 self.entry_at(*index).has_definition()
-                    && (!query.is_empty() || self.entry_at(*index).word == query.source_spelling())
+                    && query.matches_stored_spelling(self.entry_at(*index).word)
             })
             .collect::<Vec<_>>();
         rank_entry_indices_by_score(self, &mut targets);
@@ -447,43 +458,82 @@ impl<'a> Dictionary<'a> {
         &'lookup self,
         query: &LookupKey,
     ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
-        if query.is_empty() {
-            let mut matches = self
-                .entries
-                .iter()
-                .flat_map(|entry| {
-                    entry.rafsi.iter().filter_map(move |rafsi| {
-                        (rafsi.form == query.source_spelling()).then_some(RafsiMatch {
-                            entry_index: self
-                                .entry_index_for_entry(entry)
-                                .expect("a dictionary entry has an index"),
-                            entry,
-                            source: RafsiSource::Listed {
-                                standing: rafsi.standing,
-                            },
-                        })
-                    })
-                })
-                .collect::<Vec<_>>();
-            matches
-                .sort_by(|left, right| right.entry.score.get().total_cmp(&left.entry.score.get()));
-            return matches.into_iter();
-        }
         let mut targets = self
             .rafsi_index_entry(query.as_str())
             .map(|entry| entry.targets)
             .unwrap_or(&[])
             .to_vec();
         rank_rafsi_targets_by_entry_score(self, &mut targets);
+        let source_spelling = query.is_empty().then(|| query.source_spelling().to_owned());
+        let exact_empty = source_spelling.is_some();
+        let mut seen = std::collections::HashSet::new();
         targets
             .into_iter()
-            .map(|target| RafsiMatch {
-                entry_index: target.entry_index,
-                entry: self.entry_at(target.entry_index),
-                source: target.source,
+            .filter_map(move |target| {
+                if let Some(raw) = source_spelling.as_deref() {
+                    self.rafsi_matches_from_targets(std::slice::from_ref(&target), raw)
+                        .into_iter()
+                        .next()
+                } else {
+                    Some(RafsiMatch {
+                        entry_index: target.entry_index,
+                        entry: self.entry_at(target.entry_index),
+                        source: target.source,
+                    })
+                }
             })
-            .collect::<Vec<_>>()
+            .filter(move |matched| !exact_empty || seen.insert(matched.entry_index))
+    }
+
+    /// Return listed rafsi matches whose stored form is exactly `raw`.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn rafsi_with_stored_spelling<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+    ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
+        let key = LookupKey::from_stored(raw);
+        let mut targets = self
+            .rafsi_index_entry(key.as_str())
+            .map(|entry| entry.targets)
+            .unwrap_or(&[])
+            .to_vec();
+        rank_rafsi_targets_by_entry_score(self, &mut targets);
+        let mut seen = std::collections::HashSet::new();
+        targets
             .into_iter()
+            .filter_map(|target| {
+                self.rafsi_matches_from_targets(std::slice::from_ref(&target), raw)
+                    .into_iter()
+                    .next()
+            })
+            .filter(move |matched| seen.insert(matched.entry_index))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn rafsi_matches_from_targets<'lookup>(
+        &'lookup self,
+        targets: &[RafsiIndexTarget],
+        raw: &str,
+    ) -> Vec<RafsiMatch<'lookup, 'a>> {
+        targets
+            .iter()
+            .flat_map(|target| {
+                let entry = self.entry_at(target.entry_index);
+                entry
+                    .rafsi
+                    .iter()
+                    .filter(move |rafsi| rafsi.form == raw)
+                    .map(move |rafsi| RafsiMatch {
+                        entry_index: target.entry_index,
+                        entry,
+                        source: RafsiSource::Listed {
+                            standing: rafsi.standing,
+                        },
+                    })
+            })
+            .collect()
     }
 
     /// Return every short rafsi `gismu` could claim, with its availability.
@@ -1446,10 +1496,10 @@ impl LookupPrefix {
 }
 
 impl LookupKey {
-    /// The key of text that a user typed. Text with no key characters gives
-    /// the empty key and keeps its original spelling.
+    /// The key of text that a user typed. Blank text gives the empty key.
+    /// Nonblank text with no key characters gives an error.
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|key| key.text.is_empty() == key.source_spelling.is_some()) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|key| !key.is_empty()) || text.trim().is_empty() || ret.is_err())]
     pub fn from_typed(text: &str) -> Result<Self, LookupPatternError> {
         let keyed =
             build_lookup_key::<()>(&[LookupPatternPart::Literal(text)], LookupKeyMode::Lookup)?;
@@ -1463,7 +1513,7 @@ impl LookupKey {
 
     /// The key of stored text: a headword, a canonical rafsi, or phonemes.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.source_spelling.as_deref() == (ret.text.is_empty()).then_some(text))]
     pub fn from_stored(text: &str) -> Self {
         let normalized = normalize_lookup_query(text);
         let source_spelling = normalized.is_empty().then(|| text.into());
@@ -1486,6 +1536,12 @@ impl LookupKey {
         self.source_spelling
             .as_deref()
             .unwrap_or_else(|| self.as_str())
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (!self.text.is_empty() || stored == self.source_spelling()))]
+    fn matches_stored_spelling(&self, stored: &str) -> bool {
+        !self.text.is_empty() || stored == self.source_spelling()
     }
 
     #[requires(true)]

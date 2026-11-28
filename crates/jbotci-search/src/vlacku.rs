@@ -10,8 +10,9 @@ use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like};
 use jbotci_morphology::{
     LujvoPart, ModifierSegmentation, MorphologyOptions, Verbatim, Word, WordKey, WordKind,
-    WordLike, WordLikeData, canonicalize_text, is_period_character, is_separator_character,
-    lex_single_word, segment_words_with_modifiers_and_coverage_with_options_and_source_id,
+    WordLike, WordLikeData, canonicalize_text, is_faho_tail_orthography_character,
+    is_headword_gap_orthography_character, lex_single_word,
+    segment_words_with_modifiers_and_coverage_with_options_and_source_id,
     segment_words_with_modifiers_with_options_and_source_id,
 };
 use jbotci_phonetic::{
@@ -26,11 +27,11 @@ pub const INVALID_LOJBAN_WORD_MESSAGE_PREFIX: &str = "Invalid Lojban word: ";
 pub const INVALID_LOJBAN_WORD_CARD_MESSAGE: &str =
     "Not a valid Lojban word. Morphology analysis is unavailable.";
 
-#[invariant(::Valsi(query) => !query.is_empty())]
-#[invariant(::Rafsi(query) => !query.is_empty())]
-#[invariant(::Lujvo(query) => !query.is_empty())]
-#[invariant(::Sound(query) => !query.is_empty())]
-#[invariant(::Meaning(query) => !query.is_empty())]
+#[invariant(::Valsi(query) => query.trim() == query)]
+#[invariant(::Rafsi(query) => query.trim() == query)]
+#[invariant(::Lujvo(query) => query.trim() == query)]
+#[invariant(::Sound(query) => query.trim() == query)]
+#[invariant(::Meaning(query) => query.trim() == query)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VlackuRequest {
     Valsi(String),
@@ -44,31 +45,31 @@ impl VlackuRequest {
     #[requires(!query.is_empty())]
     #[ensures(true)]
     pub fn valsi(query: String) -> Self {
-        new!(VlackuRequest::Valsi(query))
+        new!(VlackuRequest::Valsi(query.trim().to_owned()))
     }
 
     #[requires(!query.is_empty())]
     #[ensures(true)]
     pub fn rafsi(query: String) -> Self {
-        new!(VlackuRequest::Rafsi(query))
+        new!(VlackuRequest::Rafsi(query.trim().to_owned()))
     }
 
     #[requires(!query.is_empty())]
     #[ensures(true)]
     pub fn lujvo(query: String) -> Self {
-        new!(VlackuRequest::Lujvo(query))
+        new!(VlackuRequest::Lujvo(query.trim().to_owned()))
     }
 
     #[requires(!query.is_empty())]
     #[ensures(true)]
     pub fn sound(query: String) -> Self {
-        new!(VlackuRequest::Sound(query))
+        new!(VlackuRequest::Sound(query.trim().to_owned()))
     }
 
     #[requires(!query.is_empty())]
     #[ensures(true)]
     pub fn meaning(query: String) -> Self {
-        new!(VlackuRequest::Meaning(query))
+        new!(VlackuRequest::Meaning(query.trim().to_owned()))
     }
 }
 
@@ -346,6 +347,7 @@ pub struct VlackuSearchOutput {
 #[invariant(!word.is_empty())]
 #[invariant(*invalid_lojban_word -> *known)]
 #[invariant(*invalid_lojban_word -> decomposition.is_empty())]
+#[expensive_invariant(*known -> (*invalid_lojban_word == !vlacku_headword_has_morphology(word)))]
 #[invariant(
     !known -> definition.is_empty(),
     "a dictionary-absent word has no dictionary entry carrying a definition"
@@ -1029,8 +1031,8 @@ fn cards_for_valsi(
     } else {
         None
     };
-    let key = match LookupKey::from_typed(query) {
-        Ok(key) => key,
+    let (key, rejection) = match LookupKey::from_typed(query) {
+        Ok(key) => (key, None),
         Err(error) => {
             let Some(key) = stored_key_for_rejected_exact_query(
                 dictionary,
@@ -1039,48 +1041,36 @@ fn cards_for_valsi(
             ) else {
                 return Ok(rejected_lookup_output(query, &error));
             };
-            return Ok(invalid_lojban_word_lookup_output(
-                dictionary,
-                &key,
-                raw_query,
-                options,
-                lexical_word.as_ref(),
-                false,
-                Some(&error),
-            ));
+            (key, Some(error))
         }
     };
     let query = key.as_str();
-    let Some(words) = exact_query_words(raw_query, &options.cancellation)? else {
-        return Ok(invalid_lojban_word_lookup_output(
-            dictionary,
-            &key,
-            raw_query,
-            options,
-            lexical_word.as_ref(),
-            false,
-            None,
-        ));
+    let words = match exact_query_words(raw_query, &options.cancellation)? {
+        Some(words) => Some(words),
+        // Lookup folding can make stress-marked text valid morphology. This is
+        // the same segmentation that main used for words and phrases.
+        None => exact_query_words(query, &options.cancellation)?,
     };
-    if words.words.is_empty() {
-        return Ok(invalid_lojban_word_lookup_output(
-            dictionary,
-            &key,
-            raw_query,
-            options,
-            lexical_word.as_ref(),
-            false,
-            None,
-        ));
-    }
-    let classification = classify_exact_words(&words.words, query);
-    let entries = dictionary.lookup_words(&key).collect::<Vec<_>>();
+    let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), words.is_none());
+    let classification = words
+        .as_ref()
+        .and_then(|words| classify_exact_words(&words.words, query));
+    let entries = if rejection.is_some() {
+        dictionary
+            .words_with_stored_spelling(raw_query)
+            .collect::<Vec<_>>()
+    } else {
+        dictionary.lookup_words(&key).collect::<Vec<_>>()
+    };
     if !entries.is_empty() {
         // Owner ruling for #1130 (2026-11-27): a query with a space shows the
         // exact phrase match first, then the result for each word on its own
         // (`ma u` shows the headword `ma;u`, then `ma` and `u`).
         let words = if key.as_str().contains(' ') {
-            resolve_segmented_lookup(dictionary, &words.words).unwrap_or_default()
+            words
+                .as_ref()
+                .and_then(|words| resolve_segmented_lookup(dictionary, &words.words))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -1097,7 +1087,7 @@ fn cards_for_valsi(
             )
             .map(VlackuCandidate::entry)
             .collect::<Vec<_>>();
-        return Ok(found_or_missing(cards_with_optional_lujvo_sources(
+        let output = found_or_missing(cards_with_optional_lujvo_sources(
             dictionary,
             query,
             candidates,
@@ -1105,26 +1095,35 @@ fn cards_for_valsi(
             options,
             SourceAdmission::WhenShown,
             lexical_word.as_ref(),
-        )?));
+        )?);
+        return Ok(with_query_diagnostic(output, diagnostic));
     }
 
-    if let Some(entries) = resolve_segmented_lookup(dictionary, &words.words) {
-        let candidates = entries
-            .into_iter()
-            .map(VlackuCandidate::entry)
-            .collect::<Vec<_>>();
-        return Ok(found_or_missing(cards_for_candidates(
-            dictionary, candidates, options, false,
-        )));
+    if let Some(words) = words {
+        if let Some(entries) = resolve_segmented_lookup(dictionary, &words.words) {
+            let candidates = entries
+                .into_iter()
+                .map(VlackuCandidate::entry)
+                .collect::<Vec<_>>();
+            let output =
+                found_or_missing(cards_for_candidates(dictionary, candidates, options, false));
+            return Ok(with_query_diagnostic(output, diagnostic));
+        }
+        return Ok(with_query_diagnostic(
+            missing_exact_output(
+                dictionary,
+                query,
+                options,
+                lexical_word.as_ref(),
+                classification,
+            )?,
+            diagnostic,
+        ));
     }
 
-    missing_exact_output(
-        dictionary,
-        query,
-        options,
-        lexical_word.as_ref(),
-        classification,
-    )
+    Ok(invalid_output(
+        diagnostic.expect("an invalid query has a diagnostic"),
+    ))
 }
 
 #[requires(true)]
@@ -1152,17 +1151,16 @@ fn cards_for_rafsi(
             (key, Some(error))
         }
     };
+    let matches = if rejection.is_some() {
+        dictionary
+            .rafsi_with_stored_spelling(raw_query)
+            .collect::<Vec<_>>()
+    } else {
+        dictionary.lookup_rafsi(&key).collect::<Vec<_>>()
+    };
     let mut seen = HashSet::new();
-    let candidates = dictionary
-        .lookup_rafsi(&key)
-        .filter(|matched| {
-            rejection.is_none()
-                || matched
-                    .entry
-                    .rafsi
-                    .iter()
-                    .any(|rafsi| rafsi.form == raw_query)
-        })
+    let candidates = matches
+        .into_iter()
         .filter(|matched| seen.insert(matched.entry_index))
         .map(|matched| VlackuCandidate::entry(matched.entry))
         .collect::<Vec<_>>();
@@ -1184,8 +1182,8 @@ fn cards_for_lujvo(
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     let raw_query = query;
-    let key = match LookupKey::from_typed(query) {
-        Ok(key) => key,
+    let (key, rejection) = match LookupKey::from_typed(query) {
+        Ok(key) => (key, None),
         Err(error) => {
             let Some(key) = stored_key_for_rejected_exact_query(
                 dictionary,
@@ -1194,35 +1192,34 @@ fn cards_for_lujvo(
             ) else {
                 return Ok(rejected_lookup_output(query, &error));
             };
-            return Ok(invalid_lojban_word_lookup_output(
-                dictionary,
-                &key,
-                raw_query,
-                options,
-                None,
-                true,
-                Some(&error),
-            ));
+            (key, Some(error))
         }
     };
     // The key is already the lookup key of the query, so it is not keyed again.
     let query = key.as_str();
-    let normalized = normalize_lookup_query(query);
-    let Some(words) = exact_query_words(raw_query, &options.cancellation)? else {
-        return Ok(invalid_lojban_word_lookup_output(
-            dictionary, &key, raw_query, options, None, true, None,
-        ));
+    let words = match exact_query_words(raw_query, &options.cancellation)? {
+        Some(words) => Some(words),
+        None => exact_query_words(query, &options.cancellation)?,
     };
-    if words.words.is_empty() {
-        return Ok(invalid_lojban_word_lookup_output(
-            dictionary, &key, raw_query, options, None, true, None,
-        ));
-    }
-    let classification = classify_exact_words(&words.words, &normalized);
-    let exact_entries = dictionary.lookup_words(&key).collect::<Vec<_>>();
+    let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), words.is_none());
+    let classification = words
+        .as_ref()
+        .and_then(|words| classify_exact_words(&words.words, query));
+    let exact_entries = if rejection.is_some() {
+        dictionary
+            .words_with_stored_spelling(raw_query)
+            .collect::<Vec<_>>()
+    } else {
+        dictionary.lookup_words(&key).collect::<Vec<_>>()
+    };
     let exact_found = !exact_entries.is_empty();
     let mut runtime_decomposition = None;
     let mut candidates = if exact_entries.is_empty() {
+        if words.is_none() {
+            return Ok(invalid_output(
+                diagnostic.expect("an invalid query has a diagnostic"),
+            ));
+        }
         let decomposition = decompose_query(dictionary, query, &options.cancellation)?;
         let candidates = match classification {
             Some(classification) => vec![new!(VlackuCandidate::Missing {
@@ -1273,15 +1270,22 @@ fn cards_for_lujvo(
 
     let cards = cards_for_candidates(dictionary, candidates, options, false);
     let outcome = if exact_found {
-        VlackuOutcome::Found
+        if !cards.is_empty() || diagnostic.is_none() {
+            VlackuOutcome::Found
+        } else {
+            VlackuOutcome::ValidMissing
+        }
     } else {
         VlackuOutcome::ValidMissing
     };
-    Ok(VlackuSearchOutput {
-        cards,
-        outcome,
-        diagnostics: Vec::new(),
-    })
+    Ok(with_query_diagnostic(
+        VlackuSearchOutput {
+            cards,
+            outcome,
+            diagnostics: Vec::new(),
+        },
+        diagnostic,
+    ))
 }
 
 #[requires(true)]
@@ -1765,7 +1769,13 @@ enum ExactStoredLookup {
 /// The caller must retain the typed error as a diagnostic. No other lookup kind
 /// uses this fallback, and a normalized collision without the raw spelling misses.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(ret.as_ref().is_some_and(|key| {
+    *key == LookupKey::from_stored(query)
+        && match kind {
+            ExactStoredLookup::Headword => dictionary.words_with_stored_spelling(query).next().is_some(),
+            ExactStoredLookup::Rafsi => dictionary.rafsi_with_stored_spelling(query).next().is_some(),
+        }
+}) || ret.is_none())]
 fn stored_key_for_rejected_exact_query(
     dictionary: &Dictionary<'_>,
     query: &str,
@@ -1774,63 +1784,39 @@ fn stored_key_for_rejected_exact_query(
     let key = LookupKey::from_stored(query);
     let found = match kind {
         ExactStoredLookup::Headword => dictionary
-            .lookup_words(&key)
-            .any(|entry| entry.word == query),
+            .words_with_stored_spelling(query)
+            .next()
+            .is_some(),
         ExactStoredLookup::Rafsi => dictionary
-            .lookup_rafsi(&key)
-            .any(|matched| matched.entry.rafsi.iter().any(|rafsi| rafsi.form == query)),
+            .rafsi_with_stored_spelling(query)
+            .next()
+            .is_some(),
     };
     found.then_some(key)
 }
 
 #[requires(true)]
-#[ensures(ret.diagnostics.len() == 1)]
-#[ensures((ret.outcome == VlackuOutcome::Found) == !ret.cards.is_empty())]
-#[expensive_ensures(ret.cards.iter().all(|card| !card.invalid_lojban_word || card.decomposition.is_empty()))]
-fn invalid_lojban_word_lookup_output(
-    dictionary: &Dictionary<'_>,
-    lookup_key: &LookupKey,
-    display_query: &str,
-    options: &VlackuSearchOptions,
-    lexical_word: Option<&Word>,
-    lujvo_mode: bool,
+#[ensures(ret.is_some() == (rejection.is_some() || words_missing))]
+fn exact_query_diagnostic(
+    query: &str,
     rejection: Option<&LookupPatternError>,
-) -> VlackuSearchOutput {
-    let mut candidates = dictionary
-        .lookup_words(lookup_key)
-        .filter(|entry| rejection.is_none() || entry.word == display_query)
-        .map(|entry| {
-            if lujvo_mode {
-                new!(VlackuCandidate::Entry {
-                    entry,
-                    similarity: Some(1.0),
-                    decomposition: EntryDecomposition::Always,
-                    ignore_votes: false,
-                })
-            } else {
-                VlackuCandidate::entry(entry)
-            }
-        })
-        .collect::<Vec<_>>();
-    let entries_found = !candidates.is_empty();
-    if options.min_votes.and(lexical_word).is_some() {
-        for candidate in &mut candidates {
-            candidate.exempt_votes();
-        }
-    }
-    let cards = cards_for_candidates(dictionary, candidates, options, false);
-    let outcome = if !cards.is_empty() {
-        VlackuOutcome::Found
-    } else if entries_found {
-        VlackuOutcome::ValidMissing
+    words_missing: bool,
+) -> Option<String> {
+    if rejection.is_some() || words_missing {
+        Some(invalid_lojban_word_message(query, rejection))
     } else {
-        VlackuOutcome::Invalid
-    };
-    VlackuSearchOutput {
-        cards,
-        outcome,
-        diagnostics: vec![invalid_lojban_word_message(display_query, rejection)],
+        None
     }
+}
+
+#[requires(true)]
+#[ensures(ret.diagnostics.len() <= old(output.diagnostics.len()) + 1)]
+fn with_query_diagnostic(
+    mut output: VlackuSearchOutput,
+    diagnostic: Option<String>,
+) -> VlackuSearchOutput {
+    output.diagnostics.extend(diagnostic);
+    output
 }
 
 #[requires(true)]
@@ -2071,12 +2057,12 @@ fn candidates_for_lujvo_final_segment<'dictionary>(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|entries| entries.len() > 1))]
+#[ensures(ret.as_ref().is_none_or(|entries| entries.len() == words.len()))]
 fn resolve_segmented_lookup<'lookup, 'a>(
     dictionary: &'lookup Dictionary<'a>,
     words: &[WordLike],
 ) -> Option<Vec<&'lookup DictionaryEntry<'a>>> {
-    if words.len() <= 1 {
+    if words.is_empty() {
         return None;
     }
 
@@ -2264,7 +2250,9 @@ fn exact_query_words(
     }
 }
 
-#[requires(true)]
+#[requires(terminator.as_ref().is_none_or(|span| {
+    span.byte_end <= text.len() && text.is_char_boundary(span.byte_end)
+}))]
 #[ensures(true)]
 fn faho_tail_is_orthography(text: &str, terminator: Option<&jbotci_source::SourceSpan>) -> bool {
     let Some(terminator) = terminator else {
@@ -2272,7 +2260,7 @@ fn faho_tail_is_orthography(text: &str, terminator: Option<&jbotci_source::Sourc
     };
     text[terminator.byte_end..]
         .chars()
-        .all(|value| is_separator_character(value) || value == ',')
+        .all(is_faho_tail_orthography_character)
 }
 
 /// Decide whether a dictionary headword has usable morphology.
@@ -2282,7 +2270,7 @@ fn faho_tail_is_orthography(text: &str, terminator: Option<&jbotci_source::Sourc
 /// orthography. This keeps silent query punctuation out of dictionary analysis.
 #[requires(true)]
 #[ensures(true)]
-fn headword_has_morphology(text: &str) -> bool {
+pub fn vlacku_headword_has_morphology(text: &str) -> bool {
     let Ok(Some(segmentation)) =
         exact_query_words(text, &jbotci_interrupt::CancellationToken::never())
     else {
@@ -2294,7 +2282,13 @@ fn headword_has_morphology(text: &str) -> bool {
 /// Check source gaps against every span recognized by the modifier pass.
 /// Outside those spans, only whitespace, pause periods, and syllable commas are
 /// valid orthography. Other silent separators make the headword invalid.
-#[requires(true)]
+#[requires(spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start))]
+#[requires(spans.iter().all(|span| {
+    span.byte_start <= span.byte_end
+        && span.byte_end <= text.len()
+        && text.is_char_boundary(span.byte_start)
+        && text.is_char_boundary(span.byte_end)
+}))]
 #[ensures(true)]
 fn headword_gaps_are_lojban_orthography(text: &str, spans: &[jbotci_source::SourceSpan]) -> bool {
     let mut byte_cursor = 0;
@@ -2312,14 +2306,12 @@ fn headword_gaps_are_lojban_orthography(text: &str, spans: &[jbotci_source::Sour
 #[requires(true)]
 #[ensures(true)]
 fn headword_gap_is_orthography(gap: &str) -> bool {
-    gap.chars()
-        .all(|value| value.is_whitespace() || value == ',' || is_period_character(value))
+    gap.chars().all(is_headword_gap_orthography_character)
 }
 
 /// Segment the query with the caller's flag. A morphology error that is not
 /// the flag is "this text is not words", which is the old `.ok()` answer.
 /// The flag is not that answer.
-
 #[requires(true)]
 #[ensures(true)]
 fn segment_query(
@@ -2398,7 +2390,7 @@ fn classify_exact_words(words: &[WordLike], normalized_query: &str) -> Option<Wo
         return None;
     };
     Some(WordClassification {
-        word: normalized_query.to_owned(),
+        word: word_like_lookup_text(word_like).unwrap_or_else(|| normalized_query.to_owned()),
         word_type: word_kind_type_key(word.kind()),
         selmaho: word.selmaho().map(str::to_owned),
     })
@@ -2453,7 +2445,7 @@ fn entry_card_with_dictionary_decomposition(
     similarity: Option<f32>,
     decomposition: Option<&DictionaryLujvoEntry<'_>>,
 ) -> VlackuCard {
-    let invalid_lojban_word = !headword_has_morphology(entry.word);
+    let invalid_lojban_word = !vlacku_headword_has_morphology(entry.word);
     let decomposition = decomposition.filter(|_| !invalid_lojban_word);
     new!(VlackuCard {
         entry_index: dictionary.entry_index_for_entry(entry),
@@ -2839,7 +2831,9 @@ mod tests {
         RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, build_owned_indexes,
     };
     use jbotci_interrupt::assert_exit_check;
-    use jbotci_morphology::segment_words_with_modifiers;
+    use jbotci_morphology::{
+        is_period_character, is_separator_character, segment_words_with_modifiers,
+    };
 
     #[requires(true)]
     #[ensures(true)]
@@ -3813,12 +3807,9 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn valid_headwords_keep_morphology_when_the_query_is_invalid() {
-        for (query, word, decomposition) in [
-            ("prulamdeÍ", "prulamdei", true),
-            ("klamÁ", "klama", false),
-            ("кламÁ", "klama", false),
-        ] {
+    fn normalized_stress_keeps_valid_cards_without_a_warning() {
+        for (query, word, decomposition) in [("klamÁ", "klama", false), ("кламÁ", "klama", false)]
+        {
             let result = search(
                 jbotci_dictionary_data::english(),
                 &[VlackuRequest::valsi(query.to_owned())],
@@ -3834,11 +3825,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("{query}: {:?}", result.cards));
             assert!(!card.invalid_lojban_word, "{query}");
             assert_eq!(!card.decomposition.is_empty(), decomposition, "{query}");
-            assert_eq!(
-                result.diagnostics,
-                [format!("{INVALID_LOJBAN_WORD_MESSAGE_PREFIX}{query}")]
-            );
+            assert!(result.diagnostics.is_empty(), "{query}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stressed_diphthong_query_is_valid_and_keeps_source_cards() {
+        let result = search(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("prulamdeÍ".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(result.outcome, VlackuOutcome::Found);
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(
+            words(&result.cards),
+            ["prulamdei", "purci", "lamji", "djedi"]
+        );
+        assert!(result.cards.iter().all(|card| !card.invalid_lojban_word));
     }
 
     #[test]
@@ -3894,7 +3903,7 @@ mod tests {
             is_separator_character(*value) && !value.is_whitespace() && !is_period_character(*value)
         }) {
             let query = format!("xa{separator}");
-            assert!(!headword_has_morphology(&query), "{query:?}");
+            assert!(!vlacku_headword_has_morphology(&query), "{query:?}");
         }
         for headword in [
             "xa?",
@@ -3909,7 +3918,7 @@ mod tests {
                 .expect("clear cancellation")
                 .unwrap_or_else(|| panic!("query rejected {headword:?}"));
             assert!(!words.words.is_empty(), "{headword:?}");
-            assert!(!headword_has_morphology(headword), "{headword:?}");
+            assert!(!vlacku_headword_has_morphology(headword), "{headword:?}");
         }
         for headword in [
             "zoi gy. hello!world .gy.",
@@ -3934,7 +3943,7 @@ mod tests {
                 .expect("clear cancellation")
                 .unwrap_or_else(|| panic!("query rejected {headword:?}"));
             assert!(!words.words.is_empty(), "{headword:?}");
-            assert!(headword_has_morphology(headword), "{headword:?}");
+            assert!(vlacku_headword_has_morphology(headword), "{headword:?}");
         }
     }
 
@@ -4068,6 +4077,51 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn one_remaining_modifier_word_finds_its_own_entry() {
+        for query in ["klama .y.", "mi si klama"] {
+            let result = search(
+                jbotci_dictionary_data::english(),
+                &[VlackuRequest::valsi(query.to_owned())],
+                &VlackuSearchOptions::default(),
+            );
+            assert_eq!(result.outcome, VlackuOutcome::Found, "{query}");
+            assert_eq!(words(&result.cards), ["klama"], "{query}");
+            assert!(result.cards[0].known, "{query}");
+            assert!(result.diagnostics.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn multiword_stress_uses_the_words_of_the_lookup_key() {
+        let result = search(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("mi klamÁ".to_owned())],
+            &VlackuSearchOptions::default(),
+        );
+        assert_eq!(result.outcome, VlackuOutcome::Found);
+        assert_eq!(words(&result.cards), ["mi", "klama"]);
+        assert!(result.diagnostics.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn request_construction_trims_every_host_query_once() {
+        let result = search(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi(" fa'onai ".to_owned())],
+            &VlackuSearchOptions::default(),
+        );
+        assert_eq!(result.outcome, VlackuOutcome::Found);
+        assert_eq!(words(&result.cards), ["fa'onai"]);
+        assert_eq!(result.diagnostics, ["Invalid Lojban word: fa'onai"]);
     }
 
     #[test]
@@ -4308,7 +4362,7 @@ mod tests {
         let comma = dictionary
             .lookup_rafsi(&LookupKey::from_stored(","))
             .collect::<Vec<_>>();
-        assert_eq!(comma.len(), 1);
+        assert_eq!(comma.len(), 1, "{comma:?}");
         assert_eq!(
             comma[0].source.listed_standing(),
             Some(RafsiClaimKind::Experimental)
@@ -4391,7 +4445,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn raw_query_stress_is_folded_only_for_lookup() {
+    fn stress_is_normalized_for_validity_and_lookup() {
         assert!(
             exact_query_words("klamÁ", &jbotci_interrupt::CancellationToken::never())
                 .expect("clear cancellation")
@@ -4405,7 +4459,7 @@ mod tests {
         assert_eq!(result.outcome, VlackuOutcome::Found);
         assert_eq!(words(&result.cards), ["klama"]);
         assert!(!result.cards[0].invalid_lojban_word);
-        assert_eq!(result.diagnostics, ["Invalid Lojban word: klamÁ"]);
+        assert!(result.diagnostics.is_empty());
     }
 
     #[test]
@@ -4479,9 +4533,9 @@ mod tests {
                     .any(|span| { &headword[span.byte_start..span.byte_end] == "yyy" }),
                 "{headword:?}"
             );
-            assert!(headword_has_morphology(headword), "{headword:?}");
+            assert!(vlacku_headword_has_morphology(headword), "{headword:?}");
         }
-        assert!(!headword_has_morphology("zo .yyy! klama"));
+        assert!(!vlacku_headword_has_morphology("zo .yyy! klama"));
     }
 
     #[test]
@@ -4500,7 +4554,7 @@ mod tests {
                     .any(|span| { &headword[span.byte_start..span.byte_end] == "sa" }),
                 "{headword:?}"
             );
-            assert!(headword_has_morphology(headword), "{headword:?}");
+            assert!(vlacku_headword_has_morphology(headword), "{headword:?}");
         }
         let repeated = exact_query_words(
             "klama sa sa mi",
@@ -4516,7 +4570,7 @@ mod tests {
                 .count(),
             2
         );
-        assert!(!headword_has_morphology("klama sa! mi"));
+        assert!(!vlacku_headword_has_morphology("klama sa! mi"));
     }
 
     #[test]
@@ -4565,6 +4619,11 @@ mod tests {
                 .expect("valid prulamdei card");
             assert!(!card.invalid_lojban_word);
             assert!(!card.decomposition.is_empty(), "{decompose_lujvo}");
+            assert!(valid.diagnostics.is_empty());
+            assert_eq!(
+                words(&valid.cards),
+                ["prulamdei", "purci", "lamji", "djedi"]
+            );
             let invalid = search(
                 jbotci_dictionary_data::english(),
                 &[VlackuRequest::lujvo("fa'onaÍ".to_owned())],
@@ -4587,7 +4646,6 @@ mod tests {
     #[ensures(true)]
     fn noisy_tokens_still_transliterate_before_fallback_lookup() {
         for (query, word, invalid) in [
-            ("кламÁ", "klama", false),
             ("фа'онаÍ", "fa'onai", true),
             (
                 "\u{ed83}\u{eda0}\u{ed8a}\u{eda3}\u{ed97}\u{eda0}Í",

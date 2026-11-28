@@ -55,6 +55,7 @@ pub(crate) fn render_in_scope(
             results,
             diagnostics,
             valid_missing,
+            invalid,
         } => {
             let mut status = text_scope.buffer_with(&text_scope.format(format_args!(
                 "vlacku · {mode_label} · {}",
@@ -80,7 +81,7 @@ pub(crate) fn render_in_scope(
                     escape_in_scope(diagnostic, text_scope)
                 )));
             }
-            if results.is_empty() {
+            if results.is_empty() && !*invalid {
                 lines.push("**No matches found.**".to_owned());
             } else if *valid_missing {
                 lines.push("**No dictionary entry for this word.**".to_owned());
@@ -361,6 +362,7 @@ mod tests {
                 results,
                 diagnostics: Vec::new(),
                 valid_missing: false,
+                invalid: false,
             },
             &request("klama"),
         );
@@ -398,6 +400,7 @@ mod tests {
                 results,
                 diagnostics: Vec::new(),
                 valid_missing: true,
+                invalid: false,
             },
             &request("klabajra"),
         );
@@ -425,6 +428,7 @@ mod tests {
                 results,
                 diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
                 valid_missing: false,
+                invalid: false,
             },
             &request("fa'onai"),
         );
@@ -444,12 +448,34 @@ mod tests {
                 results,
                 diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
                 valid_missing: true,
+                invalid: false,
             },
             &request("fa'onai"),
         );
         let body = rendered.body.join("\n");
         assert!(body.contains("No matches found"), "{body}");
         assert!(!body.contains("No dictionary entry"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_result_does_not_claim_no_matches() {
+        let results = PagedResults::from_all(Vec::new(), PageNumber::first()).expect("empty page");
+        let rendered = render(
+            &VlackuOutcome::Results {
+                results,
+                diagnostics: vec![
+                    "Invalid Lojban word: klâma (unsupported character `â`)".to_owned(),
+                ],
+                valid_missing: false,
+                invalid: true,
+            },
+            &request("klâma"),
+        );
+        let body = rendered.body.join("\n");
+        assert!(body.contains("Search problem"), "{body}");
+        assert!(!body.contains("No matches found"), "{body}");
     }
 
     #[test]

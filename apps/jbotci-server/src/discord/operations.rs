@@ -467,6 +467,8 @@ pub(crate) enum VlackuOutcome {
         diagnostics: Vec<String>,
         /// Whether the query was valid but matched nothing.
         valid_missing: bool,
+        /// Whether the query was invalid, which suppresses the empty-result notice.
+        invalid: bool,
     },
     /// Meaning search needs the embedding index and this server cannot
     /// provide it; the reason is shown, no other search is substituted.
@@ -1026,6 +1028,7 @@ async fn run_vlacku(
                 });
                 Ok(VlackuOutcome::Results {
                     valid_missing: results.is_empty(),
+                    invalid: false,
                     results,
                     diagnostics: Vec::new(),
                 })
@@ -1066,6 +1069,7 @@ async fn run_vlacku(
                 results,
                 diagnostics: output.diagnostics,
                 valid_missing,
+                invalid: output.outcome == SearchOutcome::Invalid,
             })
         })
         .await?

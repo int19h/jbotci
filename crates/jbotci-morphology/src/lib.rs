@@ -2976,6 +2976,7 @@ pub fn segment_words_with_modifiers_with_options_and_source_id(
 }
 
 #[expensive_invariant(faho_terminator.as_ref().is_none_or(|span| source_spans.contains(span)))]
+#[expensive_invariant(source_spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start), "source spans are sorted and unique")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModifierSegmentation {
     pub words: Vec<WordLike>,
@@ -3563,6 +3564,20 @@ fn normalized_lojban_input_separator(value: char) -> char {
 #[ensures(true)]
 pub fn is_separator_character(value: char) -> bool {
     segment::is_separator(value)
+}
+
+/// Whether a character can follow a `fa'o` end marker as orthographic noise.
+#[requires(true)]
+#[ensures(ret == (is_separator_character(value) || value == ','))]
+pub fn is_faho_tail_orthography_character(value: char) -> bool {
+    is_separator_character(value) || value == ','
+}
+
+/// Whether a character can sit between morphology spans in a stored headword.
+#[requires(true)]
+#[ensures(ret == (value.is_whitespace() || value == ',' || is_period_character(value)))]
+pub fn is_headword_gap_orthography_character(value: char) -> bool {
+    value.is_whitespace() || value == ',' || is_period_character(value)
 }
 
 #[requires(true)]
