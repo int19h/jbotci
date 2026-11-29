@@ -236,7 +236,7 @@ fn trace_rule_enter_replay<'tokens>(
     #[cfg(test)]
     input
         .state()
-        .record_rule_enter_return(super::RuleEnterReturnRecord {
+        .record_rule_enter_return(new!(super::RuleEnterReturnRecord {
             branch: match outcome {
                 TraceReplayOutcome::Success => super::RuleEnterReturnBranch::MemoSuccess,
                 TraceReplayOutcome::Failure => super::RuleEnterReturnBranch::MemoFailure,
@@ -247,7 +247,7 @@ fn trace_rule_enter_replay<'tokens>(
             byte_start,
             byte_end,
             outcome,
-        });
+        }));
     input
         .state()
         .trace_replayed_construct(label, name, outcome, byte_start, byte_end);

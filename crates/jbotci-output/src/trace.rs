@@ -1,7 +1,6 @@
 use bityzba::{invariant, requires};
 use jbotci_diagnostics::{
-    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase,
-    TraceReplayOutcome, TraceReport,
+    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase, TraceReport,
 };
 use owo_colors::OwoColorize;
 

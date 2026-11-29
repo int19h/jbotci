@@ -153,7 +153,7 @@ pub(crate) enum RuleEnterReturnBranch {
 /// One `rule_enter` early return, recorded test-only so a test can assert
 /// that the trace holds exactly one matching replay event per return.
 #[cfg(test)]
-#[invariant(true)]
+#[invariant(!rule.is_empty() && !label.is_empty() && byte_start <= byte_end)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuleEnterReturnRecord {
     pub branch: RuleEnterReturnBranch,
