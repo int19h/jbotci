@@ -929,6 +929,25 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(events[-1]["errors"], 0)
         self.assertEqual(parser.processes[10].cwd, "/tmp")
 
+    def test_proc_self_matches_a_different_pid_number(self) -> None:
+        parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 4</proc/99/cgroup>",
+            '10 chdir("/tmp") = 0',
+        ], preset=self._carbon_owners)
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(parser.processes[10].cwd, "/tmp")
+        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
+        self.assertNotIn("A resumed path does not match the pending path", reasons)
+
+    def test_proc_self_does_not_match_a_different_file(self) -> None:
+        _parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 4</sys/fs/cgroup/cpu.max>",
+        ], preset=self._carbon_owners)
+        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
+        self.assertIn("A resumed path does not match the pending path", reasons)
+
     def test_yy_file_type_note_is_not_part_of_the_path(self) -> None:
         parser, events = self._parse([
             '10 openat(AT_FDCWD, "/dev/null", O_RDONLY|O_CLOEXEC <unfinished ...>',

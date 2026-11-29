@@ -1490,13 +1490,14 @@ class Parser:
         if literal_path == opened_path:
             return True
         if literal_path == "/proc/self" or literal_path.startswith("/proc/self/"):
+            # The number is the thread id or the process id. Strace prints either one.
             suffix = literal_path.removeprefix("/proc/self")
-            if opened_path == f"/proc/{pid}{suffix}":
+            if re.fullmatch(rf"/proc/\d+{re.escape(suffix)}", opened_path):
                 return True
         thread_prefix = "/proc/thread-self/"
         if literal_path.startswith(thread_prefix):
             suffix = literal_path.removeprefix(thread_prefix)
-            if re.fullmatch(rf"/proc/{pid}/task/\d+/{re.escape(suffix)}", opened_path):
+            if re.fullmatch(rf"/proc/\d+/task/\d+/{re.escape(suffix)}", opened_path):
                 return True
         try:
             return os.path.realpath(literal_path) == os.path.realpath(opened_path)
