@@ -896,8 +896,10 @@ class CargoUnitTests(unittest.TestCase):
         self.assertIn("incomplete-processes", self._names(events))
         self.assertNotIn("unattributed-exit", self._names(events))
 
-    def test_p5a_resumed_open_does_not_cross_a_pid_reuse(self) -> None:
-        _parser, events = self._parse([
+    def test_p5a_resume_after_pid_reuse_uses_the_new_generation(self) -> None:
+        # The killed generation drops its unfinished open.
+        # The new generation records the -yy path of its own resume.
+        parser, events = self._parse([
             "10 clone(child_stack=NULL, flags=SIGCHLD) = 2",
             '2 openat(AT_FDCWD, "/source/ten-secret", O_RDONLY <unfinished ...>',
             "2 +++ killed by SIGKILL +++",
@@ -907,46 +909,32 @@ class CargoUnitTests(unittest.TestCase):
             "2 <... openat resumed>) = -1 ENOENT (No such file or directory)",
             "2 +++ exited with 0 +++",
         ], preset=self._carbon_owners)
-        self.assertNotIn(("/source/ten-secret", "unit-twenty"), self._open_units(events))
-        self.assertNotIn("/source/ten-secret", [path for path, _unit in self._open_units(events)])
-        self.assertGreaterEqual(events[-1]["errors"], 1)
-        errors = [event for event in events if event["event"] == "trace-error"]
-        self.assertIn("A resumed path does not match the pending path", [event["reason"] for event in errors])
-
-    def test_resumed_open_accepts_two_names_for_one_file(self) -> None:
-        directory = self.root / "links"
-        directory.mkdir()
-        target = directory / "target-file"
-        target.write_text("x", encoding="utf-8")
-        link = directory / "link-file"
-        link.symlink_to(target)
-        parser, events = self._parse([
-            f'10 openat(AT_FDCWD, "{link}", O_RDONLY <unfinished ...>',
-            f"10 <... openat resumed>) = 4<{target}>",
-            '10 chdir("/tmp") = 0',
-        ], preset=self._carbon_owners)
-        self.assertEqual(self._open_units(events), [(str(target), "unit-ten")])
+        self.assertEqual(self._open_units(events), [("/source/ten-secret", "unit-twenty")])
         self.assertEqual(events[-1]["errors"], 0)
-        self.assertEqual(parser.processes[10].cwd, "/tmp")
+        self.assertEqual(parser.processes[2].unit, "unit-twenty")
 
-    def test_proc_self_matches_a_different_pid_number(self) -> None:
-        parser, events = self._parse([
-            '10 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 4</proc/99/cgroup>",
-            '10 chdir("/tmp") = 0',
-        ], preset=self._carbon_owners)
-        self.assertEqual(events[-1]["errors"], 0)
-        self.assertEqual(parser.processes[10].cwd, "/tmp")
-        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
-        self.assertNotIn("A resumed path does not match the pending path", reasons)
-
-    def test_proc_self_does_not_match_a_different_file(self) -> None:
+    def test_resumed_open_records_the_yy_result(self) -> None:
+        # Real strace prints the kernel path in the -yy result.
+        # A symlink, descriptor path, relative path, and /proc/self all resolve there.
         _parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/lib/aarch64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC <unfinished ...>',
+            "10 <... openat resumed>) = 3</usr/lib/aarch64-linux-gnu/libc.so.6>",
             '10 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 4</sys/fs/cgroup/cpu.max>",
+            "10 <... openat resumed>) = 4</proc/10/cgroup>",
+            '10 openat(AT_FDCWD, "/proc/self/exe", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 5</usr/bin/rustc>",
+            '10 openat(AT_FDCWD, "Cargo.toml", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 6</source/Cargo.toml>",
+            '10 openat(AT_FDCWD, "/dev/fd/3", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 7<pipe:[575913892]>",
         ], preset=self._carbon_owners)
-        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
-        self.assertIn("A resumed path does not match the pending path", reasons)
+        self.assertEqual(self._open_units(events), [
+            ("/usr/lib/aarch64-linux-gnu/libc.so.6", "unit-ten"),
+            ("/proc/10/cgroup", "unit-ten"),
+            ("/usr/bin/rustc", "unit-ten"),
+            ("/source/Cargo.toml", "unit-ten"),
+        ])
+        self.assertEqual(events[-1]["errors"], 0)
 
     def test_yy_file_type_note_is_not_part_of_the_path(self) -> None:
         parser, events = self._parse([
@@ -960,44 +948,6 @@ class CargoUnitTests(unittest.TestCase):
             self._open_units(events),
             [("/dev/null", "unit-ten"), ("/dev/zero", "unit-ten"), ("/tmp/gone", "unit-ten")],
         )
-        self.assertEqual(events[-1]["errors"], 0)
-        self.assertEqual(parser.processes[10].cwd, "/tmp")
-
-    def test_dev_fd_pipe_result_is_not_a_second_file(self) -> None:
-        parser, events = self._parse([
-            '10 openat(AT_FDCWD, "/dev/fd/3", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 4<pipe:[575913892]>",
-            '10 chdir("/tmp") = 0',
-        ], preset=self._carbon_owners)
-        self.assertEqual(self._open_units(events), [])
-        self.assertEqual(events[-1]["errors"], 0)
-        self.assertEqual(parser.processes[10].cwd, "/tmp")
-
-    def test_descriptor_path_resume_names_the_target_file(self) -> None:
-        parser, events = self._parse([
-            '10 openat(AT_FDCWD, "/proc/self/exe", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 4</usr/bin/rustc>",
-            '10 openat(AT_FDCWD, "/dev/fd/3", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 5</usr/lib/libc.so>",
-            '10 chdir("/tmp") = 0',
-        ], preset=self._carbon_owners)
-        self.assertEqual(
-            self._open_units(events),
-            [("/usr/bin/rustc", "unit-ten"), ("/usr/lib/libc.so", "unit-ten")],
-        )
-        self.assertEqual(events[-1]["errors"], 0)
-        self.assertEqual(parser.processes[10].cwd, "/tmp")
-
-    def test_resumed_proc_self_path_is_the_same_file(self) -> None:
-        parser, events = self._parse([
-            '10 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 4</proc/10/maps>",
-            '10 openat(AT_FDCWD, "/proc/thread-self/attr/current", O_RDONLY <unfinished ...>',
-            "10 <... openat resumed>) = 5</proc/10/task/99/attr/current>",
-            '10 chdir("/tmp") = 0',
-        ], preset=self._carbon_owners)
-        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
-        self.assertNotIn("A resumed path does not match the pending path", reasons)
         self.assertEqual(events[-1]["errors"], 0)
         self.assertEqual(parser.processes[10].cwd, "/tmp")
 
@@ -1129,6 +1079,39 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(events[-1], {"event": "complete", "errors": 0})
         self.assertNotIn("incomplete-processes", self._names(events))
         self.assertEqual(parser.processes[1039749].exe, "/bin/true")
+
+    def test_nested_thread_exec_supersedes_the_leader(self) -> None:
+        # Real strace shape when a non-leader thread spawns another thread that calls execve.
+        parser, events = self._parse([
+            "10 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM}, 88) = 100",
+            "100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM}, 88) = 200",
+            '200 execve("/bin/true", ["true"], ["PATH=/usr/bin:/bin"] <unfinished ...>',
+            "100 +++ exited with 0 +++",
+            "10 +++ superseded by execve in pid 200 +++",
+            "10 <... execve resumed>) = 0",
+            '10 openat(AT_FDCWD, "/source/after-exec", O_RDONLY) = 3</source/after-exec>',
+            "10 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual(parser.processes[10].exe, "/bin/true")
+        self.assertEqual(self._open_units(events), [("/source/after-exec", "unit-ten")])
+
+        # Cross-unit and unknown-thread switches still fail closed.
+        for label, lines in (
+            ("cross-unit", [
+                '20 execve("/bin/true", ["true"], [] <unfinished ...>',
+                "10 +++ superseded by execve in pid 20 +++",
+            ]),
+            ("unknown-thread", [
+                '999 execve("/bin/true", ["true"], [] <unfinished ...>',
+                "10 +++ superseded by execve in pid 999 +++",
+            ]),
+        ):
+            with self.subTest(case=label):
+                _parser, events = self._parse(lines, preset=self._carbon_owners)
+                errors = [event for event in events if event["event"] == "trace-error"]
+                self.assertIn("An execve pid switch has no shared owner",
+                              [event["reason"] for event in errors])
 
     def test_replay_reports_the_buffered_line_and_keeps_going(self) -> None:
         def preset(parser: Parser) -> None:

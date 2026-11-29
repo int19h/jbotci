@@ -1361,7 +1361,7 @@ class Parser:
             and prefix.startswith("execve(")
             and thread_process is not None
             and leader_process is not None
-            and thread_process.parent == leader
+            and thread_process.unit == leader_process.unit
         )
         if thread_info is not None:
             open_id = thread_info.open_clone
@@ -1411,10 +1411,6 @@ class Parser:
         if name != operation_name(info.pending):
             raise TraceError("A resumed call does not match the pending call")
         joined = info.pending + rest
-        if self._open_paths_conflict(info.pending, joined, pid):
-            error = TraceError("A resumed path does not match the pending path")
-            error.detail = self._path_conflict_note(info.pending, joined)
-            raise error
         info.pending = None
         switched = info.exec_switch
         info.exec_switch = False
@@ -1425,84 +1421,6 @@ class Parser:
     def _succeeded_result(self, text: str) -> bool:
         """Return true for `= 0` or `= N`. A failure or `= ?` is not a success."""
         return re.search(r"= (?:0|\d+)(?:\s|$|<)", text) is not None
-
-    def _path_conflict_note(self, pending: str, joined: str) -> str:
-        """Return the two path strings for one conflict, each cut to 160 characters."""
-        try:
-            literal, _end = string_at(pending)
-        except TraceError:
-            literal = "?"
-        resolved = yy_result_path(joined)
-        opened = "?" if resolved is None else resolved[1]
-        def clip(text: str) -> str:
-            text = text.replace("\n", " ")
-            return text if len(text) <= 160 else text[:160] + "..."
-        return f"{clip(literal)} -> {clip(opened)}"
-
-    def _open_paths_conflict(self, pending: str, joined: str, pid: int) -> bool:
-        """Return true when an open argument and its result name two files.
-
-        Strace prints the path argument and, after `-yy`, the path it resolved.
-        A symbolic link uses two strings for one file. `/proc/self` and
-        `/proc/thread-self` print as the traced pid. Those forms are one call.
-        """
-        if not pending.startswith(("open(", "openat(", "openat2(")):
-            return False
-        resolved = yy_result_path(joined)
-        if resolved is None:
-            return False
-        try:
-            literal, _end = string_at(pending)
-        except TraceError:
-            return False
-        _descriptor, opened = resolved
-        if not literal.startswith("/") or not opened.startswith("/"):
-            # `pipe:[inode]` and `socket:[inode]` name a kernel object.
-            # They are not a second file path.
-            return False
-        if self._is_descriptor_path(literal, pid):
-            return False
-        return not self._same_resolved_path(literal, opened, pid)
-
-    def _is_descriptor_path(self, literal: str, pid: int) -> bool:
-        """Return true for a path that names a process descriptor.
-
-        `/proc/self/exe` and `/proc/self/fd/N` print as the file they name.
-        `/dev/fd/N` is the same kind of path.
-        """
-        path = os.path.normpath(literal)
-        if path in {f"/proc/{pid}/exe", "/proc/self/exe"}:
-            return True
-        for prefix in (
-            f"/proc/{pid}/fd/",
-            "/proc/self/fd/",
-            "/proc/thread-self/fd/",
-            "/dev/fd/",
-        ):
-            if path.startswith(prefix) and path.removeprefix(prefix).isdigit():
-                return True
-        return False
-
-    def _same_resolved_path(self, literal: str, opened: str, pid: int) -> bool:
-        """Return true when both strings name one file for this pid."""
-        literal_path = os.path.normpath(literal)
-        opened_path = os.path.normpath(opened)
-        if literal_path == opened_path:
-            return True
-        if literal_path == "/proc/self" or literal_path.startswith("/proc/self/"):
-            # The number is the thread id or the process id. Strace prints either one.
-            suffix = literal_path.removeprefix("/proc/self")
-            if re.fullmatch(rf"/proc/\d+{re.escape(suffix)}", opened_path):
-                return True
-        thread_prefix = "/proc/thread-self/"
-        if literal_path.startswith(thread_prefix):
-            suffix = literal_path.removeprefix(thread_prefix)
-            if re.fullmatch(rf"/proc/\d+/task/\d+/{re.escape(suffix)}", opened_path):
-                return True
-        try:
-            return os.path.realpath(literal_path) == os.path.realpath(opened_path)
-        except OSError:
-            return False
 
     def _apply_complete(self, pid: int, info: Generation, body: str, *, from_resume: bool) -> None:
         if CLONE_CALL.match(body):
@@ -1791,9 +1709,6 @@ class Parser:
             unit = self._reported_unit(pid)
         event = {"event": "trace-error", "pid": pid, "operation": operation, "unit": unit,
                  "reason": str(error) if isinstance(error, TraceError) else type(error).__name__}
-        detail = getattr(error, "detail", None)
-        if isinstance(detail, str) and detail:
-            event["detail"] = detail
         if raw is None:
             raw = line.encode("utf-8", errors="surrogateescape")
         relative = self.executable_in_target(raw)

@@ -269,6 +269,10 @@ When the executable matches the Cargo 1.100.0 build-script place, a missing comp
 The parser reads each strace line as one change to process state.
 A line that contradicts this model fails the run.
 
+Our CI build runs strace, so the trace producer is trusted.
+The parser's job is to interpret every trace that real strace prints accurately.
+It does not defend against crafted traces or crafted filesystem layouts.
+
 A complete call has its arguments and its result on one line.
 The parser applies that result to the current generation.
 A `clone`, `fork`, `vfork`, or `clone3` call on that line starts a new clone record.
@@ -287,24 +291,16 @@ The parser joins the saved call text to the resume text.
 The joined text is then one complete call.
 A resume whose NAME differs from the saved call fails the run.
 
-An open resume must name the same file as the absolute path in the saved call.
-Strace can print a symbolic link in the call and the target file in the result.
-`/proc/self` in the call and `/proc/<number>` in the result are the same file.
-`/proc/thread-self` in the call and `/proc/<pid>/task/<tid>` in the result are the same file.
-Two different files fail the run.
-The parser keeps the saved call so the real resume can still arrive.
+The parser records the path from the `-yy` result.
+That path is the file the kernel opened.
+The parser does not record the path argument in its place.
+When the `-yy` path is absolute, the parser records that path.
+A result such as `pipe:[inode]` is not absolute, so the parser records no open.
 
 Strace can add a file-type note after the resolved path.
 The note sits inside the same brackets, as in `</dev/null<char 1:3>>`.
-The parser removes that note before it compares or records the path.
-
-A result that is not an absolute path is a kernel object note.
-One example is `pipe:[inode]`.
-That note is not a second file.
-
-`/proc/self/exe`, `/proc/self/fd/N`, and `/dev/fd/N` name a process descriptor.
-Strace prints the file that the descriptor names.
-That file is the same call.
+The parser removes that note before it records the path.
+The parser also removes a trailing ` (deleted)` mark.
 
 A resume with no saved call fails the run for a success result.
 A success result is `= 0` or `= N`.
