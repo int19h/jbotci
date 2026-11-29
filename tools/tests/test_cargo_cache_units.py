@@ -954,6 +954,21 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(events[-1]["errors"], 0)
         self.assertEqual(parser.processes[10].cwd, "/tmp")
 
+    def test_descriptor_path_resume_names_the_target_file(self) -> None:
+        parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/proc/self/exe", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 4</usr/bin/rustc>",
+            '10 openat(AT_FDCWD, "/dev/fd/3", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 5</usr/lib/libc.so>",
+            '10 chdir("/tmp") = 0',
+        ], preset=self._carbon_owners)
+        self.assertEqual(
+            self._open_units(events),
+            [("/usr/bin/rustc", "unit-ten"), ("/usr/lib/libc.so", "unit-ten")],
+        )
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(parser.processes[10].cwd, "/tmp")
+
     def test_resumed_proc_self_path_is_the_same_file(self) -> None:
         parser, events = self._parse([
             '10 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY <unfinished ...>',

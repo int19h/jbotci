@@ -302,6 +302,10 @@ A result that is not an absolute path is a kernel object note.
 One example is `pipe:[inode]`.
 That note is not a second file.
 
+`/proc/self/exe`, `/proc/self/fd/N`, and `/dev/fd/N` name a process descriptor.
+Strace prints the file that the descriptor names.
+That file is the same call.
+
 A resume with no saved call fails the run for a success result.
 A success result is `= 0` or `= N`.
 N stands for a numeric pid or a file descriptor.

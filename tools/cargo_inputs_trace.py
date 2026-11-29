@@ -1445,7 +1445,28 @@ class Parser:
             # `pipe:[inode]` and `socket:[inode]` name a kernel object.
             # They are not a second file path.
             return False
+        if self._is_descriptor_path(literal, pid):
+            return False
         return not self._same_resolved_path(literal, opened, pid)
+
+    def _is_descriptor_path(self, literal: str, pid: int) -> bool:
+        """Return true for a path that names a process descriptor.
+
+        `/proc/self/exe` and `/proc/self/fd/N` print as the file they name.
+        `/dev/fd/N` is the same kind of path.
+        """
+        path = os.path.normpath(literal)
+        if path in {f"/proc/{pid}/exe", "/proc/self/exe"}:
+            return True
+        for prefix in (
+            f"/proc/{pid}/fd/",
+            "/proc/self/fd/",
+            "/proc/thread-self/fd/",
+            "/dev/fd/",
+        ):
+            if path.startswith(prefix) and path.removeprefix(prefix).isdigit():
+                return True
+        return False
 
     def _same_resolved_path(self, literal: str, opened: str, pid: int) -> bool:
         """Return true when both strings name one file for this pid."""
