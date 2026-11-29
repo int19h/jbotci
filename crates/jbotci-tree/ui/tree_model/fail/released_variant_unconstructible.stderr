@@ -1,0 +1,5 @@
+error[E0451]: field `_private` of struct `jbotci_tree::ReleasedSlot` is private
+ --> ui/tree_model/fail/released_variant_unconstructible.rs:4:67
+  |
+4 |     let _: Recovered<u8, u8> = Recovered::Released(ReleasedSlot { _private: () });
+  |                                                                   ^^^^^^^^ private field

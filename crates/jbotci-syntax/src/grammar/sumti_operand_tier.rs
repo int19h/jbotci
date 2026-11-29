@@ -153,7 +153,7 @@ fn trace_recovered_classification(
         recovered::Recovered::Valid(_) => "valid",
         recovered::Recovered::Prefix(_) => "prefix",
         recovered::Recovered::Error(_) => "error",
-        recovered::Recovered::Released => "released",
+        recovered::Recovered::Released(_) => unreachable!("released recovery slot is drop-only"),
     };
     let decision = if rejected { "reject" } else { "permit" };
     eprintln!(

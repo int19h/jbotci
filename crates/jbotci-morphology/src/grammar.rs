@@ -112,10 +112,7 @@ pub(crate) fn lex_single_word(
     if segmenter.index != segmenter.chars.len() {
         return Ok(None);
     }
-    match word.into_data() {
-        data!(WordLike::PlainWord(word)) => Ok(Some(word)),
-        _ => Ok(None),
-    }
+    Ok(word.into_bare_word())
 }
 
 #[requires(true)]
@@ -3772,10 +3769,7 @@ struct SaReplacement {
 #[requires(true)]
 #[ensures(true)]
 fn into_bare_word(word: WordLike) -> Option<Word> {
-    match word.into_data() {
-        data!(WordLike::PlainWord(word)) => Some(word),
-        _ => None,
-    }
+    word.into_bare_word()
 }
 
 #[requires(true)]

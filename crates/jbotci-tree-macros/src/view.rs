@@ -520,7 +520,7 @@ pub(super) fn expand(
                 #[bityzba::requires(true)]
                 #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| walker.#method(self))
+                    ::jbotci_tree::with_tree_stack_unit(|| walker.#method(self))
                 }
             }
         });
@@ -533,7 +533,7 @@ pub(super) fn expand(
             #[bityzba::requires(true)]
             #[bityzba::ensures(true)]
             pub fn #function<'tree, W: Walker<'tree> + ?Sized>(walker: &mut W, node: #reference<'tree>) {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                     match node.get() { #(#walk_cases,)* }
                 })
             }
@@ -569,7 +569,8 @@ pub(super) fn expand(
                 match value {
                     super::recovered::Recovered::Valid(value) => Slot::Valid(project(value)),
                     super::recovered::Recovered::Prefix(prefix) => Slot::Prefix(project(&prefix.value)),
-                    super::recovered::Recovered::Error(_) | super::recovered::Recovered::Released => Slot::Error,
+                    super::recovered::Recovered::Error(_) => Slot::Error,
+                    super::recovered::Recovered::Released(_) => unreachable!("released recovery slot is drop-only"),
                 }
             }
             #[bityzba::contract_trait]
@@ -612,7 +613,7 @@ pub(super) fn expand(
             impl<'tree, V: Walkable<'tree>> Walkable<'tree> for Slot<V> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| match self {
+                    ::jbotci_tree::with_tree_stack_unit(|| match self {
                         Slot::Valid(value) => value.walk_with(walker),
                         Slot::Prefix(value) => { walker.walk_error(); value.walk_with(walker); },
                         Slot::Error => walker.walk_error(),
@@ -623,35 +624,35 @@ pub(super) fn expand(
             impl<'tree, V: Walkable<'tree>> Walkable<'tree> for Option<V> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| { if let Some(value) = self { value.walk_with(walker); } })
+                    ::jbotci_tree::with_tree_stack_unit(|| { if let Some(value) = self { value.walk_with(walker); } })
                 }
             }
             #[bityzba::contract_trait]
             impl<'tree, S, R, V: Walkable<'tree>, P: ::jbotci_tree::view::Projection<'tree, S, R, View = V>> Walkable<'tree> for Sequence<'tree, S, R, V, P> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| { for value in self { value.walk_with(walker); } })
+                    ::jbotci_tree::with_tree_stack_unit(|| { for value in self { value.walk_with(walker); } })
                 }
             }
             #[bityzba::contract_trait]
             impl<'tree, E: Walkable<'tree>, L: Walkable<'tree>> Walkable<'tree> for ChainView<E, L> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| { self.first.walk_with(walker); self.links.walk_with(walker); })
+                    ::jbotci_tree::with_tree_stack_unit(|| { self.first.walk_with(walker); self.links.walk_with(walker); })
                 }
             }
             #[bityzba::contract_trait]
             impl<'tree, V: Walkable<'tree>, F: Walkable<'tree>> Walkable<'tree> for WithFreeModifiersView<V, F> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| { self.value.walk_with(walker); self.free_modifiers.walk_with(walker); })
+                    ::jbotci_tree::with_tree_stack_unit(|| { self.value.walk_with(walker); self.free_modifiers.walk_with(walker); })
                 }
             }
             #[bityzba::contract_trait]
             impl<'tree, A: Walkable<'tree>, B: Walkable<'tree>> Walkable<'tree> for (A, B) {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    ::jbotci_tree::with_tree_stack(|| { self.0.walk_with(walker); self.1.walk_with(walker); })
+                    ::jbotci_tree::with_tree_stack_unit(|| { self.0.walk_with(walker); self.1.walk_with(walker); })
                 }
             }
             #(#projectors)*

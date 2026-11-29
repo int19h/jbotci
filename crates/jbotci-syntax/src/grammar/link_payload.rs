@@ -56,12 +56,13 @@ impl BreadthWalker {
 #[cfg(test)]
 /// The source value supplied by a wrapper; skipped prefix input is not itself entry evidence.
 #[requires(true)]
-#[ensures(ret.is_none() == matches!(node, recovered::Recovered::Error(_) | recovered::Recovered::Released))]
+#[ensures(ret.is_none() == matches!(node, recovered::Recovered::Error(_)))]
 fn parsed_value<T>(node: &recovered::Recovered<T>) -> Option<&T> {
     match node {
         recovered::Recovered::Valid(value) => Some(value),
         recovered::Recovered::Prefix(prefix) => Some(&prefix.value),
-        recovered::Recovered::Error(_) | recovered::Recovered::Released => None,
+        recovered::Recovered::Error(_) => None,
+        recovered::Recovered::Released(_) => unreachable!("released recovery slot is drop-only"),
     }
 }
 

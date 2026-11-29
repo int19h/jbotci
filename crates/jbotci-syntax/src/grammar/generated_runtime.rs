@@ -51,14 +51,13 @@ where
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&parser) {
             Ok(jbotci_tree::Recovered::Valid(value)) => Ok(*value),
-            Ok(
-                jbotci_tree::Recovered::Error(_)
-                | jbotci_tree::Recovered::Prefix(_)
-                | jbotci_tree::Recovered::Released,
-            ) => {
+            Ok(jbotci_tree::Recovered::Error(_) | jbotci_tree::Recovered::Prefix(_)) => {
                 input.rewind(before);
                 input.state().restore_diagnostics(diagnostic_snapshot);
                 Err(expected_found_named_at_current(input, expected.to_owned()))
+            }
+            Ok(jbotci_tree::Recovered::Released(_)) => {
+                unreachable!("released recovery slot is drop-only")
             }
             Err(error) => {
                 input.rewind(before);
@@ -1329,7 +1328,7 @@ impl<T> RecoveredSyntaxSlot for jbotci_tree::Recovered<T, SyntaxRecoveryItem> {
                 Self::prefix_boxed(errors, value)
             }
             Self::Error(existing) => Self::error(existing),
-            Self::Released => panic!("released recovery slot has no value"),
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         }
     }
 }

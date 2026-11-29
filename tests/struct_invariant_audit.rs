@@ -2240,6 +2240,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "projection state is either empty or stores one validated marker key",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:ReleasedSlot",
+        "zero-sized private token marking a drop-time Released recovery slot",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:TreePath",
         "tree paths are any ordered sequence of validated path steps; tree-relative validity is checked during lookup",
     ),

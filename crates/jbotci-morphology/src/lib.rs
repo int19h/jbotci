@@ -517,7 +517,6 @@ define_string_enum_metadata! {
 #[invariant(::LerfuWord { suffix, .. } => suffix.category == WordKind::Cmavo)]
 #[invariant(::ZeiCompound { link, right, .. } =>
     link.category == WordKind::Cmavo && !right.phonemes.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValsiClassification {
     PlainWord {
         word: PlainWordClassification,
@@ -549,6 +548,280 @@ pub enum ValsiClassification {
         link: PlainWordClassification,
         right: PlainWordClassification,
     },
+}
+
+impl ValsiClassificationData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn release_owned_children(&mut self) {
+        match self {
+            Self::ReplacementQuote { words } => {
+                for word in std::mem::take(words) {
+                    jbotci_tree::node_drop::enqueue_node(word);
+                }
+            }
+            Self::LerfuWord { base, .. } => Self::flatten_box_slot(base),
+            Self::ZeiCompound { left, .. } => Self::flatten_box_slot(left),
+            Self::PlainWord { .. }
+            | Self::QuotedWord { .. }
+            | Self::DelimitedNonLojbanQuote { .. }
+            | Self::QuotedWords { .. }
+            | Self::DelimitedWordQuote { .. } => {}
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn flatten_box_slot(slot: &mut Box<ValsiClassification>) {
+        loop {
+            match &mut (**slot).0 {
+                Self::LerfuWord { base, suffix } => {
+                    // SAFETY: Every field of `(**slot).0` is read out before `*slot`
+                    // is replaced and the old box allocation is freed with `free_moved_box`.
+                    let next = unsafe { std::ptr::read(base) };
+                    let suffix = unsafe { std::ptr::read(suffix) };
+                    let old_raw = Box::into_raw(unsafe { std::ptr::read(slot) });
+                    unsafe { std::ptr::write(slot, next) };
+                    unsafe { jbotci_tree::node_drop::free_moved_box(old_raw) };
+                    drop(suffix);
+                }
+                Self::ZeiCompound { left, link, right } => {
+                    // SAFETY: Every field of `(**slot).0` is read out before `*slot`
+                    // is replaced and the old box allocation is freed with `free_moved_box`.
+                    let next = unsafe { std::ptr::read(left) };
+                    let link = unsafe { std::ptr::read(link) };
+                    let right = unsafe { std::ptr::read(right) };
+                    let old_raw = Box::into_raw(unsafe { std::ptr::read(slot) });
+                    unsafe { std::ptr::write(slot, next) };
+                    unsafe { jbotci_tree::node_drop::free_moved_box(old_raw) };
+                    drop(link);
+                    drop(right);
+                }
+                leaf => {
+                    leaf.release_owned_children();
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ValsiClassificationData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        jbotci_tree::node_drop::drop_tree_node(self, Self::release_owned_children);
+    }
+}
+
+impl Clone for ValsiClassificationData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::PlainWord { word } => Self::PlainWord { word: word.clone() },
+            Self::QuotedWord {
+                marker,
+                quoted_word,
+            } => Self::QuotedWord {
+                marker: marker.clone(),
+                quoted_word: quoted_word.clone(),
+            },
+            Self::DelimitedNonLojbanQuote { marker, delimiter } => Self::DelimitedNonLojbanQuote {
+                marker: marker.clone(),
+                delimiter: delimiter.clone(),
+            },
+            Self::QuotedWords {
+                marker,
+                quoted_words,
+            } => Self::QuotedWords {
+                marker: marker.clone(),
+                quoted_words: quoted_words.clone(),
+            },
+            Self::DelimitedWordQuote { marker_text } => Self::DelimitedWordQuote {
+                marker_text: marker_text.clone(),
+            },
+            Self::ReplacementQuote { words } => Self::ReplacementQuote {
+                words: words.clone(),
+            },
+            Self::LerfuWord { base, suffix } => Self::LerfuWord {
+                base: base.clone(),
+                suffix: suffix.clone(),
+            },
+            Self::ZeiCompound { left, link, right } => Self::ZeiCompound {
+                left: left.clone(),
+                link: link.clone(),
+                right: right.clone(),
+            },
+        })
+    }
+}
+
+impl Clone for ValsiClassification {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl PartialEq for ValsiClassificationData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        let mut left = self;
+        let mut right = other;
+        loop {
+            match (left, right) {
+                (Self::PlainWord { word: lw }, Self::PlainWord { word: rw }) => return lw == rw,
+                (
+                    Self::QuotedWord {
+                        marker: lm,
+                        quoted_word: lq,
+                    },
+                    Self::QuotedWord {
+                        marker: rm,
+                        quoted_word: rq,
+                    },
+                ) => return lm == rm && lq == rq,
+                (
+                    Self::DelimitedNonLojbanQuote {
+                        marker: lm,
+                        delimiter: ld,
+                    },
+                    Self::DelimitedNonLojbanQuote {
+                        marker: rm,
+                        delimiter: rd,
+                    },
+                ) => return lm == rm && ld == rd,
+                (
+                    Self::QuotedWords {
+                        marker: lm,
+                        quoted_words: lq,
+                    },
+                    Self::QuotedWords {
+                        marker: rm,
+                        quoted_words: rq,
+                    },
+                ) => return lm == rm && lq == rq,
+                (
+                    Self::DelimitedWordQuote { marker_text: lm },
+                    Self::DelimitedWordQuote { marker_text: rm },
+                ) => return lm == rm,
+                (Self::ReplacementQuote { words: lw }, Self::ReplacementQuote { words: rw }) => {
+                    return jbotci_tree::with_tree_stack(|| lw == rw);
+                }
+                (
+                    Self::LerfuWord {
+                        base: lb,
+                        suffix: ls,
+                    },
+                    Self::LerfuWord {
+                        base: rb,
+                        suffix: rs,
+                    },
+                ) => {
+                    if ls != rs {
+                        return false;
+                    }
+                    left = lb.as_data();
+                    right = rb.as_data();
+                }
+                (
+                    Self::ZeiCompound {
+                        left: ll,
+                        link: llink,
+                        right: lr,
+                    },
+                    Self::ZeiCompound {
+                        left: rl,
+                        link: rlink,
+                        right: rr,
+                    },
+                ) => {
+                    if llink != rlink || lr != rr {
+                        return false;
+                    }
+                    left = ll.as_data();
+                    right = rl.as_data();
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl Eq for ValsiClassificationData {}
+
+impl PartialEq for ValsiClassification {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_data() == other.as_data()
+    }
+}
+
+impl Eq for ValsiClassification {}
+
+impl fmt::Debug for ValsiClassificationData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::PlainWord { word } => formatter
+                .debug_struct("PlainWord")
+                .field("word", word)
+                .finish(),
+            Self::QuotedWord {
+                marker,
+                quoted_word,
+            } => formatter
+                .debug_struct("QuotedWord")
+                .field("marker", marker)
+                .field("quoted_word", quoted_word)
+                .finish(),
+            Self::DelimitedNonLojbanQuote { marker, delimiter } => formatter
+                .debug_struct("DelimitedNonLojbanQuote")
+                .field("marker", marker)
+                .field("delimiter", delimiter)
+                .finish(),
+            Self::QuotedWords {
+                marker,
+                quoted_words,
+            } => formatter
+                .debug_struct("QuotedWords")
+                .field("marker", marker)
+                .field("quoted_words", quoted_words)
+                .finish(),
+            Self::DelimitedWordQuote { marker_text } => formatter
+                .debug_struct("DelimitedWordQuote")
+                .field("marker_text", marker_text)
+                .finish(),
+            Self::ReplacementQuote { words } => formatter
+                .debug_struct("ReplacementQuote")
+                .field("words", words)
+                .finish(),
+            Self::LerfuWord { base, suffix } => formatter
+                .debug_struct("LerfuWord")
+                .field("base", base)
+                .field("suffix", suffix)
+                .finish(),
+            Self::ZeiCompound { left, link, right } => formatter
+                .debug_struct("ZeiCompound")
+                .field("left", left)
+                .field("link", link)
+                .field("right", right)
+                .finish(),
+        })
+    }
+}
+
+impl fmt::Debug for ValsiClassification {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_data().fmt(formatter)
+    }
 }
 
 impl ValsiClassification {
@@ -694,39 +967,41 @@ impl Serialize for ValsiClassification {
     where
         S: Serializer,
     {
-        if let data!(ValsiClassification::ReplacementQuote { words }) = self.as_data() {
-            let mut state = serializer.serialize_struct("ValsiClassification", 2)?;
-            state.serialize_field("kind", &self.kind())?;
-            state.serialize_field("words", words)?;
-            return state.end();
-        }
-        let mut state = serializer.serialize_struct("ValsiClassification", 12)?;
-        let kind = self.kind();
-        let word = self.word();
-        let marker = self.marker();
-        let quoted_word = self.quoted_word();
-        let quoted_words = self.quoted_words();
-        let marker_text = self.marker_text();
-        let delimiter = self.delimiter();
-        let base = self.base();
-        let left = self.left();
-        let link = self.link();
-        let right = self.right();
-        let suffix = self.suffix();
+        jbotci_tree::with_tree_stack(|| {
+            if let data!(ValsiClassification::ReplacementQuote { words }) = self.as_data() {
+                let mut state = serializer.serialize_struct("ValsiClassification", 2)?;
+                state.serialize_field("kind", &self.kind())?;
+                state.serialize_field("words", words)?;
+                return state.end();
+            }
+            let mut state = serializer.serialize_struct("ValsiClassification", 12)?;
+            let kind = self.kind();
+            let word = self.word();
+            let marker = self.marker();
+            let quoted_word = self.quoted_word();
+            let quoted_words = self.quoted_words();
+            let marker_text = self.marker_text();
+            let delimiter = self.delimiter();
+            let base = self.base();
+            let left = self.left();
+            let link = self.link();
+            let right = self.right();
+            let suffix = self.suffix();
 
-        state.serialize_field("kind", &kind)?;
-        state.serialize_field("word", &word)?;
-        state.serialize_field("marker", &marker)?;
-        state.serialize_field("quoted-word", &quoted_word)?;
-        state.serialize_field("quoted-words", &quoted_words)?;
-        state.serialize_field("marker-text", &marker_text)?;
-        state.serialize_field("delimiter", &delimiter)?;
-        state.serialize_field("base", &base)?;
-        state.serialize_field("left", &left)?;
-        state.serialize_field("link", &link)?;
-        state.serialize_field("right", &right)?;
-        state.serialize_field("suffix", &suffix)?;
-        state.end()
+            state.serialize_field("kind", &kind)?;
+            state.serialize_field("word", &word)?;
+            state.serialize_field("marker", &marker)?;
+            state.serialize_field("quoted-word", &quoted_word)?;
+            state.serialize_field("quoted-words", &quoted_words)?;
+            state.serialize_field("marker-text", &marker_text)?;
+            state.serialize_field("delimiter", &delimiter)?;
+            state.serialize_field("base", &base)?;
+            state.serialize_field("left", &left)?;
+            state.serialize_field("link", &link)?;
+            state.serialize_field("right", &right)?;
+            state.serialize_field("suffix", &suffix)?;
+            state.end()
+        })
     }
 }
 
@@ -1401,6 +1676,20 @@ impl WordLike {
     }
 
     #[requires(true)]
+    #[ensures(true)]
+    pub fn into_bare_word(self) -> Option<Word> {
+        let owned = std::mem::ManuallyDrop::new(self.into_data());
+        match &*owned {
+            // SAFETY: `owned` is `ManuallyDrop`; `PlainWord` holds only `word`, moved once.
+            data!(WordLike::PlainWord(word)) => Some(unsafe { std::ptr::read(word) }),
+            _ => {
+                drop(std::mem::ManuallyDrop::into_inner(owned));
+                None
+            }
+        }
+    }
+
+    #[requires(true)]
     #[ensures(ret.is_some() == matches!(self.as_data(), data!(WordLike::QuotedWord { .. }) | data!(WordLike::SelmahoQuotedWord { .. }) | data!(WordLike::DelimitedNonLojbanQuote { .. }) | data!(WordLike::QuotedWords { .. }) | data!(WordLike::DelimitedWordQuote { .. }) | data!(WordLike::ReplacementQuote { .. })))]
     pub fn quote_marker_cmavo(&self) -> Option<Cmavo> {
         match self.as_data() {
@@ -1482,64 +1771,80 @@ impl WordLike {
     #[requires(true)]
     #[ensures(true)]
     pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a SourceSpan>) {
-        match self.as_data() {
-            data!(WordLike::PlainWord(word)) => out.push(word.span()),
-            data!(WordLike::QuotedWord { zo, word }) => {
-                out.push(zo.span());
-                out.push(word.span());
-            }
-            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-                out.push(mahoi.span());
-                out.push(word.span());
-            }
-            data!(WordLike::DelimitedNonLojbanQuote {
-                zoi,
-                opening_delimiter,
-                quoted_text,
-                closing_delimiter,
-            }) => {
-                out.push(zoi.span());
-                out.push(opening_delimiter.span());
-                out.push(quoted_text.span.as_ref());
-                out.push(closing_delimiter.span());
-            }
-            data!(WordLike::QuotedWords {
-                lohu,
-                quoted_words,
-                lehu,
-            }) => {
-                out.push(lohu.span());
-                for word in quoted_words {
+        let mut trailing: Vec<&'a SourceSpan> = Vec::new();
+        let mut current = self;
+        loop {
+            match current.as_data() {
+                data!(WordLike::LerfuWord { base, bu }) => {
+                    trailing.push(bu.span());
+                    current = base;
+                }
+                data!(WordLike::ZeiCompound { left, zei, right }) => {
+                    trailing.push(right.span());
+                    trailing.push(zei.span());
+                    current = left;
+                }
+                data!(WordLike::PlainWord(word)) => {
                     out.push(word.span());
+                    break;
                 }
-                out.push(lehu.span());
-            }
-            data!(WordLike::DelimitedWordQuote {
-                marker,
-                quoted_text,
-            }) => {
-                out.push(marker.span());
-                out.push(quoted_text.span.as_ref());
-            }
-            data!(WordLike::ReplacementQuote { runs, lehai }) => {
-                for run in runs {
-                    out.push(run.marker.span());
-                    for word in &run.words {
-                        word.word.source_spans_into(out);
+                data!(WordLike::QuotedWord { zo, word }) => {
+                    out.push(zo.span());
+                    out.push(word.span());
+                    break;
+                }
+                data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                    out.push(mahoi.span());
+                    out.push(word.span());
+                    break;
+                }
+                data!(WordLike::DelimitedNonLojbanQuote {
+                    zoi,
+                    opening_delimiter,
+                    quoted_text,
+                    closing_delimiter,
+                }) => {
+                    out.push(zoi.span());
+                    out.push(opening_delimiter.span());
+                    out.push(quoted_text.span.as_ref());
+                    out.push(closing_delimiter.span());
+                    break;
+                }
+                data!(WordLike::QuotedWords {
+                    lohu,
+                    quoted_words,
+                    lehu,
+                }) => {
+                    out.push(lohu.span());
+                    for word in quoted_words {
+                        out.push(word.span());
                     }
+                    out.push(lehu.span());
+                    break;
                 }
-                out.push(lehai.span());
-            }
-            data!(WordLike::LerfuWord { base, bu }) => {
-                base.source_spans_into(out);
-                out.push(bu.span());
-            }
-            data!(WordLike::ZeiCompound { left, zei, right }) => {
-                left.source_spans_into(out);
-                out.push(zei.span());
-                out.push(right.span());
+                data!(WordLike::DelimitedWordQuote {
+                    marker,
+                    quoted_text,
+                }) => {
+                    out.push(marker.span());
+                    out.push(quoted_text.span.as_ref());
+                    break;
+                }
+                data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                    for run in runs {
+                        out.push(run.marker.span());
+                        for word in &run.words {
+                            jbotci_tree::with_tree_stack_unit(|| {
+                                word.word.source_spans_into(out);
+                            });
+                        }
+                    }
+                    out.push(lehai.span());
+                    break;
+                }
             }
         }
+        out.extend(trailing.into_iter().rev());
     }
 }
 
@@ -1559,58 +1864,86 @@ impl fmt::Display for WordLike {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.as_data() {
-            data!(WordLike::PlainWord(word)) => write!(f, "{word}"),
-            data!(WordLike::QuotedWord { zo, word }) => write!(f, "{zo}-<<{word}>>"),
-            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-                write!(f, "{mahoi}-<<{word}>>")
-            }
-            data!(WordLike::DelimitedNonLojbanQuote {
-                zoi,
-                opening_delimiter,
-                quoted_text,
-                closing_delimiter,
-            }) => write!(
-                f,
-                "{zoi}-{opening_delimiter}-{:?}-{closing_delimiter}",
-                quoted_text.text
-            ),
-            data!(WordLike::QuotedWords {
-                lohu,
-                quoted_words,
-                lehu,
-            }) => {
-                write!(f, "{lohu}-<<")?;
-                for (index, word) in quoted_words.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str(" ")?;
-                    }
-                    write!(f, "{word}")?;
+        let mut trailing: Vec<&Word> = Vec::new();
+        let mut current = self;
+        loop {
+            match current.as_data() {
+                data!(WordLike::LerfuWord { base, bu }) => {
+                    trailing.push(bu);
+                    current = base;
                 }
-                write!(f, ">>-{lehu}")
-            }
-            data!(WordLike::DelimitedWordQuote {
-                marker,
-                quoted_text,
-            }) => write!(f, "{marker}-{text:?}", text = quoted_text.text),
-            data!(WordLike::ReplacementQuote { runs, lehai }) => {
-                for run in runs {
-                    write!(f, "{}-<<", run.marker)?;
-                    for (index, word) in run.words.iter().enumerate() {
+                data!(WordLike::ZeiCompound { left, zei, right }) => {
+                    trailing.push(right);
+                    trailing.push(zei);
+                    current = left;
+                }
+                data!(WordLike::PlainWord(word)) => {
+                    write!(f, "{word}")?;
+                    break;
+                }
+                data!(WordLike::QuotedWord { zo, word }) => {
+                    write!(f, "{zo}-<<{word}>>")?;
+                    break;
+                }
+                data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                    write!(f, "{mahoi}-<<{word}>>")?;
+                    break;
+                }
+                data!(WordLike::DelimitedNonLojbanQuote {
+                    zoi,
+                    opening_delimiter,
+                    quoted_text,
+                    closing_delimiter,
+                }) => {
+                    write!(
+                        f,
+                        "{zoi}-{opening_delimiter}-{:?}-{closing_delimiter}",
+                        quoted_text.text
+                    )?;
+                    break;
+                }
+                data!(WordLike::QuotedWords {
+                    lohu,
+                    quoted_words,
+                    lehu,
+                }) => {
+                    write!(f, "{lohu}-<<")?;
+                    for (index, word) in quoted_words.iter().enumerate() {
                         if index > 0 {
                             f.write_str(" ")?;
                         }
-                        write!(f, "{}", word.word)?;
+                        write!(f, "{word}")?;
                     }
-                    f.write_str(">>-")?;
+                    write!(f, ">>-{lehu}")?;
+                    break;
                 }
-                write!(f, "{lehai}")
-            }
-            data!(WordLike::LerfuWord { base, bu }) => write!(f, "{base}-{bu}"),
-            data!(WordLike::ZeiCompound { left, zei, right }) => {
-                write!(f, "{left}-{zei}-{right}")
+                data!(WordLike::DelimitedWordQuote {
+                    marker,
+                    quoted_text,
+                }) => {
+                    write!(f, "{marker}-{text:?}", text = quoted_text.text)?;
+                    break;
+                }
+                data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                    for run in runs {
+                        write!(f, "{}-<<", run.marker)?;
+                        for (index, word) in run.words.iter().enumerate() {
+                            if index > 0 {
+                                f.write_str(" ")?;
+                            }
+                            jbotci_tree::with_tree_stack(|| write!(f, "{}", word.word))?;
+                        }
+                        f.write_str(">>-")?;
+                    }
+                    write!(f, "{lehai}")?;
+                    break;
+                }
             }
         }
+        for word in trailing.into_iter().rev() {
+            write!(f, "-{word}")?;
+        }
+        Ok(())
     }
 }
 
@@ -1651,81 +1984,137 @@ pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordL
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
-    Ok(match word_like.into_data() {
-        data!(WordLike::PlainWord(word)) => WordLike::bare(map_word_spans(word, map_span)?),
-        data!(WordLike::QuotedWord { zo, word }) => WordLike::zo_quote(
-            map_word_spans(*zo, map_span)?,
-            map_word_spans(*word, map_span)?,
-        ),
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => WordLike::mahoi_quote(
-            map_word_spans(*mahoi, map_span)?,
-            map_word_spans(*word, map_span)?,
-        ),
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter,
-        }) => WordLike::zoi_quote(
-            map_word_spans(*zoi, map_span)?,
-            map_word_spans(*opening_delimiter, map_span)?,
-            map_verbatim_span(*quoted_text, map_span)?,
-            map_word_spans(*closing_delimiter, map_span)?,
-        ),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => WordLike::lohu_quote(
-            map_word_spans(*lohu, map_span)?,
-            quoted_words
-                .into_iter()
-                .map(|word| map_word_spans(word, map_span))
-                .collect::<Result<Vec<_>, _>>()?,
-            map_word_spans(*lehu, map_span)?,
-        ),
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => WordLike::single_word_quote(
-            map_word_spans(*marker, map_span)?,
-            map_verbatim_span(*quoted_text, map_span)?,
-        ),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            let runs = runs
-                .into_iter()
-                .map(|run| {
-                    let run = run.into_data();
-                    let marker = map_word_spans(run.marker, map_span)?;
-                    let words = run
-                        .words
+    let mut suffix_frames: Vec<(Option<Word>, Word)> = Vec::new();
+    let mut current = word_like;
+    let mut mapped = loop {
+        let owned = std::mem::ManuallyDrop::new(current.into_data());
+        match &*owned {
+            // SAFETY: `owned` is `ManuallyDrop`; every field of the matched variant
+            // is read out before any fallible operation or return.
+            data!(WordLike::LerfuWord { base, bu }) => {
+                let base = unsafe { std::ptr::read(base) };
+                let bu = unsafe { std::ptr::read(bu) };
+                suffix_frames.push((None, *bu));
+                current = *base;
+            }
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                let left = unsafe { std::ptr::read(left) };
+                let zei = unsafe { std::ptr::read(zei) };
+                let right = unsafe { std::ptr::read(right) };
+                suffix_frames.push((Some(*zei), *right));
+                current = *left;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                let word = unsafe { std::ptr::read(word) };
+                break WordLike::bare(map_word_spans(word, map_span)?);
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                let zo = unsafe { std::ptr::read(zo) };
+                let word = unsafe { std::ptr::read(word) };
+                break WordLike::zo_quote(
+                    map_word_spans(*zo, map_span)?,
+                    map_word_spans(*word, map_span)?,
+                );
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                let mahoi = unsafe { std::ptr::read(mahoi) };
+                let word = unsafe { std::ptr::read(word) };
+                break WordLike::mahoi_quote(
+                    map_word_spans(*mahoi, map_span)?,
+                    map_word_spans(*word, map_span)?,
+                );
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                let zoi = unsafe { std::ptr::read(zoi) };
+                let opening_delimiter = unsafe { std::ptr::read(opening_delimiter) };
+                let quoted_text = unsafe { std::ptr::read(quoted_text) };
+                let closing_delimiter = unsafe { std::ptr::read(closing_delimiter) };
+                break WordLike::zoi_quote(
+                    map_word_spans(*zoi, map_span)?,
+                    map_word_spans(*opening_delimiter, map_span)?,
+                    map_verbatim_span(*quoted_text, map_span)?,
+                    map_word_spans(*closing_delimiter, map_span)?,
+                );
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                let lohu = unsafe { std::ptr::read(lohu) };
+                let quoted_words = unsafe { std::ptr::read(quoted_words) };
+                let lehu = unsafe { std::ptr::read(lehu) };
+                break WordLike::lohu_quote(
+                    map_word_spans(*lohu, map_span)?,
+                    quoted_words
                         .into_iter()
-                        .map(|word| {
-                            let word = map_word_like_spans(word.into_data().word, map_span)?;
-                            Ok(new!(ReplacementQuoteWord { word }))
-                        })
-                        .collect::<Result<Vec<_>, String>>()?;
-                    Ok(new!(ReplacementQuoteRun { marker, words }))
+                        .map(|word| map_word_spans(word, map_span))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    map_word_spans(*lehu, map_span)?,
+                );
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                let marker = unsafe { std::ptr::read(marker) };
+                let quoted_text = unsafe { std::ptr::read(quoted_text) };
+                break WordLike::single_word_quote(
+                    map_word_spans(*marker, map_span)?,
+                    map_verbatim_span(*quoted_text, map_span)?,
+                );
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                let runs = unsafe { std::ptr::read(runs) };
+                let lehai = unsafe { std::ptr::read(lehai) };
+                let runs = runs
+                    .into_iter()
+                    .map(|run| {
+                        let owned_run = std::mem::ManuallyDrop::new(run.into_data());
+                        // SAFETY: `owned_run` is `ManuallyDrop`; both fields are read once.
+                        let marker = unsafe { std::ptr::read(&owned_run.marker) };
+                        let words = unsafe { std::ptr::read(&owned_run.words) };
+                        let marker = map_word_spans(marker, map_span)?;
+                        let words = words
+                            .into_iter()
+                            .map(|word| {
+                                let word = jbotci_tree::with_tree_stack(|| {
+                                    map_word_like_spans(word.into_data().word, map_span)
+                                })?;
+                                Ok(new!(ReplacementQuoteWord { word }))
+                            })
+                            .collect::<Result<Vec<_>, String>>()?;
+                        Ok(new!(ReplacementQuoteRun { marker, words }))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let lehai = map_word_spans(*lehai, map_span)?;
+                // A mapper can reorder separate spans. The combined quote must still have ordered spans.
+                break try_new!(WordLike::ReplacementQuote {
+                    runs,
+                    lehai: Box::new(lehai)
                 })
-                .collect::<Result<Vec<_>, String>>()?;
-            let lehai = map_word_spans(*lehai, map_span)?;
-            // A mapper can reorder separate spans. The combined quote must still have ordered spans.
-            try_new!(WordLike::ReplacementQuote {
-                runs,
-                lehai: Box::new(lehai)
-            })
-            .map_err(|_| "Source spans in the replacement quote are out of order.".to_owned())?
+                .map_err(|_| {
+                    "Source spans in the replacement quote are out of order.".to_owned()
+                })?;
+            }
         }
-        data!(WordLike::LerfuWord { base, bu }) => WordLike::letter(
-            map_word_like_spans(*base, map_span)?,
-            map_word_spans(*bu, map_span)?,
-        ),
-        data!(WordLike::ZeiCompound { left, zei, right }) => WordLike::zei_lujvo(
-            map_word_like_spans(*left, map_span)?,
-            map_word_spans(*zei, map_span)?,
-            map_word_spans(*right, map_span)?,
-        ),
-    })
+    };
+    for (zei, word) in suffix_frames.into_iter().rev() {
+        mapped = match zei {
+            None => WordLike::letter(mapped, map_word_spans(word, map_span)?),
+            Some(zei) => WordLike::zei_lujvo(
+                mapped,
+                map_word_spans(zei, map_span)?,
+                map_word_spans(word, map_span)?,
+            ),
+        };
+    }
+    Ok(mapped)
 }
 
 #[requires(true)]
@@ -2813,70 +3202,91 @@ pub fn analyze_valsi(input: &str) -> ValsiAnalysis {
 #[requires(true)]
 #[ensures(true)]
 fn valsi_classification(word_like: &WordLike) -> ValsiClassification {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => new!(ValsiClassification::PlainWord {
-            word: plain_word_classification(word),
-        }),
-        data!(WordLike::QuotedWord { zo, word }) => new!(ValsiClassification::QuotedWord {
-            marker: plain_word_classification(zo),
-            quoted_word: plain_word_classification(word),
-        }),
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            new!(ValsiClassification::QuotedWord {
-                marker: plain_word_classification(mahoi),
-                quoted_word: plain_word_classification(word),
-            })
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            ..
-        }) => new!(ValsiClassification::DelimitedNonLojbanQuote {
-            marker: plain_word_classification(zoi),
-            delimiter: opening_delimiter.phonemes().into_string(),
-        }),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            ..
-        }) => new!(ValsiClassification::QuotedWords {
-            marker: plain_word_classification(lohu),
-            quoted_words: quoted_words.iter().map(plain_word_classification).collect(),
-        }),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            let mut words = Vec::new();
-            for run in runs {
-                words.push(new!(ValsiClassification::PlainWord {
-                    word: plain_word_classification(&run.marker)
-                }));
-                words.extend(
-                    run.words
-                        .iter()
-                        .map(|word| valsi_classification(&word.word)),
-                );
+    let mut suffix_frames: Vec<(Option<&Word>, &Word)> = Vec::new();
+    let mut current = word_like;
+    let mut classified = loop {
+        match current.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                suffix_frames.push((None, bu));
+                current = base;
             }
-            words.push(new!(ValsiClassification::PlainWord {
-                word: plain_word_classification(lehai)
-            }));
-            new!(ValsiClassification::ReplacementQuote { words })
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                suffix_frames.push((Some(zei), right));
+                current = left;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                break new!(ValsiClassification::PlainWord {
+                    word: plain_word_classification(word),
+                });
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                break new!(ValsiClassification::QuotedWord {
+                    marker: plain_word_classification(zo),
+                    quoted_word: plain_word_classification(word),
+                });
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                break new!(ValsiClassification::QuotedWord {
+                    marker: plain_word_classification(mahoi),
+                    quoted_word: plain_word_classification(word),
+                });
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                ..
+            }) => {
+                break new!(ValsiClassification::DelimitedNonLojbanQuote {
+                    marker: plain_word_classification(zoi),
+                    delimiter: opening_delimiter.phonemes().into_string(),
+                });
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                ..
+            }) => {
+                break new!(ValsiClassification::QuotedWords {
+                    marker: plain_word_classification(lohu),
+                    quoted_words: quoted_words.iter().map(plain_word_classification).collect(),
+                });
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                let mut words = Vec::new();
+                for run in runs {
+                    words.push(new!(ValsiClassification::PlainWord {
+                        word: plain_word_classification(&run.marker)
+                    }));
+                    words.extend(run.words.iter().map(|word| {
+                        jbotci_tree::with_tree_stack(|| valsi_classification(&word.word))
+                    }));
+                }
+                words.push(new!(ValsiClassification::PlainWord {
+                    word: plain_word_classification(lehai)
+                }));
+                break new!(ValsiClassification::ReplacementQuote { words });
+            }
+            data!(WordLike::DelimitedWordQuote { marker, .. }) => {
+                break new!(ValsiClassification::DelimitedWordQuote {
+                    marker_text: marker.phonemes().into_string(),
+                });
+            }
         }
-        data!(WordLike::DelimitedWordQuote { marker, .. }) => {
-            new!(ValsiClassification::DelimitedWordQuote {
-                marker_text: marker.phonemes().into_string(),
-            })
-        }
-        data!(WordLike::LerfuWord { base, bu }) => new!(ValsiClassification::LerfuWord {
-            base: Box::new(valsi_classification(base)),
-            suffix: plain_word_classification(bu),
-        }),
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            new!(ValsiClassification::ZeiCompound {
-                left: Box::new(valsi_classification(left)),
+    };
+    for (zei, word) in suffix_frames.into_iter().rev() {
+        classified = match zei {
+            None => new!(ValsiClassification::LerfuWord {
+                base: Box::new(classified),
+                suffix: plain_word_classification(word),
+            }),
+            Some(zei) => new!(ValsiClassification::ZeiCompound {
+                left: Box::new(classified),
                 link: plain_word_classification(zei),
-                right: plain_word_classification(right),
-            })
-        }
+                right: plain_word_classification(word),
+            }),
+        };
     }
+    classified
 }
 
 #[requires(true)]
@@ -3160,90 +3570,131 @@ fn is_single_word_quote_marker(word: &Word) -> bool {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
-    let mut object = json_object(value)?;
-    if let Some(kind) = object.remove("kind") {
-        let kind = json_string(kind)?;
-        return match kind.as_str() {
-            "bare" => Ok(WordLike::bare(word_field(&mut object, "word")?)),
-            "zo-quote" => Ok(WordLike::zo_quote(
-                word_field(&mut object, "zo")?,
-                word_field(&mut object, "word")?,
-            )),
-            "zoi-quote" => Ok(WordLike::zoi_quote(
-                word_field(&mut object, "zoi")?,
-                word_field(&mut object, "opening_delimiter")?,
-                verbatim_field(&mut object, "quoted_text")?,
-                word_field(&mut object, "closing_delimiter")?,
-            )),
-            "lohu-quote" => Ok(WordLike::lohu_quote(
-                word_field(&mut object, "lohu")?,
-                words_field(&mut object, "quoted_words")?,
-                word_field(&mut object, "lehu")?,
-            )),
-            "single-word-quote" => Ok(WordLike::single_word_quote(
-                word_field(&mut object, "marker")?,
-                verbatim_field(&mut object, "quoted_text")?,
-            )),
-            "letter" => Ok(WordLike::letter(
-                word_like_field(&mut object, "base")?,
-                word_field(&mut object, "bu")?,
-            )),
-            "zei-lujvo" => Ok(WordLike::zei_lujvo(
-                word_like_field(&mut object, "left")?,
-                word_field(&mut object, "zei")?,
-                word_field(&mut object, "right")?,
-            )),
-            other => Err(format!("unknown word-like kind `{other}`")),
+    let mut suffix_frames: Vec<(Option<Word>, Word)> = Vec::new();
+    let mut current = value;
+    let mut word_like = loop {
+        let mut object = json_object(current)?;
+        if let Some(kind) = object.remove("kind") {
+            let kind = json_string(kind)?;
+            match kind.as_str() {
+                "bare" => break WordLike::bare(word_field(&mut object, "word")?),
+                "zo-quote" => {
+                    break WordLike::zo_quote(
+                        word_field(&mut object, "zo")?,
+                        word_field(&mut object, "word")?,
+                    );
+                }
+                "zoi-quote" => {
+                    break WordLike::zoi_quote(
+                        word_field(&mut object, "zoi")?,
+                        word_field(&mut object, "opening_delimiter")?,
+                        verbatim_field(&mut object, "quoted_text")?,
+                        word_field(&mut object, "closing_delimiter")?,
+                    );
+                }
+                "lohu-quote" => {
+                    break WordLike::lohu_quote(
+                        word_field(&mut object, "lohu")?,
+                        words_field(&mut object, "quoted_words")?,
+                        word_field(&mut object, "lehu")?,
+                    );
+                }
+                "single-word-quote" => {
+                    break WordLike::single_word_quote(
+                        word_field(&mut object, "marker")?,
+                        verbatim_field(&mut object, "quoted_text")?,
+                    );
+                }
+                "letter" => {
+                    let base = required_field(&mut object, "base")?;
+                    let bu = word_field(&mut object, "bu")?;
+                    suffix_frames.push((None, bu));
+                    current = base;
+                    continue;
+                }
+                "zei-lujvo" => {
+                    let left = required_field(&mut object, "left")?;
+                    let zei = word_field(&mut object, "zei")?;
+                    let right = word_field(&mut object, "right")?;
+                    suffix_frames.push((Some(zei), right));
+                    current = left;
+                    continue;
+                }
+                other => return Err(format!("unknown word-like kind `{other}`")),
+            }
+        }
+        let (constructor, payload) = single_constructor(object)?;
+        let mut payload = json_object(payload)?;
+        match constructor.as_str() {
+            "Bare" | "PlainWord" => break WordLike::bare(word_payload(payload)?),
+            "QuotedWord" => {
+                break WordLike::zo_quote(
+                    word_field(&mut payload, "zo")?,
+                    word_field(&mut payload, "word")?,
+                );
+            }
+            "SelmahoQuotedWord" => {
+                break WordLike::mahoi_quote(
+                    word_field(&mut payload, "mahoi")?,
+                    word_field(&mut payload, "word")?,
+                );
+            }
+            "DelimitedNonLojbanQuote" => {
+                break WordLike::zoi_quote(
+                    word_field(&mut payload, "zoi")?,
+                    word_field(&mut payload, "opening_delimiter")?,
+                    verbatim_field(&mut payload, "quoted_text")?,
+                    word_field(&mut payload, "closing_delimiter")?,
+                );
+            }
+            "QuotedWords" => {
+                break WordLike::lohu_quote(
+                    word_field(&mut payload, "lohu")?,
+                    words_field(&mut payload, "quoted_words")?,
+                    word_field(&mut payload, "lehu")?,
+                );
+            }
+            "ReplacementQuote" => {
+                let runs = jbotci_tree::with_tree_stack(|| {
+                    serde_json::from_value(payload.remove("runs").ok_or("missing runs")?)
+                        .map_err(|error| format!("invalid replacement runs: {error}"))
+                })?;
+                let lehai = word_field(&mut payload, "lehai")?;
+                break try_new!(WordLike::ReplacementQuote {
+                    runs,
+                    lehai: Box::new(lehai)
+                })
+                .map_err(|error| format!("invalid replacement quote: {error}"))?;
+            }
+            "DelimitedWordQuote" => {
+                break WordLike::single_word_quote(
+                    word_field(&mut payload, "marker")?,
+                    verbatim_field(&mut payload, "quoted_text")?,
+                );
+            }
+            "Letter" => {
+                let base = required_field(&mut payload, "base")?;
+                let bu = word_field(&mut payload, "bu")?;
+                suffix_frames.push((None, bu));
+                current = base;
+            }
+            "ZeiCompound" => {
+                let left = required_field(&mut payload, "left")?;
+                let zei = word_field(&mut payload, "zei")?;
+                let right = word_field(&mut payload, "right")?;
+                suffix_frames.push((Some(zei), right));
+                current = left;
+            }
+            other => return Err(format!("unknown word-like constructor `{other}`")),
+        }
+    };
+    for (zei, word) in suffix_frames.into_iter().rev() {
+        word_like = match zei {
+            None => WordLike::letter(word_like, word),
+            Some(zei) => WordLike::zei_lujvo(word_like, zei, word),
         };
     }
-    let (constructor, payload) = single_constructor(object)?;
-    let mut payload = json_object(payload)?;
-    match constructor.as_str() {
-        "Bare" | "PlainWord" => Ok(WordLike::bare(word_payload(payload)?)),
-        "QuotedWord" => Ok(WordLike::zo_quote(
-            word_field(&mut payload, "zo")?,
-            word_field(&mut payload, "word")?,
-        )),
-        "SelmahoQuotedWord" => Ok(WordLike::mahoi_quote(
-            word_field(&mut payload, "mahoi")?,
-            word_field(&mut payload, "word")?,
-        )),
-        "DelimitedNonLojbanQuote" => Ok(WordLike::zoi_quote(
-            word_field(&mut payload, "zoi")?,
-            word_field(&mut payload, "opening_delimiter")?,
-            verbatim_field(&mut payload, "quoted_text")?,
-            word_field(&mut payload, "closing_delimiter")?,
-        )),
-        "QuotedWords" => Ok(WordLike::lohu_quote(
-            word_field(&mut payload, "lohu")?,
-            words_field(&mut payload, "quoted_words")?,
-            word_field(&mut payload, "lehu")?,
-        )),
-        "ReplacementQuote" => {
-            let runs = serde_json::from_value(payload.remove("runs").ok_or("missing runs")?)
-                .map_err(|error| format!("invalid replacement runs: {error}"))?;
-            let lehai = word_field(&mut payload, "lehai")?;
-            try_new!(WordLike::ReplacementQuote {
-                runs,
-                lehai: Box::new(lehai)
-            })
-            .map_err(|error| format!("invalid replacement quote: {error}"))
-        }
-        "DelimitedWordQuote" => Ok(WordLike::single_word_quote(
-            word_field(&mut payload, "marker")?,
-            verbatim_field(&mut payload, "quoted_text")?,
-        )),
-        "Letter" => Ok(WordLike::letter(
-            word_like_field(&mut payload, "base")?,
-            word_field(&mut payload, "bu")?,
-        )),
-        "ZeiCompound" => Ok(WordLike::zei_lujvo(
-            word_like_field(&mut payload, "left")?,
-            word_field(&mut payload, "zei")?,
-            word_field(&mut payload, "right")?,
-        )),
-        other => Err(format!("unknown word-like constructor `{other}`")),
-    }
+    Ok(word_like)
 }
 
 #[requires(true)]
@@ -3287,15 +3738,6 @@ fn verbatim_field(
 ) -> Result<Verbatim, String> {
     serde_json::from_value(required_field(object, name)?)
         .map_err(|error| format!("invalid verbatim field `{name}`: {error}"))
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn word_like_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> Result<WordLike, String> {
-    word_like_from_json(required_field(object, name)?)
 }
 
 #[requires(true)]
@@ -3586,36 +4028,50 @@ fn normalize_normalized_cmavo_form(text: &str) -> Option<String> {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 fn word_like_byte_range(word_like: &WordLike) -> Option<std::ops::Range<usize>> {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Some(word.span().byte_start..word.span().byte_end),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            Some(zo.span().byte_start..word.span().byte_end)
+    let mut max_end: usize = 0;
+    let mut current = word_like;
+    loop {
+        match current.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                max_end = max_end.max(bu.span().byte_end);
+                current = base;
+            }
+            data!(WordLike::ZeiCompound { left, right, .. }) => {
+                max_end = max_end.max(right.span().byte_end);
+                current = left;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                return Some(word.span().byte_start..word.span().byte_end.max(max_end));
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                return Some(zo.span().byte_start..word.span().byte_end.max(max_end));
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                return Some(mahoi.span().byte_start..word.span().byte_end.max(max_end));
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                closing_delimiter,
+                ..
+            }) => {
+                return Some(zoi.span().byte_start..closing_delimiter.span().byte_end.max(max_end));
+            }
+            data!(WordLike::QuotedWords { lohu, lehu, .. }) => {
+                return Some(lohu.span().byte_start..lehu.span().byte_end.max(max_end));
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                return Some(marker.span().byte_start..quoted_text.span.byte_end.max(max_end));
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                let start = runs
+                    .first()
+                    .map_or(lehai.span().byte_start, |run| run.marker.span().byte_start);
+                return Some(start..lehai.span().byte_end.max(max_end));
+            }
         }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            Some(mahoi.span().byte_start..word.span().byte_end)
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            closing_delimiter,
-            ..
-        }) => Some(zoi.span().byte_start..closing_delimiter.span().byte_end),
-        data!(WordLike::QuotedWords { lohu, lehu, .. }) => {
-            Some(lohu.span().byte_start..lehu.span().byte_end)
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text
-        }) => Some(marker.span().byte_start..quoted_text.span.byte_end),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => Some(
-            runs.first()
-                .map_or(lehai.span().byte_start, |run| run.marker.span().byte_start)
-                ..lehai.span().byte_end,
-        ),
-        data!(WordLike::LerfuWord { base, bu }) => {
-            word_like_byte_range(base).map(|range| range.start..bu.span().byte_end.max(range.end))
-        }
-        data!(WordLike::ZeiCompound { left, right, .. }) => word_like_byte_range(left)
-            .map(|range| range.start..right.span().byte_end.max(range.end)),
     }
 }
 
@@ -7284,5 +7740,93 @@ mod tests {
             mark_stress: StressMark::None,
             mark_glides: GlideMark::Breve,
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_data_types_keep_guarded_derives() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn assert_traits<T: fmt::Debug + Clone + PartialEq + Eq>() {}
+        assert_traits::<WordData>();
+        assert_traits::<WordLikeData>();
+        assert_traits::<VerbatimData>();
+        assert_traits::<ReplacementQuoteWordData>();
+        assert_traits::<ReplacementQuoteRunData>();
+        assert_traits::<ValsiClassificationData>();
+
+        let words = segment_words_with_modifiers("a bu").expect("valid morphology");
+        let word_like = &words[0];
+        let cloned_data = word_like.as_data().clone();
+        assert_eq!(&cloned_data, word_like.as_data());
+        assert_eq!(format!("{word_like:?}"), format!("{cloned_data:?}"));
+        assert_eq!(format!("{word_like:#?}"), format!("{cloned_data:#?}"));
+
+        let verbatim = Verbatim::new(
+            SourceSpan::new(None, 0, 3, 0, 3).expect("valid span"),
+            "abc".to_owned(),
+        );
+        assert!(format!("{verbatim:?}").starts_with("Verbatim {"));
+        assert!(format!("{:?}", verbatim.as_data()).starts_with("VerbatimData {"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_bu_and_zei_chains_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for (label, input, expected_spans) in [
+                    ("20k bu", format!("a{}", " bu".repeat(20_000)), 20_001usize),
+                    (
+                        "20k zei",
+                        format!("broda{}", " zei broda".repeat(20_000)),
+                        40_001usize,
+                    ),
+                ] {
+                    let words = segment_words_with_modifiers(&input)
+                        .unwrap_or_else(|error| panic!("{label} failed to segment: {error}"));
+                    assert_eq!(words.len(), 1, "{label}");
+                    let word = &words[0];
+                    let range = word.byte_range().expect("word byte range");
+                    assert_eq!(range, 0..input.len(), "{label}");
+                    assert_eq!(word.source_spans().len(), expected_spans, "{label}");
+
+                    let rendered = word.to_string();
+                    assert!(!rendered.is_empty(), "{label}");
+
+                    let cloned = word.clone();
+                    assert_eq!(word, &cloned, "{label}");
+                    assert!(word_like_syntax_eq(word, &cloned), "{label}");
+                    assert_eq!(word.as_data(), cloned.as_data(), "{label}");
+                    let debug_text = format!("{word:?}");
+                    assert!(!debug_text.is_empty(), "{label}");
+
+                    let remapped =
+                        map_word_like_spans(cloned, &|span| Ok(span)).expect("identity span remap");
+                    assert_eq!(word, &remapped, "{label}");
+                    drop(remapped);
+
+                    let analysis = analyze_valsi(&input);
+                    let classification = analysis
+                        .result
+                        .classification
+                        .as_ref()
+                        .expect("single-word classification");
+                    let cloned_classification = classification.clone();
+                    assert_eq!(classification, &cloned_classification, "{label}");
+                    let class_debug = format!("{classification:?}");
+                    assert!(!class_debug.is_empty(), "{label}");
+                    drop(cloned_classification);
+                    drop(analysis);
+                    drop(words);
+                }
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep bu/zei morphology checks without stack overflow");
     }
 }

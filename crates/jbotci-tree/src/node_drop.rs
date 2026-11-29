@@ -204,7 +204,7 @@ pub fn enqueue_taken_recovered<T: 'static, E: 'static>(recovered: crate::Recover
         crate::Recovered::Valid(node) => enqueue(*node),
         crate::Recovered::Prefix(prefix) => enqueue(*prefix.value),
         crate::Recovered::Error(error) => drop(error),
-        crate::Recovered::Released => {}
+        crate::Recovered::Released(_) => {}
     }
 }
 
@@ -213,7 +213,7 @@ pub fn enqueue_taken_recovered<T: 'static, E: 'static>(recovered: crate::Recover
 #[requires(true)]
 #[ensures(true)]
 pub fn enqueue_recovered_node<T: 'static, E: 'static>(slot: &mut crate::Recovered<T, E>) {
-    let taken = std::mem::replace(slot, crate::Recovered::Released);
+    let taken = std::mem::replace(slot, crate::Recovered::Released(crate::ReleasedSlot::new()));
     enqueue_taken_recovered(taken);
 }
 
@@ -230,7 +230,7 @@ pub fn enqueue_taken_boxed_recovered<T: 'static, E: 'static>(
         crate::Recovered::Valid(node) => enqueue(*node),
         crate::Recovered::Prefix(prefix) => enqueue(*prefix.value),
         crate::Recovered::Error(error) => drop(error),
-        crate::Recovered::Released => {}
+        crate::Recovered::Released(_) => {}
     }
 }
 
@@ -241,7 +241,7 @@ pub fn enqueue_taken_boxed_recovered<T: 'static, E: 'static>(
 pub fn enqueue_recovered_boxed_node<T: 'static, E: 'static>(
     slot: &mut crate::Recovered<Box<T>, E>,
 ) {
-    let taken = std::mem::replace(slot, crate::Recovered::Released);
+    let taken = std::mem::replace(slot, crate::Recovered::Released(crate::ReleasedSlot::new()));
     enqueue_taken_boxed_recovered(taken);
 }
 
@@ -251,6 +251,21 @@ pub fn enqueue_recovered_boxed_node<T: 'static, E: 'static>(
 #[ensures(true)]
 pub fn enqueue_node<T: 'static>(value: T) {
     enqueue(value);
+}
+
+/// Free a heap box allocation whose `T` value was already moved out with `ptr::read`.
+///
+/// # Safety
+/// `raw` must come from `Box::into_raw` on a `Box<T>` whose inner `T` has already
+/// been moved out and must not be dropped again.
+#[inline]
+#[requires(!raw.is_null())]
+#[ensures(true)]
+pub unsafe fn free_moved_box<T>(raw: *mut T) {
+    // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T` and a
+    // no-op destructor, so dropping `Box<MaybeUninit<T>>` frees the allocation
+    // without running `T`'s drop glue.
+    let _ = unsafe { Box::from_raw(raw.cast::<MaybeUninit<T>>()) };
 }
 
 /// Run `release` on the unique value behind `slot`.

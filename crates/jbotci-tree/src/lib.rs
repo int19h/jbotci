@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
 pub use jbotci_tree_macros::tree_model;
+#[doc(hidden)]
 pub mod node_drop;
 pub mod view;
 
@@ -43,13 +44,52 @@ pub mod view;
 /// The red zone is 16 KiB, the next power of two above 15040. A fresh stack
 /// is 1 MiB. wasm32 has no auxiliary stack. The body stays on the host stack
 /// there.
+/// Red zone for one recursive tree edge (see [`with_tree_stack`]).
+#[cfg(not(target_arch = "wasm32"))]
+const TREE_STACK_RED_ZONE: usize = 16 * 1024;
+
+/// Fresh stack size allocated when a recursive tree edge hits [`TREE_STACK_RED_ZONE`].
+#[cfg(not(target_arch = "wasm32"))]
+const TREE_STACK_SIZE: usize = 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+fn grow_tree_stack(callback: &mut dyn FnMut()) {
+    stacker::grow(TREE_STACK_SIZE, callback);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+#[allow(unreachable_code)]
+fn missing_tree_stack_result() -> ! {
+    unreachable!("tree stack helper runs callback once")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 #[requires(true)]
 #[ensures(true)]
 pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
-    let (red_zone, stack_size) = tree_stack_allocation();
-    stacker::maybe_grow(red_zone, stack_size, body)
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        return body();
+    }
+    let mut body = Some(body);
+    let mut result = None;
+    grow_tree_stack(&mut || {
+        if let Some(body) = body.take() {
+            result = Some(body());
+        }
+    });
+    match result {
+        Some(value) => value,
+        None => missing_tree_stack_result(),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -60,15 +100,30 @@ pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
     body()
 }
 
-/// Red zone and fresh-stack size for one recursive tree edge.
+/// Run one unit-returning tree step on a stack that can hold the next frame.
 ///
-/// The figures are the measurement in [`with_tree_stack`].
+/// Passes `body` directly as `&mut dyn FnMut()` on the cold growth path so
+/// unit traversals avoid monomorphizing `Option` storage and an adapter closure.
 #[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
 #[inline(always)]
 #[requires(true)]
-#[ensures(ret.0 == 16 * 1024 && ret.1 == 1024 * 1024)]
-fn tree_stack_allocation() -> (usize, usize) {
-    (16 * 1024, 1024 * 1024)
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        body();
+    } else {
+        grow_tree_stack(&mut body);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    body();
 }
 
 #[invariant(true)]
@@ -253,19 +308,38 @@ fn zero_width_missing_marker(item: &impl RecoveryItemState) -> Option<MissingRec
     })
 }
 
+/// Zero-sized token that prevents constructing [`Recovered::Released`] outside
+/// `jbotci_tree`'s drop queue.
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct ReleasedSlot {
+    _private: (),
+}
+
+impl ReleasedSlot {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) const fn new() -> Self {
+        Self { _private: () }
+    }
+}
+
 #[invariant(true)]
 #[invariant(::Valid(_) => true)]
 #[invariant(::Error(_) => true)]
 #[invariant(::Prefix(_) => true)]
-#[invariant(::Released => true)]
+#[invariant(::Released(_) => true)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum Recovered<T, E> {
     Valid(Box<T>),
     Error(E),
     Prefix(RecoveredPrefix<T, E>),
-    /// Stand-in left in a slot after the drop queue takes the node.
-    Released,
+    /// Drop-time stand-in left in a slot after the drop queue takes the node.
+    #[doc(hidden)]
+    #[serde(skip)]
+    Released(ReleasedSlot),
 }
 
 impl<T: Clone, E: Clone> Clone for Recovered<T, E> {
@@ -276,7 +350,7 @@ impl<T: Clone, E: Clone> Clone for Recovered<T, E> {
             Self::Valid(value) => Self::Valid(value.clone()),
             Self::Error(error) => Self::Error(error.clone()),
             Self::Prefix(prefix) => Self::Prefix(prefix.clone()),
-            Self::Released => Self::Released,
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         })
     }
 }
@@ -289,7 +363,9 @@ impl<T: PartialEq, E: PartialEq> PartialEq for Recovered<T, E> {
             (Self::Valid(left), Self::Valid(right)) => left == right,
             (Self::Error(left), Self::Error(right)) => left == right,
             (Self::Prefix(left), Self::Prefix(right)) => left == right,
-            (Self::Released, Self::Released) => true,
+            (Self::Released(_), _) | (_, Self::Released(_)) => {
+                unreachable!("released recovery slot is drop-only")
+            }
             _ => false,
         })
     }
@@ -307,7 +383,7 @@ impl<T: fmt::Debug, E: fmt::Debug> fmt::Debug for Recovered<T, E> {
             Self::Valid(value) => formatter.debug_tuple("Valid").field(value).finish(),
             Self::Error(error) => formatter.debug_tuple("Error").field(error).finish(),
             Self::Prefix(prefix) => formatter.debug_tuple("Prefix").field(prefix).finish(),
-            Self::Released => formatter.write_str("Released"),
+            Self::Released(_) => formatter.write_str("Released"),
         })
     }
 }
@@ -370,7 +446,7 @@ where
             Self::Valid(value) => value.recovery_error_slots(),
             Self::Error(_) => 1,
             Self::Prefix(prefix) => prefix.errors.len() + prefix.value.recovery_error_slots(),
-            Self::Released => 0,
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         })
     }
 
@@ -390,7 +466,7 @@ where
                     .count()
                     + prefix.value.missing_error_slots()
             }
-            Self::Released => 0,
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         })
     }
 }
@@ -687,7 +763,7 @@ impl<T, E> Recovered<T, E> {
                 let mut errors = prefix.errors.into_vec();
                 Err(RecoveryError::new(path.clone(), errors.remove(0)))
             }
-            Self::Released => panic!("released recovery slot has no value"),
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         }
     }
 
@@ -705,7 +781,7 @@ impl<T, E> Recovered<T, E> {
                 let mut errors = prefix.errors.into_vec();
                 Err(RecoveryError::new(path.clone(), errors.remove(0)))
             }
-            Self::Released => panic!("released recovery slot has no value"),
+            Self::Released(_) => unreachable!("released recovery slot is drop-only"),
         }
     }
 }
@@ -1992,8 +2068,21 @@ mod tests {
             }),
         );
 
-        let released = Recovered::<u8, u8>::Released;
+        let released = Recovered::<u8, u8>::Released(ReleasedSlot::new());
         assert_same_debug(&released, &DerivedRecovered::<u8, u8>::Released);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn released_variant_is_rejected_by_serde() {
+        assert!(serde_json::from_str::<Recovered<u8, u8>>(r#"{"kind":"released"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Recovered<u8, u8>>(r#"{"kind":"released","value":null}"#)
+                .is_err()
+        );
+        let released = Recovered::<u8, u8>::Released(ReleasedSlot::new());
+        assert!(serde_json::to_string(&released).is_err());
     }
 
     #[test]
@@ -2184,6 +2273,31 @@ mod deep_drop {
         #[invariant(true)]
         pub struct InnerLink {
             pub next: Option<Box<DirectLink>>,
+        }
+
+        #[invariant(!tag.is_empty())]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[allow(dead_code)]
+        pub struct CheckedRecord {
+            pub tag: String,
+        }
+
+        #[invariant(::Leaf(value) => !value.is_empty())]
+        #[invariant(::Step { tag, .. } => !tag.is_empty())]
+        #[invariant(::Fork { label, .. } => !label.is_empty())]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[allow(dead_code)]
+        pub enum CheckedBoxChain {
+            Leaf(String),
+            Step {
+                next: Box<CheckedBoxChain>,
+                tag: String,
+            },
+            Fork {
+                left: Box<CheckedBoxChain>,
+                right: Box<CheckedBoxChain>,
+                label: String,
+            },
         }
     }
 
@@ -2384,5 +2498,63 @@ mod deep_drop {
             "DerivedFreeModifierSyntax",
             "FreeModifierSyntax",
         );
+    }
+
+    #[test]
+    #[bityzba::requires(true)]
+    #[bityzba::ensures(true)]
+    fn wrapped_data_types_keep_guarded_traits_and_drop_required_self_boxes_on_2_mib_stack() {
+        #[bityzba::requires(true)]
+        #[bityzba::ensures(true)]
+        fn assert_traits<T: std::fmt::Debug + Clone + PartialEq + Eq>() {}
+        assert_traits::<CheckedRecord>();
+        assert_traits::<CheckedRecordData>();
+        assert_traits::<CheckedBoxChain>();
+        assert_traits::<CheckedBoxChainData>();
+
+        let record = bityzba::new!(CheckedRecord {
+            tag: String::from("ok"),
+        });
+        assert_eq!(format!("{record:?}"), "CheckedRecord { tag: \"ok\" }");
+        assert_eq!(
+            format!("{:?}", record.as_data()),
+            "CheckedRecordData { tag: \"ok\" }"
+        );
+        assert_eq!(record.clone(), record);
+        assert_eq!(record.as_data().clone(), *record.as_data());
+
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut unary = bityzba::new!(CheckedBoxChain::Leaf(String::from("base")));
+                for _ in 0..20_000 {
+                    unary = bityzba::new!(CheckedBoxChain::Step {
+                        next: Box::new(unary),
+                        tag: String::from("bu"),
+                    });
+                }
+                let cloned = unary.clone();
+                assert_eq!(unary, cloned);
+                assert_eq!(unary.as_data(), cloned.as_data());
+                let debug_text = format!("{unary:?}");
+                assert!(debug_text.starts_with("Step {"));
+                drop(cloned);
+                drop(unary);
+
+                let mut binary = bityzba::new!(CheckedBoxChain::Leaf(String::from("root")));
+                for _ in 0..8_000 {
+                    let leaf = bityzba::new!(CheckedBoxChain::Leaf(String::from("leaf")));
+                    binary = bityzba::new!(CheckedBoxChain::Fork {
+                        left: Box::new(binary),
+                        right: Box::new(leaf),
+                        label: String::from("fork"),
+                    });
+                }
+                drop(binary);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed without stack overflow");
     }
 }

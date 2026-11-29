@@ -1670,34 +1670,16 @@ fn struct_from_valid_destructure(
     item: &ItemStruct,
     bindings: &[Ident],
 ) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    let valid_ty = quote!(super::#ident);
     let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
     match &item.fields {
-        Fields::Named(fields) => {
-            let names = fields
-                .named
-                .iter()
-                .map(|field| field.ident.as_ref().unwrap());
+        Fields::Named(_) | Fields::Unnamed(_) => {
+            let reads = read_struct_fields(&item.fields, bindings);
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty { #(#names: #bindings,)* }) = value.into_data();
-                }
-            } else {
-                let reads = read_struct_fields(&item.fields, bindings);
-                quote! {
-                    let __jbotci_owned = ::std::mem::ManuallyDrop::new(value);
+                    let __jbotci_owned = ::std::mem::ManuallyDrop::new(value.into_data());
                     #reads
                 }
-            }
-        }
-        Fields::Unnamed(_) => {
-            if needs_data {
-                quote! {
-                    let ::bityzba::data!(#valid_ty(#(#bindings,)*)) = value.into_data();
-                }
             } else {
-                let reads = read_struct_fields(&item.fields, bindings);
                 quote! {
                     let __jbotci_owned = ::std::mem::ManuallyDrop::new(value);
                     #reads
@@ -1716,34 +1698,16 @@ fn struct_from_valid_boxed_destructure(
     item: &ItemStruct,
     bindings: &[Ident],
 ) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    let valid_ty = quote!(super::#ident);
     let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
     match &item.fields {
-        Fields::Named(fields) => {
-            let names = fields
-                .named
-                .iter()
-                .map(|field| field.ident.as_ref().unwrap());
+        Fields::Named(_) | Fields::Unnamed(_) => {
+            let reads = read_struct_fields(&item.fields, bindings);
             if needs_data {
                 quote! {
-                    let ::bityzba::data!(#valid_ty { #(#names: #bindings,)* }) = (*value).into_data();
-                }
-            } else {
-                let reads = read_struct_fields(&item.fields, bindings);
-                quote! {
-                    let __jbotci_owned = ::std::mem::ManuallyDrop::new(*value);
+                    let __jbotci_owned = ::std::mem::ManuallyDrop::new((*value).into_data());
                     #reads
                 }
-            }
-        }
-        Fields::Unnamed(_) => {
-            if needs_data {
-                quote! {
-                    let ::bityzba::data!(#valid_ty(#(#bindings,)*)) = (*value).into_data();
-                }
             } else {
-                let reads = read_struct_fields(&item.fields, bindings);
                 quote! {
                     let __jbotci_owned = ::std::mem::ManuallyDrop::new(*value);
                     #reads
@@ -1802,11 +1766,7 @@ fn recovered_enum_from_valid_impl(
                     } else {
                         quote!(#valid_ty::#variant_ident { #(#pattern_bindings,)* })
                     };
-                    let reads = if uses_data_patterns {
-                        quote!()
-                    } else {
-                        read_pattern_bindings(&bindings)
-                    };
+                    let reads = read_pattern_bindings(&bindings);
                     Ok(quote! {
                         #pattern => {
                             #reads
@@ -1840,11 +1800,7 @@ fn recovered_enum_from_valid_impl(
                     } else {
                         quote!(#valid_ty::#variant_ident(#(#pattern_bindings,)*))
                     };
-                    let reads = if uses_data_patterns {
-                        quote!()
-                    } else {
-                        read_pattern_bindings(&bindings)
-                    };
+                    let reads = read_pattern_bindings(&bindings);
                     Ok(quote! {
                         #pattern => {
                             #reads
@@ -1874,8 +1830,8 @@ fn recovered_enum_from_valid_impl(
     } else {
         quote!(*value)
     };
-    let plain_body = owned_enum_match(match_value, &arms, !uses_data_patterns);
-    let boxed_body = owned_enum_match(boxed_match_value, &arms, !uses_data_patterns);
+    let plain_body = owned_enum_match(match_value, &arms, true);
+    let boxed_body = owned_enum_match(boxed_match_value, &arms, true);
     Ok(quote! {
         impl #enum_ident {
             pub fn from_valid(value: #valid_ty) -> Self {
@@ -2949,8 +2905,11 @@ fn wrapper_trait_impls(
                 fn as_node_ref<'tree>(&'tree self) -> Option<NodeRef<'tree>> {
                     match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.as_node_ref(),
-                        ::jbotci_tree::Recovered::Error(_) | ::jbotci_tree::Recovered::Released => None,
+                        ::jbotci_tree::Recovered::Error(_) => None,
                         ::jbotci_tree::Recovered::Prefix(prefix) => prefix.value.as_node_ref(),
+                        ::jbotci_tree::Recovered::Released(_) => {
+                            unreachable!("released recovery slot is drop-only")
+                        }
                     }
                 }
 
@@ -2958,13 +2917,15 @@ fn wrapper_trait_impls(
                 where
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
                 {
-                    ::jbotci_tree::with_tree_stack(|| {
+                    ::jbotci_tree::with_tree_stack_unit(|| {
                         match self {
                             ::jbotci_tree::Recovered::Valid(value) => value.visit_in_order(visitor),
                             ::jbotci_tree::Recovered::Error(item) => {
                                 visitor.visit_recovered_error(item)
                             }
-                            ::jbotci_tree::Recovered::Released => {}
+                            ::jbotci_tree::Recovered::Released(_) => {
+                                unreachable!("released recovery slot is drop-only")
+                            }
                             ::jbotci_tree::Recovered::Prefix(prefix) => {
                                 for item in &prefix.errors {
                                     visitor.visit_recovered_error(item);
@@ -2985,9 +2946,12 @@ fn wrapper_trait_impls(
                             ::jbotci_tree::Recovered::Valid(value) => {
                                 value.path_to_node_from(target, path)
                             }
-                            ::jbotci_tree::Recovered::Error(_) | ::jbotci_tree::Recovered::Released => false,
+                            ::jbotci_tree::Recovered::Error(_) => false,
                             ::jbotci_tree::Recovered::Prefix(prefix) => {
                                 prefix.value.path_to_node_from(target, path)
+                            }
+                            ::jbotci_tree::Recovered::Released(_) => {
+                                unreachable!("released recovery slot is drop-only")
                             }
                         }
                     })
@@ -3002,9 +2966,12 @@ fn wrapper_trait_impls(
                             ::jbotci_tree::Recovered::Valid(value) => {
                                 value.node_at_path_steps(steps)
                             }
-                            ::jbotci_tree::Recovered::Error(_) | ::jbotci_tree::Recovered::Released => None,
+                            ::jbotci_tree::Recovered::Error(_) => None,
                             ::jbotci_tree::Recovered::Prefix(prefix) => {
                                 prefix.value.node_at_path_steps(steps)
+                            }
+                            ::jbotci_tree::Recovered::Released(_) => {
+                                unreachable!("released recovery slot is drop-only")
                             }
                         }
                     })
@@ -3028,7 +2995,7 @@ fn wrapper_trait_impls(
                 where
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
                 {
-                    ::jbotci_tree::with_tree_stack(|| {
+                    ::jbotci_tree::with_tree_stack_unit(|| {
                         self.value.visit_in_order(visitor);
                         if !self.free_modifiers.is_empty() {
                             let field_ref =
@@ -3095,7 +3062,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 (**self).visit_in_order(visitor);
             })}
 
@@ -3126,7 +3093,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 (**self).visit_in_order(visitor);
             })}
 
@@ -3157,7 +3124,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 if let Some(value) = self {
                 value.visit_in_order(visitor);
                 }
@@ -3188,7 +3155,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_sequence();
                 self.0.visit_in_order(visitor);
                 self.1.visit_in_order(visitor);
@@ -3233,7 +3200,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_chain();
                 self.first.visit_in_order(visitor);
                 for link in &self.links {
@@ -3283,7 +3250,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_chain();
                 self.first.visit_in_order(visitor);
                 for link in &self.links {
@@ -3333,7 +3300,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_sequence();
                 for value in self {
                 value.visit_in_order(visitor);
@@ -3373,7 +3340,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_sequence();
                 for value in self {
                 value.visit_in_order(visitor);
@@ -3417,7 +3384,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_sequence();
                 for value in self {
                 value.visit_in_order(visitor);
@@ -3461,7 +3428,7 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 visitor.enter_sequence();
                 for value in self {
                 value.visit_in_order(visitor);
@@ -3641,7 +3608,7 @@ fn walk_wrapper_functions(
                 W: TreeWalker<'tree> + ?Sized,
                 T: TreeWalkable<'tree>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 match value {
                 ::jbotci_tree::Recovered::Valid(value) => {
                 TreeWalkable::walk_with(value, walker);
@@ -3655,7 +3622,9 @@ fn walk_wrapper_functions(
                 }
                 TreeWalkable::walk_with(&prefix.value, walker);
                 }
-                ::jbotci_tree::Recovered::Released => {}
+                ::jbotci_tree::Recovered::Released(_) => {
+                    unreachable!("released recovery slot is drop-only")
+                }
                 }
             })}
         }
@@ -3671,7 +3640,7 @@ fn walk_wrapper_functions(
                 T: TreeWalkable<'tree>,
                 F: TreeWalkable<'tree>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                 TreeWalkable::walk_with(&value.value, walker);
                 TreeWalkable::walk_with(&value.free_modifiers, walker);
             })}
@@ -3686,7 +3655,7 @@ fn walk_wrapper_functions(
             W: TreeWalker<'tree> + ?Sized,
             T: TreeWalkable<'tree> + ?Sized,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             TreeWalkable::walk_with(&**value, walker);
         })}
 
@@ -3695,7 +3664,7 @@ fn walk_wrapper_functions(
             W: TreeWalker<'tree> + ?Sized,
             T: TreeWalkable<'tree> + ?Sized,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             TreeWalkable::walk_with(&**value, walker);
         })}
 
@@ -3704,7 +3673,7 @@ fn walk_wrapper_functions(
             W: TreeWalker<'tree> + ?Sized,
             T: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             if let Some(value) = value {
             TreeWalkable::walk_with(value, walker);
             }
@@ -3716,7 +3685,7 @@ fn walk_wrapper_functions(
             A: TreeWalkable<'tree>,
             B: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             TreeWalkable::walk_with(&value.0, walker);
             TreeWalkable::walk_with(&value.1, walker);
         })}
@@ -3730,7 +3699,7 @@ fn walk_wrapper_functions(
             E: TreeWalkable<'tree>,
             L: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             TreeWalkable::walk_with(&value.first, walker);
             for link in &value.links {
             TreeWalkable::walk_with(link, walker);
@@ -3746,7 +3715,7 @@ fn walk_wrapper_functions(
             E: TreeWalkable<'tree>,
             L: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             TreeWalkable::walk_with(&value.first, walker);
             for link in &value.links {
             TreeWalkable::walk_with(link, walker);
@@ -3758,7 +3727,7 @@ fn walk_wrapper_functions(
             W: TreeWalker<'tree> + ?Sized,
             T: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             for value in value {
             TreeWalkable::walk_with(value, walker);
             }
@@ -3769,7 +3738,7 @@ fn walk_wrapper_functions(
             W: TreeWalker<'tree> + ?Sized,
             T: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             for value in value {
             TreeWalkable::walk_with(value, walker);
             }
@@ -3781,7 +3750,7 @@ fn walk_wrapper_functions(
             A: ::smallvec::Array,
             A::Item: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             for value in value {
             TreeWalkable::walk_with(value, walker);
             }
@@ -3796,7 +3765,7 @@ fn walk_wrapper_functions(
             A: ::smallvec::Array,
             A::Item: TreeWalkable<'tree>,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
             for value in value {
             TreeWalkable::walk_with(value, walker);
             }
@@ -3824,7 +3793,7 @@ fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::Token
         where
             W: TreeWalker<'tree> + ?Sized,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
                 #(#walks)*
             })
         }
@@ -3865,7 +3834,7 @@ fn walk_enum_functions(item: &ItemEnum) -> syn::Result<Vec<proc_macro2::TokenStr
         where
             W: TreeWalker<'tree> + ?Sized,
         {
-            ::jbotci_tree::with_tree_stack(|| {
+            ::jbotci_tree::with_tree_stack_unit(|| {
                 match #match_value {
                     #(#enum_arms)*
                 }
@@ -3904,7 +3873,7 @@ fn walk_enum_variant_function(
                 where
                     W: TreeWalker<'tree> + ?Sized,
                 {
-                    ::jbotci_tree::with_tree_stack(|| {
+                    ::jbotci_tree::with_tree_stack_unit(|| {
                         let _ = (#(#bindings,)*);
                         #(#walks)*
                     })
@@ -3922,7 +3891,7 @@ fn walk_enum_variant_function(
                 where
                     W: TreeWalker<'tree> + ?Sized,
                 {
-                    ::jbotci_tree::with_tree_stack(|| {
+                    ::jbotci_tree::with_tree_stack_unit(|| {
                         let _ = (#(#bindings,)*);
                         #(#walks)*
                     })
@@ -4052,7 +4021,7 @@ fn tree_walkable_node_impl(ident: &Ident) -> proc_macro2::TokenStream {
             where
                 W: TreeWalker<'tree> + ?Sized,
             {
-                ::jbotci_tree::with_tree_stack(|| walker.#method(self));
+                ::jbotci_tree::with_tree_stack_unit(|| walker.#method(self));
             }
         }
     }
@@ -4374,7 +4343,7 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                     let node = NodeRef::#ident(self);
                     visitor.enter_node(node);
                     #(#visits)*
@@ -4578,7 +4547,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                ::jbotci_tree::with_tree_stack(|| {
+                ::jbotci_tree::with_tree_stack_unit(|| {
                     match #match_value {
                         #(#visit_arms)*
                     }

@@ -66,20 +66,43 @@ fn emit_struct(item: &ItemStruct, force_all: bool) -> TokenStream {
     let uses_data = super::item_needs_new_macro(&Item::Struct(item.clone()));
     let data_ident = format_ident!("{}Data", ident);
     let mut impls = TokenStream::new();
-    if selected.clone {
-        let body = struct_clone_body(ident, &data_ident, &item.fields, uses_data);
-        impls.extend(clone_impl(ident, &body));
-    }
-    if selected.partial_eq {
-        let body = struct_eq_body(&data_ident, &item.fields, uses_data);
-        impls.extend(partial_eq_impl(ident, &body));
-    }
-    if selected.eq {
-        impls.extend(eq_impl(ident));
-    }
-    if selected.debug {
-        let body = struct_debug_body(ident, &data_ident, &item.fields, uses_data);
-        impls.extend(debug_impl(ident, &body));
+    if uses_data {
+        if selected.clone {
+            let data_body = struct_clone_body(&data_ident, &item.fields);
+            impls.extend(clone_impl(&data_ident, &data_body));
+            impls.extend(wrapper_clone_impl(ident));
+        }
+        if selected.partial_eq {
+            let data_body = struct_eq_body(&item.fields);
+            impls.extend(partial_eq_impl(&data_ident, &data_body));
+            impls.extend(wrapper_partial_eq_impl(ident));
+        }
+        if selected.eq {
+            impls.extend(eq_impl(&data_ident));
+            impls.extend(eq_impl(ident));
+        }
+        if selected.debug {
+            let data_body = struct_debug_body(&data_ident, &item.fields, false);
+            impls.extend(debug_impl(&data_ident, &data_body));
+            let wrapper_body = struct_debug_body(ident, &item.fields, true);
+            impls.extend(debug_impl(ident, &wrapper_body));
+        }
+    } else {
+        if selected.clone {
+            let body = struct_clone_body(ident, &item.fields);
+            impls.extend(clone_impl(ident, &body));
+        }
+        if selected.partial_eq {
+            let body = struct_eq_body(&item.fields);
+            impls.extend(partial_eq_impl(ident, &body));
+        }
+        if selected.eq {
+            impls.extend(eq_impl(ident));
+        }
+        if selected.debug {
+            let body = struct_debug_body(ident, &item.fields, false);
+            impls.extend(debug_impl(ident, &body));
+        }
     }
     impls
 }
@@ -95,20 +118,42 @@ fn emit_enum(item: &ItemEnum, force_all: bool) -> TokenStream {
     let uses_data = super::enum_uses_data_patterns(item);
     let data_ident = format_ident!("{}Data", ident);
     let mut impls = TokenStream::new();
-    if selected.clone {
-        let body = enum_clone_body(ident, &data_ident, item, uses_data);
-        impls.extend(clone_impl(ident, &body));
-    }
-    if selected.partial_eq {
-        let body = enum_eq_body(ident, &data_ident, item, uses_data);
-        impls.extend(partial_eq_impl(ident, &body));
-    }
-    if selected.eq {
-        impls.extend(eq_impl(ident));
-    }
-    if selected.debug {
-        let body = enum_debug_body(ident, &data_ident, item, uses_data);
-        impls.extend(debug_impl(ident, &body));
+    if uses_data {
+        if selected.clone {
+            let data_body = enum_clone_body(&data_ident, item);
+            impls.extend(clone_impl(&data_ident, &data_body));
+            impls.extend(wrapper_clone_impl(ident));
+        }
+        if selected.partial_eq {
+            let data_body = enum_eq_body(&data_ident, item);
+            impls.extend(partial_eq_impl(&data_ident, &data_body));
+            impls.extend(wrapper_partial_eq_impl(ident));
+        }
+        if selected.eq {
+            impls.extend(eq_impl(&data_ident));
+            impls.extend(eq_impl(ident));
+        }
+        if selected.debug {
+            let data_body = enum_debug_body(&data_ident, item);
+            impls.extend(debug_impl(&data_ident, &data_body));
+            impls.extend(wrapper_debug_impl(ident));
+        }
+    } else {
+        if selected.clone {
+            let body = enum_clone_body(ident, item);
+            impls.extend(clone_impl(ident, &body));
+        }
+        if selected.partial_eq {
+            let body = enum_eq_body(ident, item);
+            impls.extend(partial_eq_impl(ident, &body));
+        }
+        if selected.eq {
+            impls.extend(eq_impl(ident));
+        }
+        if selected.debug {
+            let body = enum_debug_body(ident, item);
+            impls.extend(debug_impl(ident, &body));
+        }
     }
     impls
 }
@@ -204,11 +249,35 @@ fn clone_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
 
 #[requires(true)]
 #[ensures(true)]
+fn wrapper_clone_impl(ident: &Ident) -> TokenStream {
+    quote! {
+        impl ::core::clone::Clone for #ident {
+            fn clone(&self) -> Self {
+                Self(::core::clone::Clone::clone(&self.0))
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn partial_eq_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
     quote! {
         impl ::core::cmp::PartialEq for #ident {
             fn eq(&self, other: &Self) -> bool {
                 ::jbotci_tree::with_tree_stack(|| #body)
+            }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn wrapper_partial_eq_impl(ident: &Ident) -> TokenStream {
+    quote! {
+        impl ::core::cmp::PartialEq for #ident {
+            fn eq(&self, other: &Self) -> bool {
+                ::core::cmp::PartialEq::eq(self.as_data(), other.as_data())
             }
         }
     }
@@ -236,65 +305,11 @@ fn debug_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
 
 #[requires(true)]
 #[ensures(true)]
-fn struct_clone_body(
-    ident: &Ident,
-    data_ident: &Ident,
-    fields: &Fields,
-    uses_data: bool,
-) -> TokenStream {
-    match fields {
-        Fields::Unit => {
-            if uses_data {
-                quote!(#ident::from_data(#data_ident))
-            } else {
-                quote!(#ident)
-            }
-        }
-        Fields::Unnamed(unnamed) if unnamed.unnamed.is_empty() => {
-            if uses_data {
-                quote!(#ident::from_data(#data_ident()))
-            } else {
-                quote!(#ident())
-            }
-        }
-        Fields::Unnamed(unnamed) => {
-            let clones = unnamed.unnamed.iter().enumerate().map(|(index, _)| {
-                let index = syn::Index::from(index);
-                if uses_data {
-                    quote!(__data.#index.clone())
-                } else {
-                    quote!(self.#index.clone())
-                }
-            });
-            if uses_data {
-                quote! {
-                    {
-                        let __data = self.as_data();
-                        #ident::from_data(#data_ident(#(#clones),*))
-                    }
-                }
-            } else {
-                quote!(#ident(#(#clones),*))
-            }
-        }
-        Fields::Named(named) => {
-            let clones = named.named.iter().map(|field| {
-                let name = field.ident.as_ref().expect("named field");
-                if uses_data {
-                    quote!(#name: __data.#name.clone())
-                } else {
-                    quote!(#name: self.#name.clone())
-                }
-            });
-            if uses_data {
-                quote! {
-                    {
-                        let __data = self.as_data();
-                        #ident::from_data(#data_ident { #(#clones,)* })
-                    }
-                }
-            } else {
-                quote!(#ident { #(#clones,)* })
+fn wrapper_debug_impl(ident: &Ident) -> TokenStream {
+    quote! {
+        impl ::core::fmt::Debug for #ident {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Debug::fmt(self.as_data(), formatter)
             }
         }
     }
@@ -302,7 +317,30 @@ fn struct_clone_body(
 
 #[requires(true)]
 #[ensures(true)]
-fn struct_eq_body(data_ident: &Ident, fields: &Fields, uses_data: bool) -> TokenStream {
+fn struct_clone_body(ident: &Ident, fields: &Fields) -> TokenStream {
+    match fields {
+        Fields::Unit => quote!(#ident),
+        Fields::Unnamed(unnamed) if unnamed.unnamed.is_empty() => quote!(#ident()),
+        Fields::Unnamed(unnamed) => {
+            let clones = unnamed.unnamed.iter().enumerate().map(|(index, _)| {
+                let index = syn::Index::from(index);
+                quote!(self.#index.clone())
+            });
+            quote!(#ident(#(#clones),*))
+        }
+        Fields::Named(named) => {
+            let clones = named.named.iter().map(|field| {
+                let name = field.ident.as_ref().expect("named field");
+                quote!(#name: self.#name.clone())
+            });
+            quote!(#ident { #(#clones,)* })
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn struct_eq_body(fields: &Fields) -> TokenStream {
     let comparisons = match fields {
         Fields::Unit => Vec::new(),
         Fields::Unnamed(unnamed) if unnamed.unnamed.is_empty() => Vec::new(),
@@ -312,11 +350,7 @@ fn struct_eq_body(data_ident: &Ident, fields: &Fields, uses_data: bool) -> Token
             .enumerate()
             .map(|(index, _)| {
                 let index = syn::Index::from(index);
-                if uses_data {
-                    quote!(__left.#index == __right.#index)
-                } else {
-                    quote!(self.#index == other.#index)
-                }
+                quote!(self.#index == other.#index)
             })
             .collect(),
         Fields::Named(named) => named
@@ -324,38 +358,16 @@ fn struct_eq_body(data_ident: &Ident, fields: &Fields, uses_data: bool) -> Token
             .iter()
             .map(|field| {
                 let name = field.ident.as_ref().expect("named field");
-                if uses_data {
-                    quote!(__left.#name == __right.#name)
-                } else {
-                    quote!(self.#name == other.#name)
-                }
+                quote!(self.#name == other.#name)
             })
             .collect(),
     };
-    let chain = and_chain(comparisons);
-    if uses_data {
-        let _ = data_ident;
-        quote! {
-            {
-                let __left = self.as_data();
-                let __right = other.as_data();
-                #chain
-            }
-        }
-    } else {
-        chain
-    }
+    and_chain(comparisons)
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn struct_debug_body(
-    ident: &Ident,
-    data_ident: &Ident,
-    fields: &Fields,
-    uses_data: bool,
-) -> TokenStream {
-    let _ = data_ident;
+fn struct_debug_body(ident: &Ident, fields: &Fields, uses_data: bool) -> TokenStream {
     match fields {
         Fields::Unit => quote!(formatter.write_str(::core::stringify!(#ident))),
         Fields::Unnamed(unnamed) if unnamed.unnamed.is_empty() => {
@@ -410,64 +422,29 @@ fn struct_debug_body(
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_clone_body(
-    ident: &Ident,
-    data_ident: &Ident,
-    item: &ItemEnum,
-    uses_data: bool,
-) -> TokenStream {
+fn enum_clone_body(ident: &Ident, item: &ItemEnum) -> TokenStream {
     if item.variants.is_empty() {
-        let scrutinee = if uses_data {
-            quote!(*self.as_data())
-        } else {
-            quote!(*self)
-        };
-        return quote!(match #scrutinee {});
+        return quote!(match *self {});
     }
     let arms = item
         .variants
         .iter()
-        .map(|variant| enum_clone_arm(ident, data_ident, variant, uses_data));
-    let scrutinee = if uses_data {
-        quote!(self.as_data())
-    } else {
-        quote!(self)
-    };
-    quote!(match #scrutinee { #(#arms,)* })
+        .map(|variant| enum_clone_arm(ident, variant));
+    quote!(match self { #(#arms,)* })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_clone_arm(
-    ident: &Ident,
-    data_ident: &Ident,
-    variant: &syn::Variant,
-    uses_data: bool,
-) -> TokenStream {
+fn enum_clone_arm(ident: &Ident, variant: &syn::Variant) -> TokenStream {
     let variant_ident = &variant.ident;
-    let pattern_ty = if uses_data { data_ident } else { ident };
     match &variant.fields {
-        Fields::Unit => {
-            if uses_data {
-                quote!(#data_ident::#variant_ident => #ident::from_data(#data_ident::#variant_ident))
-            } else {
-                quote!(#ident::#variant_ident => #ident::#variant_ident)
-            }
-        }
+        Fields::Unit => quote!(#ident::#variant_ident => #ident::#variant_ident),
         Fields::Unnamed(fields) => {
             let binds: Vec<_> = (0..fields.unnamed.len())
                 .map(|index| format_ident!("__field_{index}"))
                 .collect();
             let clones = binds.iter().map(|bind| quote!(#bind.clone()));
-            if uses_data {
-                quote! {
-                    #data_ident::#variant_ident(#(#binds),*) => {
-                        #ident::from_data(#data_ident::#variant_ident(#(#clones),*))
-                    }
-                }
-            } else {
-                quote!(#pattern_ty::#variant_ident(#(#binds),*) => #ident::#variant_ident(#(#clones),*))
-            }
+            quote!(#ident::#variant_ident(#(#binds),*) => #ident::#variant_ident(#(#clones),*))
         }
         Fields::Named(fields) => {
             let names: Vec<_> = fields
@@ -477,47 +454,23 @@ fn enum_clone_arm(
                 .collect();
             let pats = names.iter().map(|name| quote!(#name));
             let clones = names.iter().map(|name| quote!(#name: #name.clone()));
-            if uses_data {
-                quote! {
-                    #data_ident::#variant_ident { #(#pats,)* } => {
-                        #ident::from_data(#data_ident::#variant_ident { #(#clones,)* })
-                    }
-                }
-            } else {
-                quote!(#ident::#variant_ident { #(#pats,)* } => #ident::#variant_ident { #(#clones,)* })
-            }
+            quote!(#ident::#variant_ident { #(#pats,)* } => #ident::#variant_ident { #(#clones,)* })
         }
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_eq_body(
-    ident: &Ident,
-    data_ident: &Ident,
-    item: &ItemEnum,
-    uses_data: bool,
-) -> TokenStream {
+fn enum_eq_body(ident: &Ident, item: &ItemEnum) -> TokenStream {
     if item.variants.is_empty() {
-        let scrutinee = if uses_data {
-            quote!(*self.as_data())
-        } else {
-            quote!(*self)
-        };
-        return quote!(match #scrutinee {});
+        return quote!(match *self {});
     }
-    let pattern_ty: &Ident = if uses_data { data_ident } else { ident };
     let arms = item
         .variants
         .iter()
-        .map(|variant| enum_eq_arm(pattern_ty, variant));
+        .map(|variant| enum_eq_arm(ident, variant));
     let wildcard = (item.variants.len() > 1).then(|| quote!(_ => false));
-    let scrutinee = if uses_data {
-        quote!((self.as_data(), other.as_data()))
-    } else {
-        quote!((self, other))
-    };
-    quote!(match #scrutinee { #(#arms,)* #wildcard })
+    quote!(match (self, other) { #(#arms,)* #wildcard })
 }
 
 #[requires(true)]
@@ -585,42 +538,21 @@ fn enum_eq_arm(pattern_ty: &Ident, variant: &syn::Variant) -> TokenStream {
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_debug_body(
-    ident: &Ident,
-    data_ident: &Ident,
-    item: &ItemEnum,
-    uses_data: bool,
-) -> TokenStream {
+fn enum_debug_body(ident: &Ident, item: &ItemEnum) -> TokenStream {
     if item.variants.is_empty() {
-        let scrutinee = if uses_data {
-            quote!(*self.as_data())
-        } else {
-            quote!(*self)
-        };
-        return quote!(match #scrutinee {});
+        return quote!(match *self {});
     }
     let arms = item
         .variants
         .iter()
-        .map(|variant| enum_debug_arm(ident, data_ident, variant, uses_data));
-    let scrutinee = if uses_data {
-        quote!(self.as_data())
-    } else {
-        quote!(self)
-    };
-    quote!(match #scrutinee { #(#arms,)* })
+        .map(|variant| enum_debug_arm(ident, variant));
+    quote!(match self { #(#arms,)* })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_debug_arm(
-    ident: &Ident,
-    data_ident: &Ident,
-    variant: &syn::Variant,
-    uses_data: bool,
-) -> TokenStream {
+fn enum_debug_arm(pattern_ty: &Ident, variant: &syn::Variant) -> TokenStream {
     let variant_ident = &variant.ident;
-    let pattern_ty = if uses_data { data_ident } else { ident };
     // Derived Debug and the bityzba wrapper both print the variant name alone.
     let label = quote!(::core::stringify!(#variant_ident));
     match &variant.fields {
