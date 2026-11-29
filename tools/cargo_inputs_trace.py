@@ -26,7 +26,7 @@ LINE = re.compile(r"\s*(\d+)(?:<([^>]*)>)?\s+(.*)")
 EXIT = re.compile(r"\+\+\+ (?:exited with \d+|killed by SIG[A-Z0-9]+(?: \(core dumped\))?) \+\+\+")
 TEARDOWN = re.compile(r"(?:\?\?\?\(\s*<unfinished \.\.\.>|<\.\.\. \?\?\? resumed>\)\s*=\s*\?|\?\?\?\(\)\s*=\s*\?)")
 UNFINISHED_MARK = " <unfinished ...>"
-RESUME_LINE = re.compile(r"<\.\.\. (\w+) resumed>(.*)", re.DOTALL)
+RESUME_LINE = re.compile(r"<\.\.\. (\w+|\?\?\?) resumed>(.*)", re.DOTALL)
 PID_CHANGED = re.compile(r"^(.*) <pid changed to (\d+) \.\.\.>$")
 SUPERSEDED = re.compile(r"\+\+\+ superseded by execve in pid (\d+) \+\+\+")
 CLONE_CALL = re.compile(r"(?:clone3?|fork|vfork)\(")
@@ -1287,8 +1287,8 @@ class Parser:
     def _apply_body(self, pid: int, info: Generation, body: str) -> None:
         """Apply one strace line to the generation record in `info`.
 
-        Resume lines are classified before the unfinished marker. The marker
-        counts only at the end of a line. A quoted copy of that marker does not.
+        The unfinished marker counts only at the end of a line.
+        A quoted copy of that marker does not start an unfinished call.
         """
         if EXIT.fullmatch(body):
             self._apply_exit(pid, info)
@@ -1733,7 +1733,7 @@ class Parser:
         resumed = RESUME_LINE.fullmatch(body)
         if resumed:
             return pid, resumed[1]
-        named = re.match(r"(\w+)\(", body)
+        named = re.match(r"(\w+|\?\?\?)\(", body)
         if named:
             return pid, named[1]
         return pid, "unknown"

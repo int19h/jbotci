@@ -282,6 +282,7 @@ A clone call in this form stays in flight.
 
 A resume line starts with `<... NAME resumed>`.
 NAME is the syscall that the resume finishes.
+When strace does not know the syscall, NAME is `???`.
 The parser joins the saved call text to the resume text.
 The joined text is then one complete call.
 A resume whose NAME differs from the saved call fails the run.

@@ -184,6 +184,21 @@ class CargoUnitTests(unittest.TestCase):
         ])
         self.assertEqual(json.loads(output.getvalue().splitlines()[-1])["errors"], 0)
 
+    def test_unknown_syscall_resume_is_the_same_call(self) -> None:
+        output = io.StringIO()
+        parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)
+        parser.feed([
+            b'1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>\n',
+            b'2 ???( <unfinished ...>\n',
+            b'1 <... clone resumed>) = 2\n',
+            b'2 <... ??? resumed>) = ?\n',
+            b'2 +++ exited with 0 +++\n',
+            b'1 +++ exited with 0 +++\n',
+        ])
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertNotIn("trace-error", [event["event"] for event in events])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+
     def test_unknown_placeholder_without_exit_still_fails_closed(self) -> None:
         output = io.StringIO()
         parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)
