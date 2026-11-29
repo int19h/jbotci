@@ -187,70 +187,87 @@ fn collect_display_spans(words: &[WordLike], spans: &mut Vec<DisplaySpan>) {
 
 #[requires(true)]
 #[ensures(true)]
-fn collect_word_like_display_spans(word_like: &WordLike, spans: &mut Vec<DisplaySpan>) {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => push_word_display_span(spans, word),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            push_word_display_span(spans, zo);
-            push_word_display_span(spans, word);
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            push_word_display_span(spans, mahoi);
-            push_word_display_span(spans, word);
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter,
-        }) => {
-            push_word_display_span(spans, zoi);
-            push_word_display_span(spans, opening_delimiter);
-            spans.push(DisplaySpan::VerbatimText {
-                byte_start: quoted_text.span.byte_start,
-                byte_end: quoted_text.span.byte_end,
-            });
-            push_word_display_span(spans, closing_delimiter);
-        }
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => {
-            push_word_display_span(spans, lohu);
-            for word in quoted_words {
+fn collect_word_like_display_spans(mut word_like: &WordLike, spans: &mut Vec<DisplaySpan>) {
+    let mut trailing: Vec<&Word> = Vec::new();
+    loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                trailing.push(bu);
+                word_like = base;
+            }
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                trailing.push(right);
+                trailing.push(zei);
+                word_like = left;
+            }
+            data!(WordLike::PlainWord(word)) => {
                 push_word_display_span(spans, word);
+                break;
             }
-            push_word_display_span(spans, lehu);
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => {
-            push_word_display_span(spans, marker);
-            spans.push(DisplaySpan::VerbatimText {
-                byte_start: quoted_text.span.byte_start,
-                byte_end: quoted_text.span.byte_end,
-            });
-        }
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            for run in runs {
-                push_word_display_span(spans, &run.marker);
-                for word in &run.words {
-                    collect_word_like_display_spans(&word.word, spans);
+            data!(WordLike::QuotedWord { zo, word }) => {
+                push_word_display_span(spans, zo);
+                push_word_display_span(spans, word);
+                break;
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                push_word_display_span(spans, mahoi);
+                push_word_display_span(spans, word);
+                break;
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                push_word_display_span(spans, zoi);
+                push_word_display_span(spans, opening_delimiter);
+                spans.push(DisplaySpan::VerbatimText {
+                    byte_start: quoted_text.span.byte_start,
+                    byte_end: quoted_text.span.byte_end,
+                });
+                push_word_display_span(spans, closing_delimiter);
+                break;
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                push_word_display_span(spans, lohu);
+                for word in quoted_words {
+                    push_word_display_span(spans, word);
                 }
+                push_word_display_span(spans, lehu);
+                break;
             }
-            push_word_display_span(spans, lehai);
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                push_word_display_span(spans, marker);
+                spans.push(DisplaySpan::VerbatimText {
+                    byte_start: quoted_text.span.byte_start,
+                    byte_end: quoted_text.span.byte_end,
+                });
+                break;
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                for run in runs {
+                    push_word_display_span(spans, &run.marker);
+                    for word in &run.words {
+                        jbotci_tree::with_tree_stack_unit(|| {
+                            collect_word_like_display_spans(&word.word, spans);
+                        });
+                    }
+                }
+                push_word_display_span(spans, lehai);
+                break;
+            }
         }
-        data!(WordLike::LerfuWord { base, bu }) => {
-            collect_word_like_display_spans(base, spans);
-            push_word_display_span(spans, bu);
-        }
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            collect_word_like_display_spans(left, spans);
-            push_word_display_span(spans, zei);
-            push_word_display_span(spans, right);
-        }
+    }
+    for word in trailing.into_iter().rev() {
+        push_word_display_span(spans, word);
     }
 }
 

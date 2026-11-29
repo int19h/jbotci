@@ -1059,27 +1059,37 @@ fn token_word_text(token: &Token, options: TreeRenderOptions) -> String {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|word| !word.text.is_empty()))]
 fn first_word_label_for_word_like(
-    word_like: &WordLike,
+    mut word_like: &WordLike,
     options: TreeRenderOptions,
 ) -> Option<TreeWordLabel> {
-    Some(match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => word_label_for_word(word, options),
-        data!(WordLike::QuotedWord { zo, .. }) => word_label_for_word(zo, options),
-        data!(WordLike::SelmahoQuotedWord { mahoi, .. }) => word_label_for_word(mahoi, options),
-        data!(WordLike::DelimitedNonLojbanQuote { zoi, .. }) => word_label_for_word(zoi, options),
-        data!(WordLike::QuotedWords { lohu, .. }) => word_label_for_word(lohu, options),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => word_label_for_word(
-            runs.first().map_or(lehai.as_ref(), |run| &run.marker),
-            options,
-        ),
-        data!(WordLike::DelimitedWordQuote { marker, .. }) => word_label_for_word(marker, options),
-        data!(WordLike::LerfuWord { base, .. }) => {
-            return first_word_label_for_word_like(base, options);
+    loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, .. }) => word_like = base,
+            data!(WordLike::ZeiCompound { left, .. }) => word_like = left,
+            data!(WordLike::PlainWord(word)) => return Some(word_label_for_word(word, options)),
+            data!(WordLike::QuotedWord { zo, .. }) => {
+                return Some(word_label_for_word(zo, options));
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, .. }) => {
+                return Some(word_label_for_word(mahoi, options));
+            }
+            data!(WordLike::DelimitedNonLojbanQuote { zoi, .. }) => {
+                return Some(word_label_for_word(zoi, options));
+            }
+            data!(WordLike::QuotedWords { lohu, .. }) => {
+                return Some(word_label_for_word(lohu, options));
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                return Some(word_label_for_word(
+                    runs.first().map_or(lehai.as_ref(), |run| &run.marker),
+                    options,
+                ));
+            }
+            data!(WordLike::DelimitedWordQuote { marker, .. }) => {
+                return Some(word_label_for_word(marker, options));
+            }
         }
-        data!(WordLike::ZeiCompound { left, .. }) => {
-            return first_word_label_for_word_like(left, options);
-        }
-    })
+    }
 }
 
 #[requires(true)]

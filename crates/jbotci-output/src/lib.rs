@@ -97,7 +97,7 @@ pub struct BracketSourceRange {
 #[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Span { .. } => true)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum BracketSourceFragment {
     Text {
@@ -111,6 +111,106 @@ pub enum BracketSourceFragment {
         constructs: Vec<BracketSourceConstruct>,
         children: Vec<BracketSourceFragment>,
     },
+}
+
+impl Drop for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let Self::Span { children, .. } = self else {
+            return;
+        };
+        let mut pending = std::mem::take(children);
+        while let Some(mut node) = pending.pop() {
+            if let Self::Span { children, .. } = &mut node {
+                pending.append(children);
+            }
+        }
+    }
+}
+
+impl Clone for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, range, role } => Self::Text {
+                text: text.clone(),
+                range: *range,
+                role: *role,
+            },
+            Self::Span {
+                range,
+                constructs,
+                children,
+            } => Self::Span {
+                range: *range,
+                constructs: constructs.clone(),
+                children: children.clone(),
+            },
+        })
+    }
+}
+
+impl PartialEq for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| match (self, other) {
+            (
+                Self::Text {
+                    text: lt,
+                    range: lr,
+                    role: lrole,
+                },
+                Self::Text {
+                    text: rt,
+                    range: rr,
+                    role: rrole,
+                },
+            ) => lt == rt && lr == rr && lrole == rrole,
+            (
+                Self::Span {
+                    range: lr,
+                    constructs: lcon,
+                    children: lc,
+                },
+                Self::Span {
+                    range: rr,
+                    constructs: rcon,
+                    children: rc,
+                },
+            ) => lr == rr && lcon == rcon && lc == rc,
+            _ => false,
+        })
+    }
+}
+
+impl Eq for BracketSourceFragment {}
+
+impl std::fmt::Debug for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, range, role } => formatter
+                .debug_struct("Text")
+                .field("text", text)
+                .field("range", range)
+                .field("role", role)
+                .finish(),
+            Self::Span {
+                range,
+                constructs,
+                children,
+            } => formatter
+                .debug_struct("Span")
+                .field("range", range)
+                .field("constructs", constructs)
+                .field("children", children)
+                .finish(),
+        })
+    }
 }
 
 /// Grammar constructs whose boundaries survive bracket-tree flattening.
@@ -1240,21 +1340,25 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn contains_lerfu_word(word: &WordLike) -> bool {
-        match word.as_data() {
-            data!(WordLike::LerfuWord { .. }) => true,
-            data!(WordLike::ZeiCompound { left, .. }) => contains_lerfu_word(left),
-            _ => false,
+    fn contains_lerfu_word(mut word: &WordLike) -> bool {
+        loop {
+            match word.as_data() {
+                data!(WordLike::LerfuWord { .. }) => return true,
+                data!(WordLike::ZeiCompound { left, .. }) => word = left,
+                _ => return false,
+            }
         }
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn contains_zei_compound(word: &WordLike) -> bool {
-        match word.as_data() {
-            data!(WordLike::ZeiCompound { .. }) => true,
-            data!(WordLike::LerfuWord { base, .. }) => contains_zei_compound(base),
-            _ => false,
+    fn contains_zei_compound(mut word: &WordLike) -> bool {
+        loop {
+            match word.as_data() {
+                data!(WordLike::ZeiCompound { .. }) => return true,
+                data!(WordLike::LerfuWord { base, .. }) => word = base,
+                _ => return false,
+            }
         }
     }
 
@@ -1270,56 +1374,73 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn append_plain_words<'word>(word: &'word WordLike, plain: &mut Vec<&'word Word>) {
-        match word.as_data() {
-            data!(WordLike::PlainWord(word)) => plain.push(word),
-            data!(WordLike::QuotedWord { zo, word }) => {
-                plain.push(zo);
-                plain.push(word);
-            }
-            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-                plain.push(mahoi);
-                plain.push(word);
-            }
-            data!(WordLike::DelimitedNonLojbanQuote {
-                zoi,
-                opening_delimiter,
-                closing_delimiter,
-                ..
-            }) => {
-                plain.push(zoi);
-                plain.push(opening_delimiter);
-                plain.push(closing_delimiter);
-            }
-            data!(WordLike::QuotedWords {
-                lohu,
-                quoted_words,
-                lehu,
-            }) => {
-                plain.push(lohu);
-                plain.extend(quoted_words.iter());
-                plain.push(lehu);
-            }
-            data!(WordLike::ReplacementQuote { runs, lehai }) => {
-                for run in runs {
-                    plain.push(&run.marker);
-                    for word in &run.words {
-                        append_plain_words(&word.word, plain);
-                    }
+    fn append_plain_words<'word>(mut word: &'word WordLike, plain: &mut Vec<&'word Word>) {
+        let mut trailing: Vec<&'word Word> = Vec::new();
+        loop {
+            match word.as_data() {
+                data!(WordLike::LerfuWord { base, bu }) => {
+                    trailing.push(bu);
+                    word = base;
                 }
-                plain.push(lehai);
-            }
-            data!(WordLike::DelimitedWordQuote { marker, .. }) => plain.push(marker),
-            data!(WordLike::LerfuWord { base, bu }) => {
-                append_plain_words(base, plain);
-                plain.push(bu);
-            }
-            data!(WordLike::ZeiCompound { left, zei, right }) => {
-                append_plain_words(left, plain);
-                plain.push(zei);
-                plain.push(right);
+                data!(WordLike::ZeiCompound { left, zei, right }) => {
+                    trailing.push(right);
+                    trailing.push(zei);
+                    word = left;
+                }
+                data!(WordLike::PlainWord(word)) => {
+                    plain.push(word);
+                    break;
+                }
+                data!(WordLike::QuotedWord { zo, word }) => {
+                    plain.push(zo);
+                    plain.push(word);
+                    break;
+                }
+                data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                    plain.push(mahoi);
+                    plain.push(word);
+                    break;
+                }
+                data!(WordLike::DelimitedNonLojbanQuote {
+                    zoi,
+                    opening_delimiter,
+                    closing_delimiter,
+                    ..
+                }) => {
+                    plain.push(zoi);
+                    plain.push(opening_delimiter);
+                    plain.push(closing_delimiter);
+                    break;
+                }
+                data!(WordLike::QuotedWords {
+                    lohu,
+                    quoted_words,
+                    lehu,
+                }) => {
+                    plain.push(lohu);
+                    plain.extend(quoted_words.iter());
+                    plain.push(lehu);
+                    break;
+                }
+                data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                    for run in runs {
+                        plain.push(&run.marker);
+                        for word in &run.words {
+                            jbotci_tree::with_tree_stack_unit(|| {
+                                append_plain_words(&word.word, plain);
+                            });
+                        }
+                    }
+                    plain.push(lehai);
+                    break;
+                }
+                data!(WordLike::DelimitedWordQuote { marker, .. }) => {
+                    plain.push(marker);
+                    break;
+                }
             }
         }
+        plain.extend(trailing.into_iter().rev());
     }
 
     #[requires(true)]

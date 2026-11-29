@@ -809,31 +809,34 @@ fn truncate_to_char_budget(text: &str, max_chars: usize) -> String {
 #[requires(sexpr::contains_error_leaf(expr))]
 #[ensures(sexpr::contains_error_leaf(&ret))]
 fn prune_to_error_path(expr: &sexpr::SExpr) -> sexpr::SExpr {
-    let sexpr::SExpr::Node { children, .. } = expr else {
-        return expr.clone();
-    };
-    let mut pruned = Vec::new();
-    let mut dropped_run = false;
-    for (index, child) in children.iter().enumerate() {
-        let has_error = sexpr::contains_error_leaf(child);
-        let adjacent_context_leaf = matches!(child, sexpr::SExpr::Leaf { .. })
-            && (index > 0 && sexpr::contains_error_leaf(&children[index - 1])
-                || index + 1 < children.len() && sexpr::contains_error_leaf(&children[index + 1]));
-        if has_error || adjacent_context_leaf {
-            if dropped_run {
-                pruned.push(sexpr::leaf(ERROR_REGION_ELISION.to_owned()));
-                dropped_run = false;
-            }
-            pruned.push(if has_error {
-                prune_to_error_path(child)
+    jbotci_tree::with_tree_stack(|| {
+        let sexpr::SExpr::Node { children, .. } = expr else {
+            return expr.clone();
+        };
+        let mut pruned = Vec::new();
+        let mut dropped_run = false;
+        for (index, child) in children.iter().enumerate() {
+            let has_error = sexpr::contains_error_leaf(child);
+            let adjacent_context_leaf = matches!(child, sexpr::SExpr::Leaf { .. })
+                && (index > 0 && sexpr::contains_error_leaf(&children[index - 1])
+                    || index + 1 < children.len()
+                        && sexpr::contains_error_leaf(&children[index + 1]));
+            if has_error || adjacent_context_leaf {
+                if dropped_run {
+                    pruned.push(sexpr::leaf(ERROR_REGION_ELISION.to_owned()));
+                    dropped_run = false;
+                }
+                pruned.push(if has_error {
+                    prune_to_error_path(child)
+                } else {
+                    child.clone()
+                });
             } else {
-                child.clone()
-            });
-        } else {
-            dropped_run = true;
+                dropped_run = true;
+            }
         }
-    }
-    sexpr::node(pruned)
+        sexpr::node(pruned)
+    })
 }
 
 /// Brackets rendering of the error-adjacent regions of a recovered parse,

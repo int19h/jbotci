@@ -8311,10 +8311,12 @@ fn token_base_letter(word: &Token) -> Option<String> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|letter| !letter.is_empty()))]
-fn word_like_base_letter(word_like: &WordLike) -> Option<String> {
+fn word_like_base_letter(mut word_like: &WordLike) -> Option<String> {
+    while let data!(WordLike::LerfuWord { base, .. }) = word_like.as_data() {
+        word_like = base;
+    }
     match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => word_phoneme_base_letter(word),
-        data!(WordLike::LerfuWord { base, .. }) => word_like_base_letter(base),
         _ => None,
     }
 }

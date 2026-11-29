@@ -941,22 +941,46 @@ fn word_like_lookup_target(word_like: &WordLike) -> Option<ParsedWordLookupTarge
 /// Return the canonical dictionary lookup spelling for one morphology word.
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-pub fn word_like_lookup_text(word_like: &WordLike) -> Option<String> {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Some(word_lookup_text(word)),
-        data!(WordLike::LerfuWord { base, .. }) => letteral_lookup_text(base),
-        data!(WordLike::ZeiCompound { left, right, .. }) => Some(format!(
-            "{} zei {}",
-            word_like_lookup_text(left)?,
-            word_lookup_text(right)
-        )),
-        data!(WordLike::QuotedWord { .. })
-        | data!(WordLike::SelmahoQuotedWord { .. })
-        | data!(WordLike::DelimitedNonLojbanQuote { .. })
-        | data!(WordLike::ReplacementQuote { .. })
-        | data!(WordLike::QuotedWords { .. })
-        | data!(WordLike::DelimitedWordQuote { .. }) => None,
+pub fn word_like_lookup_text(mut word_like: &WordLike) -> Option<String> {
+    let mut suffixes: Vec<Option<&Word>> = Vec::new();
+    let mut text = loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, .. }) => {
+                suffixes.push(None);
+                word_like = base;
+            }
+            data!(WordLike::ZeiCompound { left, right, .. }) => {
+                suffixes.push(Some(right));
+                word_like = left;
+            }
+            data!(WordLike::PlainWord(word)) => break word_lookup_text(word),
+            data!(WordLike::QuotedWord { .. })
+            | data!(WordLike::SelmahoQuotedWord { .. })
+            | data!(WordLike::DelimitedNonLojbanQuote { .. })
+            | data!(WordLike::ReplacementQuote { .. })
+            | data!(WordLike::QuotedWords { .. })
+            | data!(WordLike::DelimitedWordQuote { .. }) => return None,
+        }
+    };
+    let mut already_normalized_multi = false;
+    for suffix in suffixes.into_iter().rev() {
+        match suffix {
+            None => {
+                if already_normalized_multi {
+                    text.push_str(" bu");
+                } else {
+                    text = letteral_lookup_text_from_base(&text)?;
+                    already_normalized_multi = true;
+                }
+            }
+            Some(right) => {
+                text.push_str(" zei ");
+                text.push_str(&word_lookup_text(right));
+                already_normalized_multi = false;
+            }
+        }
     }
+    Some(text)
 }
 
 #[requires(true)]
@@ -967,9 +991,8 @@ fn word_lookup_text(word: &Word) -> String {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
-fn letteral_lookup_text(base: &WordLike) -> Option<String> {
-    let base_text = word_like_lookup_text(base)?;
-    let normalized = normalize_lookup_query(&base_text);
+fn letteral_lookup_text_from_base(base_text: &str) -> Option<String> {
+    let normalized = normalize_lookup_query(base_text);
     let mut chars = normalized.chars();
     let first = chars.next()?;
     if chars.next().is_none() {
@@ -1936,68 +1959,83 @@ fn flattened_word_like_phonemes(word_like: &WordLike) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn append_word_like_phonemes(word_like: &WordLike, output: &mut String) {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => append_word_phonemes(word, output),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            append_word_phonemes(zo, output);
-            append_surface_chunk(
-                output,
-                &quoted_words_phonemes(std::iter::once(word.as_ref())),
-            );
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            append_word_phonemes(mahoi, output);
-            append_surface_chunk(
-                output,
-                &quoted_words_phonemes(std::iter::once(word.as_ref())),
-            );
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter,
-        }) => {
-            append_word_phonemes(zoi, output);
-            append_word_phonemes(opening_delimiter, output);
-            append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
-            append_word_phonemes(closing_delimiter, output);
-        }
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => {
-            append_word_phonemes(lohu, output);
-            append_surface_chunk(output, &quoted_words_phonemes(quoted_words.iter()));
-            append_word_phonemes(lehu, output);
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => {
-            append_word_phonemes(marker, output);
-            append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
-        }
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            for run in runs {
-                append_word_phonemes(&run.marker, output);
-                for word in &run.words {
-                    append_word_like_phonemes(&word.word, output);
-                }
+fn append_word_like_phonemes(mut word_like: &WordLike, output: &mut String) {
+    let mut trailing: Vec<&Word> = Vec::new();
+    loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                trailing.push(bu);
+                word_like = base;
             }
-            append_word_phonemes(lehai, output);
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                trailing.push(right);
+                trailing.push(zei);
+                word_like = left;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                append_word_phonemes(word, output);
+                break;
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                append_word_phonemes(zo, output);
+                append_surface_chunk(
+                    output,
+                    &quoted_words_phonemes(std::iter::once(word.as_ref())),
+                );
+                break;
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                append_word_phonemes(mahoi, output);
+                append_surface_chunk(
+                    output,
+                    &quoted_words_phonemes(std::iter::once(word.as_ref())),
+                );
+                break;
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                append_word_phonemes(zoi, output);
+                append_word_phonemes(opening_delimiter, output);
+                append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
+                append_word_phonemes(closing_delimiter, output);
+                break;
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                append_word_phonemes(lohu, output);
+                append_surface_chunk(output, &quoted_words_phonemes(quoted_words.iter()));
+                append_word_phonemes(lehu, output);
+                break;
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                append_word_phonemes(marker, output);
+                append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
+                break;
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                for run in runs {
+                    append_word_phonemes(&run.marker, output);
+                    for word in &run.words {
+                        append_word_like_phonemes(&word.word, output);
+                    }
+                }
+                append_word_phonemes(lehai, output);
+                break;
+            }
         }
-        data!(WordLike::LerfuWord { base, bu }) => {
-            append_word_like_phonemes(base, output);
-            append_word_phonemes(bu, output);
-        }
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            append_word_like_phonemes(left, output);
-            append_word_phonemes(zei, output);
-            append_word_phonemes(right, output);
-        }
+    }
+    for word in trailing.into_iter().rev() {
+        append_word_phonemes(word, output);
     }
 }
 

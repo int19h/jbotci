@@ -98,22 +98,108 @@ pub struct StructureInlay {
 #[invariant(constructs.iter().enumerate().all(|(index, construct)| {
     !constructs[..index].contains(construct)
 }), "decoration fragment construct tags must be unique")]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DecorationFragment {
     range: Option<BracketSourceRange>,
     constructs: Vec<BracketSourceConstruct>,
     children: Vec<DecorationFragment>,
 }
 
+impl Drop for DecorationFragmentData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut child) = pending.pop() {
+            pending.append(&mut child.0.children);
+        }
+    }
+}
+
+impl Clone for DecorationFragmentData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| Self {
+            range: self.range,
+            constructs: self.constructs.clone(),
+            children: self.children.clone(),
+        })
+    }
+}
+
+impl Clone for DecorationFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl PartialEq for DecorationFragmentData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| {
+            self.range == other.range
+                && self.constructs == other.constructs
+                && self.children == other.children
+        })
+    }
+}
+
+impl Eq for DecorationFragmentData {}
+
+impl PartialEq for DecorationFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_data() == other.as_data()
+    }
+}
+
+impl Eq for DecorationFragment {}
+
+impl std::fmt::Debug for DecorationFragmentData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("DecorationFragmentData")
+                .field("range", &self.range)
+                .field("constructs", &self.constructs)
+                .field("children", &self.children)
+                .finish()
+        })
+    }
+}
+
+impl std::fmt::Debug for DecorationFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("DecorationFragment")
+                .field("range", &self.range)
+                .field("constructs", &self.constructs)
+                .field("children", &self.children)
+                .finish()
+        })
+    }
+}
+
 impl DecorationFragment {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn ranges_are_within(&self, byte_len: usize) -> bool {
-        self.range.is_none_or(|range| range.byte_end <= byte_len)
-            && self
-                .children
-                .iter()
-                .all(|child| child.ranges_are_within(byte_len))
+        jbotci_tree::with_tree_stack(|| {
+            self.range.is_none_or(|range| range.byte_end <= byte_len)
+                && self
+                    .children
+                    .iter()
+                    .all(|child| child.ranges_are_within(byte_len))
+        })
     }
 }
 
@@ -321,13 +407,13 @@ fn insert_decoration_fragment(
         })
     });
     if let Some(container_index) = container_index {
-        let container = fragments.remove(container_index);
-        let data!(DecorationFragment {
-            range: container_range,
-            constructs,
-            mut children,
-        }) = container.into_data();
-        insert_decoration_fragment(&mut children, fragment);
+        let mut container = fragments.remove(container_index).into_data();
+        let container_range = container.range;
+        let constructs = std::mem::take(&mut container.constructs);
+        let mut children = std::mem::take(&mut container.children);
+        jbotci_tree::with_tree_stack(|| {
+            insert_decoration_fragment(&mut children, fragment);
+        });
         sort_decoration_fragments(&mut children);
         fragments.insert(
             container_index,
@@ -356,21 +442,23 @@ fn sort_decoration_fragments(fragments: &mut [DecorationFragment]) {
 #[requires(true)]
 #[ensures(true)]
 fn collect_decoration_fragments(fragments: Vec<BracketSourceFragment>) -> Vec<DecorationFragment> {
-    fragments
-        .into_iter()
-        .filter_map(|fragment| match fragment {
-            BracketSourceFragment::Text { .. } => None,
-            BracketSourceFragment::Span {
-                range,
-                constructs,
-                children,
-            } => Some(new!(DecorationFragment {
-                range,
-                constructs,
-                children: collect_decoration_fragments(children),
-            })),
-        })
-        .collect()
+    jbotci_tree::with_tree_stack(|| {
+        fragments
+            .into_iter()
+            .filter_map(|mut fragment| match &mut fragment {
+                BracketSourceFragment::Text { .. } => None,
+                BracketSourceFragment::Span {
+                    range,
+                    constructs,
+                    children,
+                } => Some(new!(DecorationFragment {
+                    range: *range,
+                    constructs: std::mem::take(constructs),
+                    children: collect_decoration_fragments(std::mem::take(children)),
+                })),
+            })
+            .collect()
+    })
 }
 
 #[requires(true)]
@@ -383,41 +471,43 @@ fn collect_structure_inlays(
     depth: usize,
     inlays: &mut Vec<StructureInlay>,
 ) {
-    for fragment in fragments {
-        let labels = profile.boundary_labels(depth, &fragment.constructs);
-        if let (Some(range), Some(labels)) = (fragment.range, labels)
-            && anchor_is_in_range(range.byte_start, query_range)
-        {
-            inlays.push(structure_inlay(
-                range.byte_start,
-                labels.open,
-                StructureInlayKind::Open,
-                line_index,
-            ));
-        }
+    jbotci_tree::with_tree_stack_unit(|| {
+        for fragment in fragments {
+            let labels = profile.boundary_labels(depth, &fragment.constructs);
+            if let (Some(range), Some(labels)) = (fragment.range, labels)
+                && anchor_is_in_range(range.byte_start, query_range)
+            {
+                inlays.push(structure_inlay(
+                    range.byte_start,
+                    labels.open,
+                    StructureInlayKind::Open,
+                    line_index,
+                ));
+            }
 
-        collect_structure_inlays(
-            &fragment.children,
-            profile,
-            query_range,
-            line_index,
-            depth
-                .checked_add(1)
-                .expect("a syntax tree cannot exhaust usize nesting depth"),
-            inlays,
-        );
-
-        if let (Some(range), Some(labels)) = (fragment.range, labels)
-            && anchor_is_in_range(range.byte_end, query_range)
-        {
-            inlays.push(structure_inlay(
-                range.byte_end,
-                labels.close,
-                StructureInlayKind::Close,
+            collect_structure_inlays(
+                &fragment.children,
+                profile,
+                query_range,
                 line_index,
-            ));
+                depth
+                    .checked_add(1)
+                    .expect("a syntax tree cannot exhaust usize nesting depth"),
+                inlays,
+            );
+
+            if let (Some(range), Some(labels)) = (fragment.range, labels)
+                && anchor_is_in_range(range.byte_end, query_range)
+            {
+                inlays.push(structure_inlay(
+                    range.byte_end,
+                    labels.close,
+                    StructureInlayKind::Close,
+                    line_index,
+                ));
+            }
         }
-    }
+    });
 }
 
 #[requires(query_range.byte_start <= query_range.byte_end)]

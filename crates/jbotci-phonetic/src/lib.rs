@@ -2703,67 +2703,90 @@ fn flatten_word_like_ipa(word_like: &WordLike) -> Vec<IpaSurfaceChunk<'_>> {
 #[requires(true)]
 #[ensures(chunks.len() > old(chunks.len()))]
 fn append_word_like_ipa<'word>(
-    word_like: &'word WordLike,
-    leading_pause_context: LeadingPauseContext,
+    mut word_like: &'word WordLike,
+    mut leading_pause_context: LeadingPauseContext,
     chunks: &mut Vec<IpaSurfaceChunk<'word>>,
 ) {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => chunks.push(IpaSurfaceChunk::Word {
-            word,
-            leading_pause_context,
-        }),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            chunks.extend([word_ipa_chunk(zo), word_ipa_chunk(word)])
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            chunks.extend([word_ipa_chunk(mahoi), word_ipa_chunk(word)])
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter
-        }) => chunks.extend([
-            word_ipa_chunk(zoi),
-            word_ipa_chunk(opening_delimiter),
-            IpaSurfaceChunk::Text(&quoted_text.text),
-            word_ipa_chunk(closing_delimiter),
-        ]),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu
-        }) => {
-            chunks.push(word_ipa_chunk(lohu));
-            chunks.extend(quoted_words.iter().map(word_ipa_chunk));
-            chunks.push(word_ipa_chunk(lehu));
-        }
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            for run in runs {
-                chunks.push(word_ipa_chunk(&run.marker));
-                for word in &run.words {
-                    append_word_like_ipa(&word.word, LeadingPauseContext::IndependentWord, chunks);
-                }
+    let mut trailing: Vec<IpaSurfaceChunk<'word>> = Vec::new();
+    loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                trailing.push(word_ipa_chunk(bu));
+                word_like = base;
+                leading_pause_context = LeadingPauseContext::BuLetterBase;
             }
-            chunks.push(word_ipa_chunk(lehai));
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text
-        }) => chunks.extend([
-            word_ipa_chunk(marker),
-            IpaSurfaceChunk::Text(&quoted_text.text),
-        ]),
-        data!(WordLike::LerfuWord { base, bu }) => {
-            append_word_like_ipa(base, LeadingPauseContext::BuLetterBase, chunks);
-            chunks.push(word_ipa_chunk(bu));
-        }
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            append_word_like_ipa(left, LeadingPauseContext::IndependentWord, chunks);
-            chunks.push(word_ipa_chunk(zei));
-            chunks.push(word_ipa_chunk(right));
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                trailing.push(word_ipa_chunk(right));
+                trailing.push(word_ipa_chunk(zei));
+                word_like = left;
+                leading_pause_context = LeadingPauseContext::IndependentWord;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                chunks.push(IpaSurfaceChunk::Word {
+                    word,
+                    leading_pause_context,
+                });
+                break;
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                chunks.extend([word_ipa_chunk(zo), word_ipa_chunk(word)]);
+                break;
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                chunks.extend([word_ipa_chunk(mahoi), word_ipa_chunk(word)]);
+                break;
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                chunks.extend([
+                    word_ipa_chunk(zoi),
+                    word_ipa_chunk(opening_delimiter),
+                    IpaSurfaceChunk::Text(&quoted_text.text),
+                    word_ipa_chunk(closing_delimiter),
+                ]);
+                break;
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                chunks.push(word_ipa_chunk(lohu));
+                chunks.extend(quoted_words.iter().map(word_ipa_chunk));
+                chunks.push(word_ipa_chunk(lehu));
+                break;
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                for run in runs {
+                    chunks.push(word_ipa_chunk(&run.marker));
+                    for word in &run.words {
+                        append_word_like_ipa(
+                            &word.word,
+                            LeadingPauseContext::IndependentWord,
+                            chunks,
+                        );
+                    }
+                }
+                chunks.push(word_ipa_chunk(lehai));
+                break;
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                chunks.extend([
+                    word_ipa_chunk(marker),
+                    IpaSurfaceChunk::Text(&quoted_text.text),
+                ]);
+                break;
+            }
         }
     }
+    chunks.extend(trailing.into_iter().rev());
 }
 
 #[requires(true)]

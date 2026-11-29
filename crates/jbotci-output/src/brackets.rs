@@ -366,35 +366,44 @@ fn with_indicators_brackets(
     word: &WithIndicators<WordLike>,
     source: &BracketContext,
 ) -> sexpr::SExpr {
-    match word.as_data() {
-        data!(WithIndicators::Plain(word_like)) => word_like_brackets(word_like, source),
-        data!(WithIndicators::Emphasized {
-            bahe,
-            extra_bahe,
-            word_like,
-        }) => {
-            let mut children = vec![word_leaf(bahe, source)];
-            children.extend(extra_bahe.iter().map(|bahe| word_leaf(bahe, source)));
-            children.push(word_like_brackets(word_like, source));
-            sexpr::node(children)
-        }
-        data!(WithIndicators::WithIndicator {
-            base,
-            indicator_bahe,
-            indicator,
-            nai_bahe,
-            nai,
-        }) => {
-            let mut children = vec![with_indicators_brackets(base, source)];
-            children.extend(indicator_bahe.iter().map(|bahe| word_leaf(bahe, source)));
-            children.push(word_leaf(indicator, source));
-            if let Some(nai) = nai {
-                children.extend(nai_bahe.iter().map(|bahe| word_leaf(bahe, source)));
-                children.push(word_leaf(nai, source));
+    let mut layers: Vec<(&[Word], &Word, &[Word], Option<&Word>)> = Vec::new();
+    let mut current = word;
+    let mut expr = loop {
+        match current.as_data() {
+            data!(WithIndicators::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+            }) => {
+                layers.push((indicator_bahe, indicator, nai_bahe, nai.as_ref()));
+                current = base;
             }
-            sexpr::node(children)
+            data!(WithIndicators::Plain(word_like)) => break word_like_brackets(word_like, source),
+            data!(WithIndicators::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            }) => {
+                let mut children = vec![word_leaf(bahe, source)];
+                children.extend(extra_bahe.iter().map(|bahe| word_leaf(bahe, source)));
+                children.push(word_like_brackets(word_like, source));
+                break sexpr::node(children);
+            }
         }
+    };
+    for (indicator_bahe, indicator, nai_bahe, nai) in layers.into_iter().rev() {
+        let mut children = vec![expr];
+        children.extend(indicator_bahe.iter().map(|bahe| word_leaf(bahe, source)));
+        children.push(word_leaf(indicator, source));
+        if let Some(nai) = nai {
+            children.extend(nai_bahe.iter().map(|bahe| word_leaf(bahe, source)));
+            children.push(word_leaf(nai, source));
+        }
+        expr = sexpr::node(children);
     }
+    expr
 }
 
 #[requires(true)]
@@ -410,65 +419,82 @@ fn word_like_brackets_in_context(
     source: &BracketContext,
     context: LeadingPauseContext,
 ) -> sexpr::SExpr {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => word_leaf_in_context(word, source, context),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            sexpr::node(vec![word_leaf(zo, source), word_leaf(word, source)])
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            sexpr::node(vec![word_leaf(mahoi, source), word_leaf(word, source)])
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter,
-        }) => sexpr::node(vec![
-            word_leaf(zoi, source),
-            word_leaf(opening_delimiter, source),
-            quoted_text_leaf(quoted_text),
-            word_leaf(closing_delimiter, source),
-        ]),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => {
-            let mut children = vec![word_leaf(lohu, source)];
-            children.extend(quoted_words.iter().map(|word| word_leaf(word, source)));
-            children.push(word_leaf(lehu, source));
-            sexpr::node(children)
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => sexpr::node(vec![
-            word_leaf(marker, source),
-            quoted_text_leaf(quoted_text),
-        ]),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            let mut children = Vec::new();
-            for run in runs {
-                children.push(word_leaf(&run.marker, source));
-                children.extend(
-                    run.words
-                        .iter()
-                        .map(|word| word_like_brackets(&word.word, source)),
-                );
+    let mut suffix_frames: Vec<(Option<&Word>, &Word)> = Vec::new();
+    let mut current = word_like;
+    let mut current_context = context;
+    let mut expr = loop {
+        match current.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                suffix_frames.push((None, bu));
+                current = base;
+                current_context = LeadingPauseContext::BuLetterBase;
             }
-            children.push(word_leaf(lehai, source));
-            sexpr::node(children)
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                suffix_frames.push((Some(zei), right));
+                current = left;
+                current_context = LeadingPauseContext::IndependentWord;
+            }
+            data!(WordLike::PlainWord(word)) => {
+                break word_leaf_in_context(word, source, current_context);
+            }
+            data!(WordLike::QuotedWord { zo, word }) => {
+                break sexpr::node(vec![word_leaf(zo, source), word_leaf(word, source)]);
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                break sexpr::node(vec![word_leaf(mahoi, source), word_leaf(word, source)]);
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                break sexpr::node(vec![
+                    word_leaf(zoi, source),
+                    word_leaf(opening_delimiter, source),
+                    quoted_text_leaf(quoted_text),
+                    word_leaf(closing_delimiter, source),
+                ]);
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                let mut children = vec![word_leaf(lohu, source)];
+                children.extend(quoted_words.iter().map(|word| word_leaf(word, source)));
+                children.push(word_leaf(lehu, source));
+                break sexpr::node(children);
+            }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => {
+                break sexpr::node(vec![
+                    word_leaf(marker, source),
+                    quoted_text_leaf(quoted_text),
+                ]);
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                let mut children = Vec::new();
+                for run in runs {
+                    children.push(word_leaf(&run.marker, source));
+                    children.extend(run.words.iter().map(|word| {
+                        jbotci_tree::with_tree_stack(|| word_like_brackets(&word.word, source))
+                    }));
+                }
+                children.push(word_leaf(lehai, source));
+                break sexpr::node(children);
+            }
         }
-        data!(WordLike::LerfuWord { base, bu }) => sexpr::node(vec![
-            word_like_brackets_in_context(base, source, LeadingPauseContext::BuLetterBase),
-            word_leaf(bu, source),
-        ]),
-        data!(WordLike::ZeiCompound { left, zei, right }) => sexpr::node(vec![
-            word_like_brackets(left, source),
-            word_leaf(zei, source),
-            word_leaf(right, source),
-        ]),
+    };
+    for (zei, word) in suffix_frames.into_iter().rev() {
+        expr = match zei {
+            None => sexpr::node(vec![expr, word_leaf(word, source)]),
+            Some(zei) => sexpr::node(vec![expr, word_leaf(zei, source), word_leaf(word, source)]),
+        };
     }
+    expr
 }
 
 #[requires(true)]

@@ -125,105 +125,139 @@ fn cmavo_sequence_card_for_hover(card: VlackuCard) -> VlackuCard {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|target| target.word.span().char_start <= offset && offset < target.word.span().char_end))]
 fn hover_word_in_word_like<'word>(
-    word_like: &'word WordLike,
+    mut word_like: &'word WordLike,
     offset: usize,
-    semantics: HoverSemantics,
+    mut semantics: HoverSemantics,
 ) -> Option<HoverWord<'word>> {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => hover_word_at(word, offset, semantics),
-        data!(WordLike::QuotedWord { zo, word }) => hover_word_at(
-            zo,
-            offset,
-            inherited_semantics(semantics, HoverSemantics::Dictionary),
-        )
-        .or_else(|| {
-            hover_word_at(
-                word,
-                offset,
-                inherited_semantics(semantics, HoverSemantics::Dictionary),
-            )
-        }),
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => hover_word_at(
-            mahoi,
-            offset,
-            inherited_semantics(semantics, HoverSemantics::Dictionary),
-        )
-        .or_else(|| {
-            hover_word_at(
-                word,
-                offset,
-                inherited_semantics(semantics, HoverSemantics::Dictionary),
-            )
-        }),
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            closing_delimiter,
-            ..
-        }) => hover_word_at(
-            zoi,
-            offset,
-            inherited_semantics(semantics, HoverSemantics::Dictionary),
-        )
-        .or_else(|| hover_word_at(opening_delimiter, offset, HoverSemantics::MorphologyOnly))
-        .or_else(|| hover_word_at(closing_delimiter, offset, HoverSemantics::MorphologyOnly)),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => hover_word_at(
-            lohu,
-            offset,
-            inherited_semantics(semantics, HoverSemantics::Dictionary),
-        )
-        .or_else(|| {
-            quoted_words
-                .iter()
-                .find_map(|word| hover_word_at(word, offset, HoverSemantics::MorphologyOnly))
-        })
-        .or_else(|| {
-            hover_word_at(
-                lehu,
-                offset,
-                inherited_semantics(semantics, HoverSemantics::Dictionary),
-            )
-        }),
-        data!(WordLike::DelimitedWordQuote { marker, .. }) => hover_word_at(
-            marker,
-            offset,
-            inherited_semantics(semantics, HoverSemantics::Dictionary),
-        ),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => runs
-            .iter()
-            .find_map(|run| {
-                hover_word_at(
-                    &run.marker,
+    let mut trailing: Vec<&'word Word> = Vec::new();
+    let found = loop {
+        match word_like.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                trailing.push(bu);
+                word_like = base;
+                semantics = HoverSemantics::MorphologyOnly;
+            }
+            data!(WordLike::ZeiCompound { left, zei, right }) => {
+                trailing.push(right);
+                trailing.push(zei);
+                word_like = left;
+                semantics = HoverSemantics::MorphologyOnly;
+            }
+            data!(WordLike::PlainWord(word)) => break hover_word_at(word, offset, semantics),
+            data!(WordLike::QuotedWord { zo, word }) => {
+                break hover_word_at(
+                    zo,
                     offset,
                     inherited_semantics(semantics, HoverSemantics::Dictionary),
                 )
                 .or_else(|| {
-                    run.words.iter().find_map(|word| {
-                        hover_word_in_word_like(&word.word, offset, HoverSemantics::MorphologyOnly)
-                    })
-                })
-            })
-            .or_else(|| {
-                hover_word_at(
-                    lehai,
+                    hover_word_at(
+                        word,
+                        offset,
+                        inherited_semantics(semantics, HoverSemantics::Dictionary),
+                    )
+                });
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                break hover_word_at(
+                    mahoi,
                     offset,
                     inherited_semantics(semantics, HoverSemantics::Dictionary),
                 )
-            }),
-        data!(WordLike::LerfuWord { base, bu }) => {
-            hover_word_in_word_like(base, offset, HoverSemantics::MorphologyOnly)
-                .or_else(|| hover_word_at(bu, offset, HoverSemantics::MorphologyOnly))
+                .or_else(|| {
+                    hover_word_at(
+                        word,
+                        offset,
+                        inherited_semantics(semantics, HoverSemantics::Dictionary),
+                    )
+                });
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                closing_delimiter,
+                ..
+            }) => {
+                break hover_word_at(
+                    zoi,
+                    offset,
+                    inherited_semantics(semantics, HoverSemantics::Dictionary),
+                )
+                .or_else(|| {
+                    hover_word_at(opening_delimiter, offset, HoverSemantics::MorphologyOnly)
+                })
+                .or_else(|| {
+                    hover_word_at(closing_delimiter, offset, HoverSemantics::MorphologyOnly)
+                });
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                break hover_word_at(
+                    lohu,
+                    offset,
+                    inherited_semantics(semantics, HoverSemantics::Dictionary),
+                )
+                .or_else(|| {
+                    quoted_words.iter().find_map(|word| {
+                        hover_word_at(word, offset, HoverSemantics::MorphologyOnly)
+                    })
+                })
+                .or_else(|| {
+                    hover_word_at(
+                        lehu,
+                        offset,
+                        inherited_semantics(semantics, HoverSemantics::Dictionary),
+                    )
+                });
+            }
+            data!(WordLike::DelimitedWordQuote { marker, .. }) => {
+                break hover_word_at(
+                    marker,
+                    offset,
+                    inherited_semantics(semantics, HoverSemantics::Dictionary),
+                );
+            }
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                break runs
+                    .iter()
+                    .find_map(|run| {
+                        hover_word_at(
+                            &run.marker,
+                            offset,
+                            inherited_semantics(semantics, HoverSemantics::Dictionary),
+                        )
+                        .or_else(|| {
+                            run.words.iter().find_map(|word| {
+                                jbotci_tree::with_tree_stack(|| {
+                                    hover_word_in_word_like(
+                                        &word.word,
+                                        offset,
+                                        HoverSemantics::MorphologyOnly,
+                                    )
+                                })
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        hover_word_at(
+                            lehai,
+                            offset,
+                            inherited_semantics(semantics, HoverSemantics::Dictionary),
+                        )
+                    });
+            }
         }
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            hover_word_in_word_like(left, offset, HoverSemantics::MorphologyOnly)
-                .or_else(|| hover_word_at(zei, offset, HoverSemantics::MorphologyOnly))
-                .or_else(|| hover_word_at(right, offset, HoverSemantics::MorphologyOnly))
-        }
+    };
+    if found.is_some() {
+        return found;
     }
+    trailing
+        .into_iter()
+        .rev()
+        .find_map(|word| hover_word_at(word, offset, HoverSemantics::MorphologyOnly))
 }
 
 #[requires(true)]
@@ -281,64 +315,83 @@ fn word_like_headword(word_like: &WordLike) -> String {
         return lookup_text;
     }
 
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => word.canonical_phonemes(),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            format!("{} {}", zo.canonical_phonemes(), word.canonical_phonemes())
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => format!(
-            "{} {}",
-            mahoi.canonical_phonemes(),
-            word.canonical_phonemes()
-        ),
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            quoted_text,
-            closing_delimiter,
-        }) => format!(
-            "{} {} {} {}",
-            zoi.canonical_phonemes(),
-            opening_delimiter.canonical_phonemes(),
-            quoted_text.text,
-            closing_delimiter.canonical_phonemes(),
-        ),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => {
-            let mut headword = lohu.canonical_phonemes();
-            for word in quoted_words {
+    let mut suffixes: Vec<(bool, &Word)> = Vec::new();
+    let mut current = word_like;
+    let mut headword = loop {
+        match current.as_data() {
+            data!(WordLike::LerfuWord { base, bu }) => {
+                suffixes.push((false, bu));
+                current = base;
+            }
+            data!(WordLike::ZeiCompound { left, right, .. }) => {
+                suffixes.push((true, right));
+                current = left;
+            }
+            data!(WordLike::PlainWord(word)) => break word.canonical_phonemes(),
+            data!(WordLike::QuotedWord { zo, word }) => {
+                break format!("{} {}", zo.canonical_phonemes(), word.canonical_phonemes());
+            }
+            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                break format!(
+                    "{} {}",
+                    mahoi.canonical_phonemes(),
+                    word.canonical_phonemes()
+                );
+            }
+            data!(WordLike::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            }) => {
+                break format!(
+                    "{} {} {} {}",
+                    zoi.canonical_phonemes(),
+                    opening_delimiter.canonical_phonemes(),
+                    quoted_text.text,
+                    closing_delimiter.canonical_phonemes(),
+                );
+            }
+            data!(WordLike::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            }) => {
+                let mut headword = lohu.canonical_phonemes();
+                for word in quoted_words {
+                    headword.push(' ');
+                    headword.push_str(&word.canonical_phonemes());
+                }
                 headword.push(' ');
-                headword.push_str(&word.canonical_phonemes());
+                headword.push_str(&lehu.canonical_phonemes());
+                break headword;
             }
+            data!(WordLike::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            }) => break format!("{} {}", marker.canonical_phonemes(), quoted_text.text),
+            data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                let mut words = Vec::new();
+                for run in runs {
+                    words.push(run.marker.canonical_phonemes());
+                    words.extend(run.words.iter().map(|word| {
+                        jbotci_tree::with_tree_stack(|| word_like_headword(&word.word))
+                    }));
+                }
+                words.push(lehai.canonical_phonemes());
+                break words.join(" ");
+            }
+        }
+    };
+    for (is_zei, word) in suffixes.into_iter().rev() {
+        if is_zei {
+            headword.push_str(" zei ");
+        } else {
             headword.push(' ');
-            headword.push_str(&lehu.canonical_phonemes());
-            headword
         }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => format!("{} {}", marker.canonical_phonemes(), quoted_text.text),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            let mut words = Vec::new();
-            for run in runs {
-                words.push(run.marker.canonical_phonemes());
-                words.extend(run.words.iter().map(|word| word_like_headword(&word.word)));
-            }
-            words.push(lehai.canonical_phonemes());
-            words.join(" ")
-        }
-        data!(WordLike::LerfuWord { base, bu }) => {
-            format!("{} {}", word_like_headword(base), bu.canonical_phonemes())
-        }
-        data!(WordLike::ZeiCompound { left, right, .. }) => format!(
-            "{} zei {}",
-            word_like_headword(left),
-            right.canonical_phonemes()
-        ),
+        headword.push_str(&word.canonical_phonemes());
     }
+    headword
 }
 
 #[requires(card.author.is_some())]
@@ -351,13 +404,15 @@ fn zei_compound_card_for_hover(card: VlackuCard) -> VlackuCard {
 
 #[requires(true)]
 #[ensures(cards.len() >= old(cards.len()))]
-fn append_zei_component_cards(word_like: &WordLike, cards: &mut Vec<VlackuCard>) {
-    match word_like.as_data() {
-        data!(WordLike::ZeiCompound { left, right, .. }) => {
-            append_zei_component_cards(left, cards);
-            cards.extend(dictionary_cards_for_word(right));
-        }
-        _ => cards.extend(dictionary_cards_for_word_like_component(word_like)),
+fn append_zei_component_cards(mut word_like: &WordLike, cards: &mut Vec<VlackuCard>) {
+    let mut rights: Vec<&Word> = Vec::new();
+    while let data!(WordLike::ZeiCompound { left, right, .. }) = word_like.as_data() {
+        rights.push(right);
+        word_like = left;
+    }
+    cards.extend(dictionary_cards_for_word_like_component(word_like));
+    for right in rights.into_iter().rev() {
+        cards.extend(dictionary_cards_for_word(right));
     }
 }
 

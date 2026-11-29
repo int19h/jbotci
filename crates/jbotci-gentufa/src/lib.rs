@@ -1098,37 +1098,48 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
     #[requires(true)]
     #[ensures(true)]
     fn push_with_indicators(&mut self, value: &WithIndicators<WordLike>) {
-        match value.as_data() {
-            data!(WithIndicators::Plain(word_like)) => self.push_word_like(word_like),
-            data!(WithIndicators::Emphasized {
-                bahe,
-                extra_bahe,
-                word_like,
-            }) => {
-                self.push_word(bahe);
-                for bahe in extra_bahe {
-                    self.push_word(bahe);
+        let mut layers: Vec<(&[Word], &Word, &[Word], Option<&Word>)> = Vec::new();
+        let mut current = value;
+        loop {
+            match current.as_data() {
+                data!(WithIndicators::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                }) => {
+                    layers.push((indicator_bahe, indicator, nai_bahe, nai.as_ref()));
+                    current = base;
                 }
-                self.push_word_like(word_like);
+                data!(WithIndicators::Plain(word_like)) => {
+                    self.push_word_like(word_like);
+                    break;
+                }
+                data!(WithIndicators::Emphasized {
+                    bahe,
+                    extra_bahe,
+                    word_like,
+                }) => {
+                    self.push_word(bahe);
+                    for bahe in extra_bahe {
+                        self.push_word(bahe);
+                    }
+                    self.push_word_like(word_like);
+                    break;
+                }
             }
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai,
-            }) => {
-                self.push_with_indicators(base);
-                for bahe in indicator_bahe {
-                    self.push_word(bahe);
-                }
-                self.push_word(indicator);
-                for bahe in nai_bahe {
-                    self.push_word(bahe);
-                }
-                if let Some(nai) = nai {
-                    self.push_word(nai);
-                }
+        }
+        for (indicator_bahe, indicator, nai_bahe, nai) in layers.into_iter().rev() {
+            for bahe in indicator_bahe {
+                self.push_word(bahe);
+            }
+            self.push_word(indicator);
+            for bahe in nai_bahe {
+                self.push_word(bahe);
+            }
+            if let Some(nai) = nai {
+                self.push_word(nai);
             }
         }
     }

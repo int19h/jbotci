@@ -21,7 +21,6 @@ pub(crate) enum LeafRole {
 #[invariant(true)]
 #[invariant(::Leaf { .. } => true)]
 #[invariant(::Node { .. } => true)]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SExpr {
     Leaf {
         text: String,
@@ -33,6 +32,106 @@ pub(crate) enum SExpr {
         range: Option<BracketSourceRange>,
         constructs: Vec<BracketSourceConstruct>,
     },
+}
+
+impl Drop for SExpr {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let Self::Node { children, .. } = self else {
+            return;
+        };
+        let mut pending = std::mem::take(children);
+        while let Some(mut node) = pending.pop() {
+            if let Self::Node { children, .. } = &mut node {
+                pending.append(children);
+            }
+        }
+    }
+}
+
+impl Clone for SExpr {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Leaf { text, range, role } => Self::Leaf {
+                text: text.clone(),
+                range: *range,
+                role: *role,
+            },
+            Self::Node {
+                children,
+                range,
+                constructs,
+            } => Self::Node {
+                children: children.clone(),
+                range: *range,
+                constructs: constructs.clone(),
+            },
+        })
+    }
+}
+
+impl PartialEq for SExpr {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| match (self, other) {
+            (
+                Self::Leaf {
+                    text: lt,
+                    range: lr,
+                    role: lrole,
+                },
+                Self::Leaf {
+                    text: rt,
+                    range: rr,
+                    role: rrole,
+                },
+            ) => lt == rt && lr == rr && lrole == rrole,
+            (
+                Self::Node {
+                    children: lc,
+                    range: lr,
+                    constructs: lcon,
+                },
+                Self::Node {
+                    children: rc,
+                    range: rr,
+                    constructs: rcon,
+                },
+            ) => lr == rr && lcon == rcon && lc == rc,
+            _ => false,
+        })
+    }
+}
+
+impl Eq for SExpr {}
+
+impl std::fmt::Debug for SExpr {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Leaf { text, range, role } => formatter
+                .debug_struct("Leaf")
+                .field("text", text)
+                .field("range", range)
+                .field("role", role)
+                .finish(),
+            Self::Node {
+                children,
+                range,
+                constructs,
+            } => formatter
+                .debug_struct("Node")
+                .field("children", children)
+                .field("range", range)
+                .field("constructs", constructs)
+                .finish(),
+        })
+    }
 }
 
 #[requires(true)]
@@ -138,21 +237,26 @@ pub(crate) fn flatten(expr: SExpr) -> SExpr {
     let mut next = Some(expr);
     let mut completed = None;
     loop {
-        if let Some(expr) = next.take() {
-            match expr {
+        if let Some(mut expr) = next.take() {
+            match &mut expr {
                 SExpr::Leaf { text, range, role } => {
-                    completed = Some(SExpr::Leaf { text, range, role });
+                    completed = Some(SExpr::Leaf {
+                        text: std::mem::take(text),
+                        range: *range,
+                        role: *role,
+                    });
                 }
                 SExpr::Node {
-                    mut children,
+                    children,
                     range,
                     constructs,
                 } => {
+                    let mut children = std::mem::take(children);
                     children.reverse();
                     frames.push(FlattenFrame {
                         remaining: children,
-                        range,
-                        constructs,
+                        range: *range,
+                        constructs: std::mem::take(constructs),
                         flattened: Vec::new(),
                     });
                     continue;
@@ -942,5 +1046,44 @@ mod tests {
             style_at_depth(2, String::new(), options, LeafRole::Error),
             "\x1b[91m‼\x1b[9m\x1b[29m‼\x1b[94m"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_sexpr_and_bracket_fragments_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut expr = leaf(String::from("mi"));
+                for _ in 0..20_000 {
+                    expr = node(vec![expr, leaf(String::from("ui"))]);
+                }
+                let cloned = expr.clone();
+                assert_eq!(expr, cloned);
+                let debug_text = format!("{expr:?}");
+                assert!(debug_text.starts_with("Node {"));
+
+                let flattened = flatten(cloned);
+                let rendered =
+                    render_bracketed_with_options(&flattened, BracketRenderOptions::default());
+                assert!(rendered.contains("mi"));
+                let fragments = render_bracketed_source_fragments_with_options(
+                    &flattened,
+                    BracketRenderOptions::default(),
+                );
+                let cloned_fragments = fragments.clone();
+                assert_eq!(fragments, cloned_fragments);
+                let frag_debug = format!("{fragments:?}");
+                assert!(!frag_debug.is_empty());
+                drop(cloned_fragments);
+                drop(fragments);
+                drop(flattened);
+                drop(expr);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep SExpr/BracketSourceFragment test");
     }
 }
