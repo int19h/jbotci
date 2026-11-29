@@ -5083,11 +5083,9 @@ fn vlacku_vote_exemption_uses_original_word_boundaries() {
             ],
             false,
         );
-        assert!(
-            run.stdout.contains("No matches found"),
-            "{query}: {}",
-            run.stdout
-        );
+        for word in ["lojbangirzu", "logji", "bangu", "girzu"] {
+            assert!(run.stdout.contains(word), "{query}: {}", run.stdout);
+        }
     }
     for (query, expected) in [
         (".klama.", "klama"),

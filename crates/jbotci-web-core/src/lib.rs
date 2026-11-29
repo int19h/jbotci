@@ -12723,7 +12723,7 @@ mod tests {
     fn vlacku_vote_exemption_preserves_original_spelling_and_boundaries() {
         for (query, expected) in [
             ("lo.jban.girzu", None),
-            ("LOjbangirzu", None),
+            ("LOjbangirzu", Some("lojbangirzu")),
             ("me.hoi", None),
             ("ло.жбан.гирзу", None),
             (
