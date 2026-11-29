@@ -156,6 +156,21 @@ def string_at(text: str, start: int = 0) -> tuple[str, int]:
     raise TraceError("Incomplete quoted trace string")
 
 
+def yy_result_path(text: str) -> tuple[str, str] | None:
+    """Return the descriptor and path from one strace `-yy` result.
+
+    A result is `= 3</etc/passwd>` or `= 3</dev/null<char 1:3>>`.
+    The inner note names the file type. It is not part of the path.
+    """
+    match = re.search(r"= (\d+)<(.*?)(?:<[^<>]*>)?>\s*$", text)
+    if not match:
+        return None
+    opened = match[2]
+    if opened.endswith(" (deleted)"):
+        opened = opened[:-10]
+    return match[1], opened
+
+
 def array_at(text: str, start: int) -> tuple[list[str], int]:
     start = text.index("[", start)
     index = start + 1
@@ -1418,16 +1433,14 @@ class Parser:
         """
         if not pending.startswith(("open(", "openat(", "openat2(")):
             return False
-        resolved = re.search(r"= \d+<(.*)>\s*$", joined)
-        if not resolved:
+        resolved = yy_result_path(joined)
+        if resolved is None:
             return False
         try:
             literal, _end = string_at(pending)
         except TraceError:
             return False
-        opened = resolved[1]
-        if opened.endswith(" (deleted)"):
-            opened = opened[:-10]
+        _descriptor, opened = resolved
         if not literal.startswith("/"):
             return False
         return not self._same_resolved_path(literal, opened, pid)
@@ -1468,8 +1481,9 @@ class Parser:
             return
         if not body.startswith(("open(", "openat(", "openat2(")):
             return
-        result = re.search(r"= (\d+)<(.*)>\s*$", body)
-        if not result:
+        result = re.search(r"= \d+<", body)
+        resolved = yy_result_path(body)
+        if result is None or resolved is None:
             return
         _, filename_end = string_at(body)
         flags = body[filename_end:result.start()]
@@ -1478,9 +1492,7 @@ class Parser:
         access = re.search(r"\bO_(RDONLY|WRONLY|RDWR)\b", flags)
         if access is None:
             raise TraceError("Unknown file access mode in an input trace")
-        opened = result[2]
-        if opened.endswith(" (deleted)"):
-            opened = opened[:-10]
+        _descriptor, opened = resolved
         if not opened.startswith("/"):
             return
         self.reject_compiler_config(Path(os.path.normpath(opened)))

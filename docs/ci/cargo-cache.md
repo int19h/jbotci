@@ -293,6 +293,10 @@ Strace can print a symbolic link in the call and the target file in the result.
 Two different files fail the run.
 The parser keeps the saved call so the real resume can still arrive.
 
+Strace can add a file-type note after the resolved path.
+The note sits inside the same brackets, as in `</dev/null<char 1:3>>`.
+The parser removes that note before it compares or records the path.
+
 A resume with no saved call fails the run for a success result.
 A success result is `= 0` or `= N`.
 N stands for a numeric pid or a file descriptor.

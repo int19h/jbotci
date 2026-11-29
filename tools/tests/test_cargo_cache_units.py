@@ -914,6 +914,21 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual(events[-1]["errors"], 0)
         self.assertEqual(parser.processes[10].cwd, "/tmp")
 
+    def test_yy_file_type_note_is_not_part_of_the_path(self) -> None:
+        parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/dev/null", O_RDONLY|O_CLOEXEC <unfinished ...>',
+            "10 <... openat resumed>) = 4</dev/null<char 1:3>>",
+            '10 openat(AT_FDCWD, "/dev/zero", O_RDONLY|O_CLOEXEC) = 5</dev/zero<char 1:5>>',
+            '10 openat(AT_FDCWD, "/tmp/gone", O_RDONLY) = 6</tmp/gone (deleted)<char 1:3>>',
+            '10 chdir("/tmp") = 0',
+        ], preset=self._carbon_owners)
+        self.assertEqual(
+            self._open_units(events),
+            [("/dev/null", "unit-ten"), ("/dev/zero", "unit-ten"), ("/tmp/gone", "unit-ten")],
+        )
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(parser.processes[10].cwd, "/tmp")
+
     def test_resumed_proc_self_path_is_the_same_file(self) -> None:
         parser, events = self._parse([
             '10 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY <unfinished ...>',
