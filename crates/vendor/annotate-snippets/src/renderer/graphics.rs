@@ -255,7 +255,7 @@ fn render_short_message(
     groups: &[Group<'_>],
     output: &mut impl Write,
     limit: usize,
-) -> Result<(), fmt::Error> {
+) -> fmt::Result {
     let mut buffer = StyledBuffer::new(limit);
     // Borrow each primary label. Copying the text here would escape the layout limit.
     let mut labels: Vec<&str> = Vec::new();
@@ -2753,7 +2753,7 @@ mod alloc_probe {
     use std::cell::Cell;
 
     thread_local! {
-        static DEPTH: Cell<bool> = const { Cell::new(false) };
+        static IN_RECORDER: Cell<bool> = const { Cell::new(false) };
         static ARMED: Cell<bool> = const { Cell::new(false) };
         static LABEL_LEN: Cell<usize> = const { Cell::new(usize::MAX) };
         static SAW_ALLOCATION: Cell<bool> = const { Cell::new(false) };
@@ -2781,18 +2781,18 @@ mod alloc_probe {
     }
 
     fn note(size: usize) {
-        DEPTH.with(|depth| {
-            if depth.get() {
+        IN_RECORDER.with(|in_recorder| {
+            if in_recorder.get() {
                 return;
             }
-            depth.set(true);
+            in_recorder.set(true);
             if ARMED.with(|armed| armed.get()) {
                 SAW_ALLOCATION.with(|saw| saw.set(true));
                 if size >= LABEL_LEN.with(|len| len.get()) {
                     SAW_LABEL_SIZED.with(|saw| saw.set(true));
                 }
             }
-            depth.set(false);
+            in_recorder.set(false);
         });
     }
 

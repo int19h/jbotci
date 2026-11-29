@@ -180,6 +180,11 @@ jobs:
       - name: Check declarations and record built unit inputs
         run: python3 -m tools.cargo_inputs save
 
+      - name: Run vendored annotate-snippets tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target/vendor-annotate-snippets
+        run: cargo test -r --manifest-path crates/vendor/annotate-snippets/Cargo.toml
+
       - name: Save cargo home cache
         if: ${{ success() && github.event_name != 'pull_request' && steps.cargo-home-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5

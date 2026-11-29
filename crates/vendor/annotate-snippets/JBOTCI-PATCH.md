@@ -8,6 +8,7 @@ The layout buffer refuses excess text before it grows.
 The caller also bounds the final UTF-8 output, which includes style codes and line breaks.
 The original `Renderer::render` keeps its output and its unrestricted limit.
 
+The public entry point lives in `src/renderer/mod.rs`.
 The graphics renderer is `src/renderer/graphics.rs`.
 The layout limit lives in `StyledBuffer` (`src/renderer/styled_buffer.rs`).
 The no-graphics renderer has no layout buffer.
@@ -15,11 +16,15 @@ The no-graphics renderer has no layout buffer.
 
 The shared server policy uses this entry point for diagnostics in issue #945.
 A bound on the final capture buffer cannot control an earlier allocation inside the diagnostic renderer.
-Preprocess, the source map, and whitespace normalization allocate before the layout limit applies.
+Before the layout limit applies, the renderer still allocates in:
+- `Preprocessed::preprocess` and `SourceMap` (`new`, `annotated_lines`, and `splice_lines` for suggestions);
+- `format_origin`, which copies the origin `path` and `section` (plus line and column) into an owned `String` for full messages, short messages, and suggestions;
+- `render_title`, which formats any `Id` hyperlink URL and builds the continuation-line padding string;
+- `normalize_whitespace`, which copies a source line or unstyled title when it contains a replaced character;
+- `draw_line` (copying the trimmed visible slice of a source line), `maybe_anonymized` (formatting line numbers), and per-snippet/per-line scratch collections during graphics layout.
 
 A short message borrows each primary label.
 The renderer appends that label and its separator straight to the layout buffer.
 It does not build an owned copy of the label text before the layout limit applies.
 
-The package manifest ends with an empty workspace table.
-A Cargo command started in this directory uses that table.
+The package manifest ends with an empty `[workspace]` table so that Cargo commands started in this directory do not discover the enclosing `jbotci` workspace, because this vendored crate is a path dependency rather than a workspace member.

@@ -79,7 +79,7 @@ impl StyledBuffer {
         level: &Level<'_>,
         stylesheet: &Stylesheet,
         output: &mut impl Write,
-    ) -> Result<(), fmt::Error> {
+    ) -> fmt::Result {
         if self.exceeded {
             return Err(fmt::Error);
         }
@@ -94,11 +94,11 @@ impl StyledBuffer {
                     current_style = ch_style;
                     write!(output, "{current_style}")?;
                 }
-                write!(output, "{ch}")?;
+                output.write_char(*ch)?;
             }
             write!(output, "{current_style:#}")?;
             if i != self.lines.len() - 1 {
-                writeln!(output)?;
+                output.write_char('\n')?;
             }
         }
         Ok(())

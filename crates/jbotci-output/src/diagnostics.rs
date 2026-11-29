@@ -865,6 +865,158 @@ mod tests {
         assert!(rendered.contains("kláma"));
         assert!(rendered.contains("non-ASCII label"));
     }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn render_unicode_multiline_diagnostic(
+        source: &str,
+        labels: Vec<(usize, usize, &str, bool)>,
+        terminal_width: usize,
+    ) -> String {
+        let labels = labels
+            .into_iter()
+            .map(|(start, end, message, is_primary)| {
+                let span = source_span_from_byte_offsets(
+                    Some(SourceId("<input>".to_owned())),
+                    source,
+                    start,
+                    end,
+                )
+                .expect("multiline diagnostic span");
+                DiagnosticLabel::new(span, message.to_owned(), is_primary)
+            })
+            .collect();
+        let diagnostic = Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticPhase::Morphology,
+            "morphology.unterminated-zoi-quote".to_owned(),
+            "unterminated ZOI quote".to_owned(),
+            labels,
+            Vec::new(),
+            None,
+        );
+        render_diagnostics(
+            "<input>",
+            source,
+            &[diagnostic],
+            new!(DiagnosticRenderOptions {
+                color: false,
+                detail: DiagnosticDetailMode::Summary,
+                glyphs: GlyphStyle::Unicode,
+                terminal_width,
+            }),
+        )
+        .expect("render unicode multiline diagnostic")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn three_line_multiline_span_cuts_from_the_left_at_term_width() {
+        let xs = "x".repeat(200);
+        let source = format!("{xs} mi zoi gy. abc\nabc\n{xs}");
+        let secondary_start = source.find("zoi gy.").expect("zoi opener");
+        let secondary_end = secondary_start + "zoi gy.".len();
+        let primary_start = source.find("abc").expect("quote body");
+
+        let rendered = render_unicode_multiline_diagnostic(
+            &source,
+            vec![
+                (
+                    primary_start,
+                    source.len(),
+                    "expected closing delimiter `gy`",
+                    true,
+                ),
+                (
+                    secondary_start,
+                    secondary_end,
+                    "while parsing ZOI quote",
+                    false,
+                ),
+            ],
+            80,
+        );
+
+        assert_eq!(
+            rendered,
+            concat!(
+                "error[morphology.unterminated-zoi-quote]: unterminated ZOI quote\n",
+                "  ╭▸ <input>:1:213\n",
+                "  │\n",
+                "1 │   …xxxxxxxxxxxxxxxxxxx mi zoi gy. abc\n",
+                "  │ ┏━━━━━━━━━━━━━━━━━━━━━━━━━┬──────━┛\n",
+                "  │ ┃                         │\n",
+                "  │ ┃                         while parsing ZOI quote\n",
+                "2 │ ┃ …\n",
+                "3 │ ┃ …xxxxxxxxxxxxxxxxxxx\n",
+                "  ╰╴┗━━━━━━━━━━━━━━━━━━━━┛ expected closing delimiter `gy`\n",
+            )
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_multiline_span_renders_unicode_dotted_elision_glyphs() {
+        let mut source = String::from("mi zoi gy. abc");
+        for _ in 0..30 {
+            source.push_str("\n  abc");
+        }
+        let secondary_start = source.find("zoi gy.").expect("zoi opener");
+        let secondary_end = secondary_start + "zoi gy.".len();
+        let primary_start = source.find("abc").expect("quote body");
+
+        let rendered_primary = render_unicode_multiline_diagnostic(
+            &source,
+            vec![
+                (
+                    primary_start,
+                    source.len(),
+                    "expected closing delimiter `gy`",
+                    true,
+                ),
+                (
+                    secondary_start,
+                    secondary_end,
+                    "while parsing ZOI quote",
+                    false,
+                ),
+            ],
+            80,
+        );
+
+        assert_eq!(
+            rendered_primary,
+            concat!(
+                "error[morphology.unterminated-zoi-quote]: unterminated ZOI quote\n",
+                "   ╭▸ <input>:1:12\n",
+                "   │\n",
+                " 1 │   mi zoi gy. abc\n",
+                "   │ ┏━━━━┬──────━┛\n",
+                "   │ ┃    │\n",
+                "   │ ┃    while parsing ZOI quote\n",
+                " 2 │ ┃   abc\n",
+                " 3 │ ┃   abc\n",
+                " 4 │ ┃   abc\n",
+                "   ┆ ┇\n",
+                "30 │ ┃   abc\n",
+                "31 │ ┃   abc\n",
+                "   ╰╴┗━━━━━┛ expected closing delimiter `gy`\n",
+            )
+        );
+
+        let rendered_secondary = render_unicode_multiline_diagnostic(
+            &source,
+            vec![
+                (0, 2, "primary marker", true),
+                (primary_start, source.len(), "secondary span", false),
+            ],
+            80,
+        );
+        assert!(rendered_secondary.contains("\n   ┆ ┆\n"));
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

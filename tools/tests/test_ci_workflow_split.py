@@ -219,6 +219,10 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("node --version", self.test_workflow)
         self.assertIn("npm --version", self.test_workflow)
         self.assertIn("cargo test -r --workspace", self.test_workflow)
+        self.assertIn(
+            "cargo test -r --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
+            self.test_workflow,
+        )
         self.assertIn("fixture-test --profile all", self.test_workflow)
         for removed in (
             "wasm-stack-test",
