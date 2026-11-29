@@ -5991,12 +5991,13 @@ pub fn vlacku_dictionary_snapshot_sha256() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_tooltip_search_card_for_word(word: &str) -> Option<VlackuCard> {
-    if word.trim().is_empty() {
+    let word = word.trim();
+    if word.is_empty() {
         return None;
     }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi(word.to_owned())],
+        &[VlackuRequest::valsi_normalized(word)],
         &tooltip_vlacku_options(),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -6013,12 +6014,13 @@ pub fn dictionary_tooltip_for_rafsi(base_path: &str, rafsi: &str) -> Option<Dict
 #[requires(true)]
 #[ensures(true)]
 fn dictionary_tooltip_search_card_for_rafsi(rafsi: &str) -> Option<VlackuCard> {
-    if rafsi.trim().is_empty() {
+    let rafsi = rafsi.trim();
+    if rafsi.is_empty() {
         return None;
     }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::rafsi(rafsi.to_owned())],
+        &[VlackuRequest::rafsi_normalized(rafsi)],
         &tooltip_vlacku_options(),
     )
     .expect("a caller with no deadline holds a token that stays clear");

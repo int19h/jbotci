@@ -1054,9 +1054,20 @@ fn cards_for_valsi(
 
     // Query validity comes only from the typed text. This scan precedes lookup
     // so the caller's cancellation flag can stop a long query.
-    let analysis = exact_query_analysis(raw_query, &options.cancellation)?.into_data();
-    let raw_words = analysis.words;
-    let lexical_word = analysis.vote_exemption;
+    let (raw_words, raw_exemption, rejected_query) =
+        match exact_query_analysis(raw_query, &options.cancellation)?.into_data() {
+            data!(ExactQueryAnalysis::SingleWord {
+                segmentation,
+                raw_word,
+            }) => (
+                Some(segmentation),
+                Some(new!(ExactVoteExemption::RawWord(raw_word))),
+                false,
+            ),
+            data!(ExactQueryAnalysis::Segmented(segmentation)) => (Some(segmentation), None, false),
+            data!(ExactQueryAnalysis::EmptyOrTerminated) => (None, None, false),
+            data!(ExactQueryAnalysis::Rejected) => (None, None, true),
+        };
     let (key, rejection) = match LookupKey::from_typed(query) {
         Ok(key) => (key, None),
         Err(error) => {
@@ -1071,6 +1082,18 @@ fn cards_for_valsi(
         }
     };
     let query = key.as_str();
+    let lexical_word = match raw_exemption {
+        Some(exemption) => Some(exemption),
+        None if rejected_query
+            && options.min_votes.is_some()
+            && rejection.is_none()
+            && !query.contains(' ') =>
+        {
+            lexical_word_for_source_expansion(query, &options.cancellation)?
+                .map(|word| new!(ExactVoteExemption::KeyWord(word)))
+        }
+        None => None,
+    };
     let key_words = if raw_words.is_none() && query.contains(' ') {
         exact_query_words(query, &options.cancellation)?
     } else {
@@ -1889,24 +1912,28 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
     let exact_word = options
         .min_votes
         .and(lexical_word.map(ExactVoteExemption::word));
-    let key_headword = if exact_word.is_some() {
-        match lexical_word.map(|exemption| exemption.as_data()) {
-            Some(data!(ExactVoteExemption::KeyWord(word))) => Some(word_lookup_text(word)),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let case_b = exact_word.is_some()
+        && matches!(
+            lexical_word.map(|exemption| exemption.as_data()),
+            Some(data!(ExactVoteExemption::KeyWord(_)))
+        );
+    let initial_len = candidates.len();
+    let mut any_initial_exempt = false;
     if exact_word.is_some() {
         for candidate in &mut candidates {
-            let exempt = key_headword
-                .as_ref()
-                .is_none_or(|key| match candidate.as_data() {
-                    data!(VlackuCandidate::Entry { entry, .. }) => entry.word == key.as_str(),
+            let exempt = if case_b {
+                match candidate.as_data() {
+                    data!(VlackuCandidate::Entry { entry, .. }) => {
+                        LookupKey::from_stored(entry.word).as_str() == query
+                    }
                     data!(VlackuCandidate::Missing { .. }) => false,
-                });
+                }
+            } else {
+                true
+            };
             if exempt {
                 candidate.exempt_votes();
+                any_initial_exempt = true;
             }
         }
     }
@@ -1955,8 +1982,8 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
             );
         }
     }
-    if exact_word.is_some_and(|word| word.kind() == WordKind::Lujvo) {
-        for candidate in &mut candidates {
+    if any_initial_exempt && exact_word.is_some_and(|word| word.kind() == WordKind::Lujvo) {
+        for candidate in &mut candidates[initial_len..] {
             candidate.exempt_votes();
         }
     }
@@ -2132,20 +2159,24 @@ impl ExactVoteExemption {
     }
 }
 
-#[invariant(vote_exemption.as_ref().is_none_or(|exemption| match exemption.as_data() {
-    data!(ExactVoteExemption::RawWord(word)) => {
-        words.as_ref().is_some_and(|words| {
-            words.words.len() == 1
-                && words.words[0]
-                    .bare_word()
-                    .is_some_and(|plain| plain.key() == word.key())
-        })
-    }
-    data!(ExactVoteExemption::KeyWord(_)) => words.is_none(),
-}))]
-struct ExactQueryAnalysis {
-    words: Option<ModifierSegmentation>,
-    vote_exemption: Option<ExactVoteExemption>,
+#[invariant(::SingleWord { segmentation, raw_word } => {
+    segmentation.words.len() == 1
+        && segmentation.words[0]
+            .bare_word()
+            .is_some_and(|plain| plain.key() == raw_word.key())
+})]
+#[invariant(::Segmented(segmentation) => !segmentation.words.is_empty())]
+#[invariant(::EmptyOrTerminated => true)]
+#[invariant(::Rejected => true)]
+#[derive(Debug, Clone)]
+enum ExactQueryAnalysis {
+    SingleWord {
+        segmentation: ModifierSegmentation,
+        raw_word: Word,
+    },
+    Segmented(ModifierSegmentation),
+    EmptyOrTerminated,
+    Rejected,
 }
 
 /// Return modifier-applied words and source coverage when a query is valid Lojban text.
@@ -2155,12 +2186,18 @@ fn exact_query_words(
     raw_query: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<ModifierSegmentation>, jbotci_interrupt::Interrupted> {
-    Ok(exact_query_analysis(raw_query, cancellation)?
-        .into_data()
-        .words)
+    Ok(
+        match exact_query_analysis(raw_query, cancellation)?.into_data() {
+            data!(ExactQueryAnalysis::SingleWord { segmentation, .. })
+            | data!(ExactQueryAnalysis::Segmented(segmentation)) => Some(segmentation),
+            data!(ExactQueryAnalysis::EmptyOrTerminated) | data!(ExactQueryAnalysis::Rejected) => {
+                None
+            }
+        },
+    )
 }
 
-/// Analyze the raw query once for validity, lookup words, and vote exemption.
+/// Analyze the raw query once for validity and lookup words.
 ///
 /// A single word is valid when lexical morphology accepts it. Longer text is
 /// valid when full modifier-aware segmentation succeeds and returns at least
@@ -2177,21 +2214,21 @@ fn exact_query_analysis(
     match lex_single_word(raw_query, &morphology) {
         Ok(Some(word)) => {
             let source_spans = vec![word.span().clone()];
-            let exemption = new!(ExactVoteExemption::RawWord(word.clone()));
-            return Ok(new!(ExactQueryAnalysis {
-                words: Some(new!(ModifierSegmentation {
+            let raw_word = word.clone();
+            return Ok(new!(ExactQueryAnalysis::SingleWord {
+                segmentation: new!(ModifierSegmentation {
                     words: vec![WordLike::bare(word)],
                     source_spans,
                     faho_terminator: None,
-                })),
-                vote_exemption: Some(exemption),
+                }),
+                raw_word,
             }));
         }
         Ok(None) => {}
         Err(error) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
         Err(_) => {}
     }
-    let words = match segment_words_with_modifiers_and_coverage_with_options_and_source_id(
+    match segment_words_with_modifiers_and_coverage_with_options_and_source_id(
         raw_query,
         &morphology,
         None,
@@ -2200,27 +2237,12 @@ fn exact_query_analysis(
             if !segmentation.words.is_empty()
                 && faho_tail_is_orthography(raw_query, segmentation.faho_terminator.as_ref()) =>
         {
-            Some(segmentation)
+            Ok(new!(ExactQueryAnalysis::Segmented(segmentation)))
         }
-        Ok(_) => None,
-        Err(error) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
-        Err(_) => None,
-    };
-    let vote_exemption = if words.is_none() {
-        match LookupKey::from_typed(raw_query) {
-            Ok(key) if !key.as_str().contains(' ') => {
-                lexical_word_for_source_expansion(key.as_str(), cancellation)?
-                    .map(|word| new!(ExactVoteExemption::KeyWord(word)))
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    Ok(new!(ExactQueryAnalysis {
-        words,
-        vote_exemption,
-    }))
+        Ok(_) => Ok(new!(ExactQueryAnalysis::EmptyOrTerminated)),
+        Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
+        Err(_) => Ok(new!(ExactQueryAnalysis::Rejected)),
+    }
 }
 
 #[requires(terminator.as_ref().is_none_or(|span| {
@@ -4072,6 +4094,28 @@ mod tests {
                 Some(expected),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn analysis_distinguishes_empty_input_from_rejected_input() {
+        for query in ["klama si", "klama su", "klama fa'o mi"] {
+            assert!(matches!(
+                exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
+                    .expect("clear cancellation")
+                    .into_data(),
+                data!(ExactQueryAnalysis::EmptyOrTerminated)
+            ));
+        }
+        for query in ["klamÁ", "prulamdeÍ"] {
+            assert!(matches!(
+                exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
+                    .expect("clear cancellation")
+                    .into_data(),
+                data!(ExactQueryAnalysis::Rejected)
+            ));
         }
     }
 
@@ -6631,6 +6675,102 @@ mod tests {
         assert_eq!(
             rejected_lujvo.diagnostics,
             ["Invalid Lojban word: LOjbangirzu"]
+        );
+        let paused_headword = search(
+            dictionary,
+            &[VlackuRequest::valsi("eiksyselrirnÍ".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                min_votes: Some(20),
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(
+            words(&paused_headword.cards),
+            [".eiksyselrirni", "eikse", "se", "rirni"]
+        );
+        assert_eq!(
+            paused_headword.diagnostics,
+            ["Invalid Lojban word: eiksyselrirnÍ"]
+        );
+        let apostrophe_identity = search(
+            dictionary,
+            &[VlackuRequest::valsi("gaurki'Ú".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                min_votes: Some(20),
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(
+            words(&apostrophe_identity.cards),
+            ["gaurki'u", "gaurkihu", "gasnu", "krinu"]
+        );
+        assert_eq!(
+            apostrophe_identity.diagnostics,
+            ["Invalid Lojban word: gaurki'Ú"]
+        );
+        let decomposition = decompose_query(
+            dictionary,
+            "lengua'ykla",
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("clear cancellation")
+        .expect("lujvo decomposition");
+        let classification = classify_exact_word(
+            "lengua'ykla",
+            "lengua'ykla",
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("clear cancellation")
+        .expect("lujvo classification");
+        let key_word = lex_single_word("lengua'ykla", &MorphologyOptions::default())
+            .expect("lujvo morphology")
+            .expect("one word");
+        let exemption = new!(ExactVoteExemption::KeyWord(key_word));
+        let cards = cards_with_optional_lujvo_sources(
+            dictionary,
+            "lengua'ykla",
+            vec![new!(VlackuCandidate::Missing {
+                card: unknown_card(classification, Some(&decomposition)),
+            })],
+            Some(&decomposition),
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                min_votes: Some(20),
+                decompose_lujvo: true,
+            }),
+            SourceAdmission::Always,
+            Some(&exemption),
+        )
+        .expect("clear cancellation");
+        assert_eq!(words(&cards), ["lengua'ykla", "klama"]);
+
+        for query in ["bAxmasi", "artokArpusu"] {
+            let result = search(
+                dictionary,
+                &[VlackuRequest::valsi(query.to_owned())],
+                &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
+            );
+            assert!(result.cards.is_empty(), "{query}: {:?}", result.cards);
+        }
+        let terminator = search(
+            dictionary,
+            &[VlackuRequest::valsi("fa'o".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
+        );
+        assert_eq!(words(&terminator.cards), ["fa'o"]);
+        assert!(terminator.diagnostics.is_empty());
+        let terminator_tail = search(
+            dictionary,
+            &[VlackuRequest::valsi("klama fa'o mi".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
+        );
+        assert_eq!(terminator_tail.outcome, VlackuOutcome::Invalid);
+        assert!(terminator_tail.cards.is_empty());
+        assert_eq!(
+            terminator_tail.diagnostics,
+            ["Invalid Lojban word: klama fa'o mi"]
         );
 
         for query in ["lojbangirzu", "mumymast", "bangrportuGAL", "me'oi"] {

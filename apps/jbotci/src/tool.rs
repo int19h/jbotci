@@ -812,26 +812,26 @@ struct ToolVlackuCommandQuery {
 impl ToolVlackuMode {
     #[requires(true)]
     #[ensures(true)]
-    fn command_query(self, query: String) -> ToolVlackuCommandQuery {
+    fn command_query(self, query: &str) -> ToolVlackuCommandQuery {
         match self {
             Self::Word => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::valsi(query)],
+                requests: vec![VlackuRequest::valsi_normalized(query)],
                 query_text: Vec::new(),
             }),
             Self::Rafsi => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::rafsi(query)],
+                requests: vec![VlackuRequest::rafsi_normalized(query)],
                 query_text: Vec::new(),
             }),
             Self::Lujvo => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::lujvo(query)],
+                requests: vec![VlackuRequest::lujvo_normalized(query)],
                 query_text: Vec::new(),
             }),
             Self::Sound => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::sound(query)],
+                requests: vec![VlackuRequest::sound_normalized(query)],
                 query_text: Vec::new(),
             }),
             Self::Meaning => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::meaning(query)],
+                requests: vec![VlackuRequest::meaning_normalized(query)],
                 query_text: Vec::new(),
             }),
         }
@@ -845,7 +845,8 @@ impl TryFrom<ToolVlackuRequest> for Command {
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn try_from(request: ToolVlackuRequest) -> std::result::Result<Self, Self::Error> {
         let query = request.query;
-        if query.trim().is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             bail!("vlacku query must not be empty");
         }
         let command_query = request.mode.command_query(query).into_data();
