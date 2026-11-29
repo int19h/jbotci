@@ -126,12 +126,8 @@ where
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|query| !query.is_empty()))]
+#[ensures(ret.as_ref().is_none_or(|query| !query.is_empty() && query.trim() == query))]
 fn semantic_vlacku_query(input: &VlackuInput) -> Option<String> {
-    if input.requests.is_empty() {
-        let query = joined_query_text(&input.query);
-        return (!query.is_empty()).then_some(query);
-    }
     match input.requests.as_slice() {
         [request] => match request.as_data() {
             data!(VlackuRequest::Meaning(query)) => Some(query.clone()),
@@ -162,6 +158,7 @@ fn validate_vlacku_input(input: &VlackuInput) -> Result<()> {
         if joined_query_text(&input.query).trim().is_empty() {
             bail!("vlacku query text must be non-empty.");
         }
+        bail!("vlacku query must be provided as a request.");
     }
     if !input.query.is_empty() && !input.requests.is_empty() {
         bail!(

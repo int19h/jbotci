@@ -1134,28 +1134,28 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     collect_ordered_vlacku_requests(
         matches,
         "valsi",
-        VlackuRequest::valsi,
+        VlackuRequest::valsi_normalized,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "rafsi",
-        VlackuRequest::rafsi,
+        VlackuRequest::rafsi_normalized,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "lujvo",
-        VlackuRequest::lujvo,
+        VlackuRequest::lujvo_normalized,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "sound",
-        VlackuRequest::sound,
+        VlackuRequest::sound_normalized,
         &mut ordered_requests,
         &mut has_blank_request,
     );
@@ -1167,8 +1167,10 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     let positional_meaning_request = ordered_requests
         .is_empty()
         .then(|| joined_query_text(&query))
-        .filter(|query| !query.trim().is_empty())
-        .map(VlackuRequest::meaning);
+        .and_then(|query| {
+            let query = query.trim();
+            (!query.is_empty()).then(|| VlackuRequest::meaning_normalized(query))
+        });
     let has_positional_meaning_request = positional_meaning_request.is_some();
 
     VlackuInput {
@@ -1208,7 +1210,7 @@ fn collect_ordered_vlacku_requests<F>(
     output: &mut Vec<(usize, VlackuRequest)>,
     has_blank_request: &mut bool,
 ) where
-    F: Fn(String) -> VlackuRequest,
+    F: Fn(&str) -> VlackuRequest,
 {
     let values = matches
         .get_many::<String>(id)
@@ -1219,7 +1221,8 @@ fn collect_ordered_vlacku_requests<F>(
         .map(|indices| indices.collect::<Vec<_>>())
         .unwrap_or_default();
     for (index, value) in indices.into_iter().zip(values) {
-        if value.trim().is_empty() {
+        let value = value.trim();
+        if value.is_empty() {
             *has_blank_request = true;
         } else {
             output.push((index, make_request(value)));
