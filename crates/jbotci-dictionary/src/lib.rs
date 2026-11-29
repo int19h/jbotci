@@ -265,10 +265,14 @@ impl<'a> Dictionary<'a> {
         raw: &'lookup str,
     ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
         let key = LookupKey::from_stored(raw);
-        self.lookup_words(&key)
-            .filter(|entry| entry.word == raw)
-            .collect::<Vec<_>>()
-            .into_iter()
+        let mut targets = self
+            .word_index_entry(key.as_str())
+            .map(|entry| entry.targets)
+            .unwrap_or(&[])
+            .to_vec();
+        targets.retain(|index| self.entry_at(*index).word == raw);
+        rank_entry_indices_by_score(self, &mut targets);
+        targets.into_iter().map(|index| self.entry_at(index))
     }
 
     /// Return the definition entries for one lookup key.

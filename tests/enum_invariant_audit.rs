@@ -2160,6 +2160,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "compiled regex patterns carry their validation in regex::Regex",
     ),
     (
+        "crates/jbotci-search/src/vlacku.rs:ExactVoteExemption::RawWord",
+        "the raw query word already carries the parser's validated morphology and source span",
+    ),
+    (
         "crates/jbotci-search/src/vlacku.rs:VlackuCandidate::Missing",
         "a word the dictionary does not hold carries the card that says so, and the card carries its own invariant",
     ),

@@ -2965,9 +2965,9 @@ fn build_vlacku_web_result_with_dictionary(
     }
 
     let request = match normalized_state.mode {
-        VlackuWebMode::Word => VlackuRequest::valsi_normalized(&normalized_state.query),
-        VlackuWebMode::Rafsi => VlackuRequest::rafsi_normalized(&normalized_state.query),
-        VlackuWebMode::Sound => VlackuRequest::sound_normalized(&normalized_state.query),
+        VlackuWebMode::Word => VlackuRequest::valsi(&normalized_state.query),
+        VlackuWebMode::Rafsi => VlackuRequest::rafsi(&normalized_state.query),
+        VlackuWebMode::Sound => VlackuRequest::sound(&normalized_state.query),
         VlackuWebMode::Meaning => unreachable!("meaning mode returned above"),
     };
     let fetch_count = normalized_state
@@ -3626,8 +3626,8 @@ pub mod blocking {
             return None;
         }
         let request = match state.mode {
-            VlackuWebMode::Word => VlackuRequest::valsi_normalized(query),
-            VlackuWebMode::Rafsi => VlackuRequest::rafsi_normalized(query),
+            VlackuWebMode::Word => VlackuRequest::valsi(query),
+            VlackuWebMode::Rafsi => VlackuRequest::rafsi(query),
             VlackuWebMode::Meaning | VlackuWebMode::Sound => return None,
         };
         let output = run_vlacku_requests(
@@ -5997,7 +5997,7 @@ fn dictionary_tooltip_search_card_for_word(word: &str) -> Option<VlackuCard> {
     }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi_normalized(word)],
+        &[VlackuRequest::valsi(word)],
         &tooltip_vlacku_options(),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -6020,7 +6020,7 @@ fn dictionary_tooltip_search_card_for_rafsi(rafsi: &str) -> Option<VlackuCard> {
     }
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::rafsi_normalized(rafsi)],
+        &[VlackuRequest::rafsi(rafsi)],
         &tooltip_vlacku_options(),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -7401,18 +7401,13 @@ fn dictionary_card_allows_jvozba(
     word: &str,
     invalid_lojban_word: bool,
 ) -> bool {
-    if invalid_lojban_word || !vlacku_headword_has_morphology(word) {
+    if invalid_lojban_word {
         return false;
     }
     match entry_index {
         Some(index) => entry_can_enter_jvozba_pane(dictionary, index, &CancellationToken::never())
             .expect("the browser token is never cancelled"),
-        None => word_can_enter_jvozba_pane(
-            dictionary,
-            word,
-            &jbotci_interrupt::CancellationToken::never(),
-        )
-        .expect("the browser token is never cancelled"),
+        None => dictionary_word_allows_jvozba(dictionary, word),
     }
 }
 

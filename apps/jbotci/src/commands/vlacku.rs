@@ -158,7 +158,6 @@ fn validate_vlacku_input(input: &VlackuInput) -> Result<()> {
         if joined_query_text(&input.query).trim().is_empty() {
             bail!("vlacku query text must be non-empty.");
         }
-        bail!("vlacku query must be provided as a request.");
     }
     if !input.query.is_empty() && !input.requests.is_empty() {
         bail!(

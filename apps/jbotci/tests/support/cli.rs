@@ -421,10 +421,7 @@ fn parses_vlacku_primary_name_and_dict_alias() {
     else {
         panic!("expected vlacku command");
     };
-    assert_eq!(
-        primary_input.requests,
-        vec![VlackuRequest::valsi("klama".to_owned())]
-    );
+    assert_eq!(primary_input.requests, vec![VlackuRequest::valsi("klama")]);
     assert_eq!(primary_input.sumti_places, CliSumtiPlaces::Index);
 
     let Command::Vlacku(alias_input) =
@@ -434,10 +431,7 @@ fn parses_vlacku_primary_name_and_dict_alias() {
     else {
         panic!("expected vlacku command");
     };
-    assert_eq!(
-        alias_input.requests,
-        vec![VlackuRequest::rafsi("kla".to_owned())]
-    );
+    assert_eq!(alias_input.requests, vec![VlackuRequest::rafsi("kla")]);
     assert_eq!(alias_input.sumti_places, CliSumtiPlaces::Raw);
 }
 
@@ -754,10 +748,10 @@ fn parses_vlacku_mixed_repeated_request_order() {
     assert_eq!(
         input.requests,
         vec![
-            VlackuRequest::valsi("a".to_owned()),
-            VlackuRequest::rafsi("bau".to_owned()),
-            VlackuRequest::valsi("klama".to_owned()),
-            VlackuRequest::lujvo("mivyselbai".to_owned()),
+            VlackuRequest::valsi("a"),
+            VlackuRequest::rafsi("bau"),
+            VlackuRequest::valsi("klama"),
+            VlackuRequest::lujvo("mivyselbai"),
         ]
     );
 }

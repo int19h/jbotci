@@ -815,23 +815,23 @@ impl ToolVlackuMode {
     fn command_query(self, query: &str) -> ToolVlackuCommandQuery {
         match self {
             Self::Word => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::valsi_normalized(query)],
+                requests: vec![VlackuRequest::valsi(query)],
                 query_text: Vec::new(),
             }),
             Self::Rafsi => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::rafsi_normalized(query)],
+                requests: vec![VlackuRequest::rafsi(query)],
                 query_text: Vec::new(),
             }),
             Self::Lujvo => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::lujvo_normalized(query)],
+                requests: vec![VlackuRequest::lujvo(query)],
                 query_text: Vec::new(),
             }),
             Self::Sound => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::sound_normalized(query)],
+                requests: vec![VlackuRequest::sound(query)],
                 query_text: Vec::new(),
             }),
             Self::Meaning => new!(ToolVlackuCommandQuery {
-                requests: vec![VlackuRequest::meaning_normalized(query)],
+                requests: vec![VlackuRequest::meaning(query)],
                 query_text: Vec::new(),
             }),
         }
@@ -850,7 +850,7 @@ impl TryFrom<ToolVlackuRequest> for Command {
             bail!("vlacku query must not be empty");
         }
         let command_query = request.mode.command_query(query).into_data();
-        Ok(Self::Vlacku(VlackuInput {
+        Ok(Self::Vlacku(new!(VlackuInput {
             count: request.count,
             ascii: false,
             word_types: request.word_types,
@@ -862,7 +862,7 @@ impl TryFrom<ToolVlackuRequest> for Command {
             requests: command_query.requests,
             query: command_query.query_text,
             has_blank_request: false,
-        }))
+        })))
     }
 }
 

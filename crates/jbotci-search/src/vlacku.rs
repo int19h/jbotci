@@ -44,62 +44,32 @@ pub enum VlackuRequest {
 impl VlackuRequest {
     #[requires(!query.trim().is_empty())]
     #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Valsi(value)) if value == query.trim()))]
-    pub fn valsi(query: String) -> Self {
+    pub fn valsi(query: &str) -> Self {
         new!(VlackuRequest::Valsi(query.trim().to_owned()))
     }
 
     #[requires(!query.trim().is_empty())]
     #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Rafsi(value)) if value == query.trim()))]
-    pub fn rafsi(query: String) -> Self {
+    pub fn rafsi(query: &str) -> Self {
         new!(VlackuRequest::Rafsi(query.trim().to_owned()))
     }
 
     #[requires(!query.trim().is_empty())]
     #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Lujvo(value)) if value == query.trim()))]
-    pub fn lujvo(query: String) -> Self {
+    pub fn lujvo(query: &str) -> Self {
         new!(VlackuRequest::Lujvo(query.trim().to_owned()))
     }
 
     #[requires(!query.trim().is_empty())]
     #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Sound(value)) if value == query.trim()))]
-    pub fn sound(query: String) -> Self {
+    pub fn sound(query: &str) -> Self {
         new!(VlackuRequest::Sound(query.trim().to_owned()))
     }
 
     #[requires(!query.trim().is_empty())]
     #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Meaning(value)) if value == query.trim()))]
-    pub fn meaning(query: String) -> Self {
+    pub fn meaning(query: &str) -> Self {
         new!(VlackuRequest::Meaning(query.trim().to_owned()))
-    }
-
-    #[requires(!query.is_empty() && query.trim() == query)]
-    #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Valsi(value)) if value == query))]
-    pub fn valsi_normalized(query: &str) -> Self {
-        new!(VlackuRequest::Valsi(query.to_owned()))
-    }
-
-    #[requires(!query.is_empty() && query.trim() == query)]
-    #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Rafsi(value)) if value == query))]
-    pub fn rafsi_normalized(query: &str) -> Self {
-        new!(VlackuRequest::Rafsi(query.to_owned()))
-    }
-
-    #[requires(!query.is_empty() && query.trim() == query)]
-    #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Sound(value)) if value == query))]
-    pub fn sound_normalized(query: &str) -> Self {
-        new!(VlackuRequest::Sound(query.to_owned()))
-    }
-
-    #[requires(!query.is_empty() && query.trim() == query)]
-    #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Lujvo(value)) if value == query))]
-    pub fn lujvo_normalized(query: &str) -> Self {
-        new!(VlackuRequest::Lujvo(query.to_owned()))
-    }
-
-    #[requires(!query.is_empty() && query.trim() == query)]
-    #[ensures(matches!(ret.as_data(), data!(VlackuRequest::Meaning(value)) if value == query))]
-    pub fn meaning_normalized(query: &str) -> Self {
-        new!(VlackuRequest::Meaning(query.to_owned()))
     }
 }
 
@@ -1041,6 +1011,42 @@ fn lexical_word_for_source_expansion(
 }
 
 #[requires(true)]
+#[ensures(ret.kind == word.kind())]
+fn word_identity(word: &Word) -> WordKey {
+    let phonemes = word
+        .phonemes()
+        .render(jbotci_morphology::PhonemeRenderOptions {
+            mark_stress: jbotci_morphology::StressMark::None,
+            ..Default::default()
+        })
+        .chars()
+        .filter(|ch| *ch != ',')
+        .collect();
+    new!(WordKey {
+        kind: word.kind(),
+        phonemes: jbotci_morphology::Phonemes::from_canonical(phonemes)
+            .expect("a valid word has non-empty canonical phonemes"),
+    })
+}
+
+/// Return whether a stored headword is the same valid word as the case B key.
+#[requires(true)]
+#[ensures(true)]
+fn headword_matches_key_word(
+    headword: &str,
+    key_word: &WordKey,
+    cancellation: &CancellationToken,
+) -> Result<bool, jbotci_interrupt::Interrupted> {
+    if !vlacku_headword_has_morphology(headword) {
+        return Ok(false);
+    }
+    let Some(headword) = lexical_word_for_source_expansion(headword, cancellation)? else {
+        return Ok(false);
+    };
+    Ok(&word_identity(&headword) == key_word)
+}
+
+#[requires(true)]
 #[ensures(true)]
 fn cards_for_valsi(
     dictionary: &Dictionary<'_>,
@@ -1090,7 +1096,7 @@ fn cards_for_valsi(
             && !query.contains(' ') =>
         {
             lexical_word_for_source_expansion(query, &options.cancellation)?
-                .map(|word| new!(ExactVoteExemption::KeyWord(word)))
+                .map(|word| new!(ExactVoteExemption::KeyWord(word_identity(&word))))
         }
         None => None,
     };
@@ -1909,22 +1915,16 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
     admission: SourceAdmission,
     lexical_word: Option<&ExactVoteExemption>,
 ) -> Result<Vec<VlackuCard>, jbotci_interrupt::Interrupted> {
-    let exact_word = options
-        .min_votes
-        .and(lexical_word.map(ExactVoteExemption::word));
-    let case_b = exact_word.is_some()
-        && matches!(
-            lexical_word.map(|exemption| exemption.as_data()),
-            Some(data!(ExactVoteExemption::KeyWord(_)))
-        );
+    let exemption = options.min_votes.and(lexical_word);
+    let case_b_word = exemption.and_then(ExactVoteExemption::key_word);
     let initial_len = candidates.len();
     let mut any_initial_exempt = false;
-    if exact_word.is_some() {
+    if exemption.is_some() {
         for candidate in &mut candidates {
-            let exempt = if case_b {
+            let exempt = if let Some(key_word) = case_b_word {
                 match candidate.as_data() {
                     data!(VlackuCandidate::Entry { entry, .. }) => {
-                        LookupKey::from_stored(entry.word).as_str() == query
+                        headword_matches_key_word(entry.word, key_word, &options.cancellation)?
                     }
                     data!(VlackuCandidate::Missing { .. }) => false,
                 }
@@ -1982,7 +1982,8 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
             );
         }
     }
-    if any_initial_exempt && exact_word.is_some_and(|word| word.kind() == WordKind::Lujvo) {
+    if any_initial_exempt && exemption.is_some_and(|exemption| exemption.kind() == WordKind::Lujvo)
+    {
         for candidate in &mut candidates[initial_len..] {
             candidate.exempt_votes();
         }
@@ -2139,22 +2140,31 @@ fn resolve_segmented_lookup<'lookup, 'a>(
     Some(entries)
 }
 
-#[invariant(::RawWord(word) => word.span().char_start <= word.span().char_end)]
-#[invariant(::KeyWord(word) => word.span().char_start <= word.span().char_end)]
+// A raw word already carries the parser's validated morphology and span.
+#[invariant(::RawWord(_) => true)]
+#[invariant(::KeyWord(word) => !word.phonemes.as_str().chars().any(|ch| matches!(ch, 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ý')))]
 #[derive(Debug, Clone)]
 enum ExactVoteExemption {
     RawWord(Word),
-    KeyWord(Word),
+    KeyWord(WordKey),
 }
 
 impl ExactVoteExemption {
     #[requires(true)]
     #[ensures(true)]
-    fn word(&self) -> &Word {
+    fn kind(&self) -> WordKind {
         match self.as_data() {
-            data!(ExactVoteExemption::RawWord(word)) | data!(ExactVoteExemption::KeyWord(word)) => {
-                word
-            }
+            data!(ExactVoteExemption::RawWord(word)) => word.kind(),
+            data!(ExactVoteExemption::KeyWord(word)) => word.kind,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(matches!(self.as_data(), data!(ExactVoteExemption::KeyWord(_))) == ret.is_some())]
+    fn key_word(&self) -> Option<&WordKey> {
+        match self.as_data() {
+            data!(ExactVoteExemption::KeyWord(word)) => Some(word),
+            data!(ExactVoteExemption::RawWord(_)) => None,
         }
     }
 }
@@ -2863,12 +2873,9 @@ mod tests {
             ),
             ("spa*", &["spaji", "spali", "spano", "spati"][..]),
         ] {
-            let output = run_vlacku_requests(
-                dictionary,
-                &[VlackuRequest::rafsi(pattern.to_owned())],
-                &options,
-            )
-            .expect("rafsi pattern lookup");
+            let output =
+                run_vlacku_requests(dictionary, &[VlackuRequest::rafsi(pattern)], &options)
+                    .expect("rafsi pattern lookup");
             let words = output
                 .cards
                 .iter()
@@ -2877,12 +2884,8 @@ mod tests {
             assert_eq!(words, expected, "{pattern}");
         }
         // The exact rafsi lookup still finds the stem.
-        let exact = run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::rafsi("ierx".to_owned())],
-            &options,
-        )
-        .expect("exact rafsi lookup");
+        let exact = run_vlacku_requests(dictionary, &[VlackuRequest::rafsi("ierx")], &options)
+            .expect("exact rafsi lookup");
         assert!(exact.cards.iter().any(|card| card.word == "ierxi"));
     }
 
@@ -2898,16 +2901,12 @@ mod tests {
         });
         let dictionary = jbotci_dictionary_data::english();
         let words = |query: &str| {
-            run_vlacku_requests(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            )
-            .expect("valsi lookup")
-            .cards
-            .iter()
-            .map(|card| card.word.clone())
-            .collect::<Vec<_>>()
+            run_vlacku_requests(dictionary, &[VlackuRequest::valsi(query)], &options)
+                .expect("valsi lookup")
+                .cards
+                .iter()
+                .map(|card| card.word.clone())
+                .collect::<Vec<_>>()
         };
         for query in ["ma u", "ma;u", "  ma   u "] {
             assert_eq!(words(query), ["ma;u", "ma", "u"], "{query:?}");
@@ -2933,7 +2932,7 @@ mod tests {
         let dictionary = jbotci_dictionary_data::english();
         let valsi = run_vlacku_requests(
             dictionary,
-            &[VlackuRequest::valsi("gaurki\u{02bc}u".to_owned())],
+            &[VlackuRequest::valsi("gaurki\u{02bc}u")],
             &options,
         )
         .expect("valsi lookup");
@@ -2947,7 +2946,7 @@ mod tests {
         );
         let lujvo = run_vlacku_requests(
             dictionary,
-            &[VlackuRequest::lujvo("gaurki\u{02bc}u".to_owned())],
+            &[VlackuRequest::lujvo("gaurki\u{02bc}u")],
             &options,
         )
         .expect("lujvo lookup");
@@ -3100,7 +3099,7 @@ mod tests {
         let dictionary = jbotci_dictionary_data::english();
         let whole = search(
             dictionary,
-            &[VlackuRequest::valsi("kla*".to_owned())],
+            &[VlackuRequest::valsi("kla*")],
             &window(0, usize::MAX),
         );
         assert!(
@@ -3109,25 +3108,13 @@ mod tests {
             whole.cards.len()
         );
 
-        let third_page = search(
-            dictionary,
-            &[VlackuRequest::valsi("kla*".to_owned())],
-            &window(10, 6),
-        );
+        let third_page = search(dictionary, &[VlackuRequest::valsi("kla*")], &window(10, 6));
         assert_eq!(words(&third_page.cards), words(&whole.cards)[10..16]);
 
         // Sound search ranks before it windows, so the window has to be the
         // same stretch of the ranking rather than of the dictionary.
-        let whole_sound = search(
-            dictionary,
-            &[VlackuRequest::sound("klama".to_owned())],
-            &window(0, 16),
-        );
-        let later_sound = search(
-            dictionary,
-            &[VlackuRequest::sound("klama".to_owned())],
-            &window(10, 6),
-        );
+        let whole_sound = search(dictionary, &[VlackuRequest::sound("klama")], &window(0, 16));
+        let later_sound = search(dictionary, &[VlackuRequest::sound("klama")], &window(10, 6));
         assert_eq!(words(&later_sound.cards), words(&whole_sound.cards)[10..16]);
     }
 
@@ -3145,9 +3132,9 @@ mod tests {
         // A word looked up as itself, a rafsi, and a lujvo whose source words
         // and final segment make a result list longer than one page.
         for request in [
-            VlackuRequest::valsi("brivla".to_owned()),
-            VlackuRequest::rafsi("kla".to_owned()),
-            VlackuRequest::lujvo("backemselrerkru".to_owned()),
+            VlackuRequest::valsi("brivla"),
+            VlackuRequest::rafsi("kla"),
+            VlackuRequest::lujvo("backemselrerkru"),
         ] {
             let whole = search(dictionary, std::slice::from_ref(&request), &sources);
             assert!(
@@ -3186,7 +3173,7 @@ mod tests {
 
         let long = search(
             dictionary,
-            &[VlackuRequest::lujvo("backemselrerkru".to_owned())],
+            &[VlackuRequest::lujvo("backemselrerkru")],
             &sources,
         );
         assert!(
@@ -3212,7 +3199,7 @@ mod tests {
         // parts.
         let attested = search(
             dictionary,
-            &[VlackuRequest::valsi("lojbangirzu".to_owned())],
+            &[VlackuRequest::valsi("lojbangirzu")],
             &gismu_only,
         );
         assert!(words(&attested.cards).is_empty(), "{:?}", attested.cards);
@@ -3220,11 +3207,7 @@ mod tests {
         // A word it does not hold: the lookup itself is the reason its parts
         // are offered, and they are results in their own right, so a filter
         // that excludes the lujvo still shows them.
-        let missing = search(
-            dictionary,
-            &[VlackuRequest::valsi("klabajra".to_owned())],
-            &gismu_only,
-        );
+        let missing = search(dictionary, &[VlackuRequest::valsi("klabajra")], &gismu_only);
         assert_eq!(words(&missing.cards), vec!["klama", "bajra"]);
         assert_eq!(missing.outcome, VlackuOutcome::ValidMissing);
     }
@@ -3243,8 +3226,8 @@ mod tests {
         });
 
         for request in [
-            VlackuRequest::valsi("feklat".to_owned()),
-            VlackuRequest::lujvo("feklat".to_owned()),
+            VlackuRequest::valsi("feklat"),
+            VlackuRequest::lujvo("feklat"),
         ] {
             let found = search(dictionary, std::slice::from_ref(&request), &sources);
             assert_eq!(
@@ -3317,41 +3300,25 @@ mod tests {
         // Two words run together are two results, and three are three: each
         // occurrence is a word of the text that was looked up, not the same
         // result found twice.
-        let twice = search(
-            dictionary,
-            &[VlackuRequest::valsi("mimi".to_owned())],
-            &sources,
-        );
+        let twice = search(dictionary, &[VlackuRequest::valsi("mimi")], &sources);
         assert_eq!(words(&twice.cards), vec!["mi", "mi"]);
-        let thrice = search(
-            dictionary,
-            &[VlackuRequest::valsi("mimimi".to_owned())],
-            &sources,
-        );
+        let thrice = search(dictionary, &[VlackuRequest::valsi("mimimi")], &sources);
         assert_eq!(words(&thrice.cards), vec!["mi", "mi", "mi"]);
-        let both = search(
-            dictionary,
-            &[VlackuRequest::valsi("doido".to_owned())],
-            &sources,
-        );
+        let both = search(dictionary, &[VlackuRequest::valsi("doido")], &sources);
         assert_eq!(words(&both.cards), vec!["doi", "do"]);
 
         // A window over a repeated list takes them one at a time like any
         // other results.
         let second = search(
             dictionary,
-            &[VlackuRequest::valsi("mimi".to_owned())],
+            &[VlackuRequest::valsi("mimi")],
             &sources.clone().with_data(data! { skip: 1, count: 1 }),
         );
         assert_eq!(words(&second.cards), vec!["mi"]);
 
         // The words a compound is built from are a different thing: they are
         // offered once however often the compound names them.
-        let compound = search(
-            dictionary,
-            &[VlackuRequest::lujvo("klaklama".to_owned())],
-            &sources,
-        );
+        let compound = search(dictionary, &[VlackuRequest::lujvo("klaklama")], &sources);
         assert_eq!(words(&compound.cards), vec!["klaklama", "klama"]);
     }
 
@@ -3573,7 +3540,7 @@ mod tests {
         for query in ["шой", "\u{ed86}\u{eda8}"] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
 
@@ -3593,34 +3560,18 @@ mod tests {
     fn exact_valsi_glob_accepts_latin_apostrophes() {
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        let ascii = search(
-            dictionary,
-            &[VlackuRequest::valsi("da'*".to_owned())],
-            &options,
-        );
+        let ascii = search(dictionary, &[VlackuRequest::valsi("da'*")], &options);
         assert_eq!(ascii.outcome, VlackuOutcome::Found);
         assert!(!ascii.cards.is_empty(), "{:?}", ascii.diagnostics);
         for query in ["da\u{2019}*", "da\u{02bc}*", "dah*", "da\u{02d2}*"] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.outcome, ascii.outcome, "{query}");
             assert_eq!(result.cards, ascii.cards, "{query}");
         }
         // U+2018 is a word break. A lookup key reads it as a space, so the
         // glob does too.
-        let word_break = search(
-            dictionary,
-            &[VlackuRequest::valsi("da\u{2018}*".to_owned())],
-            &options,
-        );
-        let without_mark = search(
-            dictionary,
-            &[VlackuRequest::valsi("da *".to_owned())],
-            &options,
-        );
+        let word_break = search(dictionary, &[VlackuRequest::valsi("da\u{2018}*")], &options);
+        let without_mark = search(dictionary, &[VlackuRequest::valsi("da *")], &options);
         assert_eq!(word_break.outcome, without_mark.outcome);
         assert_eq!(word_break.cards, without_mark.cards);
     }
@@ -3633,11 +3584,7 @@ mod tests {
         for dictionary in [jbotci_dictionary_data::english()] {
             let mut failures = Vec::new();
             for entry in dictionary.entries() {
-                let result = search(
-                    dictionary,
-                    &[VlackuRequest::valsi(entry.word.to_owned())],
-                    &options,
-                );
+                let result = search(dictionary, &[VlackuRequest::valsi(entry.word)], &options);
                 if !result.cards.iter().any(|card| card.word == entry.word) {
                     failures.push(format!(
                         "{:?}: {:?}, returned {:?}, diagnostics {:?}",
@@ -3679,7 +3626,7 @@ mod tests {
         ] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! {
                     count: usize::MAX,
                     decompose_lujvo: true,
@@ -3749,7 +3696,7 @@ mod tests {
     fn invalid_exact_query_returns_dictionary_card_without_morphology_features() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("fa'onai".to_owned())],
+            &[VlackuRequest::valsi("fa'onai")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 decompose_lujvo: true,
@@ -3780,7 +3727,7 @@ mod tests {
     fn invalid_lujvo_query_uses_the_same_dictionary_fallback() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::lujvo("fa'onai".to_owned())],
+            &[VlackuRequest::lujvo("fa'onai")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 decompose_lujvo: true,
@@ -3805,7 +3752,7 @@ mod tests {
         {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! {
                     count: usize::MAX,
                     decompose_lujvo: true,
@@ -3831,7 +3778,7 @@ mod tests {
     fn stressed_diphthong_query_is_valid_and_keeps_source_cards() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("prulÁmdei".to_owned())],
+            &[VlackuRequest::valsi("prulÁmdei")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 decompose_lujvo: true,
@@ -3859,7 +3806,7 @@ mod tests {
             );
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
             );
             assert!(result.diagnostics.is_empty(), "{query}");
@@ -3873,7 +3820,7 @@ mod tests {
         for (query, valid_word, invalid_word) in [("xa", "xa", "xa!"), ("xa!", "xa", "xa!")] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
             );
             let valid = result
@@ -3893,7 +3840,7 @@ mod tests {
         }
         let separated = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("ma;u".to_owned())],
+            &[VlackuRequest::valsi("ma;u")],
             &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
         );
         assert!(words(&separated.cards).contains(&"ma;u"));
@@ -3901,7 +3848,7 @@ mod tests {
         assert!(separated.diagnostics.is_empty());
         let invalid_text = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("zo si si zei fa'o".to_owned())],
+            &[VlackuRequest::valsi("zo si si zei fa'o")],
             &VlackuSearchOptions::default(),
         );
         assert!(invalid_text.cards[0].invalid_lojban_word);
@@ -3971,10 +3918,7 @@ mod tests {
             "me'oi", "ma'oi", "zo'oi", "lo'ai", "le'ai", "zo", "zoi", "lo'u", "la'o", "le'u", "si",
             "sa", "su", "zei", "bu", "fa'o", "y", ".y.",
         ] {
-            for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(query), VlackuRequest::lujvo(query)] {
                 let result = search(
                     jbotci_dictionary_data::english(),
                     &[request],
@@ -4130,7 +4074,7 @@ mod tests {
         for query in ["klama .y.", "mi si klama"] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{query}");
@@ -4147,7 +4091,7 @@ mod tests {
         for (query, expected) in [("a bu", "abu"), ("b bu", "by")] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{query}");
@@ -4162,7 +4106,7 @@ mod tests {
     fn multiword_stress_uses_the_words_of_the_lookup_key() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("mi klamÁ".to_owned())],
+            &[VlackuRequest::valsi("mi klamÁ")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(result.outcome, VlackuOutcome::Found);
@@ -4176,7 +4120,7 @@ mod tests {
     fn request_construction_trims_every_host_query_once() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi(" fa'onai ".to_owned())],
+            &[VlackuRequest::valsi(" fa'onai ")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(result.outcome, VlackuOutcome::Found);
@@ -4223,7 +4167,7 @@ mod tests {
         ] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{query}");
@@ -4240,10 +4184,7 @@ mod tests {
             "фа'онай",
             "\u{ed83}\u{eda0}\u{ed8a}\u{eda3}\u{ed97}\u{eda0}\u{eda2}",
         ] {
-            for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(query), VlackuRequest::lujvo(query)] {
                 let result = search(
                     jbotci_dictionary_data::english(),
                     &[request],
@@ -4260,7 +4201,7 @@ mod tests {
         }
         let zo = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("зо".to_owned())],
+            &[VlackuRequest::valsi("зо")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(zo.outcome, VlackuOutcome::Found);
@@ -4274,9 +4215,9 @@ mod tests {
     fn cyrillic_vowel_pairs_keep_their_implicit_apostrophe() {
         for query in ["шои"] {
             for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-                VlackuRequest::rafsi(query.to_owned()),
+                VlackuRequest::valsi(query),
+                VlackuRequest::lujvo(query),
+                VlackuRequest::rafsi(query),
             ] {
                 let is_rafsi = matches!(request.as_data(), data!(VlackuRequest::Rafsi(_)));
                 let result = search(
@@ -4295,7 +4236,7 @@ mod tests {
         }
         let control = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("шой".to_owned())],
+            &[VlackuRequest::valsi("шой")],
             &VlackuSearchOptions::default(),
         );
         assert!(control.cards.iter().any(|card| card.word == "coi"));
@@ -4305,10 +4246,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn lookup_keys_preserve_unconverted_letters_and_pattern_matching() {
-        for request in [
-            VlackuRequest::valsi("Klama".to_owned()),
-            VlackuRequest::lujvo("Klama".to_owned()),
-        ] {
+        for request in [VlackuRequest::valsi("Klama"), VlackuRequest::lujvo("Klama")] {
             let result = search(
                 jbotci_dictionary_data::english(),
                 &[request],
@@ -4318,7 +4256,7 @@ mod tests {
         }
         let dotted = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("İ".to_owned())],
+            &[VlackuRequest::valsi("İ")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(dotted.outcome, VlackuOutcome::Invalid);
@@ -4329,15 +4267,15 @@ mod tests {
         );
         let rafsi = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::rafsi("Kla".to_owned())],
+            &[VlackuRequest::rafsi("Kla")],
             &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
         );
         assert!(rafsi.cards.iter().any(|card| card.word == "klama"));
         for query in ["klqama", "wklama"] {
             for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-                VlackuRequest::rafsi(query.to_owned()),
+                VlackuRequest::valsi(query),
+                VlackuRequest::lujvo(query),
+                VlackuRequest::rafsi(query),
             ] {
                 let result = search(
                     jbotci_dictionary_data::english(),
@@ -4352,14 +4290,14 @@ mod tests {
         }
         let kelvin_pattern = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("Klam*".to_owned())],
+            &[VlackuRequest::valsi("Klam*")],
             &VlackuSearchOptions::default(),
         );
         assert!(kelvin_pattern.cards.iter().any(|card| card.word == "klama"));
         for pattern in ["klqam*", "wklam*"] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(pattern.to_owned())],
+                &[VlackuRequest::valsi(pattern)],
                 &VlackuSearchOptions::default(),
             );
             assert!(
@@ -4376,7 +4314,7 @@ mod tests {
         for (query, expected) in [("fa'onai! ,", "fa'onai"), ("klama! ,", "klama")] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{query}: {result:?}");
@@ -4393,7 +4331,7 @@ mod tests {
         for query in [",", "#"] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Invalid, "{query}");
@@ -4428,7 +4366,7 @@ mod tests {
         for headword in ["#", ",", "aклама"] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::valsi(headword.to_owned())],
+                &[VlackuRequest::valsi(headword)],
                 &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{headword:?}");
@@ -4466,7 +4404,7 @@ mod tests {
         for query in [",", "#"] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::rafsi(query.to_owned())],
+                &[VlackuRequest::rafsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Found, "{query:?}");
@@ -4489,7 +4427,7 @@ mod tests {
             );
             let result = search(
                 dictionary,
-                &[VlackuRequest::rafsi(query.to_owned())],
+                &[VlackuRequest::rafsi(query)],
                 &VlackuSearchOptions::default(),
             );
             assert_eq!(result.outcome, VlackuOutcome::Invalid, "{query:?}");
@@ -4506,7 +4444,7 @@ mod tests {
         ]));
         let exact = search(
             dictionary,
-            &[VlackuRequest::valsi("klâma".to_owned())],
+            &[VlackuRequest::valsi("klâma")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(exact.outcome, VlackuOutcome::Found);
@@ -4519,7 +4457,7 @@ mod tests {
 
         let collision = search(
             dictionary,
-            &[VlackuRequest::valsi("klâmá".to_owned())],
+            &[VlackuRequest::valsi("klâmá")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(collision.outcome, VlackuOutcome::Invalid);
@@ -4541,7 +4479,7 @@ mod tests {
         );
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("klamÁ".to_owned())],
+            &[VlackuRequest::valsi("klamÁ")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(result.outcome, VlackuOutcome::Found);
@@ -4555,10 +4493,7 @@ mod tests {
     #[ensures(true)]
     fn invalid_stress_never_classifies_a_stripped_missing_word() {
         for query in ["blablé", "blÁblÉ"] {
-            for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(query), VlackuRequest::lujvo(query)] {
                 let result = search(
                     jbotci_dictionary_data::english(),
                     &[request],
@@ -4579,10 +4514,7 @@ mod tests {
     #[ensures(true)]
     fn valid_queries_with_no_exact_entry_are_valid_missing() {
         for query in ["zo klama", "klama blable"] {
-            for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::lujvo(query.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(query), VlackuRequest::lujvo(query)] {
                 let result = search(
                     jbotci_dictionary_data::english(),
                     &[request],
@@ -4611,7 +4543,7 @@ mod tests {
         ] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::lujvo(query.to_owned())],
+                &[VlackuRequest::lujvo(query)],
                 &VlackuSearchOptions::default().with_data(data! {
                     min_votes: Some(20),
                     decompose_lujvo: true,
@@ -4751,7 +4683,7 @@ mod tests {
         for decompose_lujvo in [false, true] {
             let valid = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::lujvo("prulamdeÍ".to_owned())],
+                &[VlackuRequest::lujvo("prulamdeÍ")],
                 &VlackuSearchOptions::default().with_data(data! {
                     decompose_lujvo: decompose_lujvo
                 }),
@@ -4770,7 +4702,7 @@ mod tests {
             );
             let invalid = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::lujvo("fa'onaÍ".to_owned())],
+                &[VlackuRequest::lujvo("fa'onaÍ")],
                 &VlackuSearchOptions::default().with_data(data! {
                     decompose_lujvo: decompose_lujvo
                 }),
@@ -4800,7 +4732,7 @@ mod tests {
         ] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default(),
             );
             let card = result
@@ -4822,7 +4754,7 @@ mod tests {
     fn invalid_exact_query_without_a_matching_entry_reports_invalid() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("not a word".to_owned())],
+            &[VlackuRequest::valsi("not a word")],
             &VlackuSearchOptions::default(),
         );
 
@@ -4840,7 +4772,7 @@ mod tests {
     fn exact_valsi_glob_matches_words() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("klam@".to_owned())],
+            &[VlackuRequest::valsi("klam@")],
             &VlackuSearchOptions::default(),
         );
 
@@ -4853,7 +4785,7 @@ mod tests {
 
         let broad = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("$$@$@".to_owned())],
+            &[VlackuRequest::valsi("$$@$@")],
             &VlackuSearchOptions::default().with_data(data! { count: usize::MAX }),
         );
         assert!(broad.cards.iter().any(|card| card.word == "klama"));
@@ -4881,18 +4813,10 @@ mod tests {
     fn exact_valsi_glob_follows_the_lookup_key_character_rules() {
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        let star = search(
-            dictionary,
-            &[VlackuRequest::valsi("da*".to_owned())],
-            &options,
-        );
+        let star = search(dictionary, &[VlackuRequest::valsi("da*")], &options);
         assert_eq!(star.outcome, VlackuOutcome::Found, "{:?}", star.diagnostics);
         for query in ["da,*", "d,a*", "da\u{0301}*", "da\u{00b7}*", "da\u{2027}*"] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.outcome, star.outcome, "{query}");
             assert_eq!(result.cards, star.cards, "{query}");
             assert_eq!(
@@ -4904,17 +4828,9 @@ mod tests {
             );
         }
 
-        let with_bang = search(
-            dictionary,
-            &[VlackuRequest::valsi("kl!m*".to_owned())],
-            &options,
-        );
+        let with_bang = search(dictionary, &[VlackuRequest::valsi("kl!m*")], &options);
         // A word break is a space, so `kl!m*` means `kl m*`.
-        let with_space = search(
-            dictionary,
-            &[VlackuRequest::valsi("kl m*".to_owned())],
-            &options,
-        );
+        let with_space = search(dictionary, &[VlackuRequest::valsi("kl m*")], &options);
         assert_eq!(with_bang.outcome, with_space.outcome);
         assert_eq!(with_bang.cards, with_space.cards);
         assert_eq!(
@@ -4946,11 +4862,7 @@ mod tests {
                 "has no character that a lookup can search for"
             };
             assert!(error.contains(expected), "{query}: {error}");
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.outcome, VlackuOutcome::Invalid, "{query}");
             assert!(result.cards.is_empty(), "{query}");
             assert!(
@@ -4969,17 +4881,9 @@ mod tests {
         );
         // A run that the exact lookup rejects stays an error beside a wildcard.
         // Word search and rafsi search both use this compiler.
-        let match_all = search(
-            dictionary,
-            &[VlackuRequest::valsi("*".to_owned())],
-            &options,
-        );
+        let match_all = search(dictionary, &[VlackuRequest::valsi("*")], &options);
         assert_eq!(match_all.outcome, VlackuOutcome::Found);
-        let match_all_rafsi = search(
-            dictionary,
-            &[VlackuRequest::rafsi("*".to_owned())],
-            &options,
-        );
+        let match_all_rafsi = search(dictionary, &[VlackuRequest::rafsi("*")], &options);
         assert_eq!(match_all_rafsi.outcome, VlackuOutcome::Found);
         for query in [",*", "\u{0301}*", "!*", "🙂*"] {
             let error = compile_glob_pattern(query).expect_err("rejected literal run");
@@ -4989,19 +4893,11 @@ mod tests {
                 "has no character that a lookup can search for"
             };
             assert!(error.contains(expected), "{query}: {error}");
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.outcome, VlackuOutcome::Invalid, "{query}");
             assert!(result.cards.is_empty(), "{query}");
             assert_ne!(result.cards, match_all.cards, "{query}");
-            let rafsi = search(
-                dictionary,
-                &[VlackuRequest::rafsi(query.to_owned())],
-                &options,
-            );
+            let rafsi = search(dictionary, &[VlackuRequest::rafsi(query)], &options);
             assert_eq!(rafsi.outcome, VlackuOutcome::Invalid, "rafsi {query}");
             assert!(rafsi.cards.is_empty(), "rafsi {query}");
             assert_ne!(rafsi.cards, match_all_rafsi.cards, "rafsi {query}");
@@ -5014,11 +4910,7 @@ mod tests {
     fn exact_valsi_glob_normalizes_literal_runs_like_an_exact_lookup() {
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        let phrase = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca ma*".to_owned())],
-            &options,
-        );
+        let phrase = search(dictionary, &[VlackuRequest::valsi("ca ma*")], &options);
         assert_eq!(
             phrase.outcome,
             VlackuOutcome::Found,
@@ -5047,11 +4939,7 @@ mod tests {
             ]
         );
         for query in ["ca  ma*", "ca\tma*", "ca ma,*", "ca ! ma*"] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.outcome, phrase.outcome, "{query}");
             assert_eq!(result.cards, phrase.cards, "{query}");
             assert_eq!(
@@ -5061,74 +4949,30 @@ mod tests {
             );
         }
 
-        let latin = search(
-            dictionary,
-            &[VlackuRequest::valsi("klama*".to_owned())],
-            &options,
-        );
-        let cyrillic = search(
-            dictionary,
-            &[VlackuRequest::valsi("клама*".to_owned())],
-            &options,
-        );
+        let latin = search(dictionary, &[VlackuRequest::valsi("klama*")], &options);
+        let cyrillic = search(dictionary, &[VlackuRequest::valsi("клама*")], &options);
         assert_eq!(cyrillic.outcome, latin.outcome);
         assert_eq!(cyrillic.cards, latin.cards);
         assert!(cyrillic.cards.iter().any(|card| card.word == "klama"));
-        let match_all = search(
-            dictionary,
-            &[VlackuRequest::valsi("*".to_owned())],
-            &options,
-        );
+        let match_all = search(dictionary, &[VlackuRequest::valsi("*")], &options);
         assert_ne!(cyrillic.cards, match_all.cards);
 
-        let latin_short = search(
-            dictionary,
-            &[VlackuRequest::valsi("kla*".to_owned())],
-            &options,
-        );
-        let cyrillic_short = search(
-            dictionary,
-            &[VlackuRequest::valsi("кла*".to_owned())],
-            &options,
-        );
+        let latin_short = search(dictionary, &[VlackuRequest::valsi("kla*")], &options);
+        let cyrillic_short = search(dictionary, &[VlackuRequest::valsi("кла*")], &options);
         assert_eq!(cyrillic_short.cards, latin_short.cards);
-        let latin_rafsi = search(
-            dictionary,
-            &[VlackuRequest::rafsi("kla*".to_owned())],
-            &options,
-        );
-        let cyrillic_rafsi = search(
-            dictionary,
-            &[VlackuRequest::rafsi("кла*".to_owned())],
-            &options,
-        );
+        let latin_rafsi = search(dictionary, &[VlackuRequest::rafsi("kla*")], &options);
+        let cyrillic_rafsi = search(dictionary, &[VlackuRequest::rafsi("кла*")], &options);
         assert_eq!(cyrillic_rafsi.outcome, latin_rafsi.outcome);
         assert_eq!(cyrillic_rafsi.cards, latin_rafsi.cards);
         assert!(cyrillic_rafsi.cards.iter().any(|card| card.word == "klama"));
-        let match_all_rafsi = search(
-            dictionary,
-            &[VlackuRequest::rafsi("*".to_owned())],
-            &options,
-        );
+        let match_all_rafsi = search(dictionary, &[VlackuRequest::rafsi("*")], &options);
         assert_ne!(cyrillic_rafsi.cards, match_all_rafsi.cards);
-        let latin_rafsi_word = search(
-            dictionary,
-            &[VlackuRequest::rafsi("klama*".to_owned())],
-            &options,
-        );
-        let cyrillic_rafsi_word = search(
-            dictionary,
-            &[VlackuRequest::rafsi("клама*".to_owned())],
-            &options,
-        );
+        let latin_rafsi_word = search(dictionary, &[VlackuRequest::rafsi("klama*")], &options);
+        let cyrillic_rafsi_word = search(dictionary, &[VlackuRequest::rafsi("клама*")], &options);
         assert_eq!(cyrillic_rafsi_word.cards, latin_rafsi_word.cards);
 
         let zbalermorna = "\u{ed82}\u{ed84}\u{eda0}\u{ed87}\u{eda0}*";
-        let zbalermorna_result = search(
-            dictionary,
-            &[VlackuRequest::valsi(zbalermorna.to_owned())],
-            &options,
-        );
+        let zbalermorna_result = search(dictionary, &[VlackuRequest::valsi(zbalermorna)], &options);
         assert_eq!(zbalermorna_result.cards, latin.cards);
 
         assert_eq!(
@@ -5169,11 +5013,7 @@ mod tests {
             compile_glob_pattern("fa'on*").expect("apostrophe").tokens
         );
 
-        let anchored_phrase = search(
-            dictionary,
-            &[VlackuRequest::valsi("/^ca ma$/".to_owned())],
-            &options,
-        );
+        let anchored_phrase = search(dictionary, &[VlackuRequest::valsi("/^ca ma$/")], &options);
         assert_eq!(anchored_phrase.outcome, VlackuOutcome::Found);
         assert!(
             anchored_phrase
@@ -5181,11 +5021,7 @@ mod tests {
                 .iter()
                 .any(|card| card.word == "ca ma")
         );
-        let anchored_word = search(
-            dictionary,
-            &[VlackuRequest::valsi("/^klama$/".to_owned())],
-            &options,
-        );
+        let anchored_word = search(dictionary, &[VlackuRequest::valsi("/^klama$/")], &options);
         assert_eq!(anchored_word.outcome, VlackuOutcome::Found);
         assert!(anchored_word.cards.iter().any(|card| card.word == "klama"));
     }
@@ -5318,16 +5154,8 @@ mod tests {
 
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        let match_all = search(
-            dictionary,
-            &[VlackuRequest::valsi("*".to_owned())],
-            &options,
-        );
-        let spaced = search(
-            dictionary,
-            &[VlackuRequest::valsi("* *".to_owned())],
-            &options,
-        );
+        let match_all = search(dictionary, &[VlackuRequest::valsi("*")], &options);
+        let spaced = search(dictionary, &[VlackuRequest::valsi("* *")], &options);
         assert_eq!(
             spaced.outcome,
             VlackuOutcome::Found,
@@ -5336,22 +5164,15 @@ mod tests {
         );
         assert_ne!(spaced.cards, match_all.cards);
         assert!(spaced.cards.iter().all(|card| card.word.contains(' ')));
-        let star_then_space = search(
-            dictionary,
-            &[VlackuRequest::valsi("* ca ma".to_owned())],
-            &options,
-        );
+        let star_then_space = search(dictionary, &[VlackuRequest::valsi("* ca ma")], &options);
         assert!(
             star_then_space
                 .cards
                 .iter()
                 .all(|card| card.word != "ca ma")
         );
-        let star_without_that_space = search(
-            dictionary,
-            &[VlackuRequest::valsi("*ca ma".to_owned())],
-            &options,
-        );
+        let star_without_that_space =
+            search(dictionary, &[VlackuRequest::valsi("*ca ma")], &options);
         assert!(
             star_without_that_space
                 .cards
@@ -5359,11 +5180,7 @@ mod tests {
                 .any(|card| card.word == "ca ma")
         );
 
-        let question_with_space = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca ?ma".to_owned())],
-            &options,
-        );
+        let question_with_space = search(dictionary, &[VlackuRequest::valsi("ca ?ma")], &options);
         assert!(
             question_with_space
                 .cards
@@ -5376,11 +5193,7 @@ mod tests {
                 .map(|card| card.word.as_str())
                 .collect::<Vec<_>>()
         );
-        let question_without_space = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca?ma".to_owned())],
-            &options,
-        );
+        let question_without_space = search(dictionary, &[VlackuRequest::valsi("ca?ma")], &options);
         assert!(
             question_without_space
                 .cards
@@ -5418,15 +5231,15 @@ mod tests {
                 VlackuRequest::rafsi,
                 VlackuRequest::lujvo,
             ] {
-                let expected = search(dictionary, &[mode(composed.to_owned())], &options);
-                let actual = search(dictionary, &[mode(decomposed.to_owned())], &options);
+                let expected = search(dictionary, &[mode(composed)], &options);
+                let actual = search(dictionary, &[mode(decomposed)], &options);
                 assert_eq!(actual.outcome, expected.outcome, "{decomposed}");
                 assert_eq!(actual.cards, expected.cards, "{decomposed}");
             }
             let glob = |text: &str| {
                 search(
                     dictionary,
-                    &[VlackuRequest::valsi(format!("{text}*"))],
+                    &[VlackuRequest::valsi(&format!("{text}*"))],
                     &options,
                 )
             };
@@ -5466,8 +5279,8 @@ mod tests {
                 "{pattern}"
             );
             for mode in [VlackuRequest::valsi, VlackuRequest::rafsi] {
-                let expected = search(dictionary, &[mode("* *".to_owned())], &options);
-                let actual = search(dictionary, &[mode(pattern.to_owned())], &options);
+                let expected = search(dictionary, &[mode("* *")], &options);
+                let actual = search(dictionary, &[mode(pattern)], &options);
                 assert_eq!(actual.outcome, expected.outcome, "{pattern}");
                 assert_eq!(actual.cards, expected.cards, "{pattern}");
             }
@@ -5518,7 +5331,7 @@ mod tests {
         let dictionary = jbotci_dictionary_data::english();
         let output = search(
             dictionary,
-            &[VlackuRequest::valsi("klâma".to_owned())],
+            &[VlackuRequest::valsi("klâma")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(output.outcome, VlackuOutcome::Invalid);
@@ -5594,9 +5407,9 @@ mod tests {
             options: &VlackuSearchOptions,
             left: VlackuRequest,
             right: &str,
-            mode: fn(String) -> VlackuRequest,
+            mode: fn(&str) -> VlackuRequest,
         ) {
-            let expected = search(dictionary, &[mode(right.to_owned())], options);
+            let expected = search(dictionary, &[mode(right)], options);
             let actual = search(dictionary, &[left], options);
             assert_eq!(actual.outcome, expected.outcome, "{right}");
             assert_eq!(actual.cards, expected.cards, "{right}");
@@ -5604,56 +5417,56 @@ mod tests {
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::valsi("клама,da".to_owned()),
+            VlackuRequest::valsi("клама,da"),
             "klamada",
             VlackuRequest::valsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::valsi("coһi,".to_owned()),
+            VlackuRequest::valsi("coһi,"),
             "co'i",
             VlackuRequest::valsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::valsi("\u{ed8b}\u{eda2}".to_owned()),
+            VlackuRequest::valsi("\u{ed8b}\u{eda2}"),
             "i'",
             VlackuRequest::valsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::valsi("\u{ed8b}\u{eda2},".to_owned()),
+            VlackuRequest::valsi("\u{ed8b}\u{eda2},"),
             "i'",
             VlackuRequest::valsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::rafsi("\u{ed8b}\u{eda2}".to_owned()),
+            VlackuRequest::rafsi("\u{ed8b}\u{eda2}"),
             "i'",
             VlackuRequest::rafsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::rafsi("\u{ed8b}\u{eda2},".to_owned()),
+            VlackuRequest::rafsi("\u{ed8b}\u{eda2},"),
             "i'",
             VlackuRequest::rafsi,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::lujvo("\u{ed8b}\u{eda2}".to_owned()),
+            VlackuRequest::lujvo("\u{ed8b}\u{eda2}"),
             "i'",
             VlackuRequest::lujvo,
         );
         same_cards(
             dictionary,
             &options,
-            VlackuRequest::lujvo("\u{ed8b}\u{eda2},".to_owned()),
+            VlackuRequest::lujvo("\u{ed8b}\u{eda2},"),
             "i'",
             VlackuRequest::lujvo,
         );
@@ -5675,43 +5488,19 @@ mod tests {
                 compile_glob_pattern(expected).expect("latin key").tokens,
                 "{query}"
             );
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
-            let latin = search(
-                dictionary,
-                &[VlackuRequest::valsi(expected.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
+            let latin = search(dictionary, &[VlackuRequest::valsi(expected)], &options);
             assert_eq!(result.outcome, latin.outcome, "{query}");
             assert_eq!(result.cards, latin.cards, "{query}");
             assert_ne!(result.outcome, VlackuOutcome::Invalid, "{query}");
-            let rafsi = search(
-                dictionary,
-                &[VlackuRequest::rafsi(query.to_owned())],
-                &options,
-            );
-            let latin_rafsi = search(
-                dictionary,
-                &[VlackuRequest::rafsi(expected.to_owned())],
-                &options,
-            );
+            let rafsi = search(dictionary, &[VlackuRequest::rafsi(query)], &options);
+            let latin_rafsi = search(dictionary, &[VlackuRequest::rafsi(expected)], &options);
             assert_eq!(rafsi.cards, latin_rafsi.cards, "rafsi {query}");
             assert_ne!(rafsi.outcome, VlackuOutcome::Invalid, "rafsi {query}");
         }
 
-        let coi_star = search(
-            dictionary,
-            &[VlackuRequest::valsi("coi*".to_owned())],
-            &options,
-        );
-        let apostrophe_star = search(
-            dictionary,
-            &[VlackuRequest::valsi("coһi,*".to_owned())],
-            &options,
-        );
+        let coi_star = search(dictionary, &[VlackuRequest::valsi("coi*")], &options);
+        let apostrophe_star = search(dictionary, &[VlackuRequest::valsi("coһi,*")], &options);
         assert_ne!(apostrophe_star.cards, coi_star.cards);
 
         for query in ["\u{0306}", ",\u{0306}", "\u{0306}*", ",\u{0306}*"] {
@@ -5719,21 +5508,14 @@ mod tests {
                 let error = compile_glob_pattern(query).expect_err("mark folds away");
                 assert!(error.contains("unsupported character"), "{query}: {error}");
             }
-            for request in [
-                VlackuRequest::valsi(query.to_owned()),
-                VlackuRequest::rafsi(query.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(query), VlackuRequest::rafsi(query)] {
                 let result = search(dictionary, &[request], &options);
                 assert_eq!(result.outcome, VlackuOutcome::Invalid, "{query}");
                 assert!(result.cards.is_empty(), "{query}");
             }
         }
         for query in ["\u{0306}", ",\u{0306}"] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::lujvo(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::lujvo(query)], &options);
             assert_eq!(result.outcome, VlackuOutcome::Invalid, "lujvo {query}");
             assert!(result.cards.is_empty(), "lujvo {query}");
         }
@@ -5745,23 +5527,11 @@ mod tests {
     fn exact_valsi_glob_keeps_a_space_that_a_removed_character_does_not_hide() {
         let dictionary = jbotci_dictionary_data::english();
         let options = VlackuSearchOptions::default();
-        let phrase = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca *".to_owned())],
-            &options,
-        );
-        let word = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca*".to_owned())],
-            &options,
-        );
+        let phrase = search(dictionary, &[VlackuRequest::valsi("ca *")], &options);
+        let word = search(dictionary, &[VlackuRequest::valsi("ca*")], &options);
         assert_ne!(phrase.cards, word.cards);
         for query in ["ca ,*", "ca !*"] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
             assert_eq!(result.cards, phrase.cards, "{query}");
             assert_ne!(result.cards, word.cards, "{query}");
             assert_eq!(
@@ -5770,16 +5540,8 @@ mod tests {
                 "{query}"
             );
         }
-        let after_star = search(
-            dictionary,
-            &[VlackuRequest::valsi("* ca".to_owned())],
-            &options,
-        );
-        let leading_comma = search(
-            dictionary,
-            &[VlackuRequest::valsi("*, ca".to_owned())],
-            &options,
-        );
+        let after_star = search(dictionary, &[VlackuRequest::valsi("* ca")], &options);
+        let leading_comma = search(dictionary, &[VlackuRequest::valsi("*, ca")], &options);
         assert_eq!(leading_comma.cards, after_star.cards);
         assert_eq!(
             compile_glob_pattern("*, ca").expect("leading comma").tokens,
@@ -5787,16 +5549,8 @@ mod tests {
                 .expect("space after star")
                 .tokens
         );
-        let question = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca ?ma".to_owned())],
-            &options,
-        );
-        let question_comma = search(
-            dictionary,
-            &[VlackuRequest::valsi("ca ,?ma".to_owned())],
-            &options,
-        );
+        let question = search(dictionary, &[VlackuRequest::valsi("ca ?ma")], &options);
+        let question_comma = search(dictionary, &[VlackuRequest::valsi("ca ,?ma")], &options);
         assert_eq!(question_comma.cards, question.cards);
         assert_eq!(
             compile_glob_pattern("ca ,?ma")
@@ -5943,7 +5697,7 @@ mod tests {
     fn sound_search_uses_precomputed_dictionary_index() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::sound("klama".to_owned())],
+            &[VlackuRequest::sound("klama")],
             &VlackuSearchOptions::default().with_data(data! { count: 1 }),
         );
 
@@ -5962,7 +5716,7 @@ mod tests {
         for query in ["[pɾami]", "[pʁami]"] {
             let result = search(
                 jbotci_dictionary_data::english(),
-                &[VlackuRequest::sound(query.to_owned())],
+                &[VlackuRequest::sound(query)],
                 &VlackuSearchOptions::default().with_data(data! { count: 1 }),
             );
 
@@ -6019,7 +5773,7 @@ mod tests {
     fn exact_rafsi_glob_matches_listed_and_universal_rafsi() {
         let listed = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::rafsi("kl@".to_owned())],
+            &[VlackuRequest::rafsi("kl@")],
             &VlackuSearchOptions::default(),
         );
 
@@ -6029,7 +5783,7 @@ mod tests {
 
         let universal = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::rafsi("klam@".to_owned())],
+            &[VlackuRequest::rafsi("klam@")],
             &VlackuSearchOptions::default(),
         );
 
@@ -6050,7 +5804,7 @@ mod tests {
         // (anchors honored, case-insensitive by default).
         let exact = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("/^KLAMA$/".to_owned())],
+            &[VlackuRequest::valsi("/^KLAMA$/")],
             &VlackuSearchOptions::default(),
         );
         assert!(exact.diagnostics.is_empty(), "{:?}", exact.diagnostics);
@@ -6064,7 +5818,7 @@ mod tests {
         // (e.g. "klama"), which the old full-match behavior would have rejected.
         let substring = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("/lam/".to_owned())],
+            &[VlackuRequest::valsi("/lam/")],
             &VlackuSearchOptions::default(),
         );
         assert!(
@@ -6086,7 +5840,7 @@ mod tests {
         // words that START with "kla".
         let prefix = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("/^kla/".to_owned())],
+            &[VlackuRequest::valsi("/^kla/")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(prefix.outcome, VlackuOutcome::Found);
@@ -6106,7 +5860,7 @@ mod tests {
     fn exact_valsi_regex_allows_user_to_disable_case_insensitive_mode() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("/(?-i)KLAMA/".to_owned())],
+            &[VlackuRequest::valsi("/(?-i)KLAMA/")],
             &VlackuSearchOptions::default(),
         );
 
@@ -6121,7 +5875,7 @@ mod tests {
     fn exact_valsi_regex_reports_invalid_patterns() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("/[/".to_owned())],
+            &[VlackuRequest::valsi("/[/")],
             &VlackuSearchOptions::default(),
         );
 
@@ -6139,10 +5893,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn punctuation_only_exact_queries_are_invalid() {
-        for request in [
-            VlackuRequest::valsi("!!!".to_owned()),
-            VlackuRequest::lujvo("!!!".to_owned()),
-        ] {
+        for request in [VlackuRequest::valsi("!!!"), VlackuRequest::lujvo("!!!")] {
             let result = search(
                 jbotci_dictionary_data::english(),
                 &[request],
@@ -6159,7 +5910,7 @@ mod tests {
         }
         let rafsi = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::rafsi("!!!".to_owned())],
+            &[VlackuRequest::rafsi("!!!")],
             &VlackuSearchOptions::default(),
         );
         assert_eq!(rafsi.outcome, VlackuOutcome::Invalid);
@@ -6205,7 +5956,7 @@ mod tests {
     fn dictionary_absent_gismu_shaped_word_card_is_marked_unknown() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("blable".to_owned())],
+            &[VlackuRequest::valsi("blable")],
             &VlackuSearchOptions::default(),
         );
 
@@ -6223,7 +5974,7 @@ mod tests {
     fn dictionary_absent_lujvo_card_is_marked_unknown_with_decomposition() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("brodau".to_owned())],
+            &[VlackuRequest::valsi("brodau")],
             &VlackuSearchOptions::default().with_data(data! {
                 decompose_lujvo: true,
             }),
@@ -6249,10 +6000,7 @@ mod tests {
             let options = VlackuSearchOptions::default().with_data(data! {
                 decompose_lujvo: true,
             });
-            for request in [
-                VlackuRequest::valsi(lujvo.to_owned()),
-                VlackuRequest::lujvo(lujvo.to_owned()),
-            ] {
+            for request in [VlackuRequest::valsi(lujvo), VlackuRequest::lujvo(lujvo)] {
                 let result = search(dictionary, &[request], &options);
                 let first_part = &result.cards[0].decomposition[0];
                 assert_eq!(canonicalize_text(&first_part.surface), stem, "{lujvo}");
@@ -6352,18 +6100,10 @@ mod tests {
                 .count(),
             3
         );
-        let exact_rafsi = search(
-            &dictionary,
-            &[VlackuRequest::rafsi("ierx".to_owned())],
-            &options,
-        );
+        let exact_rafsi = search(&dictionary, &[VlackuRequest::rafsi("ierx")], &options);
         assert_eq!(words(&exact_rafsi.cards), ["ierxa", "ierxi"]);
         let lujvo = "ierxyklama";
-        let result = search(
-            &dictionary,
-            &[VlackuRequest::lujvo(lujvo.to_owned())],
-            &options,
-        );
+        let result = search(&dictionary, &[VlackuRequest::lujvo(lujvo)], &options);
         assert_eq!(
             result.cards[0].decomposition[0]
                 .sources
@@ -6417,7 +6157,7 @@ mod tests {
     fn exact_lujvo_search_includes_dictionary_backed_fuhivla_component_card() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("jenjigu'ydi'e".to_owned())],
+            &[VlackuRequest::valsi("jenjigu'ydi'e")],
             &VlackuSearchOptions::default().with_data(data! {
                 decompose_lujvo: true,
             }),
@@ -6443,7 +6183,7 @@ mod tests {
     fn exact_lujvo_search_uses_dictionary_backed_r_hyphen_decomposition() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("ci'artai".to_owned())],
+            &[VlackuRequest::valsi("ci'artai")],
             &VlackuSearchOptions::default().with_data(data! {
                 decompose_lujvo: true,
             }),
@@ -6484,7 +6224,7 @@ mod tests {
     fn exact_garden_path_fuhivla_search_does_not_add_lujvo_source_cards() {
         let result = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("pudlu'avalsi'ipo'ato".to_owned())],
+            &[VlackuRequest::valsi("pudlu'avalsi'ipo'ato")],
             &VlackuSearchOptions::default().with_data(data! {
                 decompose_lujvo: true,
             }),
@@ -6603,7 +6343,7 @@ mod tests {
         ] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! {
                     min_votes: Some(20),
                     decompose_lujvo: true,
@@ -6613,7 +6353,7 @@ mod tests {
         }
         let components = search(
             dictionary,
-            &[VlackuRequest::valsi("lengua'ykla".to_owned())],
+            &[VlackuRequest::valsi("lengua'ykla")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(1),
@@ -6624,7 +6364,7 @@ mod tests {
 
         let invalid_stress = search(
             dictionary,
-            &[VlackuRequest::valsi("prulamdeÍ".to_owned())],
+            &[VlackuRequest::valsi("prulamdeÍ")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(20),
@@ -6641,7 +6381,7 @@ mod tests {
         );
         let filtered_lujvo = search(
             dictionary,
-            &[VlackuRequest::lujvo("prulamdeÍ".to_owned())],
+            &[VlackuRequest::lujvo("prulamdeÍ")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(20),
@@ -6655,7 +6395,7 @@ mod tests {
         );
         let invalid_spelling = search(
             dictionary,
-            &[VlackuRequest::valsi("ambigu'Í".to_owned())],
+            &[VlackuRequest::valsi("ambigu'Í")],
             &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
         );
         assert_eq!(words(&invalid_spelling.cards), ["ambigu'i"]);
@@ -6665,7 +6405,7 @@ mod tests {
         );
         let rejected_lujvo = search(
             dictionary,
-            &[VlackuRequest::valsi("LOjbangirzu".to_owned())],
+            &[VlackuRequest::valsi("LOjbangirzu")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(20),
@@ -6680,9 +6420,32 @@ mod tests {
             rejected_lujvo.diagnostics,
             ["Invalid Lojban word: LOjbangirzu"]
         );
+        let punctuation = search(
+            dictionary,
+            &[VlackuRequest::valsi("x·a")],
+            &VlackuSearchOptions::default().with_data(data! { min_votes: Some(1) }),
+        );
+        assert!(punctuation.cards.iter().any(|card| card.word == "xa"));
+        assert!(!punctuation.cards.iter().any(|card| card.word == "xa!"));
+        assert_eq!(punctuation.diagnostics, ["Invalid Lojban word: x·a"]);
+        let rejected_character = synthetic_dictionary(leak_slice(vec![
+            synthetic_entry("klama", WordType::Gismu),
+            DictionaryEntry {
+                score: Score(0.0),
+                ..synthetic_entry("klama!", WordType::Nalvla)
+            },
+        ]));
+        let rejected = search(
+            rejected_character,
+            &[VlackuRequest::valsi("klamÁ")],
+            &VlackuSearchOptions::default().with_data(data! { min_votes: Some(1) }),
+        );
+        assert_eq!(words(&rejected.cards), ["klama"]);
+        assert_eq!(rejected.diagnostics, ["Invalid Lojban word: klamÁ"]);
+
         let paused_headword = search(
             dictionary,
-            &[VlackuRequest::valsi("eiksyselrirnÍ".to_owned())],
+            &[VlackuRequest::valsi("eiksyselrirnÍ")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(20),
@@ -6699,7 +6462,7 @@ mod tests {
         );
         let apostrophe_identity = search(
             dictionary,
-            &[VlackuRequest::valsi("gaurki'Ú".to_owned())],
+            &[VlackuRequest::valsi("gaurki'Ú")],
             &VlackuSearchOptions::default().with_data(data! {
                 count: usize::MAX,
                 min_votes: Some(20),
@@ -6714,6 +6477,12 @@ mod tests {
             apostrophe_identity.diagnostics,
             ["Invalid Lojban word: gaurki'Ú"]
         );
+        let glide_word = lex_single_word("gaurkihu", &MorphologyOptions::default())
+            .expect("glide word morphology")
+            .expect("one word");
+        let glide_identity = word_identity(&glide_word);
+        assert!(glide_identity.phonemes.as_str().contains('ŭ'));
+        assert!(!glide_identity.phonemes.as_str().contains('ú'));
         let decomposition = decompose_query(
             dictionary,
             "lengua'ykla",
@@ -6731,7 +6500,7 @@ mod tests {
         let key_word = lex_single_word("lengua'ykla", &MorphologyOptions::default())
             .expect("lujvo morphology")
             .expect("one word");
-        let exemption = new!(ExactVoteExemption::KeyWord(key_word));
+        let exemption = new!(ExactVoteExemption::KeyWord(word_identity(&key_word)));
         let cards = cards_with_optional_lujvo_sources(
             dictionary,
             "lengua'ykla",
@@ -6753,21 +6522,21 @@ mod tests {
         for query in ["bAxmasi", "artokArpusu"] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::valsi(query.to_owned())],
+                &[VlackuRequest::valsi(query)],
                 &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
             );
             assert!(result.cards.is_empty(), "{query}: {:?}", result.cards);
         }
         let terminator = search(
             dictionary,
-            &[VlackuRequest::valsi("fa'o".to_owned())],
+            &[VlackuRequest::valsi("fa'o")],
             &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
         );
         assert_eq!(words(&terminator.cards), ["fa'o"]);
         assert!(terminator.diagnostics.is_empty());
         let terminator_tail = search(
             dictionary,
-            &[VlackuRequest::valsi("klama fa'o mi".to_owned())],
+            &[VlackuRequest::valsi("klama fa'o mi")],
             &VlackuSearchOptions::default().with_data(data! { min_votes: Some(20) }),
         );
         assert_eq!(terminator_tail.outcome, VlackuOutcome::Invalid);
@@ -6780,7 +6549,7 @@ mod tests {
         for query in ["lojbangirzu", "mumymast", "bangrportuGAL", "me'oi"] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::lujvo(query.to_owned())],
+                &[VlackuRequest::lujvo(query)],
                 &VlackuSearchOptions::default().with_data(data! {
                     min_votes: Some(20),
                     decompose_lujvo: true,
@@ -6794,7 +6563,7 @@ mod tests {
         }
         let lujvo_components = search(
             dictionary,
-            &[VlackuRequest::lujvo("lojbangirzu".to_owned())],
+            &[VlackuRequest::lujvo("lojbangirzu")],
             &VlackuSearchOptions::default().with_data(data! {
                 min_votes: Some(20),
                 decompose_lujvo: true,
@@ -6803,7 +6572,7 @@ mod tests {
         assert_eq!(words(&lujvo_components.cards), ["logji", "bangu", "girzu"]);
         let non_morphological = search(
             dictionary,
-            &[VlackuRequest::valsi("fa'onai".to_owned())],
+            &[VlackuRequest::valsi("fa'onai")],
             &VlackuSearchOptions::default().with_data(data! { min_votes: Some(i32::MAX) }),
         );
         assert!(non_morphological.cards.is_empty());
@@ -6817,7 +6586,7 @@ mod tests {
         let high = VlackuSearchOptions::default()
             .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
         for word in ["lojbangirzu", "ci'artai", "jenjigu'ydi'e"] {
-            let request = VlackuRequest::valsi(word.to_owned());
+            let request = VlackuRequest::valsi(word);
             let expected = search(
                 dictionary,
                 std::slice::from_ref(&request),
@@ -6828,24 +6597,20 @@ mod tests {
         }
         for query in ["/^lojbangirzu$/", "lojban*", "klama bajra"] {
             assert!(
-                search(dictionary, &[VlackuRequest::valsi(query.to_owned())], &high)
+                search(dictionary, &[VlackuRequest::valsi(query)], &high)
                     .cards
                     .is_empty(),
                 "{query}"
             );
         }
-        let name = search(
-            dictionary,
-            &[VlackuRequest::valsi("mumymast".to_owned())],
-            &high,
-        );
+        let name = search(dictionary, &[VlackuRequest::valsi("mumymast")], &high);
         assert_eq!(words(&name.cards), vec!["mumymast"]);
         let mixed = search(
             dictionary,
             &[
-                VlackuRequest::valsi("klama".to_owned()),
-                VlackuRequest::rafsi("kla".to_owned()),
-                VlackuRequest::valsi("/^bajra$/".to_owned()),
+                VlackuRequest::valsi("klama"),
+                VlackuRequest::rafsi("kla"),
+                VlackuRequest::valsi("/^bajra$/"),
             ],
             &high,
         );
@@ -6854,7 +6619,7 @@ mod tests {
         assert!(
             search(
                 dictionary,
-                &[VlackuRequest::valsi("lojbangirzu".to_owned())],
+                &[VlackuRequest::valsi("lojbangirzu")],
                 &gismu_only
             )
             .cards
@@ -6879,7 +6644,7 @@ mod tests {
         assert!(passes_filters(&card, &options, false));
         let output = search(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::lujvo("klabajra".to_owned())],
+            &[VlackuRequest::lujvo("klabajra")],
             &options,
         );
         assert!(
@@ -6936,7 +6701,7 @@ mod tests {
             |token| {
                 super::run_vlacku_requests(
                     dictionary,
-                    &[VlackuRequest::lujvo("brodax".to_owned())],
+                    &[VlackuRequest::lujvo("brodax")],
                     &options_with(token),
                 )
             },
@@ -6954,7 +6719,7 @@ mod tests {
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let result = super::run_vlacku_requests(
             dictionary,
-            &[VlackuRequest::lujvo(query)],
+            &[VlackuRequest::lujvo(query.as_str())],
             &options_with(&token),
         );
         let elapsed = started.elapsed();
@@ -6980,8 +6745,11 @@ mod tests {
             cancellation: token,
             min_votes: Some(1),
         });
-        let result =
-            super::run_vlacku_requests(dictionary, &[VlackuRequest::valsi(query)], &options);
+        let result = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::valsi(query.as_str())],
+            &options,
+        );
         let elapsed = started.elapsed();
         assert!(
             elapsed < SLOW_LOOP_BOUND,
@@ -7004,8 +6772,11 @@ mod tests {
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
         });
-        let result =
-            super::run_vlacku_requests(dictionary, &[VlackuRequest::sound(query)], &options);
+        let result = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::sound(query.as_str())],
+            &options,
+        );
         let elapsed = started.elapsed();
         assert!(
             elapsed < SLOW_LOOP_BOUND,
@@ -7026,7 +6797,7 @@ mod tests {
             |token| {
                 super::run_vlacku_requests(
                     dictionary,
-                    &[VlackuRequest::sound("klama".to_owned())],
+                    &[VlackuRequest::sound("klama")],
                     &options_with(token),
                 )
             },

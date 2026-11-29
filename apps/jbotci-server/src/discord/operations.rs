@@ -1044,10 +1044,10 @@ async fn run_vlacku(
             // The search is one page, starting at the page offset.
             stop_if_cancelled(&cancellation)?;
             let search_request = match request.options.mode {
-                VlackuMode::Word => SearchRequest::valsi(query),
-                VlackuMode::Rafsi => SearchRequest::rafsi(query),
-                VlackuMode::Lujvo => SearchRequest::lujvo(query),
-                VlackuMode::Sound => SearchRequest::sound(query),
+                VlackuMode::Word => SearchRequest::valsi(query.as_str()),
+                VlackuMode::Rafsi => SearchRequest::rafsi(query.as_str()),
+                VlackuMode::Lujvo => SearchRequest::lujvo(query.as_str()),
+                VlackuMode::Sound => SearchRequest::sound(query.as_str()),
                 VlackuMode::Meaning => unreachable!("meaning search is handled above"),
             };
             // A dictionary search can start where the page starts, so it is

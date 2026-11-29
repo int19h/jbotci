@@ -1,13 +1,12 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_dictionary::{EntryIndex, LookupKey, normalize_lookup_query};
+use jbotci_dictionary::{LookupKey, normalize_lookup_query};
 use jbotci_morphology::{LujvoPart, Word, WordKind, WordLike, WordLikeData, canonicalize_text};
 use jbotci_output::{render_vlacku_cards_markdown, render_vlacku_headword_markdown};
 use jbotci_search::compounds::{cmavo_sequence_containing, compound_cards};
 use jbotci_search::vlacku::{
-    VlackuCard, VlackuCompositionKind, VlackuCompositionPiece, VlackuCompositionSource,
-    VlackuRequest, VlackuSearchOptions, dictionary_entry_card, run_vlacku_requests,
-    word_like_lookup_text,
+    VlackuCard, VlackuCompositionKind, VlackuCompositionPiece, VlackuRequest, VlackuSearchOptions,
+    dictionary_entry_card, run_vlacku_requests, word_like_lookup_text,
 };
 use jbotci_source::SourceSpan;
 
@@ -370,7 +369,7 @@ fn dictionary_cards_for_word_like_component(word_like: &WordLike) -> Vec<VlackuC
     };
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi(lookup_text.clone())],
+        &[VlackuRequest::valsi(lookup_text.as_str())],
         &hover_vlacku_options(false),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -404,7 +403,7 @@ fn lujvo_hover_markdown(word: &Word) -> String {
     let lookup_text = word.canonical_phonemes();
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::lujvo(lookup_text.clone())],
+        &[VlackuRequest::lujvo(lookup_text.as_str())],
         &hover_vlacku_options(true),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -533,7 +532,7 @@ fn word_classification_markdown(word: &Word) -> String {
 fn dictionary_cards_for_word(word: &Word) -> Vec<VlackuCard> {
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi(word.canonical_phonemes())],
+        &[VlackuRequest::valsi(word.canonical_phonemes().as_str())],
         &hover_vlacku_options(false),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -564,6 +563,8 @@ fn hover_vlacku_options(decompose_lujvo: bool) -> VlackuSearchOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jbotci_dictionary::EntryIndex;
+    use jbotci_search::vlacku::VlackuCompositionSource;
 
     #[test]
     #[requires(true)]
@@ -647,7 +648,7 @@ mod tests {
     fn invalid_cards_do_not_gain_hover_decomposition() {
         let output = run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("fa'onai".to_owned())],
+            &[VlackuRequest::valsi("fa'onai")],
             &hover_vlacku_options(true),
         )
         .expect("clear cancellation");

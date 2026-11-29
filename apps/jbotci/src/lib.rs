@@ -949,7 +949,7 @@ impl CliSumtiPlaces {
     }
 }
 
-#[invariant(true)]
+#[invariant(requests.is_empty() -> query.iter().all(|text| text.trim().is_empty()))]
 #[derive(Debug, Clone)]
 pub struct VlackuInput {
     pub count: Option<usize>,
@@ -1134,28 +1134,28 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     collect_ordered_vlacku_requests(
         matches,
         "valsi",
-        VlackuRequest::valsi_normalized,
+        VlackuRequest::valsi,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "rafsi",
-        VlackuRequest::rafsi_normalized,
+        VlackuRequest::rafsi,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "lujvo",
-        VlackuRequest::lujvo_normalized,
+        VlackuRequest::lujvo,
         &mut ordered_requests,
         &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "sound",
-        VlackuRequest::sound_normalized,
+        VlackuRequest::sound,
         &mut ordered_requests,
         &mut has_blank_request,
     );
@@ -1169,11 +1169,11 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
         .then(|| joined_query_text(&query))
         .and_then(|query| {
             let query = query.trim();
-            (!query.is_empty()).then(|| VlackuRequest::meaning_normalized(query))
+            (!query.is_empty()).then(|| VlackuRequest::meaning(query))
         });
     let has_positional_meaning_request = positional_meaning_request.is_some();
 
-    VlackuInput {
+    new!(VlackuInput {
         count: matches.get_one::<usize>("count").copied(),
         ascii: matches.get_flag("ascii"),
         word_types: matches
@@ -1198,7 +1198,7 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
             query
         },
         has_blank_request,
-    }
+    })
 }
 
 #[requires(true)]

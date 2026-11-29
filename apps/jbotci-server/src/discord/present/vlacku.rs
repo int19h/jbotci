@@ -337,7 +337,7 @@ mod tests {
     fn cards(query: &str) -> Vec<VlackuCard> {
         run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[SearchRequest::valsi(query.to_owned())],
+            &[SearchRequest::valsi(query)],
             &VlackuSearchOptions::default().with_data(data! { count: 10, decompose_lujvo: true }),
         )
         .expect("the test token stays clear")
