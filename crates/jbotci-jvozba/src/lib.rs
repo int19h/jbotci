@@ -1275,24 +1275,36 @@ fn candidate_list_for_input(
         ExpandedInput::KeptRafsi(kept) => {
             let data!(KeptRafsi {
                 form,
+                source,
                 hyphen_after,
-                ..
             }) = kept.into_data();
             // A hyphen the input wrote is prescribed, so this joint is
             // copied as the input wrote it. Without one, the builder
             // chooses the hyphen for the joint. One exception, in cmevla
-            // mode: the name reader accepts a written `r` or `n` hyphen
-            // only after the first rafsi, and that hyphen belongs to the
-            // pair it was written for, which the build may change on
-            // either side (a switched final rafsi, a re-chosen neighbor).
-            // After the first piece the builder therefore chooses that
-            // joint in cmevla mode too, on the first attempt already, so
-            // a built name always decomposes back into its parts. A
-            // valid hyphen after the first rafsi stays prescribed, and
-            // a `y` hyphen stays everywhere: the left piece chooses it.
+            // mode: a written hyphen belongs to the pair it was written
+            // for, and after the first rafsi the name reader accepts
+            // only the hyphen that bonding that pair produces. An `r`
+            // or `n` after a later piece, and a `y` after a later
+            // ordinary rafsi, can both outlive a change to either side
+            // of the pair (a switched final rafsi, a re-chosen
+            // neighbor), so after the first piece the builder chooses
+            // those joints in cmevla mode too, on the first attempt
+            // already, so a built name always decomposes back into its
+            // parts. A valid hyphen after the first rafsi stays
+            // prescribed. A `y` also stays where the left piece chooses
+            // it by its own shape: after a fu'ivla rafsi, and after a
+            // sourceless pinned long gismu rafsi, whose written form is
+            // the stem plus that hyphen.
             let hyphen_after = match (&hyphen_after, mode, is_first_piece) {
                 (Some(hyphen), JvozbaMode::Cmevla, false)
                     if matches!(hyphen.as_str(), "r" | "n") =>
+                {
+                    None
+                }
+                (Some(hyphen), JvozbaMode::Cmevla, false)
+                    if matches!(hyphen.as_str(), "y" | "'y" | "y'")
+                        && source.is_some()
+                        && !is_fuhivla_rafsi_form(&form) =>
                 {
                     None
                 }
@@ -3704,6 +3716,21 @@ mod tests {
             &[word("klama"), word("li'enrai"), word("klama")],
             "klali'eraiklam",
             &["kla", "li'e", "rai", "klam"],
+        );
+        // The same pair rule for a written `y` after a later ordinary
+        // rafsi: bonding that pair produces no `y`, so the builder
+        // chooses the joint and the final rafsi may switch
+        // (`bacycu'e`, `bisyladru` after `klama`). After the first
+        // rafsi the written `y` stays.
+        check(
+            &[word("klama"), word("bacycu'e")],
+            "klabackul",
+            &["kla", "bac", "kul"],
+        );
+        check(
+            &[word("klama"), word("bisyladru")],
+            "klabisladr",
+            &["kla", "bis", "ladr"],
         );
     }
 
