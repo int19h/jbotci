@@ -28,3 +28,5 @@ The renderer appends that label and its separator straight to the layout buffer.
 It does not build an owned copy of the label text before the layout limit applies.
 
 The package manifest ends with an empty `[workspace]` table so that Cargo commands started in this directory do not discover the enclosing `jbotci` workspace, because this vendored crate is a path dependency rather than a workspace member.
+
+`/Cargo.lock` is removed from `.gitignore` and `Cargo.lock` is committed so that standalone `cargo test --locked` runs of the vendored crate resolve reproducible dependency versions (matching the enclosing `jbotci` workspace lock where dependencies overlap) instead of resolving floating versions from crates.io.

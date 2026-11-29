@@ -183,7 +183,7 @@ jobs:
       - name: Run vendored annotate-snippets tests
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target/vendor-annotate-snippets
-        run: cargo test -r --manifest-path crates/vendor/annotate-snippets/Cargo.toml
+        run: cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml
 
       - name: Save cargo home cache
         if: ${{ success() && github.event_name != 'pull_request' && steps.cargo-home-cache.outputs.cache-hit != 'true' }}

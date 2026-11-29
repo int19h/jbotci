@@ -220,7 +220,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("npm --version", self.test_workflow)
         self.assertIn("cargo test -r --workspace", self.test_workflow)
         self.assertIn(
-            "cargo test -r --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
+            "cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
             self.test_workflow,
         )
         self.assertIn("fixture-test --profile all", self.test_workflow)
