@@ -186,6 +186,25 @@ pub(crate) fn take_rule_enter_returns() -> Vec<RuleEnterReturnRecord> {
 
 #[cfg(test)]
 thread_local! {
+    static RULE_ENTER_STOPPED_RETURNS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn reset_rule_enter_stopped_returns() {
+    RULE_ENTER_STOPPED_RETURNS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn take_rule_enter_stopped_returns() -> usize {
+    RULE_ENTER_STOPPED_RETURNS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
     static SUPPRESSED_REPLAY_RULE: RefCell<Option<String>> =
         const { RefCell::new(None) };
 }
@@ -3817,6 +3836,16 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn record_rule_enter_stopped(&self) {
+        // Only stops on a traced state can affect the attempt's trace (#1168).
+        if self.trace_enabled() {
+            RULE_ENTER_STOPPED_RETURNS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
     #[requires(!label.is_empty())]
     #[requires(!rule.is_empty())]
     #[requires(byte_start <= byte_end)]
@@ -6631,6 +6660,10 @@ mod tests {
         let sentinel_index = tokens.len() - 1;
         tokens[sentinel_index] = Token::bare(tokens[sentinel_index].core_word().clone());
         let deadline = ContinuationTimeLimit::new(Duration::from_nanos(1));
+        while !deadline.exhausted() {
+            std::hint::spin_loop();
+        }
+        reset_rule_enter_stopped_returns();
         let attempt = generated::generated_model::
             parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
@@ -6638,6 +6671,11 @@ mod tests {
                 sentinel_index,
                 Some(deadline),
             );
+        let stopped = take_rule_enter_stopped_returns();
+        assert!(
+            stopped > 0,
+            "the deadline attempt must exercise the Stopped arm in rule_enter"
+        );
         assert!(attempt.result.is_err());
         let trace = attempt
             .trace

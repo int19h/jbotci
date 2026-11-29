@@ -3678,10 +3678,11 @@ mod tests {
         // recursion guard cannot fire through a public parse. That was
         // confirmed over these inputs, 29 further sentences, two long
         // fixture texts, and recovered parses (all zero). The guard itself
-        // is covered directly by the grammar unit test
-        // `syntax_memo_rule_entry_names_enter_recursion_and_stop`, and if a
-        // future grammar change makes it reachable, `in_progress_total`
-        // becomes positive and this comment must be revisited.
+        // is covered directly by the grammar unit tests
+        // `syntax_memo_rule_entry_names_enter_recursion_and_stop` and
+        // `rule_enter_marks_prepopulated_in_progress_key`, and if a future
+        // grammar change makes it reachable, `in_progress_total` becomes
+        // positive and this comment must be revisited.
         assert_eq!(in_progress_total, 0);
     }
 
@@ -3766,10 +3767,16 @@ mod tests {
         let total = seen.load(std::sync::atomic::Ordering::Relaxed);
         assert!(total > 4, "the parse consults the token: {total}");
         let tripped = CancellationToken::trip_after_checks(total / 2);
+        grammar::reset_rule_enter_stopped_returns();
         let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
             &words,
             Some("mi klama"),
             &traced(&tripped),
+        );
+        let stopped = grammar::take_rule_enter_stopped_returns();
+        assert!(
+            stopped > 0,
+            "the cancelled parse must exercise the Stopped arm in rule_enter"
         );
         assert!(
             matches!(attempt.result, Err(SyntaxError::Interrupted)),

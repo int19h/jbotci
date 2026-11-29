@@ -399,6 +399,8 @@ fn rule_enter<'tokens, 'parse>(
             return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
         }
         super::SyntaxMemoRuleEntry::Stopped => {
+            #[cfg(test)]
+            input.state().record_rule_enter_stopped();
             // The parse is stopping, not replaying anything: no event.
             input.rewind(checkpoint);
             input.state().finish_syntax_memo_rule_frame();
@@ -2824,4 +2826,118 @@ fn token_is_compound_quote(token: &Token) -> bool {
             | bityzba::data!(jbotci_morphology::WordLike::DelimitedNonLojbanQuote { .. })
             | bityzba::data!(jbotci_morphology::WordLike::QuotedWords { .. })
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+
+    use bityzba::requires;
+    use jbotci_diagnostics::{
+        TraceEventKind, TraceLevel, TraceOptions, TracePhase, TraceReplayOutcome,
+    };
+    use jbotci_morphology::segment_words_with_modifiers;
+
+    use super::{
+        super::{
+            ParserInput, ParserState, RuleEnterReturnBranch, SyntaxMemoRuleEntry,
+            parser_core::{Input, Parser, SimpleSpan, custom},
+            reset_rule_enter_returns, syntax_tokens, take_rule_enter_returns,
+            tokens::spanned_tokens,
+        },
+        RuleEntry, rule_enter,
+    };
+    use crate::ParseOptions;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rule_enter_marks_prepopulated_in_progress_key() {
+        // #1168: public parses cannot reach `AlreadyInProgress` because the
+        // grammar has no zero-consumption cycle, so drive `rule_enter`
+        // directly with a pre-populated in-progress key and verify the
+        // emitted `InProgress` event's rule, label, span, and outcome.
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+        let expected_byte = spanned[1].span.start;
+        assert!(
+            expected_byte > 0,
+            "second token starts at a nonzero byte offset"
+        );
+
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut state = ParserState::new(&tokens, &traced_options);
+
+        reset_rule_enter_returns();
+        let driver = custom::<_, _>(|input| {
+            // Advance past "mi" so the replayed span is at a nonzero offset.
+            let first = input.next();
+            assert!(first.is_some());
+            let location = ParserInput::cursor_location(input.cursor().inner());
+            assert_eq!(location, 1);
+
+            input.state().begin_syntax_memo_rule_frame();
+            let memo_context = input.state().syntax_memo_context();
+            assert_eq!(
+                input.state().enter_syntax_memo_rule(
+                    "example_rule",
+                    location,
+                    memo_context.clone()
+                ),
+                SyntaxMemoRuleEntry::Entered
+            );
+
+            let entry = rule_enter(
+                input,
+                "example_rule",
+                Some("example_construct"),
+                TypeId::of::<()>(),
+            );
+            assert!(
+                matches!(entry, RuleEntry::Fail(_)),
+                "an already-in-progress key must return RuleEntry::Fail"
+            );
+
+            input
+                .state()
+                .exit_syntax_memo_rule("example_rule", location, memo_context);
+            input.state().finish_syntax_memo_rule_frame();
+            Ok(())
+        });
+        let _ = driver.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+
+        let records = take_rule_enter_returns();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].branch, RuleEnterReturnBranch::InProgress);
+        assert_eq!(records[0].rule, "example_rule");
+        assert_eq!(records[0].label, "example_construct");
+        assert_eq!(records[0].byte_start, expected_byte);
+        assert_eq!(records[0].byte_end, expected_byte);
+        assert_eq!(records[0].outcome, TraceReplayOutcome::InProgress);
+
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced state reports its events");
+        assert_eq!(
+            trace.events.len(),
+            1,
+            "rule_enter must emit exactly one event for the in-progress key"
+        );
+        let event = &trace.events[0];
+        assert_eq!(event.kind, TraceEventKind::ConstructReplayed);
+        assert_eq!(event.label, "example_construct");
+        assert_eq!(event.rule.as_deref(), Some("example_rule"));
+        assert_eq!(event.outcome, Some(TraceReplayOutcome::InProgress));
+        assert_eq!(event.byte_start, expected_byte);
+        assert_eq!(event.byte_end, expected_byte);
+    }
 }
