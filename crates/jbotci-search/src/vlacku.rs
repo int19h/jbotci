@@ -1255,7 +1255,7 @@ fn cards_for_lujvo(
             candidates,
             None,
             &lujvo_options,
-            SourceAdmission::WhenShown,
+            SourceAdmission::Always,
             None,
         )?);
         return Ok(with_query_diagnostic(output, diagnostic));
@@ -1870,9 +1870,8 @@ enum SourceAdmission {
     /// reader is actually shown, so filtering the word away takes its parts
     /// with it.
     WhenShown,
-    /// A word the dictionary does not hold: the lookup itself is the reason
-    /// to offer its parts, and they are results in their own right, so the
-    /// filters apply to them and not to the word that led there.
+    /// A lookup about a word's parts always offers them. Each resulting card
+    /// then applies the reader's filters on its own.
     Always,
 }
 
@@ -6531,6 +6530,20 @@ mod tests {
             invalid_stress.diagnostics,
             ["Invalid Lojban word: prulamdeÍ"]
         );
+        let filtered_lujvo = search(
+            dictionary,
+            &[VlackuRequest::lujvo("prulamdeÍ".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                min_votes: Some(20),
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(words(&filtered_lujvo.cards), ["purci", "lamji", "djedi"]);
+        assert_eq!(
+            filtered_lujvo.diagnostics,
+            ["Invalid Lojban word: prulamdeÍ"]
+        );
         let no_invalid_exemption = search(
             dictionary,
             &[VlackuRequest::valsi("ambigu'Í".to_owned())],
@@ -6547,8 +6560,21 @@ mod tests {
                     decompose_lujvo: true,
                 }),
             );
-            assert!(result.cards.is_empty(), "{query}: {:?}", result.cards);
+            assert!(
+                result.cards.iter().all(|card| card.word != query),
+                "{query}: {:?}",
+                result.cards
+            );
         }
+        let lujvo_components = search(
+            dictionary,
+            &[VlackuRequest::lujvo("lojbangirzu".to_owned())],
+            &VlackuSearchOptions::default().with_data(data! {
+                min_votes: Some(20),
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(words(&lujvo_components.cards), ["logji", "bangu", "girzu"]);
         let non_morphological = search(
             dictionary,
             &[VlackuRequest::valsi("fa'onai".to_owned())],
