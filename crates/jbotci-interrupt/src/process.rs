@@ -162,7 +162,8 @@ pub enum ChildPoll<S> {
 
 /// The next step for a bounded child wait.
 /// The deadline is checked before a result is accepted.
-/// An exit first observed at the deadline or later is a timeout.
+/// An exit first observed at the deadline or later is `TimedOutAfterExit`
+/// so the caller knows the leader is already reaped and must not be killed again.
 /// A failed wait stays a failure.
 /// `Continue` carries a non-zero pause.
 #[invariant(::Continue { pause } => !pause.is_zero())]
@@ -173,17 +174,18 @@ pub enum WaitStep<S> {
     Continue { pause: Duration },
     Finished(S),
     TimedOut,
+    TimedOutAfterExit,
     Failed(io::Error),
 }
 
 /// The result of a bounded reap.
 /// `Reaped` keeps the leader status and any group-kill error.
-/// A group-kill error is never an absent group.
+/// Signal errors are never an absent process or group.
 /// `Unreaped` is a leader that is still running at the deadline.
-/// `PollFailed` is one poll error other than an interrupt.
-#[invariant(::Reaped { group_error, .. } => is_retained_group_error(group_error))]
-#[invariant(::Unreaped { group_error, .. } => is_retained_group_error(group_error))]
-#[invariant(::PollFailed { error, group_error } => error.kind() != ErrorKind::Interrupted && is_retained_group_error(group_error))]
+/// `PollFailed` is one poll error other than an interrupt, with any signal errors.
+#[invariant(::Reaped { group_error, .. } => is_retained_signal_error(group_error))]
+#[invariant(::Unreaped { kill_error, group_error } => is_retained_signal_error(kill_error) && is_retained_signal_error(group_error))]
+#[invariant(::PollFailed { error, kill_error, group_error } => error.kind() != ErrorKind::Interrupted && is_retained_signal_error(kill_error) && is_retained_signal_error(group_error))]
 #[derive(Debug)]
 pub enum ReapAfterKill<S> {
     Reaped {
@@ -196,15 +198,59 @@ pub enum ReapAfterKill<S> {
     },
     PollFailed {
         error: io::Error,
+        kill_error: Option<io::Error>,
         group_error: Option<io::Error>,
     },
 }
 
-/// True when a stored group error is a real failure.
-/// An absent group is not stored.
+impl<S> ReapAfterKill<S> {
+    /// True when the leader was reaped.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_reaped(&self) -> bool {
+        matches!(self.as_data(), ReapAfterKillData::Reaped { .. })
+    }
+
+    /// Text for any failure recorded during the stop.
+    /// A group-kill error, a process-kill error, and one poll error stay in the text.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty()))]
+    pub fn failure_text(&self) -> Option<String> {
+        let (group_error, kill_error, poll_error) = match self.as_data() {
+            ReapAfterKillData::Reaped { group_error, .. } => (group_error.as_ref(), None, None),
+            ReapAfterKillData::Unreaped {
+                kill_error,
+                group_error,
+            } => (group_error.as_ref(), kill_error.as_ref(), None),
+            ReapAfterKillData::PollFailed {
+                error,
+                kill_error,
+                group_error,
+            } => (group_error.as_ref(), kill_error.as_ref(), Some(error)),
+        };
+        let mut parts = Vec::new();
+        if let Some(error) = group_error {
+            parts.push(format!("the group kill failed: {error}"));
+        }
+        if let Some(error) = kill_error {
+            parts.push(format!("the process kill failed: {error}"));
+        }
+        if let Some(error) = poll_error {
+            parts.push(format!("the poll failed: {error}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(". "))
+        }
+    }
+}
+
+/// True when a stored signal error is a real failure.
+/// An absent process or group is not stored.
 #[requires(true)]
 #[ensures(true)]
-fn is_retained_group_error(error: &Option<io::Error>) -> bool {
+fn is_retained_signal_error(error: &Option<io::Error>) -> bool {
     error
         .as_ref()
         .is_none_or(|error| !is_absent_group_error(error))
@@ -270,7 +316,7 @@ pub fn poll_pause(now: Instant, deadline: Instant) -> Option<Duration> {
 
 /// Choose the next step for a bounded wait.
 /// The deadline is checked before a result is accepted.
-/// An exit first observed at the deadline or later is a timeout.
+/// An exit first observed at the deadline or later is `TimedOutAfterExit`.
 /// A failed wait stays a failure.
 #[requires(true)]
 #[ensures(true)]
@@ -279,7 +325,7 @@ pub fn wait_step<S>(poll: ChildPoll<S>, now: Instant, deadline: Instant) -> Wait
     match poll.into_data() {
         ChildPollData::Failed(error) => new!(WaitStep::Failed(error)),
         ChildPollData::Exited(status) if !late => new!(WaitStep::Finished(status)),
-        ChildPollData::Exited(_) => new!(WaitStep::TimedOut),
+        ChildPollData::Exited(_) => new!(WaitStep::TimedOutAfterExit),
         ChildPollData::Running | ChildPollData::Interrupted if late => new!(WaitStep::TimedOut),
         ChildPollData::Running | ChildPollData::Interrupted => match poll_pause(now, deadline) {
             Some(pause) => new!(WaitStep::Continue { pause }),
@@ -291,8 +337,9 @@ pub fn wait_step<S>(poll: ChildPoll<S>, now: Instant, deadline: Instant) -> Wait
 /// Poll until `deadline`.
 /// The clock is read after each poll returns.
 /// The deadline is checked before that result is accepted.
+/// Never returns [`WaitStepData::Continue`].
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!matches!(ret.as_data(), WaitStepData::Continue { .. }))]
 pub fn wait_until<C: PollableChild>(child: &mut C, deadline: Instant) -> WaitStep<C::Status> {
     loop {
         let poll = poll_child(child);
@@ -314,7 +361,8 @@ pub fn wait_until<C: PollableChild>(child: &mut C, deadline: Instant) -> WaitSte
 /// A group kill still runs when `kill_group` is set.
 /// That group-kill error stays with the reaped status.
 /// A poll error other than an interrupt ends the reap at once.
-/// That error is stored once.
+/// An initial poll error does not kill the leader, because its pid may be reused.
+/// That error is stored once, along with any signal errors already observed.
 /// The caller leaves an unreaped child unreaped.
 #[requires(true)]
 #[ensures(true)]
@@ -333,9 +381,16 @@ pub fn reap_after_kill<C: PollableChild>(
             })
         }
         ChildPollData::Failed(error) => {
+            // A non-interrupt poll error means the leader may already be reaped
+            // (for example, auto-reaped under an ignored SIGCHLD). Do not send a
+            // process kill that could hit a reused pid; still signal the group if
+            // requested so surviving grandchildren stop.
             let group_error = signal_group(child, kill_group);
-            let _ = retain_error(child.kill());
-            new!(ReapAfterKill::PollFailed { error, group_error })
+            new!(ReapAfterKill::PollFailed {
+                error,
+                kill_error: None,
+                group_error,
+            })
         }
         ChildPollData::Running | ChildPollData::Interrupted => {
             let group_error = signal_group(child, kill_group);
@@ -348,7 +403,11 @@ pub fn reap_after_kill<C: PollableChild>(
                     })
                 }
                 ChildPollData::Failed(error) => {
-                    new!(ReapAfterKill::PollFailed { error, group_error })
+                    new!(ReapAfterKill::PollFailed {
+                        error,
+                        kill_error,
+                        group_error,
+                    })
                 }
                 ChildPollData::Running | ChildPollData::Interrupted => {
                     reap_until(child, limit, kill_error, group_error)
@@ -394,7 +453,11 @@ fn reap_until<C: PollableChild>(
                 });
             }
             ChildPollData::Failed(error) => {
-                return new!(ReapAfterKill::PollFailed { error, group_error });
+                return new!(ReapAfterKill::PollFailed {
+                    error,
+                    kill_error,
+                    group_error,
+                });
             }
             ChildPollData::Running | ChildPollData::Interrupted => {}
         }
@@ -417,6 +480,7 @@ mod tests {
         status: Option<u8>,
         status_after_kill: Option<u8>,
         poll_error: Option<ErrorKind>,
+        poll_error_after_kill: Option<ErrorKind>,
         group_id: u32,
         group_signals: u32,
         group_argument: Option<i32>,
@@ -433,6 +497,7 @@ mod tests {
                 status: None,
                 status_after_kill: None,
                 poll_error: None,
+                poll_error_after_kill: None,
                 group_id: 1,
                 group_signals: 0,
                 group_argument: None,
@@ -449,6 +514,7 @@ mod tests {
                 status: None,
                 status_after_kill: None,
                 poll_error: None,
+                poll_error_after_kill: None,
                 group_id: 1,
                 group_signals: 0,
                 group_argument: None,
@@ -479,6 +545,9 @@ mod tests {
 
         fn kill(&mut self) -> io::Result<()> {
             self.kills += 1;
+            if let Some(kind) = self.poll_error_after_kill {
+                self.poll_error = Some(kind);
+            }
             if let Some(kind) = self.kill_error {
                 return Err(io::Error::new(kind, "kill failed"));
             }
@@ -684,18 +753,80 @@ mod tests {
         let started = Instant::now();
         let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(30), false);
         let elapsed = started.elapsed();
-        let ReapAfterKillData::PollFailed { error, group_error } = reap.into_data() else {
+        assert!(!reap.is_reaped());
+        let failure_text = reap
+            .failure_text()
+            .expect("a poll error produces failure text");
+        assert!(
+            failure_text.contains("no child processes"),
+            "{failure_text}"
+        );
+        let ReapAfterKillData::PollFailed {
+            error,
+            kill_error,
+            group_error,
+        } = reap.into_data()
+        else {
             panic!("the poll error ends the reap");
         };
+        assert!(kill_error.is_none());
         assert!(group_error.is_none());
         let text = error.to_string();
         assert_ne!(error.kind(), ErrorKind::Interrupted);
         assert_eq!(text.matches("no child processes").count(), 1, "{text}");
         assert_eq!(child.polls, 1, "the reap polls once");
+        assert_eq!(
+            child.kills, 0,
+            "an initial poll error must not kill a possibly reused pid"
+        );
         assert!(
             elapsed < Duration::from_millis(200),
             "the reap ran for {elapsed:?}"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_post_kill_poll_error_keeps_both_signal_errors() {
+        let mut child = StuckChild::refused();
+        child.group_id = 1;
+        child.poll_error_after_kill = Some(ErrorKind::Other);
+        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(30), true);
+        assert!(!reap.is_reaped());
+        let text = reap
+            .failure_text()
+            .expect("all three errors stay in failure text");
+        assert!(text.contains("the group kill failed:"), "{text}");
+        assert!(
+            text.contains("the process kill failed: kill failed"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the poll failed: no child processes"),
+            "{text}"
+        );
+        let ReapAfterKillData::PollFailed {
+            error,
+            kill_error,
+            group_error,
+        } = reap.into_data()
+        else {
+            panic!("the post-kill poll error ends the reap");
+        };
+        assert_eq!(error.kind(), ErrorKind::Other);
+        assert_eq!(
+            kill_error.expect("kill error is retained").kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            group_error.expect("group error is retained").kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(child.kills, 1);
+        assert_eq!(child.polls, 2);
+        assert_eq!(child.group_signals, 1);
+        assert_eq!(child.group_argument, None);
     }
 
     #[test]
@@ -776,10 +907,14 @@ mod tests {
         let late = start + Duration::from_millis(105);
         assert!(matches!(
             wait_step(new!(ChildPoll::Exited(7_u8)), late, deadline).into_data(),
-            WaitStepData::TimedOut
+            WaitStepData::TimedOutAfterExit
         ));
         assert!(matches!(
             wait_step(new!(ChildPoll::Exited(7_u8)), deadline, deadline).into_data(),
+            WaitStepData::TimedOutAfterExit
+        ));
+        assert!(matches!(
+            wait_step(new!(ChildPoll::<u8>::Running), late, deadline).into_data(),
             WaitStepData::TimedOut
         ));
         assert!(matches!(

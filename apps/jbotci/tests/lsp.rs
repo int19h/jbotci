@@ -23,24 +23,21 @@ fn lsp_watchdog_panic(payload: Box<dyn std::any::Any + Send>) -> String {
     jbotci_interrupt::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
 }
 
-/// Recover a watchdog.
+/// Finish a shutdown watchdog.
 /// The join result is inspected first.
-/// A panic is reported even when a channel operation fails.
+/// A watchdog panic or timeout message is reported even when the disarm send fails.
 #[requires(!send_label.is_empty())]
-#[requires(!receive_label.is_empty())]
 #[ensures(true)]
-fn recover_lsp_watchdog<T>(
-    join: thread::Result<()>,
+fn finish_lsp_watchdog(
+    join: thread::Result<Option<String>>,
     send: Result<(), mpsc::SendError<()>>,
-    received: Result<T, mpsc::RecvError>,
     send_label: &'static str,
-    receive_label: &'static str,
-) -> T {
-    if let Err(payload) = join {
-        panic!("{}", lsp_watchdog_panic(payload));
+) {
+    match join {
+        Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
+        Ok(Some(timeout_message)) => panic!("{timeout_message}"),
+        Ok(None) => send.expect(send_label),
     }
-    send.expect(send_label);
-    received.expect(receive_label)
 }
 
 const DOCUMENT_URI: &str = "file:///encoding.jbo";
@@ -283,10 +280,7 @@ impl Drop for LspClient {
 fn spawn_shutdown_watchdog(
     process: Arc<Mutex<test_process::TestProcess>>,
     timeout: Duration,
-) -> (
-    mpsc::SyncSender<()>,
-    thread::JoinHandle<Option<String>>,
-) {
+) -> (mpsc::SyncSender<()>, thread::JoinHandle<Option<String>>) {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
     let watchdog = thread::spawn(move || {
         if disarm_receiver.recv_timeout(timeout).is_ok() {
@@ -1065,19 +1059,12 @@ fn shutdown_is_orderly_during_background_confirmation() {
 
     assert_eq!(client.request("shutdown", Value::Null), Value::Null);
     // The join is inspected first.
-    // A watchdog panic is reported even when the disarm send fails.
+    // A watchdog panic or timeout is reported even when the disarm send fails.
     let send_result = disarm_sender.send(());
-    let timeout_message = match watchdog.join() {
-        Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
-        Ok(timeout_message) => {
-            send_result.expect("disarm confirmation shutdown watchdog");
-            timeout_message
-        }
-    };
-    assert!(
-        timeout_message.is_none(),
-        "{}",
-        timeout_message.unwrap_or_default()
+    finish_lsp_watchdog(
+        watchdog.join(),
+        send_result,
+        "disarm confirmation shutdown watchdog",
     );
     client.exit_after_shutdown();
 }
@@ -1087,17 +1074,14 @@ fn shutdown_is_orderly_during_background_confirmation() {
 #[ensures(true)]
 fn lsp_watchdog_panic_wins_over_a_closed_channel() {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
-    let (child_sender, child_receiver) = mpsc::sync_channel::<()>(1);
-    let watchdog = thread::spawn(move || {
+    let watchdog = thread::spawn(move || -> Option<String> {
         drop(disarm_receiver);
-        drop(child_sender);
         panic!("lsp watchdog sentinel");
     });
-    let send_result = disarm_sender.send(());
-    let recv_result = child_receiver.recv();
     let join_result = watchdog.join();
+    let send_result = disarm_sender.send(());
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        recover_lsp_watchdog(join_result, send_result, recv_result, "disarm", "recover");
+        finish_lsp_watchdog(join_result, send_result, "disarm");
     }));
     let payload = caught.expect_err("the watchdog panic reaches the test");
     let message = payload
@@ -1107,7 +1091,32 @@ fn lsp_watchdog_panic_wins_over_a_closed_channel() {
         .unwrap_or("");
     assert!(message.contains("lsp watchdog sentinel"), "{message}");
     assert!(!message.contains("disarm"), "{message}");
-    assert!(!message.contains("recover"), "{message}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn lsp_watchdog_timeout_wins_over_a_closed_channel() {
+    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
+    let watchdog = thread::spawn(move || -> Option<String> {
+        drop(disarm_receiver);
+        Some("shutdown timed out after 5 seconds. The stop failed: stop sentinel".to_owned())
+    });
+    let join_result = watchdog.join();
+    let send_result = disarm_sender.send(());
+    assert!(send_result.is_err(), "the exited watchdog closed disarm");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        finish_lsp_watchdog(join_result, send_result, "disarm");
+    }));
+    let payload = caught.expect_err("the timeout message reaches the test");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(message.contains("shutdown timed out"), "{message}");
+    assert!(message.contains("stop sentinel"), "{message}");
+    assert!(!message.contains("disarm"), "{message}");
 }
 
 #[test]
@@ -1385,20 +1394,9 @@ fn shutdown_completes_during_an_in_flight_completion() {
     assert_eq!(client.response(shutdown_id), Value::Null);
 
     // The join is inspected first.
-    // A watchdog panic is reported even when the disarm send fails.
+    // A watchdog panic or timeout is reported even when the disarm send fails.
     let send_result = disarm_sender.send(());
-    let timeout_message = match watchdog.join() {
-        Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
-        Ok(timeout_message) => {
-            send_result.expect("disarm the shutdown watchdog");
-            timeout_message
-        }
-    };
-    assert!(
-        timeout_message.is_none(),
-        "{}",
-        timeout_message.unwrap_or_default()
-    );
+    finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
     client.exit_after_shutdown();
 }
 

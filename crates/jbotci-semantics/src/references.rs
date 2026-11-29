@@ -8384,7 +8384,8 @@ mod tests {
     #[invariant(true)]
     struct PlaceBoundaryProbe {
         child: std::process::Child,
-        /// True after a poll reaps the child, or after one stop.
+        /// True after a poll reaps the child, after a non-interrupt poll error,
+        /// or after one stop.
         settled: bool,
     }
 
@@ -8393,8 +8394,13 @@ mod tests {
         #[ensures(true)]
         fn poll(&mut self) -> jbotci_interrupt::ChildPoll<std::process::ExitStatus> {
             let poll = jbotci_interrupt::poll_child(&mut self.child);
-            if matches!(poll.as_data(), jbotci_interrupt::ChildPollData::Exited(_)) {
-                // `try_wait` already reaped this child.
+            if matches!(
+                poll.as_data(),
+                jbotci_interrupt::ChildPollData::Exited(_)
+                    | jbotci_interrupt::ChildPollData::Failed(_)
+            ) {
+                // The child is already reaped, or `try_wait` failed with a
+                // non-interrupt error (so the child may already be reaped).
                 // A later stop must not kill that pid.
                 self.settled = true;
             }
@@ -8402,13 +8408,11 @@ mod tests {
         }
 
         /// One bounded stop.
-        /// `None` means the poll already reaped the child.
+        /// `None` means the child is already settled.
         /// There is no grandchild, so the stop signals this one process.
         #[requires(true)]
-        #[ensures(true)]
-        fn stop(
-            &mut self,
-        ) -> Option<jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>> {
+        #[ensures(self.settled)]
+        fn stop(&mut self) -> Option<jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>> {
             if self.settled {
                 return None;
             }
@@ -8431,45 +8435,6 @@ mod tests {
             if !self.settled {
                 let _ = self.stop();
             }
-        }
-    }
-
-    /// Text for a stop that failed.
-    /// A group-kill error stays in the text.
-    /// A process-kill error stays in the text.
-    /// A poll error is included only when `include_poll` is true.
-    #[requires(true)]
-    #[ensures(true)]
-    fn place_probe_stop_text(
-        reap: jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>,
-        include_poll: bool,
-    ) -> Option<String> {
-        let (group_error, kill_error, poll_error) = match reap.into_data() {
-            jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
-                (group_error, None, None)
-            }
-            jbotci_interrupt::ReapAfterKillData::Unreaped {
-                kill_error,
-                group_error,
-            } => (group_error, kill_error, None),
-            jbotci_interrupt::ReapAfterKillData::PollFailed { error, group_error } => {
-                (group_error, None, include_poll.then_some(error))
-            }
-        };
-        let mut parts = Vec::new();
-        if let Some(error) = group_error {
-            parts.push(format!("the group kill failed: {error}"));
-        }
-        if let Some(error) = kill_error {
-            parts.push(format!("the process kill failed: {error}"));
-        }
-        if let Some(error) = poll_error {
-            parts.push(error.to_string());
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(". "))
         }
     }
 
@@ -8514,10 +8479,7 @@ mod tests {
                 jbotci_interrupt::WaitStepData::Finished(status) => break status,
                 jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
                 jbotci_interrupt::WaitStepData::TimedOut => {
-                    match probe
-                        .stop()
-                        .and_then(|reap| place_probe_stop_text(reap, true))
-                    {
+                    match probe.stop().and_then(|reap| reap.failure_text()) {
                         Some(error) => panic!(
                             "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
                         ),
@@ -8526,16 +8488,13 @@ mod tests {
                         }
                     }
                 }
+                jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
+                    // The late poll already reaped the child and marked `probe` settled.
+                    panic!("The place-boundary probe did not finish within 30 seconds.")
+                }
                 jbotci_interrupt::WaitStepData::Failed(poll_error) => {
-                    match probe
-                        .stop()
-                        .and_then(|reap| place_probe_stop_text(reap, false))
-                    {
-                        Some(error) => panic!(
-                            "the place-boundary probe status failed: {poll_error}. The stop failed: {error}"
-                        ),
-                        None => panic!("the place-boundary probe status failed: {poll_error}"),
-                    }
+                    // The failed poll already marked `probe` settled so Drop will not kill a possibly reused pid.
+                    panic!("the place-boundary probe status failed: {poll_error}")
                 }
             }
         };

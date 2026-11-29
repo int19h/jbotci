@@ -520,20 +520,6 @@ fn command_status(status: std::process::ExitStatus) -> Result<()> {
     Ok(())
 }
 
-/// Turn one child poll into the command result.
-/// A running child keeps that fact in the message.
-#[requires(true)]
-#[ensures(true)]
-fn command_poll(poll: jbotci_interrupt::ChildPoll<std::process::ExitStatus>) -> Result<()> {
-    match poll.into_data() {
-        jbotci_interrupt::ChildPollData::Exited(status) => command_status(status),
-        jbotci_interrupt::ChildPollData::Running | jbotci_interrupt::ChildPollData::Interrupted => {
-            bail!("Publisher command is still running")
-        }
-        jbotci_interrupt::ChildPollData::Failed(error) => Err(error.into()),
-    }
-}
-
 /// Add one stop error to `result`.
 /// The I/O error stays the source when `result` is success.
 /// An earlier error stays the source, and the new text is the context.
@@ -549,18 +535,27 @@ fn attach_stop_error(result: Result<()>, error: std::io::Error) -> Result<()> {
     }
 }
 
-/// Stop the child and its process group.
+/// Signal the process group of a leader that was already reaped or failed to poll.
+/// Does not kill or poll the leader again.
+#[requires(true)]
+#[ensures(true)]
+fn signal_publisher_group(child: &mut std::process::Child, mut result: Result<()>) -> Result<()> {
+    if let Err(error) = jbotci_interrupt::PollableChild::kill_group(child) {
+        result = attach_stop_error(result, error);
+    }
+    result
+}
+
+/// Stop a running child and its process group.
 /// The reap stops at `deadline`, and never later than one drain after the call.
 /// An unreaped child stays unreaped.
-/// A group-kill error is added whatever happens to the leader.
-/// A poll error that `result` already holds is not added again.
+/// Every non-absent stop error is attached to `result`.
 #[requires(true)]
 #[ensures(true)]
 fn stop_publisher_child(
     child: &mut std::process::Child,
     deadline: Instant,
     mut result: Result<()>,
-    keep_poll_error: bool,
 ) -> Result<()> {
     let reap = jbotci_interrupt::reap_after_kill(child, deadline, true);
     let (poll_error, kill_error, group_error) = match reap.into_data() {
@@ -571,9 +566,11 @@ fn stop_publisher_child(
             kill_error,
             group_error,
         } => (None, kill_error, group_error),
-        jbotci_interrupt::ReapAfterKillData::PollFailed { error, group_error } => {
-            (keep_poll_error.then_some(error), None, group_error)
-        }
+        jbotci_interrupt::ReapAfterKillData::PollFailed {
+            error,
+            kill_error,
+            group_error,
+        } => (Some(error), kill_error, group_error),
     };
     if let Some(error) = group_error {
         result = attach_stop_error(result, error);
@@ -601,32 +598,31 @@ fn publisher_deadlines(start: Instant, timeout: Duration) -> (Instant, Instant) 
 fn wait_bounded(child: &mut std::process::Child, timeout: Duration) -> Result<()> {
     let start = Instant::now();
     let (command_deadline, shared) = publisher_deadlines(start, timeout);
-    loop {
-        // `try_wait` uses `waitpid`.
-        // A signal can interrupt that call.
-        // The clock is read after that call returns.
-        // The deadline is checked before the result is accepted.
-        let poll = jbotci_interrupt::poll_child(child);
-        let now = Instant::now();
-        match jbotci_interrupt::wait_step(poll, now, command_deadline).into_data() {
-            jbotci_interrupt::WaitStepData::Finished(status) => return command_status(status),
-            jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
-            jbotci_interrupt::WaitStepData::TimedOut => {
-                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
-                return stop_publisher_child(
-                    child,
-                    stop,
-                    Err(anyhow::anyhow!(
-                        "Publisher command timed out after {} seconds",
-                        timeout.as_secs_f64()
-                    )),
-                    true,
-                );
-            }
-            jbotci_interrupt::WaitStepData::Failed(error) => {
-                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
-                return stop_publisher_child(child, stop, Err(error.into()), false);
-            }
+    match jbotci_interrupt::wait_until(child, command_deadline).into_data() {
+        jbotci_interrupt::WaitStepData::Finished(status) => command_status(status),
+        jbotci_interrupt::WaitStepData::TimedOut => {
+            let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+            stop_publisher_child(
+                child,
+                stop,
+                Err(anyhow::anyhow!(
+                    "Publisher command timed out after {} seconds",
+                    timeout.as_secs_f64()
+                )),
+            )
+        }
+        jbotci_interrupt::WaitStepData::TimedOutAfterExit => signal_publisher_group(
+            child,
+            Err(anyhow::anyhow!(
+                "Publisher command timed out after {} seconds",
+                timeout.as_secs_f64()
+            )),
+        ),
+        jbotci_interrupt::WaitStepData::Failed(error) => {
+            signal_publisher_group(child, Err(error.into()))
+        }
+        jbotci_interrupt::WaitStepData::Continue { .. } => {
+            unreachable!("wait_until never returns Continue")
         }
     }
 }
@@ -838,10 +834,23 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
         // The deadline is checked before that result is accepted.
         if worker_is_fault(worker_outcome.as_ref()) {
             stopped = true;
-            let child_result = command_poll(jbotci_interrupt::poll_child(&mut child));
+            let poll = jbotci_interrupt::poll_child(&mut child);
             let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
             reader_deadline = stop;
-            break stop_publisher_child(&mut child, stop, child_result, false);
+            break match poll.into_data() {
+                jbotci_interrupt::ChildPollData::Exited(status) => {
+                    signal_publisher_group(&mut child, command_status(status))
+                }
+                jbotci_interrupt::ChildPollData::Failed(error) => {
+                    signal_publisher_group(&mut child, Err(error.into()))
+                }
+                jbotci_interrupt::ChildPollData::Running
+                | jbotci_interrupt::ChildPollData::Interrupted => stop_publisher_child(
+                    &mut child,
+                    stop,
+                    Err(anyhow::anyhow!("Publisher command is still running")),
+                ),
+            };
         }
         let poll = jbotci_interrupt::poll_child(&mut child);
         let now = Instant::now();
@@ -860,14 +869,26 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
                         "Publisher command timed out after {} seconds",
                         timeout.as_secs_f64()
                     )),
-                    true,
+                );
+            }
+            jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
+                command_timed_out = true;
+                stopped = true;
+                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+                reader_deadline = stop;
+                break signal_publisher_group(
+                    &mut child,
+                    Err(anyhow::anyhow!(
+                        "Publisher command timed out after {} seconds",
+                        timeout.as_secs_f64()
+                    )),
                 );
             }
             jbotci_interrupt::WaitStepData::Failed(error) => {
                 stopped = true;
                 let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
                 reader_deadline = stop;
-                break stop_publisher_child(&mut child, stop, Err(error.into()), false);
+                break signal_publisher_group(&mut child, Err(error.into()));
             }
         }
     };
@@ -878,8 +899,8 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
     // A stop uses the instant computed at the kill.
     // A grandchild in a new session keeps the pipe.
     // An expired reader keeps an existing command timeout.
-    if !stopped && let Err(error) = jbotci_interrupt::PollableChild::kill_group(&mut child) {
-        result = attach_stop_error(result, error);
+    if !stopped {
+        result = signal_publisher_group(&mut child, result);
     }
     let worker_outcome = if let Some(outcome) = worker_outcome {
         outcome

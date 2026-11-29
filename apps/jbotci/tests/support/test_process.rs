@@ -73,19 +73,41 @@ impl TestProcess {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        if status.is_some() {
-            self.reaped.store(true, Ordering::SeqCst);
+        match self.child.try_wait() {
+            Ok(status) => {
+                if status.is_some() {
+                    self.reaped.store(true, Ordering::SeqCst);
+                }
+                Ok(status)
+            }
+            Err(error) => {
+                if error.kind() != io::ErrorKind::Interrupted {
+                    // A non-interrupt poll error means the child may already be reaped.
+                    // Do not kill later, because a kill can hit a reused pid.
+                    self.stop_started = true;
+                }
+                Err(error)
+            }
         }
-        Ok(status)
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.child.wait()?;
-        self.reaped.store(true, Ordering::SeqCst);
-        Ok(status)
+        match self.child.wait() {
+            Ok(status) => {
+                self.reaped.store(true, Ordering::SeqCst);
+                Ok(status)
+            }
+            Err(error) => {
+                if error.kind() != io::ErrorKind::Interrupted {
+                    // A non-interrupt wait error means the child may already be reaped.
+                    // Do not kill later, because a kill can hit a reused pid.
+                    self.stop_started = true;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Stop the child once and report a stop error.
@@ -106,7 +128,7 @@ impl TestProcess {
     /// The text is a group-kill error, a process-kill error, or one poll error.
     /// The caller leaves an unreaped child unreaped.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.stop_started || self.reaped.load(Ordering::SeqCst))]
     pub(crate) fn stop_once(&mut self) -> Option<String> {
         if self.stop_started || self.reaped.load(Ordering::SeqCst) {
             return None;
@@ -117,14 +139,10 @@ impl TestProcess {
             std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
             false,
         );
-        let reaped = matches!(
-            reap.as_data(),
-            jbotci_interrupt::ReapAfterKillData::Reaped { .. }
-        );
-        if reaped {
+        if reap.is_reaped() {
             self.reaped.store(true, Ordering::SeqCst);
         }
-        stop_failure_text(reap)
+        reap.failure_text()
     }
 
     /// Join every reader.
@@ -152,78 +170,15 @@ impl TestProcess {
 
     /// Reap the child when this owner has not reaped it, then join the readers.
     ///
-    /// `try_wait` stores the status after the first reap.
-    /// A kill after that reap can hit a pid that the OS reused.
-    /// Join after the reap.
-    /// A join before the reap can wait forever on a blocked read.
+    /// Uses the same bounded stop as `kill_and_wait`.
+    /// Join after the stop.
+    /// A join before the stop can wait forever on a blocked read.
     /// Errors are ignored so cleanup during unwind does not panic again.
     #[requires(true)]
     #[ensures(self.readers.is_empty())]
     pub(crate) fn finish_quiet(&mut self) {
-        self.reap_quiet();
+        let _ = self.stop_once();
         self.join_readers_quiet();
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn reap_quiet(&mut self) {
-        if self.stop_started || self.reaped.load(Ordering::SeqCst) {
-            return;
-        }
-        match self.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                // The same bounded stop as `kill_and_wait`.
-                // This path ignores the text so unwind does not panic again.
-                let _ = self.stop_once();
-            }
-            Err(_) => {
-                // `try_wait` failed, so the child may already be reaped.
-                // Do not kill. A kill here can hit a reused pid.
-                self.stop_started = true;
-                if self.child.wait().is_ok() {
-                    self.reaped.store(true, Ordering::SeqCst);
-                }
-            }
-        }
-    }
-}
-
-/// Text for a stop that failed.
-/// A group-kill error stays in the text.
-/// A process-kill error stays in the text.
-/// One poll error stays in the text.
-#[requires(true)]
-#[ensures(true)]
-fn stop_failure_text(
-    reap: jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>,
-) -> Option<String> {
-    let (group_error, kill_error, poll_error) = match reap.into_data() {
-        jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
-            (group_error, None, None)
-        }
-        jbotci_interrupt::ReapAfterKillData::Unreaped {
-            kill_error,
-            group_error,
-        } => (group_error, kill_error, None),
-        jbotci_interrupt::ReapAfterKillData::PollFailed { error, group_error } => {
-            (group_error, None, Some(error))
-        }
-    };
-    let mut parts = Vec::new();
-    if let Some(error) = group_error {
-        parts.push(format!("the group kill failed: {error}"));
-    }
-    if let Some(error) = kill_error {
-        parts.push(format!("the process kill failed: {error}"));
-    }
-    if let Some(error) = poll_error {
-        parts.push(error.to_string());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(". "))
     }
 }
 
