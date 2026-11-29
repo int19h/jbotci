@@ -414,7 +414,6 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
         && crate::is_indicator_word(indicator)
         && nai_bahe.iter().all(is_bahe_modifier_word)
         && nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
-#[derive(Serialize, Deserialize)]
 pub enum WithIndicators<T> {
     Plain(T),
     Emphasized {
@@ -429,6 +428,139 @@ pub enum WithIndicators<T> {
         nai_bahe: Vec<Word>,
         nai: Option<Word>,
     },
+}
+
+impl<T: Serialize> Serialize for WithIndicatorsData<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeStructVariant;
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Plain(word_like) => {
+                serializer.serialize_newtype_variant("WithIndicatorsData", 0, "Plain", word_like)
+            }
+            Self::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WithIndicatorsData",
+                    1,
+                    "Emphasized",
+                    3,
+                )?;
+                state.serialize_field("bahe", bahe)?;
+                state.serialize_field("extra_bahe", extra_bahe)?;
+                state.serialize_field("word_like", word_like)?;
+                state.end()
+            }
+            Self::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+            } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WithIndicatorsData",
+                    2,
+                    "WithIndicator",
+                    5,
+                )?;
+                state.serialize_field("base", base)?;
+                state.serialize_field("indicator_bahe", indicator_bahe)?;
+                state.serialize_field("indicator", indicator)?;
+                state.serialize_field("nai_bahe", nai_bahe)?;
+                state.serialize_field("nai", nai)?;
+                state.end()
+            }
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.as_data().serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for WithIndicatorsData<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[invariant(true)]
+        #[invariant(::Plain(_) => true)]
+        #[invariant(::Emphasized { .. } => true)]
+        #[invariant(::WithIndicator { .. } => true)]
+        #[derive(Deserialize)]
+        #[serde(rename = "WithIndicatorsData")]
+        enum WithIndicatorsDataSerde<T> {
+            Plain(T),
+            Emphasized {
+                bahe: Word,
+                extra_bahe: Vec<Word>,
+                word_like: T,
+            },
+            WithIndicator {
+                base: Arc<WithIndicators<T>>,
+                indicator_bahe: Vec<Word>,
+                indicator: Word,
+                nai_bahe: Vec<Word>,
+                nai: Option<Word>,
+            },
+        }
+        jbotci_tree::with_tree_stack(|| {
+            match WithIndicatorsDataSerde::<T>::deserialize(deserializer)? {
+                WithIndicatorsDataSerde::Plain(word_like) => Ok(Self::Plain(word_like)),
+                WithIndicatorsDataSerde::Emphasized {
+                    bahe,
+                    extra_bahe,
+                    word_like,
+                } => Ok(Self::Emphasized {
+                    bahe,
+                    extra_bahe,
+                    word_like,
+                }),
+                WithIndicatorsDataSerde::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                } => Ok(Self::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                }),
+            }
+        })
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let data = WithIndicatorsData::<T>::deserialize(deserializer)?;
+        Self::try_from_data(data).map_err(serde::de::Error::custom)
+    }
 }
 
 impl<T> Drop for WithIndicatorsData<T> {

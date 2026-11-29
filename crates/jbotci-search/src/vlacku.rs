@@ -841,58 +841,72 @@ fn dictionary_lookup_targets(word_like: &WordLike) -> Vec<ParsedWordLookupTarget
     targets
 }
 
+#[invariant(true)]
+#[invariant(::WordLike(_) => true)]
+#[invariant(::Word(_) => true)]
+enum WordLikeLookupStep<'word> {
+    WordLike(&'word WordLike),
+    Word(&'word Word),
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn push_dictionary_lookup_targets(word_like: &WordLike, targets: &mut Vec<ParsedWordLookupTarget>) {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => {
-            push_word_lookup_target(word, targets);
-        }
-        data!(WordLike::QuotedWord { zo, word }) => {
-            push_word_lookup_target(zo, targets);
-            push_word_lookup_target(word, targets);
-        }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            push_word_lookup_target(mahoi, targets);
-            push_word_lookup_target(word, targets);
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            closing_delimiter,
-            ..
-        }) => {
-            push_word_lookup_target(zoi, targets);
-            push_word_lookup_target(opening_delimiter, targets);
-            push_word_lookup_target(closing_delimiter, targets);
-        }
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            lehu,
-        }) => {
-            push_word_lookup_target(lohu, targets);
-            for word in quoted_words {
-                push_word_lookup_target(word, targets);
-            }
-            push_word_lookup_target(lehu, targets);
-        }
-        data!(WordLike::DelimitedWordQuote { marker, .. }) => {
-            push_word_lookup_target(marker, targets);
-        }
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            for run in runs {
-                push_word_lookup_target(&run.marker, targets);
-                for word in &run.words {
-                    push_dictionary_lookup_targets(&word.word, targets);
+    let mut pending = vec![WordLikeLookupStep::WordLike(word_like)];
+    while let Some(step) = pending.pop() {
+        match step {
+            WordLikeLookupStep::Word(word) => push_word_lookup_target(word, targets),
+            WordLikeLookupStep::WordLike(word_like) => match word_like.as_data() {
+                data!(WordLike::PlainWord(word)) => {
+                    push_word_lookup_target(word, targets);
                 }
-            }
-            push_word_lookup_target(lehai, targets);
-        }
-        data!(WordLike::LerfuWord { .. }) | data!(WordLike::ZeiCompound { .. }) => {
-            if let Some(target) = word_like_lookup_target(word_like) {
-                targets.push(target);
-            }
+                data!(WordLike::QuotedWord { zo, word }) => {
+                    push_word_lookup_target(zo, targets);
+                    push_word_lookup_target(word, targets);
+                }
+                data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                    push_word_lookup_target(mahoi, targets);
+                    push_word_lookup_target(word, targets);
+                }
+                data!(WordLike::DelimitedNonLojbanQuote {
+                    zoi,
+                    opening_delimiter,
+                    closing_delimiter,
+                    ..
+                }) => {
+                    push_word_lookup_target(zoi, targets);
+                    push_word_lookup_target(opening_delimiter, targets);
+                    push_word_lookup_target(closing_delimiter, targets);
+                }
+                data!(WordLike::QuotedWords {
+                    lohu,
+                    quoted_words,
+                    lehu,
+                }) => {
+                    push_word_lookup_target(lohu, targets);
+                    for word in quoted_words {
+                        push_word_lookup_target(word, targets);
+                    }
+                    push_word_lookup_target(lehu, targets);
+                }
+                data!(WordLike::DelimitedWordQuote { marker, .. }) => {
+                    push_word_lookup_target(marker, targets);
+                }
+                data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                    pending.push(WordLikeLookupStep::Word(lehai));
+                    for run in runs.iter().rev() {
+                        for word in run.words.iter().rev() {
+                            pending.push(WordLikeLookupStep::WordLike(&word.word));
+                        }
+                        pending.push(WordLikeLookupStep::Word(&run.marker));
+                    }
+                }
+                data!(WordLike::LerfuWord { .. }) | data!(WordLike::ZeiCompound { .. }) => {
+                    if let Some(target) = word_like_lookup_target(word_like) {
+                        targets.push(target);
+                    }
+                }
+            },
         }
     }
 }
@@ -1959,83 +1973,76 @@ fn flattened_word_like_phonemes(word_like: &WordLike) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn append_word_like_phonemes(mut word_like: &WordLike, output: &mut String) {
-    let mut trailing: Vec<&Word> = Vec::new();
-    loop {
-        match word_like.as_data() {
-            data!(WordLike::LerfuWord { base, bu }) => {
-                trailing.push(bu);
-                word_like = base;
-            }
-            data!(WordLike::ZeiCompound { left, zei, right }) => {
-                trailing.push(right);
-                trailing.push(zei);
-                word_like = left;
-            }
-            data!(WordLike::PlainWord(word)) => {
-                append_word_phonemes(word, output);
-                break;
-            }
-            data!(WordLike::QuotedWord { zo, word }) => {
-                append_word_phonemes(zo, output);
-                append_surface_chunk(
-                    output,
-                    &quoted_words_phonemes(std::iter::once(word.as_ref())),
-                );
-                break;
-            }
-            data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-                append_word_phonemes(mahoi, output);
-                append_surface_chunk(
-                    output,
-                    &quoted_words_phonemes(std::iter::once(word.as_ref())),
-                );
-                break;
-            }
-            data!(WordLike::DelimitedNonLojbanQuote {
-                zoi,
-                opening_delimiter,
-                quoted_text,
-                closing_delimiter,
-            }) => {
-                append_word_phonemes(zoi, output);
-                append_word_phonemes(opening_delimiter, output);
-                append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
-                append_word_phonemes(closing_delimiter, output);
-                break;
-            }
-            data!(WordLike::QuotedWords {
-                lohu,
-                quoted_words,
-                lehu,
-            }) => {
-                append_word_phonemes(lohu, output);
-                append_surface_chunk(output, &quoted_words_phonemes(quoted_words.iter()));
-                append_word_phonemes(lehu, output);
-                break;
-            }
-            data!(WordLike::DelimitedWordQuote {
-                marker,
-                quoted_text,
-            }) => {
-                append_word_phonemes(marker, output);
-                append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
-                break;
-            }
-            data!(WordLike::ReplacementQuote { runs, lehai }) => {
-                for run in runs {
-                    append_word_phonemes(&run.marker, output);
-                    for word in &run.words {
-                        append_word_like_phonemes(&word.word, output);
+fn append_word_like_phonemes(word_like: &WordLike, output: &mut String) {
+    let mut pending = vec![WordLikeLookupStep::WordLike(word_like)];
+    while let Some(step) = pending.pop() {
+        match step {
+            WordLikeLookupStep::Word(word) => append_word_phonemes(word, output),
+            WordLikeLookupStep::WordLike(word_like) => match word_like.as_data() {
+                data!(WordLike::LerfuWord { base, bu }) => {
+                    pending.push(WordLikeLookupStep::Word(bu));
+                    pending.push(WordLikeLookupStep::WordLike(base));
+                }
+                data!(WordLike::ZeiCompound { left, zei, right }) => {
+                    pending.push(WordLikeLookupStep::Word(right));
+                    pending.push(WordLikeLookupStep::Word(zei));
+                    pending.push(WordLikeLookupStep::WordLike(left));
+                }
+                data!(WordLike::PlainWord(word)) => {
+                    append_word_phonemes(word, output);
+                }
+                data!(WordLike::QuotedWord { zo, word }) => {
+                    append_word_phonemes(zo, output);
+                    append_surface_chunk(
+                        output,
+                        &quoted_words_phonemes(std::iter::once(word.as_ref())),
+                    );
+                }
+                data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
+                    append_word_phonemes(mahoi, output);
+                    append_surface_chunk(
+                        output,
+                        &quoted_words_phonemes(std::iter::once(word.as_ref())),
+                    );
+                }
+                data!(WordLike::DelimitedNonLojbanQuote {
+                    zoi,
+                    opening_delimiter,
+                    quoted_text,
+                    closing_delimiter,
+                }) => {
+                    append_word_phonemes(zoi, output);
+                    append_word_phonemes(opening_delimiter, output);
+                    append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
+                    append_word_phonemes(closing_delimiter, output);
+                }
+                data!(WordLike::QuotedWords {
+                    lohu,
+                    quoted_words,
+                    lehu,
+                }) => {
+                    append_word_phonemes(lohu, output);
+                    append_surface_chunk(output, &quoted_words_phonemes(quoted_words.iter()));
+                    append_word_phonemes(lehu, output);
+                }
+                data!(WordLike::DelimitedWordQuote {
+                    marker,
+                    quoted_text,
+                }) => {
+                    append_word_phonemes(marker, output);
+                    append_surface_chunk(output, &quoted_text_phonemes(quoted_text));
+                }
+                data!(WordLike::ReplacementQuote { runs, lehai }) => {
+                    pending.push(WordLikeLookupStep::Word(lehai));
+                    for run in runs.iter().rev() {
+                        for word in run.words.iter().rev() {
+                            pending.push(WordLikeLookupStep::WordLike(&word.word));
+                        }
+                        pending.push(WordLikeLookupStep::Word(&run.marker));
                     }
                 }
-                append_word_phonemes(lehai, output);
-                break;
-            }
+            },
         }
-    }
-    for word in trailing.into_iter().rev() {
-        append_word_phonemes(word, output);
     }
 }
 
@@ -5373,5 +5380,60 @@ mod bounded_dictionary_tests {
             dictionary_cards_for_word_likes_with_limit(dictionary, &repeated, exact).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_replacement_quote_chains_lookup_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let dictionary = jbotci_dictionary_data::english();
+                for source in [
+                    format!("lo'ai broda .y bu sa'ai brode le'ai{}", " bu".repeat(5_000)),
+                    format!(
+                        "lo'ai broda .y bu sa'ai brode le'ai{}",
+                        " zei broda".repeat(5_000)
+                    ),
+                ] {
+                    let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                        .expect("deep replacement quote chain segments");
+                    assert_eq!(words.len(), 1);
+                    let phonemes = flattened_word_like_phonemes(&words[0]);
+                    assert!(phonemes.contains("bróda"), "phonemes={phonemes}");
+                    assert!(phonemes.contains("bróde"), "phonemes={phonemes}");
+                    let targets = dictionary_lookup_targets(&words[0]);
+                    assert!(targets.is_empty());
+                    let _ = dictionary_cards_for_word_likes(dictionary, &words);
+                    drop(targets);
+                    drop(phonemes);
+                    drop(words);
+                }
+
+                let plain_zei = format!("broda{}", " zei broda".repeat(5_000));
+                let plain_zei_words = jbotci_morphology::segment_words_with_modifiers(&plain_zei)
+                    .expect("deep plain zei chain segments");
+                let plain_zei_targets = dictionary_lookup_targets(&plain_zei_words[0]);
+                assert_eq!(plain_zei_targets.len(), 1);
+                drop(plain_zei_targets);
+                drop(plain_zei_words);
+
+                let quote_source = format!(
+                    "lo'ai{} sa'ai{} le'ai",
+                    " .y bu".repeat(1_000),
+                    " broda".repeat(1_000)
+                );
+                let quote_words = jbotci_morphology::segment_words_with_modifiers(&quote_source)
+                    .expect("wide replacement quote segments");
+                let quote_cards = dictionary_cards_for_word_likes(dictionary, &quote_words);
+                assert!(!quote_cards.is_empty());
+                drop(quote_cards);
+                drop(quote_words);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep replacement quote lookup test");
     }
 }

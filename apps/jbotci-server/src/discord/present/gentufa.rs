@@ -172,7 +172,8 @@ fn append_fragments(
 ) {
     let text_scope_owner = output.scope();
     let text_scope = &text_scope_owner;
-    for fragment in fragments {
+    let mut pending: Vec<&GentufaBracketFragment> = fragments.iter().rev().collect();
+    while let Some(fragment) = pending.pop() {
         match fragment {
             GentufaBracketFragment::Text { text, role } => {
                 match role {
@@ -209,7 +210,9 @@ fn append_fragments(
                     }
                 }
             }
-            GentufaBracketFragment::Span { children, .. } => append_fragments(children, output),
+            GentufaBracketFragment::Span { children, .. } => {
+                pending.extend(children.iter().rev());
+            }
         }
     }
 }

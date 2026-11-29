@@ -454,44 +454,44 @@ fn build_definition_place_map(blocks: &[DefinitionPlaceBlock]) -> DefinitionPlac
 
 #[requires(true)]
 #[ensures(true)]
-fn find_place_var(input: &str) -> Option<(PlaceId, &str)> {
-    if input.is_empty() || input.starts_with('$') {
-        return None;
-    }
-    if let Some((letter, rest)) = try_multi_letter_var_brace(input) {
-        let (digits, rest_digits) = span_ascii_digits(rest);
-        if !digits.is_empty() {
-            if let Some(after_close) = rest_digits.strip_prefix('}') {
-                return Some((place_id(letter, digits)?, after_close));
-            }
-        }
-    }
-    if let Some((letter, rest)) = try_multi_letter_var(input) {
-        let (digits, rest_digits) = span_ascii_digits(rest);
-        if !digits.is_empty() {
-            return Some((place_id(letter, digits)?, rest_digits));
-        }
-    }
-    let mut chars = input.chars();
-    let character = chars.next()?;
-    let rest = chars.as_str();
-    if is_var_letter(character) {
-        if let Some(after_prefix) = rest.strip_prefix("_{") {
-            let (digits, rest_digits) = span_ascii_digits(after_prefix);
+fn find_place_var(mut input: &str) -> Option<(PlaceId, &str)> {
+    while !input.is_empty() && !input.starts_with('$') {
+        if let Some((letter, rest)) = try_multi_letter_var_brace(input) {
+            let (digits, rest_digits) = span_ascii_digits(rest);
             if !digits.is_empty() {
                 if let Some(after_close) = rest_digits.strip_prefix('}') {
-                    return Some((place_id(&character.to_string(), digits)?, after_close));
+                    return Some((place_id(letter, digits)?, after_close));
                 }
             }
         }
-        if let Some(after_prefix) = rest.strip_prefix('_') {
-            let (digits, rest_digits) = span_ascii_digits(after_prefix);
+        if let Some((letter, rest)) = try_multi_letter_var(input) {
+            let (digits, rest_digits) = span_ascii_digits(rest);
             if !digits.is_empty() {
-                return Some((place_id(&character.to_string(), digits)?, rest_digits));
+                return Some((place_id(letter, digits)?, rest_digits));
             }
         }
+        let mut chars = input.chars();
+        let character = chars.next()?;
+        let rest = chars.as_str();
+        if is_var_letter(character) {
+            if let Some(after_prefix) = rest.strip_prefix("_{") {
+                let (digits, rest_digits) = span_ascii_digits(after_prefix);
+                if !digits.is_empty() {
+                    if let Some(after_close) = rest_digits.strip_prefix('}') {
+                        return Some((place_id(&character.to_string(), digits)?, after_close));
+                    }
+                }
+            }
+            if let Some(after_prefix) = rest.strip_prefix('_') {
+                let (digits, rest_digits) = span_ascii_digits(after_prefix);
+                if !digits.is_empty() {
+                    return Some((place_id(&character.to_string(), digits)?, rest_digits));
+                }
+            }
+        }
+        input = rest;
     }
-    find_place_var(rest)
+    None
 }
 
 #[requires(!letter.is_empty())]

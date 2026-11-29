@@ -1281,13 +1281,14 @@ fn collect_bracket_fragments_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     fragments: &[GentufaBracketFragment],
 ) {
-    for fragment in fragments {
+    let mut pending: Vec<&GentufaBracketFragment> = fragments.iter().rev().collect();
+    while let Some(fragment) = pending.pop() {
         match fragment {
             GentufaBracketFragment::Text { text, .. } => {
                 push_page_find_entry(entries, text.clone())
             }
             GentufaBracketFragment::Span { children, .. } => {
-                collect_bracket_fragments_page_find_entries(entries, children);
+                pending.extend(children.iter().rev());
             }
         }
     }

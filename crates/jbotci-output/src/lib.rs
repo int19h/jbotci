@@ -97,8 +97,6 @@ pub struct BracketSourceRange {
 #[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Span { .. } => true)]
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum BracketSourceFragment {
     Text {
         text: String,
@@ -107,10 +105,141 @@ pub enum BracketSourceFragment {
     },
     Span {
         range: Option<BracketSourceRange>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         constructs: Vec<BracketSourceConstruct>,
         children: Vec<BracketSourceFragment>,
     },
+}
+
+impl Serialize for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, range, role } => {
+                let mut state = serializer.serialize_struct("BracketSourceFragment", 4)?;
+                state.serialize_field("kind", "text")?;
+                state.serialize_field("text", text)?;
+                state.serialize_field("range", range)?;
+                state.serialize_field("role", role)?;
+                state.end()
+            }
+            Self::Span {
+                range,
+                constructs,
+                children,
+            } => {
+                let field_count = if constructs.is_empty() { 3 } else { 4 };
+                let mut state =
+                    serializer.serialize_struct("BracketSourceFragment", field_count)?;
+                state.serialize_field("kind", "span")?;
+                state.serialize_field("range", range)?;
+                if !constructs.is_empty() {
+                    state.serialize_field("constructs", constructs)?;
+                }
+                state.serialize_field("children", children)?;
+                state.end()
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for BracketSourceFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Deserialize directly via MapAccess instead of `#[serde(tag = "kind")]`
+        // so recursive `children` do not buffer the entire subtree through
+        // `serde::private::de::Content` without stack growth.
+        #[invariant(true)]
+        struct BracketSourceFragmentVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BracketSourceFragmentVisitor {
+            type Value = BracketSourceFragment;
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a tagged BracketSourceFragment object")
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut kind: Option<String> = None;
+                let mut text: Option<String> = None;
+                let mut range: Option<Option<BracketSourceRange>> = None;
+                let mut role: Option<BracketSourceFragmentRole> = None;
+                let mut constructs: Option<Vec<BracketSourceConstruct>> = None;
+                let mut children: Option<Vec<BracketSourceFragment>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "kind" => {
+                            if kind.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            kind = Some(map.next_value()?);
+                        }
+                        "text" => {
+                            if text.is_some() {
+                                return Err(serde::de::Error::duplicate_field("text"));
+                            }
+                            text = Some(map.next_value()?);
+                        }
+                        "range" => {
+                            if range.is_some() {
+                                return Err(serde::de::Error::duplicate_field("range"));
+                            }
+                            range = Some(map.next_value()?);
+                        }
+                        "role" => {
+                            if role.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            role = Some(map.next_value()?);
+                        }
+                        "constructs" => {
+                            if constructs.is_some() {
+                                return Err(serde::de::Error::duplicate_field("constructs"));
+                            }
+                            constructs = Some(map.next_value()?);
+                        }
+                        "children" => {
+                            if children.is_some() {
+                                return Err(serde::de::Error::duplicate_field("children"));
+                            }
+                            children = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                match kind.as_str() {
+                    "text" => Ok(BracketSourceFragment::Text {
+                        text: text.ok_or_else(|| serde::de::Error::missing_field("text"))?,
+                        range: range.unwrap_or(None),
+                        role: role.ok_or_else(|| serde::de::Error::missing_field("role"))?,
+                    }),
+                    "span" => Ok(BracketSourceFragment::Span {
+                        range: range.unwrap_or(None),
+                        constructs: constructs.unwrap_or_default(),
+                        children: children
+                            .ok_or_else(|| serde::de::Error::missing_field("children"))?,
+                    }),
+                    other => Err(serde::de::Error::unknown_variant(other, &["text", "span"])),
+                }
+            }
+        }
+
+        jbotci_tree::with_tree_stack(|| deserializer.deserialize_map(BracketSourceFragmentVisitor))
+    }
 }
 
 impl Drop for BracketSourceFragment {
@@ -462,6 +591,117 @@ impl Default for TreeRenderOptions {
     }
 }
 
+/// Tears down a `serde_json::Value` iteratively so deeply nested JSON trees
+/// cannot overflow the thread stack on drop.
+#[requires(true)]
+#[ensures(true)]
+pub fn drop_json_value(value: Value) {
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(entries) => {
+                for (_, child) in entries {
+                    pending.push(child);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+}
+
+/// Compares two `serde_json::Value` trees iteratively so deeply nested JSON
+/// trees cannot overflow the thread stack during equality checks.
+#[requires(true)]
+#[ensures(true)]
+pub fn json_values_eq(left: &Value, right: &Value) -> bool {
+    let mut pending = vec![(left, right)];
+    while let Some((left, right)) = pending.pop() {
+        match (left, right) {
+            (Value::Null, Value::Null) => {}
+            (Value::Bool(left), Value::Bool(right)) if left == right => {}
+            (Value::Number(left), Value::Number(right)) if left == right => {}
+            (Value::String(left), Value::String(right)) if left == right => {}
+            (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+                pending.extend(left.iter().zip(right.iter()));
+            }
+            (Value::Object(left), Value::Object(right)) if left.len() == right.len() => {
+                for (key, left_value) in left {
+                    let Some(right_value) = right.get(key) else {
+                        return false;
+                    };
+                    pending.push((left_value, right_value));
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Parses JSON bytes into a `serde_json::Value` without the default recursion
+/// limit and with dynamic stack growth for deeply nested trees.
+#[requires(true)]
+#[ensures(true)]
+pub fn deserialize_json_value_from_slice(bytes: &[u8]) -> Result<Value, OutputError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.disable_recursion_limit();
+    Value::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
+        .map_err(|error| OutputError::Json(error.to_string()))
+}
+
+/// Serializes any `Serialize` value into a `serde_json::Value` using dynamic
+/// stack growth so deeply nested parser trees cannot overflow a small stack.
+#[requires(true)]
+#[ensures(true)]
+pub fn serialize_to_json_value<T: Serialize>(value: &T) -> Result<Value, OutputError> {
+    let mut bytes = Vec::new();
+    let mut serializer = serde_json::Serializer::new(&mut bytes);
+    let serializer = serde_stacker::Serializer::new(&mut serializer);
+    value
+        .serialize(serializer)
+        .map_err(|source| OutputError::Json(source.to_string()))?;
+    deserialize_json_value_from_slice(&bytes)
+}
+
+#[invariant(true)]
+pub(crate) struct GuardedJsonValue(Value);
+
+impl GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn new(value: Value) -> Self {
+        Self(value)
+    }
+}
+
+impl std::ops::Deref for GuardedJsonValue {
+    type Target = Value;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let value = std::mem::replace(&mut self.0, Value::Null);
+        drop_json_value(value);
+    }
+}
+
 /// Serialize a projection before its JSON buffer can exceed the limit.
 #[requires(true)]
 #[ensures(true)]
@@ -471,11 +711,7 @@ pub fn compact_json_value_with_limit<T: Serialize>(
 ) -> Result<Value, OutputError> {
     let bytes =
         budget::bounded_json(value, limit).map_err(|error| OutputError::from_json(error, limit))?;
-    let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
-    deserializer.disable_recursion_limit();
-    Value::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
-        .map(compact_json_shape)
-        .map_err(|error| OutputError::Json(error.to_string()))
+    deserialize_json_value_from_slice(&bytes).map(compact_json_shape)
 }
 
 #[requires(true)]
@@ -506,11 +742,8 @@ pub fn compact_json_string_with_limits<T: Serialize>(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    render_compact_json_value_with_limit(
-        &compact_json_value_with_limit(value, projection_limit)?,
-        options,
-        text_limit,
-    )
+    let value = GuardedJsonValue::new(compact_json_value_with_limit(value, projection_limit)?);
+    render_compact_json_value_with_limit(&value, options, text_limit)
 }
 
 #[requires(true)]
@@ -521,7 +754,7 @@ pub fn compact_generated_model_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value = compact_json_value_with_limit(tree, projection_limit)?;
+    let mut value = GuardedJsonValue::new(compact_json_value_with_limit(tree, projection_limit)?);
     if options.show_elided {
         json::insert_generated_model_elided_terminators(&mut value, options);
     }
@@ -532,18 +765,7 @@ pub fn compact_generated_model_json_string_with_limits(
 #[requires(true)]
 #[ensures(true)]
 pub fn compact_json_value<T: Serialize>(value: &T) -> Result<Value, OutputError> {
-    let mut bytes = Vec::new();
-    let mut serializer = serde_json::Serializer::new(&mut bytes);
-    let serializer = serde_stacker::Serializer::new(&mut serializer);
-    value
-        .serialize(serializer)
-        .map_err(|source| OutputError::Json(source.to_string()))?;
-    let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
-    deserializer.disable_recursion_limit();
-    let deserializer = serde_stacker::Deserializer::new(&mut deserializer);
-    Value::deserialize(deserializer)
-        .map(compact_json_shape)
-        .map_err(|source| OutputError::Json(source.to_string()))
+    serialize_to_json_value(value).map(compact_json_shape)
 }
 
 #[requires(true)]
@@ -558,11 +780,8 @@ pub fn compact_json_string_with_options<T: Serialize>(
     value: &T,
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    Ok(format_compact_json_value(
-        &compact_json_value(value)?,
-        0,
-        options,
-    ))
+    let value = GuardedJsonValue::new(compact_json_value(value)?);
+    Ok(format_compact_json_value(&value, 0, options))
 }
 
 #[requires(true)]
@@ -580,11 +799,8 @@ pub fn compact_morphology_json_string_with_options(
     words: &[WordLike],
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    Ok(format_compact_json_value(
-        &json::morphology_json_value(words, options.phonemes),
-        0,
-        options,
-    ))
+    let value = GuardedJsonValue::new(json::morphology_json_value(words, options.phonemes));
+    Ok(format_compact_json_value(&value, 0, options))
 }
 
 #[requires(true)]
@@ -605,7 +821,10 @@ pub fn compact_morphology_json_string_with_limits(
     text_limit: budget::ByteLimit,
     projection_limit: budget::ByteLimit,
 ) -> Result<String, OutputError> {
-    let mut value = json::morphology_projection_with_limit(words, projection_limit)?;
+    let mut value = GuardedJsonValue::new(json::morphology_projection_with_limit(
+        words,
+        projection_limit,
+    )?);
     json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
     render_compact_json_value_with_limit(&value, options, text_limit)
 }
@@ -631,7 +850,7 @@ pub fn compact_generated_model_json_string_with_options(
     tree: &jbotci_syntax::generated_model::TextSyntax,
     options: JsonRenderOptions,
 ) -> Result<String, OutputError> {
-    let mut value = compact_json_value(tree)?;
+    let mut value = GuardedJsonValue::new(compact_json_value(tree)?);
     if options.show_elided {
         json::insert_generated_model_elided_terminators(&mut value, options);
     }
@@ -692,60 +911,190 @@ pub fn pretty_generated_model_brackets_with_options(
     brackets::pretty_generated_model_brackets_with_options(tree, source, options)
 }
 
+#[invariant(true)]
+#[invariant(::Array { .. } => true)]
+#[invariant(::Object { .. } => true)]
+#[invariant(::KindConstructor { .. } => true)]
+#[invariant(::SinglePayload { .. } => true)]
+enum CompactJsonFrame {
+    Array {
+        remaining: std::vec::IntoIter<Value>,
+        compacted: Vec<Value>,
+    },
+    Object {
+        remaining: serde_json::map::IntoIter,
+        current_key: String,
+        compacted: serde_json::Map<String, Value>,
+    },
+    KindConstructor {
+        constructor: &'static str,
+        remaining: serde_json::map::IntoIter,
+        current_key: String,
+        payload: serde_json::Map<String, Value>,
+    },
+    SinglePayload {
+        constructor: String,
+    },
+}
+
 #[requires(true)]
 #[ensures(true)]
-fn compact_json_shape(value: Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(compact_json_shape)
-                .filter(|value| !is_omitted_compact_value(value))
-                .collect(),
-        ),
-        Value::Object(mut object) => {
-            if let Some(span) = compact_span_object(&object) {
-                return span;
+fn compact_json_shape(mut current: Value) -> Value {
+    let mut stack: Vec<CompactJsonFrame> = Vec::new();
+    loop {
+        let mut completed = loop {
+            match current {
+                Value::Array(items) => {
+                    let mut remaining = items.into_iter();
+                    if let Some(first) = remaining.next() {
+                        stack.push(CompactJsonFrame::Array {
+                            remaining,
+                            compacted: Vec::new(),
+                        });
+                        current = first;
+                    } else {
+                        break Value::Array(Vec::new());
+                    }
+                }
+                Value::Object(mut object) => {
+                    if let Some(span) = compact_span_object(&object) {
+                        drop_json_value(Value::Object(object));
+                        break span;
+                    }
+                    if let Some((constructor, payload)) =
+                        take_single_payload_constructor(&mut object)
+                    {
+                        stack.push(CompactJsonFrame::SinglePayload { constructor });
+                        current = payload;
+                        continue;
+                    }
+                    if let Some(removed_kind) = object.remove("kind") {
+                        if let Value::String(kind) = removed_kind {
+                            if let Some(constructor) = compact_constructor_name(&kind) {
+                                let mut remaining = object.into_iter();
+                                if let Some((first_key, first_value)) = remaining.next() {
+                                    stack.push(CompactJsonFrame::KindConstructor {
+                                        constructor,
+                                        remaining,
+                                        current_key: first_key,
+                                        payload: serde_json::Map::new(),
+                                    });
+                                    current = first_value;
+                                    continue;
+                                }
+                                break Value::Object(
+                                    [(
+                                        constructor.to_owned(),
+                                        Value::Object(serde_json::Map::new()),
+                                    )]
+                                    .into_iter()
+                                    .collect(),
+                                );
+                            }
+                            object.insert("kind".to_owned(), Value::String(kind));
+                        } else {
+                            drop_json_value(removed_kind);
+                        }
+                    }
+                    let mut remaining = object.into_iter();
+                    if let Some((first_key, first_value)) = remaining.next() {
+                        stack.push(CompactJsonFrame::Object {
+                            remaining,
+                            current_key: first_key,
+                            compacted: serde_json::Map::new(),
+                        });
+                        current = first_value;
+                    } else {
+                        break Value::Object(serde_json::Map::new());
+                    }
+                }
+                other => break other,
             }
-            if let Some(value) = compact_constructor_object(&object) {
-                return value;
-            }
-            if let Some(Value::String(kind)) = object.remove("kind") {
-                if let Some(constructor) = compact_constructor_name(&kind) {
-                    let payload = object
-                        .into_iter()
-                        .filter_map(|(key, value)| {
-                            let value = compact_json_shape(value);
-                            (!is_omitted_compact_value(&value)).then_some((key, value))
-                        })
-                        .collect();
-                    return Value::Object(
+        };
+
+        loop {
+            let Some(frame) = stack.pop() else {
+                return completed;
+            };
+            match frame {
+                CompactJsonFrame::Array {
+                    mut remaining,
+                    mut compacted,
+                } => {
+                    if !is_omitted_compact_value(&completed) {
+                        compacted.push(completed);
+                    }
+                    if let Some(next) = remaining.next() {
+                        stack.push(CompactJsonFrame::Array {
+                            remaining,
+                            compacted,
+                        });
+                        current = next;
+                        break;
+                    }
+                    completed = Value::Array(compacted);
+                }
+                CompactJsonFrame::KindConstructor {
+                    constructor,
+                    mut remaining,
+                    current_key,
+                    mut payload,
+                } => {
+                    if !is_omitted_compact_value(&completed) {
+                        payload.insert(current_key, completed);
+                    }
+                    if let Some((next_key, next_value)) = remaining.next() {
+                        stack.push(CompactJsonFrame::KindConstructor {
+                            constructor,
+                            remaining,
+                            current_key: next_key,
+                            payload,
+                        });
+                        current = next_value;
+                        break;
+                    }
+                    completed = Value::Object(
                         [(constructor.to_owned(), Value::Object(payload))]
                             .into_iter()
                             .collect(),
                     );
                 }
-                object.insert("kind".to_owned(), Value::String(kind));
-            }
-            let mut compacted = object
-                .into_iter()
-                .filter_map(|(key, value)| {
-                    let value = compact_json_shape(value);
-                    (!is_omitted_compact_value(&value)).then_some((key, value))
-                })
-                .collect::<serde_json::Map<_, _>>();
-            if let Some(leading_indicators) = compacted.remove("leading_indicators") {
-                let leading_indicators = compact_leading_indicators(leading_indicators);
-                if !is_omitted_compact_value(&leading_indicators) {
-                    compacted.insert("leading_indicators".to_owned(), leading_indicators);
+                CompactJsonFrame::SinglePayload { constructor } => {
+                    completed = Value::Object([(constructor, completed)].into_iter().collect());
+                }
+                CompactJsonFrame::Object {
+                    mut remaining,
+                    current_key,
+                    mut compacted,
+                } => {
+                    if !is_omitted_compact_value(&completed) {
+                        compacted.insert(current_key, completed);
+                    }
+                    if let Some((next_key, next_value)) = remaining.next() {
+                        stack.push(CompactJsonFrame::Object {
+                            remaining,
+                            current_key: next_key,
+                            compacted,
+                        });
+                        current = next_value;
+                        break;
+                    }
+                    if let Some(leading_indicators) = compacted.remove("leading_indicators") {
+                        let leading_indicators = compact_leading_indicators(leading_indicators);
+                        if !is_omitted_compact_value(&leading_indicators) {
+                            compacted.insert("leading_indicators".to_owned(), leading_indicators);
+                        }
+                    }
+                    if let Some((constructor, payload)) =
+                        take_single_payload_constructor(&mut compacted)
+                    {
+                        completed = Value::Object([(constructor, payload)].into_iter().collect());
+                    } else {
+                        completed = Value::Object(compacted);
+                    }
                 }
             }
-            if let Some(value) = compact_constructor_object(&compacted) {
-                return value;
-            }
-            Value::Object(compacted)
         }
-        other => other,
     }
 }
 
@@ -812,44 +1161,63 @@ fn compact_leading_indicators(value: Value) -> Value {
 #[requires(true)]
 #[ensures(true)]
 fn compact_leading_indicator(value: Value) -> Vec<Value> {
-    let value = compact_json_shape(value);
-    let Value::Object(object) = &value else {
-        return vec![value];
-    };
-    if object.len() != 1 {
-        return vec![value];
-    }
-    let Some((constructor, payload)) = object.iter().next() else {
-        return vec![value];
-    };
-    if constructor != "WithIndicator" {
-        return vec![value];
-    }
-    let Value::Object(payload) = payload else {
-        return vec![value];
-    };
-    let Some(base) = payload.get("base") else {
-        return vec![value];
-    };
-    let mut indicators = compact_leading_indicator(base.clone());
-    if indicators.is_empty() || !indicators.iter().all(is_indicator_record) {
-        return vec![value];
-    }
-    let mut current = serde_json::Map::new();
-    if let Some(indicator) = payload.get("indicator") {
-        current.insert(
-            "indicator".to_owned(),
-            compact_json_shape(indicator.clone()),
-        );
-    }
-    if let Some(nai) = payload.get("nai") {
-        let nai = compact_json_shape(nai.clone());
-        if !is_omitted_compact_value(&nai) {
-            current.insert("nai".to_owned(), nai);
+    // Check iteratively whether the entire `WithIndicator` chain flattens:
+    // every peeled inner layer and the leaf `base` must be an indicator record,
+    // otherwise the wrapper fails `all(is_indicator_record)` and stays intact.
+    let mut depth = 0usize;
+    let mut cursor = &value;
+    loop {
+        let Value::Object(object) = cursor else {
+            break;
+        };
+        if object.len() != 1 {
+            break;
         }
+        let Some((constructor, Value::Object(payload))) = object.iter().next() else {
+            break;
+        };
+        if constructor != "WithIndicator" {
+            break;
+        }
+        let Some(base) = payload.get("base") else {
+            break;
+        };
+        if depth > 0 && !payload.contains_key("indicator") {
+            return vec![value];
+        }
+        depth += 1;
+        cursor = base;
     }
-    indicators.push(Value::Object(current));
-    indicators
+    if depth == 0 || !is_indicator_record(cursor) {
+        return vec![value];
+    }
+
+    let mut records = Vec::with_capacity(depth + 1);
+    let mut current = value;
+    for _ in 0..depth {
+        let Value::Object(mut object) = current else {
+            unreachable!("checked WithIndicator chain depth");
+        };
+        let Some(Value::Object(mut payload)) = object.remove("WithIndicator") else {
+            unreachable!("checked WithIndicator entry");
+        };
+        let base = payload.remove("base").expect("checked base entry");
+        let mut record = serde_json::Map::new();
+        if let Some(indicator) = payload.remove("indicator") {
+            record.insert("indicator".to_owned(), indicator);
+        }
+        if let Some(nai) = payload.remove("nai") {
+            if !is_omitted_compact_value(&nai) {
+                record.insert("nai".to_owned(), nai);
+            }
+        }
+        drop_json_value(Value::Object(payload));
+        records.push(Value::Object(record));
+        current = base;
+    }
+    records.push(current);
+    records.reverse();
+    records
 }
 
 #[requires(true)]
@@ -863,38 +1231,29 @@ fn is_indicator_record(value: &Value) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn compact_constructor_object(object: &serde_json::Map<String, Value>) -> Option<Value> {
+fn take_single_payload_constructor(
+    object: &mut serde_json::Map<String, Value>,
+) -> Option<(String, Value)> {
     if object.len() != 1 {
         return None;
     }
     let (constructor, payload) = object.iter().next()?;
     let field = json::constructor_single_payload_field(constructor)?;
-    single_payload_field(constructor, payload, field)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn single_payload_field(constructor: &str, payload: &Value, field: &str) -> Option<Value> {
-    let Value::Object(payload) = payload else {
+    let Value::Object(inner) = payload else {
         return None;
     };
-    if payload.len() != 1 {
+    if inner.len() != 1 || !inner.contains_key(field) {
         return None;
     }
-    payload
-        .get(field)
-        .cloned()
-        .map(|value| compact_constructor_value(constructor, value))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compact_constructor_value(constructor: &str, payload: Value) -> Value {
-    Value::Object(
-        [(constructor.to_owned(), compact_json_shape(payload))]
-            .into_iter()
-            .collect(),
-    )
+    let (constructor, payload) = std::mem::take(object)
+        .into_iter()
+        .next()
+        .expect("single constructor entry checked");
+    let Value::Object(mut inner) = payload else {
+        unreachable!("payload object checked");
+    };
+    let value = inner.remove(field).expect("single payload field checked");
+    Some((constructor, value))
 }
 
 #[requires(true)]
@@ -2030,5 +2389,181 @@ mod bounded_output_tests {
             ),
             Err(OutputError::Limit { .. })
         ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_json_and_tree_outputs_survive_2_mib_stack() {
+        use jbotci_morphology::segment_words_with_modifiers;
+        use jbotci_syntax::{
+            ParseOptions, parse_syntax_tree_generated_model_with_source_and_options,
+        };
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let compact_opts = JsonRenderOptions {
+                    indent: Indentation::compact(),
+                    show_elided: true,
+                    ..JsonRenderOptions::default()
+                };
+                let pretty_tree_opts = TreeRenderOptions {
+                    show_spans: true,
+                    show_refs: true,
+                    show_elided: true,
+                    ..TreeRenderOptions::default()
+                };
+
+                // 1. Deep `bu` chain through morphology JSON, strict JSON, recovered JSON, and trees.
+                let bu_source = format!("a{} klama", " bu".repeat(3_000));
+                let bu_words = segment_words_with_modifiers(&bu_source).expect("valid bu chain");
+                let bu_morph_json =
+                    compact_morphology_json_string_with_options(&bu_words, compact_opts)
+                        .expect("deep bu morphology JSON");
+                assert!(bu_morph_json.contains("LerfuWord"));
+                drop(bu_morph_json);
+
+                let bu_strict = parse_syntax_tree_generated_model_with_source_and_options(
+                    &bu_words,
+                    &bu_source,
+                    &ParseOptions::default(),
+                )
+                .expect("deep bu strict parse");
+                let bu_syntax_json =
+                    compact_generated_model_json_string_with_options(&bu_strict, compact_opts)
+                        .expect("deep bu syntax JSON");
+                assert!(bu_syntax_json.contains("LerfuWord"));
+                drop(bu_syntax_json);
+                let bu_tree = pretty_generated_model_tree_with_options(
+                    &bu_strict,
+                    &bu_source,
+                    pretty_tree_opts,
+                )
+                .expect("deep bu syntax tree");
+                assert!(bu_tree.contains("kláma"));
+                drop(bu_tree);
+                drop(bu_strict);
+
+                let bu_recovered_source = format!("{bu_source} .i cu");
+                let bu_recovered_words =
+                    segment_words_with_modifiers(&bu_recovered_source).expect("valid morphology");
+                let bu_recovered =
+                    jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                        &bu_recovered_words,
+                        &bu_recovered_source,
+                        &ParseOptions::default(),
+                    )
+                    .expect("deep bu recovered parse");
+                let bu_recovered_json = compact_recovered_syntax_json_string_with_options(
+                    &bu_recovered,
+                    &bu_recovered_source,
+                    compact_opts,
+                )
+                .expect("deep bu recovered JSON");
+                assert!(bu_recovered_json.contains("LerfuWord"));
+                drop(bu_recovered_json);
+                drop(bu_recovered);
+                drop(bu_recovered_words);
+                drop(bu_words);
+
+                // 2. Deep `ui` chain exercises compact_leading_indicators / compact_leading_indicator.
+                let ui_source = format!("mi{} klama", " ui".repeat(3_000));
+                let ui_words = segment_words_with_modifiers(&ui_source).expect("valid ui chain");
+                let ui_strict = parse_syntax_tree_generated_model_with_source_and_options(
+                    &ui_words,
+                    &ui_source,
+                    &ParseOptions::default(),
+                )
+                .expect("deep ui strict parse");
+                let ui_json =
+                    compact_generated_model_json_string_with_options(&ui_strict, compact_opts)
+                        .expect("deep ui syntax JSON");
+                assert!(ui_json.contains("WithIndicator") || ui_json.contains("ui"));
+                drop(ui_json);
+                drop(ui_strict);
+                drop(ui_words);
+
+                // 3. Deep nested `lu ... li'u` verifies linear non-recursive custom_node_tree_value.
+                let lu_source = format!("{}mi klama{}", "lu ".repeat(100), " li'u".repeat(100));
+                let lu_words = segment_words_with_modifiers(&lu_source).expect("valid lu chain");
+                let lu_strict = parse_syntax_tree_generated_model_with_source_and_options(
+                    &lu_words,
+                    &lu_source,
+                    &ParseOptions::default(),
+                )
+                .expect("deep lu strict parse");
+                let lu_tree = pretty_generated_model_tree_with_options(
+                    &lu_strict,
+                    &lu_source,
+                    pretty_tree_opts,
+                )
+                .expect("deep lu syntax tree");
+                assert!(lu_tree.contains("kláma"));
+                drop(lu_tree);
+                let lu_json =
+                    compact_generated_model_json_string_with_options(&lu_strict, compact_opts)
+                        .expect("deep lu syntax JSON");
+                assert!(lu_json.contains("kláma"));
+                drop(lu_json);
+                drop(lu_strict);
+                drop(lu_words);
+
+                // 4. Deep `lo nu mi klama` with default indented JSON + show_elided.
+                let nu_source = format!("mi klama{} ku", " lo nu mi klama".repeat(100));
+                let nu_words = segment_words_with_modifiers(&nu_source).expect("valid nu chain");
+                let nu_strict = parse_syntax_tree_generated_model_with_source_and_options(
+                    &nu_words,
+                    &nu_source,
+                    &ParseOptions::default(),
+                )
+                .expect("deep nu strict parse");
+                let nu_json = compact_generated_model_json_string_with_options(
+                    &nu_strict,
+                    JsonRenderOptions {
+                        show_elided: true,
+                        ..JsonRenderOptions::default()
+                    },
+                )
+                .expect("deep nu indented JSON");
+                assert!(nu_json.contains("kláma"));
+                drop(nu_json);
+                let nu_tree = pretty_generated_model_tree_with_options(
+                    &nu_strict,
+                    &nu_source,
+                    pretty_tree_opts,
+                )
+                .expect("deep nu syntax tree");
+                assert!(nu_tree.contains("kláma"));
+                drop(nu_tree);
+                drop(nu_strict);
+                drop(nu_words);
+
+                // 5. Direct serde round-trip on deep BracketSourceFragment.
+                let mut fragment = BracketSourceFragment::Text {
+                    text: "mi".to_owned(),
+                    range: None,
+                    role: BracketSourceFragmentRole::Normal,
+                };
+                for _ in 0..4_000 {
+                    fragment = BracketSourceFragment::Span {
+                        range: None,
+                        constructs: Vec::new(),
+                        children: vec![fragment],
+                    };
+                }
+                let encoded =
+                    serde_json::to_string(&fragment).expect("deep BracketSourceFragment encodes");
+                let mut deserializer = serde_json::Deserializer::from_str(&encoded);
+                deserializer.disable_recursion_limit();
+                let decoded = BracketSourceFragment::deserialize(&mut deserializer)
+                    .expect("deep BracketSourceFragment decodes");
+                assert_eq!(fragment, decoded);
+                drop(decoded);
+                drop(fragment);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep JSON and tree output test");
     }
 }

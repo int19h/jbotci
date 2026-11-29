@@ -73,13 +73,22 @@ impl Transform for StringEnumTypeTransform {
 #[requires(!key.is_empty())]
 #[ensures(true)]
 fn json_value_contains_key(value: &Value, key: &str) -> bool {
-    match value {
-        Value::Object(object) => object.iter().any(|(object_key, object_value)| {
-            object_key == key || json_value_contains_key(object_value, key)
-        }),
-        Value::Array(items) => items.iter().any(|item| json_value_contains_key(item, key)),
-        _ => false,
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            Value::Object(object) => {
+                for (object_key, object_value) in object {
+                    if object_key == key {
+                        return true;
+                    }
+                    pending.push(object_value);
+                }
+            }
+            Value::Array(items) => pending.extend(items.iter()),
+            _ => {}
+        }
     }
+    false
 }
 
 #[invariant(true)]

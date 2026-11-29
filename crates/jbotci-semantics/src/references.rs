@@ -1204,14 +1204,14 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         tail: &'tree generated::BridiTailSyntax,
         branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        match tail {
+        jbotci_tree::with_tree_stack(|| match tail {
             generated::BridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
                 self.analyze_bridi_tail_with_possible_tail_terms(tail, branch_initial_place)
             }
             generated::BridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
                 self.analyze_bridi_tail_without_tail_terms(tail, branch_initial_place)
             }
-        }
+        })
     }
 
     #[requires(true)]
@@ -1404,41 +1404,44 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         tail: &'tree generated::BoGroupedBridiTailWithoutTailTermsSyntax,
         branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis =
-            self.analyze_simple_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
-        if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
-            let continuation =
-                GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
-            if let Some(tense_modal) = continuation.tense_modal {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            let mut analysis = self
+                .analyze_simple_bridi_tail_without_tail_terms(&tail.first, branch_initial_place);
+            let mut branch_cursors = analysis.branch_cursors.take();
+            if let Some(continuation) = tail.bo_continuation.as_deref() {
+                let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
+                    cursors
+                } else {
+                    self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
+                };
+                let continuation =
+                    GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
+                if let Some(tense_modal) = continuation.tense_modal {
+                    self.walk_node(tense_modal);
+                }
+                let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
+                    continuation.bridi_tail,
+                    branch_initial_place,
+                );
+                let next_cursors =
+                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
+                analysis.frames.extend(next.frames);
+                active_cursors.extend(next_cursors);
+                branch_cursors = Some(active_cursors);
             }
-            let mut next = self.analyze_bo_grouped_bridi_tail_without_tail_terms(
-                continuation.bridi_tail,
-                branch_initial_place,
+            let frame = self.add_frame(
+                self.raw_for_node(tail),
+                PlaceFrameKind::BridiTail,
+                None,
+                None,
+                propagation_connective_branches(analysis.frames),
             );
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
-            branch_cursors = Some(active_cursors);
-        }
-        let frame = self.add_frame(
-            self.raw_for_node(tail),
-            PlaceFrameKind::BridiTail,
-            None,
-            None,
-            propagation_connective_branches(analysis.frames),
-        );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+            GeneratedBridiTailAnalysis {
+                frames: vec![frame],
+                terms: analysis.terms,
+                branch_cursors,
+            }
+        })
     }
 
     #[requires(true)]
@@ -1448,42 +1451,45 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         tail: &'tree generated::BoGroupedBridiTailSyntax,
         branch_initial_place: NextPlace,
     ) -> GeneratedBridiTailAnalysis<'tree> {
-        let mut analysis = self.analyze_simple_bridi_tail(&tail.first, branch_initial_place);
-        let mut branch_cursors = analysis.branch_cursors.take();
-        if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
-                cursors
-            } else {
-                self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
-            };
-            let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
-            if let Some(tense_modal) = continuation.tense_modal {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            let mut analysis = self.analyze_simple_bridi_tail(&tail.first, branch_initial_place);
+            let mut branch_cursors = analysis.branch_cursors.take();
+            if let Some(continuation) = tail.bo_continuation.as_deref() {
+                let mut active_cursors = if let Some(cursors) = branch_cursors.take() {
+                    cursors
+                } else {
+                    self.consume_branch_tail_cursors(&mut analysis, branch_initial_place)
+                };
+                let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
+                if let Some(tense_modal) = continuation.tense_modal {
+                    self.walk_node(tense_modal);
+                }
+                let mut next = self
+                    .analyze_bo_grouped_bridi_tail(continuation.bridi_tail, branch_initial_place);
+                let next_cursors =
+                    self.consume_branch_tail_cursors(&mut next, branch_initial_place);
+                analysis.frames.extend(next.frames);
+                active_cursors.extend(next_cursors);
+                self.assign_terms(
+                    &mut active_cursors,
+                    continuation.tail_terms,
+                    AssignmentSource::SharedTailTerm,
+                );
+                branch_cursors = Some(active_cursors);
             }
-            let mut next =
-                self.analyze_bo_grouped_bridi_tail(continuation.bridi_tail, branch_initial_place);
-            let next_cursors = self.consume_branch_tail_cursors(&mut next, branch_initial_place);
-            analysis.frames.extend(next.frames);
-            active_cursors.extend(next_cursors);
-            self.assign_terms(
-                &mut active_cursors,
-                continuation.tail_terms,
-                AssignmentSource::SharedTailTerm,
+            let frame = self.add_frame(
+                self.raw_for_node(tail),
+                PlaceFrameKind::BridiTail,
+                None,
+                None,
+                propagation_connective_branches(analysis.frames),
             );
-            branch_cursors = Some(active_cursors);
-        }
-        let frame = self.add_frame(
-            self.raw_for_node(tail),
-            PlaceFrameKind::BridiTail,
-            None,
-            None,
-            propagation_connective_branches(analysis.frames),
-        );
-        GeneratedBridiTailAnalysis {
-            frames: vec![frame],
-            terms: analysis.terms,
-            branch_cursors,
-        }
+            GeneratedBridiTailAnalysis {
+                frames: vec![frame],
+                terms: analysis.terms,
+                branch_cursors,
+            }
+        })
     }
 
     #[requires(true)]
@@ -1595,7 +1601,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         connection: &'tree generated::ForethoughtBridiConnectionSyntax,
         branch_initial_place: NextPlace,
     ) -> Vec<SelbriPlaceFrameId> {
-        match connection {
+        jbotci_tree::with_tree_stack(|| match connection {
             generated::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
                 connection,
             ) => {
@@ -1632,7 +1638,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             generated::ForethoughtBridiConnectionSyntax::NegatedForethoughtBridiConnection(
                 connection,
             ) => self.analyze_forethought_bridi_connection(&connection.inner, branch_initial_place),
-        }
+        })
     }
 
     #[requires(true)]
@@ -1642,7 +1648,8 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         connection: &'tree generated::ForethoughtBridiConnectionWithoutTailTermsSyntax,
         branch_initial_place: NextPlace,
     ) -> Vec<SelbriPlaceFrameId> {
-        match connection {
+        jbotci_tree::with_tree_stack(|| {
+            match connection {
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::DirectForethoughtBridiConnectionWithoutTailTerms(connection) => {
                 let first_frame =
                     self.analyze_subbridi_frame_with_initial_place(&connection.first, branch_initial_place);
@@ -1661,6 +1668,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                 self.analyze_forethought_bridi_connection_without_tail_terms(&connection.inner, branch_initial_place)
             }
         }
+        })
     }
 
     #[requires(true)]
@@ -1670,7 +1678,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         subbridi: &'tree generated::SubbridiSyntax,
         initial_place: NextPlace,
     ) -> SelbriPlaceFrameId {
-        match subbridi {
+        jbotci_tree::with_tree_stack(|| match subbridi {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => {
                 self.analyze_predicate_with_initial_place(&subbridi.0, initial_place)
             }
@@ -1683,13 +1691,13 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     initial_place,
                 )
             }
-        }
+        })
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn analyze_relation(&mut self, selbri: &'tree generated::SelbriSyntax) -> SelbriPlaceFrameId {
-        match selbri {
+        jbotci_tree::with_tree_stack(|| match selbri {
             generated::SelbriSyntax::TaggedSelbri(selbri) => {
                 self.walk_node(&selbri.tense_modal);
                 let inner = self.analyze_untagged_relation(&selbri.inner_selbri);
@@ -1704,7 +1712,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
             generated::SelbriSyntax::UntaggedSelbri(selbri) => {
                 self.analyze_untagged_relation(selbri)
             }
-        }
+        })
     }
 
     #[requires(true)]
@@ -1734,24 +1742,26 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         &mut self,
         selbri: &'tree generated::CoSelbriSyntax,
     ) -> SelbriPlaceFrameId {
-        let leading = self.analyze_tanru_selbri(&selbri.leading_selbri);
-        if let Some(tail) = &selbri.co_tail {
-            let trailing = self.analyze_co_selbri(&tail.trailing_selbri);
-            return self.add_frame(
+        jbotci_tree::with_tree_stack(|| {
+            let leading = self.analyze_tanru_selbri(&selbri.leading_selbri);
+            if let Some(tail) = &selbri.co_tail {
+                let trailing = self.analyze_co_selbri(&tail.trailing_selbri);
+                return self.add_frame(
+                    self.raw_for_node(selbri),
+                    PlaceFrameKind::CoInverted,
+                    Some(SelbriNodeId(self.raw_for_node(selbri))),
+                    None,
+                    propagation_co(leading, trailing),
+                );
+            }
+            self.add_frame(
                 self.raw_for_node(selbri),
-                PlaceFrameKind::CoInverted,
+                PlaceFrameKind::Forwarding,
                 Some(SelbriNodeId(self.raw_for_node(selbri))),
                 None,
-                propagation_co(leading, trailing),
-            );
-        }
-        self.add_frame(
-            self.raw_for_node(selbri),
-            PlaceFrameKind::Forwarding,
-            Some(SelbriNodeId(self.raw_for_node(selbri))),
-            None,
-            propagation_forward(leading),
-        )
+                propagation_forward(leading),
+            )
+        })
     }
 
     #[requires(true)]
@@ -1803,22 +1813,24 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         &mut self,
         selbri: &'tree generated::TanruSelbriSyntax,
     ) -> SelbriPlaceFrameId {
-        let mut unit_frames = Vec::new();
-        unit_frames.push(self.analyze_connected_selbri(&selbri.first_selbri));
-        for unit in &selbri.additional_selbri {
-            unit_frames.push(self.analyze_connected_selbri(unit));
-        }
-        let head = *unit_frames
-            .last()
-            .expect("tanru selbri grammar always has a first unit");
-        let modifiers = unit_frames[..unit_frames.len().saturating_sub(1)].to_vec();
-        self.add_frame(
-            self.raw_for_node(selbri),
-            PlaceFrameKind::Compound,
-            Some(SelbriNodeId(self.raw_for_node(selbri))),
-            None,
-            propagation_compound(head, modifiers),
-        )
+        jbotci_tree::with_tree_stack(|| {
+            let mut unit_frames = Vec::new();
+            unit_frames.push(self.analyze_connected_selbri(&selbri.first_selbri));
+            for unit in &selbri.additional_selbri {
+                unit_frames.push(self.analyze_connected_selbri(unit));
+            }
+            let head = *unit_frames
+                .last()
+                .expect("tanru selbri grammar always has a first unit");
+            let modifiers = unit_frames[..unit_frames.len().saturating_sub(1)].to_vec();
+            self.add_frame(
+                self.raw_for_node(selbri),
+                PlaceFrameKind::Compound,
+                Some(SelbriNodeId(self.raw_for_node(selbri))),
+                None,
+                propagation_compound(head, modifiers),
+            )
+        })
     }
 
     #[requires(true)]
@@ -1850,21 +1862,23 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         &mut self,
         selbri: &'tree generated::BoundSelbriSyntax,
     ) -> SelbriPlaceFrameId {
-        let leading = self.analyze_plain_bo_selbri(&selbri.leading_selbri);
-        let Some(tail) = selbri.bo_tail.as_deref() else {
-            return leading;
-        };
-        if let Some(tense_modal) = tail.tense_modal.as_deref() {
-            self.walk_node(tense_modal);
-        }
-        let trailing = self.analyze_bound_selbri(&tail.trailing_selbri);
-        self.add_frame(
-            self.raw_for_node(selbri),
-            PlaceFrameKind::ConnectiveBranching,
-            Some(SelbriNodeId(self.raw_for_node(selbri))),
-            None,
-            propagation_connective_branches(vec![leading, trailing]),
-        )
+        jbotci_tree::with_tree_stack(|| {
+            let leading = self.analyze_plain_bo_selbri(&selbri.leading_selbri);
+            let Some(tail) = selbri.bo_tail.as_deref() else {
+                return leading;
+            };
+            if let Some(tense_modal) = tail.tense_modal.as_deref() {
+                self.walk_node(tense_modal);
+            }
+            let trailing = self.analyze_bound_selbri(&tail.trailing_selbri);
+            self.add_frame(
+                self.raw_for_node(selbri),
+                PlaceFrameKind::ConnectiveBranching,
+                Some(SelbriNodeId(self.raw_for_node(selbri))),
+                None,
+                propagation_connective_branches(vec![leading, trailing]),
+            )
+        })
     }
 
     #[requires(true)]
@@ -1873,7 +1887,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         &mut self,
         selbri: &'tree generated::PlainBoSelbriSyntax,
     ) -> SelbriPlaceFrameId {
-        match selbri {
+        jbotci_tree::with_tree_stack(|| match selbri {
             generated::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) => {
                 let leading = self.analyze_relation_unit(&unit.leading_unit);
                 let Some(tail) = unit.bo_tail.as_deref() else {
@@ -1918,7 +1932,7 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
                     propagation_connective_branches(branches),
                 )
             }
-        }
+        })
     }
 
     #[requires(true)]
@@ -1946,8 +1960,10 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         &mut self,
         unit: &'tree generated::TanruUnitAtomSyntax,
     ) -> SelbriPlaceFrameId {
-        let inner = self.analyze_tanru_unit_atom_base(&unit.base);
-        self.add_conversion_frames_for_tanru_unit_atom(inner, unit, &unit.conversions)
+        jbotci_tree::with_tree_stack(|| {
+            let inner = self.analyze_tanru_unit_atom_base(&unit.base);
+            self.add_conversion_frames_for_tanru_unit_atom(inner, unit, &unit.conversions)
+        })
     }
 
     #[requires(true)]
@@ -2135,28 +2151,30 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         term: &'tree generated::TermSyntax,
         source: AssignmentSource,
     ) {
-        if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-            self.assign_simple_term(cursors, term, simple, source);
-            return;
-        }
-        match term {
-            generated::TermSyntax::PeheTermsetConnection(connection) => {
-                self.assign_cehe_term(cursors, term, &connection.leading_term);
-                for continuation in &connection.continuations {
-                    self.assign_cehe_term(cursors, term, &continuation.trailing_term);
+        jbotci_tree::with_tree_stack(|| {
+            if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
+                self.assign_simple_term(cursors, term, simple, source);
+                return;
+            }
+            match term {
+                generated::TermSyntax::PeheTermsetConnection(connection) => {
+                    self.assign_cehe_term(cursors, term, &connection.leading_term);
+                    for continuation in &connection.continuations {
+                        self.assign_cehe_term(cursors, term, &continuation.trailing_term);
+                    }
                 }
+                generated::TermSyntax::TermsetGroup(group) => {
+                    self.assign_termset_group(cursors, term, group);
+                }
+                generated::TermSyntax::ConnectedTerm(connected) => {
+                    self.assign_connected_term(cursors, term, connected, source);
+                }
+                generated::TermSyntax::StagBoundTermConnection(connection) => {
+                    self.assign_stag_bound_term_connection(cursors, term, connection);
+                }
+                _ => unreachable!("term leaf conversion rejected a non-connection variant"),
             }
-            generated::TermSyntax::TermsetGroup(group) => {
-                self.assign_termset_group(cursors, term, group);
-            }
-            generated::TermSyntax::ConnectedTerm(connected) => {
-                self.assign_connected_term(cursors, term, connected, source);
-            }
-            generated::TermSyntax::StagBoundTermConnection(connection) => {
-                self.assign_stag_bound_term_connection(cursors, term, connection);
-            }
-            _ => unreachable!("term leaf conversion rejected a non-connection variant"),
-        }
+        });
     }
 
     #[requires(true)]
@@ -2657,161 +2675,85 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         blocks_cursor: bool,
     ) {
         let mut visited = HashSet::new();
-        self.add_assignment_recursive(
-            frame,
-            slot,
-            sumti,
-            term,
-            source,
-            blocks_cursor,
-            &mut visited,
-        );
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn add_assignment_recursive(
-        &mut self,
-        frame: SelbriPlaceFrameId,
-        slot: PlaceSlot,
-        sumti: SumtiNodeId,
-        term: Option<TermNodeId>,
-        source: AssignmentSource,
-        blocks_cursor: bool,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
-    ) {
-        if !visited.insert((frame, slot)) {
-            return;
-        }
-        let id = SumtiPlaceAssignmentId(self.assignments.len());
-        if blocks_cursor {
-            self.cursor_blocking_assignments.insert(id);
-        }
-        self.assignments.push(new!(SumtiPlaceAssignment {
-            id: id,
-            frame: frame,
-            slot: slot,
-            sumti: sumti,
-            term: term,
-            source: source,
-        }));
-        self.assignment_ids_by_sumti
-            .entry(sumti)
-            .or_default()
-            .push(id);
-        if let Some(term) = term {
-            self.assignment_ids_by_term
-                .entry(term)
+        let mut pending = vec![(frame, slot, source)];
+        while let Some((frame, slot, source)) = pending.pop() {
+            if !visited.insert((frame, slot)) {
+                continue;
+            }
+            let id = SumtiPlaceAssignmentId(self.assignments.len());
+            if blocks_cursor {
+                self.cursor_blocking_assignments.insert(id);
+            }
+            self.assignments.push(new!(SumtiPlaceAssignment {
+                id: id,
+                frame: frame,
+                slot: slot,
+                sumti: sumti,
+                term: term,
+                source: source,
+            }));
+            self.assignment_ids_by_sumti
+                .entry(sumti)
                 .or_default()
                 .push(id);
-        }
-        self.assignment_ids_by_frame
-            .entry(frame)
-            .or_default()
-            .push(id);
-        self.assignment_ids_by_frame_slot
-            .entry((frame, slot))
-            .or_default()
-            .push(id);
-        if let Some(place) = slot.numbered_index() {
-            self.max_numbered_place_by_frame
+            if let Some(term) = term {
+                self.assignment_ids_by_term
+                    .entry(term)
+                    .or_default()
+                    .push(id);
+            }
+            self.assignment_ids_by_frame
                 .entry(frame)
-                .and_modify(|max_place| *max_place = (*max_place).max(place))
-                .or_insert(place);
-        }
-        self.propagate_assignment(frame, slot, sumti, term, source, blocks_cursor, visited);
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn propagate_assignment(
-        &mut self,
-        frame: SelbriPlaceFrameId,
-        slot: PlaceSlot,
-        sumti: SumtiNodeId,
-        term: Option<TermNodeId>,
-        source: AssignmentSource,
-        blocks_cursor: bool,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
-    ) {
-        let Some(frame_data) = self.frames.get(frame.0).cloned() else {
-            return;
-        };
-        match frame_data.into_data().propagation {
-            PlaceFramePropagation::None => {}
-            PlaceFramePropagation::Forward { inner } => self.add_assignment_recursive(
-                inner,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                blocks_cursor,
-                visited,
-            ),
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => self.add_assignment_recursive(
-                inner,
-                convert_slot(slot, converted_place),
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                blocks_cursor,
-                visited,
-            ),
-            PlaceFramePropagation::Jai { inner } => match slot {
-                PlaceSlot::Fai => self.add_assignment_recursive(
+                .or_default()
+                .push(id);
+            self.assignment_ids_by_frame_slot
+                .entry((frame, slot))
+                .or_default()
+                .push(id);
+            if let Some(place) = slot.numbered_index() {
+                self.max_numbered_place_by_frame
+                    .entry(frame)
+                    .and_modify(|max_place| *max_place = (*max_place).max(place))
+                    .or_insert(place);
+            }
+            let Some(frame_data) = self.frames.get(frame.0) else {
+                continue;
+            };
+            let propagated = propagated_assignment_source(source);
+            match &frame_data.propagation {
+                PlaceFramePropagation::None => {}
+                PlaceFramePropagation::Forward { inner } => {
+                    pending.push((*inner, slot, propagated));
+                }
+                PlaceFramePropagation::Conversion {
                     inner,
-                    numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
-                    sumti,
-                    term,
-                    propagated_assignment_source(source),
-                    blocks_cursor,
-                    visited,
-                ),
-                PlaceSlot::Numbered(place) if place.get() > 1 => self.add_assignment_recursive(
-                    inner,
-                    numbered_slot(place),
-                    sumti,
-                    term,
-                    propagated_assignment_source(source),
-                    blocks_cursor,
-                    visited,
-                ),
-                PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => {}
-            },
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                for branch in branches {
-                    self.add_assignment_recursive(
-                        branch,
-                        slot,
-                        sumti,
-                        term,
-                        propagated_assignment_source(source),
-                        blocks_cursor,
-                        visited,
-                    );
+                    converted_place,
+                } => {
+                    pending.push((*inner, convert_slot(slot, *converted_place), propagated));
+                }
+                PlaceFramePropagation::Jai { inner } => match slot {
+                    PlaceSlot::Fai => pending.push((
+                        *inner,
+                        numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
+                        propagated,
+                    )),
+                    PlaceSlot::Numbered(place) if place.get() > 1 => {
+                        pending.push((*inner, numbered_slot(place), propagated));
+                    }
+                    PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => {}
+                },
+                PlaceFramePropagation::ConnectiveBranches { branches } => {
+                    for &branch in branches.iter().rev() {
+                        pending.push((branch, slot, propagated));
+                    }
+                }
+                PlaceFramePropagation::Compound { head, .. } => {
+                    pending.push((*head, slot, propagated));
+                }
+                PlaceFramePropagation::Co { leading, .. } => {
+                    pending.push((*leading, slot, propagated));
                 }
             }
-            PlaceFramePropagation::Compound { head, .. } => self.add_assignment_recursive(
-                head,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                blocks_cursor,
-                visited,
-            ),
-            PlaceFramePropagation::Co { leading, .. } => self.add_assignment_recursive(
-                leading,
-                slot,
-                sumti,
-                term,
-                propagated_assignment_source(source),
-                blocks_cursor,
-                visited,
-            ),
         }
     }
 
@@ -2876,109 +2818,152 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
     #[ensures(true)]
     fn next_place_after_linked_arguments(&self, frame: SelbriPlaceFrameId) -> Option<NextPlace> {
         let mut visited = HashSet::new();
-        self.next_place_after_linked_arguments_recursive(frame, &mut visited)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn next_place_after_linked_arguments_recursive(
-        &self,
-        frame: SelbriPlaceFrameId,
-        visited: &mut HashSet<SelbriPlaceFrameId>,
-    ) -> Option<NextPlace> {
-        if let Some(next_place) = self.next_place_after_linked_arguments_by_frame.get(&frame) {
-            return Some(*next_place);
-        }
-        if !visited.insert(frame) {
-            return None;
-        }
-        let Some(frame_data) = self.frames.get(frame.0) else {
-            return None;
-        };
-        match &frame_data.propagation {
-            PlaceFramePropagation::None => None,
-            PlaceFramePropagation::Forward { inner } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
+        let mut pending = vec![frame];
+        let mut result: Option<NextPlace> = None;
+        while let Some(frame) = pending.pop() {
+            if let Some(&next_place) = self.next_place_after_linked_arguments_by_frame.get(&frame) {
+                result = Some(result.map_or(next_place, |current| current.max(next_place)));
+                continue;
             }
-            PlaceFramePropagation::Conversion { inner, .. } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
+            if !visited.insert(frame) {
+                continue;
             }
-            PlaceFramePropagation::Jai { inner } => {
-                self.next_place_after_linked_arguments_recursive(*inner, visited)
-            }
-            PlaceFramePropagation::ConnectiveBranches { branches } => branches
-                .iter()
-                .filter_map(|branch| {
-                    self.next_place_after_linked_arguments_recursive(*branch, visited)
-                })
-                .max(),
-            PlaceFramePropagation::Compound { head, .. } => {
-                self.next_place_after_linked_arguments_recursive(*head, visited)
-            }
-            PlaceFramePropagation::Co { leading, .. } => {
-                self.next_place_after_linked_arguments_recursive(*leading, visited)
+            let Some(frame_data) = self.frames.get(frame.0) else {
+                continue;
+            };
+            match &frame_data.propagation {
+                PlaceFramePropagation::None => {}
+                PlaceFramePropagation::Forward { inner }
+                | PlaceFramePropagation::Conversion { inner, .. }
+                | PlaceFramePropagation::Jai { inner }
+                | PlaceFramePropagation::Compound { head: inner, .. }
+                | PlaceFramePropagation::Co { leading: inner, .. } => {
+                    pending.push(*inner);
+                }
+                PlaceFramePropagation::ConnectiveBranches { branches } => {
+                    pending.extend(branches.iter().rev().copied());
+                }
             }
         }
+        result
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn max_existing_numbered_place_for_frame(&self, frame: SelbriPlaceFrameId) -> u8 {
-        let mut visited = HashSet::new();
-        self.max_existing_numbered_place_for_frame_recursive(frame, &mut visited)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn max_existing_numbered_place_for_frame_recursive(
-        &self,
-        frame: SelbriPlaceFrameId,
-        visited: &mut HashSet<SelbriPlaceFrameId>,
-    ) -> u8 {
-        let mut max_place = self
-            .max_numbered_place_by_frame
-            .get(&frame)
-            .copied()
-            .unwrap_or(0);
-        if !visited.insert(frame) {
-            return max_place;
+        #[invariant(true)]
+        #[invariant(::Max => true)]
+        #[invariant(::Conversion { .. } => true)]
+        #[invariant(::Jai => true)]
+        enum MaxPlaceCombine {
+            Max,
+            Conversion { converted_place: NonZeroU8 },
+            Jai,
         }
-        let Some(frame_data) = self.frames.get(frame.0) else {
-            return max_place;
-        };
-        match &frame_data.propagation {
-            PlaceFramePropagation::None => max_place,
-            PlaceFramePropagation::Forward { inner }
-            | PlaceFramePropagation::Compound { head: inner, .. }
-            | PlaceFramePropagation::Co { leading: inner, .. } => {
-                max_place.max(self.max_existing_numbered_place_for_frame_recursive(*inner, visited))
-            }
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => {
-                let inner_max =
-                    self.max_existing_numbered_place_for_frame_recursive(*inner, visited);
-                max_place = max_place.max(inner_max);
-                if inner_max > 0 {
-                    max_place = max_place.max(converted_place.get());
+
+        #[invariant(true)]
+        struct MaxPlaceFrame<'a> {
+            max_place: u8,
+            combine: MaxPlaceCombine,
+            remaining: std::slice::Iter<'a, SelbriPlaceFrameId>,
+        }
+
+        let mut visited = HashSet::new();
+        let mut frames: Vec<MaxPlaceFrame<'_>> = Vec::new();
+        let mut next = Some(frame);
+        let mut completed: Option<u8> = None;
+
+        loop {
+            if let Some(frame) = next.take() {
+                let base_max = self
+                    .max_numbered_place_by_frame
+                    .get(&frame)
+                    .copied()
+                    .unwrap_or(0);
+                if !visited.insert(frame) {
+                    completed = Some(base_max);
+                    continue;
                 }
-                max_place
+                let Some(frame_data) = self.frames.get(frame.0) else {
+                    completed = Some(base_max);
+                    continue;
+                };
+                match &frame_data.propagation {
+                    PlaceFramePropagation::None => completed = Some(base_max),
+                    PlaceFramePropagation::Forward { inner }
+                    | PlaceFramePropagation::Compound { head: inner, .. }
+                    | PlaceFramePropagation::Co { leading: inner, .. } => {
+                        frames.push(MaxPlaceFrame {
+                            max_place: base_max,
+                            combine: MaxPlaceCombine::Max,
+                            remaining: [].iter(),
+                        });
+                        next = Some(*inner);
+                    }
+                    PlaceFramePropagation::Conversion {
+                        inner,
+                        converted_place,
+                    } => {
+                        frames.push(MaxPlaceFrame {
+                            max_place: base_max,
+                            combine: MaxPlaceCombine::Conversion {
+                                converted_place: *converted_place,
+                            },
+                            remaining: [].iter(),
+                        });
+                        next = Some(*inner);
+                    }
+                    PlaceFramePropagation::Jai { inner } => {
+                        frames.push(MaxPlaceFrame {
+                            max_place: base_max,
+                            combine: MaxPlaceCombine::Jai,
+                            remaining: [].iter(),
+                        });
+                        next = Some(*inner);
+                    }
+                    PlaceFramePropagation::ConnectiveBranches { branches } => {
+                        let mut iter = branches.iter();
+                        if let Some(&first) = iter.next() {
+                            frames.push(MaxPlaceFrame {
+                                max_place: base_max,
+                                combine: MaxPlaceCombine::Max,
+                                remaining: iter,
+                            });
+                            next = Some(first);
+                        } else {
+                            completed = Some(base_max);
+                        }
+                    }
+                }
+                continue;
             }
-            PlaceFramePropagation::Jai { inner } => {
-                let inner_max =
-                    self.max_existing_numbered_place_for_frame_recursive(*inner, visited);
-                if inner_max > 1 {
-                    max_place.max(inner_max)
+
+            if let Some(child_max) = completed.take() {
+                let Some(mut parent) = frames.pop() else {
+                    return child_max;
+                };
+                match parent.combine {
+                    MaxPlaceCombine::Max => {
+                        parent.max_place = parent.max_place.max(child_max);
+                    }
+                    MaxPlaceCombine::Conversion { converted_place } => {
+                        parent.max_place = parent.max_place.max(child_max);
+                        if child_max > 0 {
+                            parent.max_place = parent.max_place.max(converted_place.get());
+                        }
+                    }
+                    MaxPlaceCombine::Jai => {
+                        if child_max > 1 {
+                            parent.max_place = parent.max_place.max(child_max);
+                        }
+                    }
+                }
+                if let Some(&sibling) = parent.remaining.next() {
+                    frames.push(parent);
+                    next = Some(sibling);
                 } else {
-                    max_place
+                    completed = Some(parent.max_place);
                 }
-            }
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                branches.iter().fold(max_place, |max_place, branch| {
-                    max_place
-                        .max(self.max_existing_numbered_place_for_frame_recursive(*branch, visited))
-                })
             }
         }
     }
@@ -2991,62 +2976,48 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
         slot: PlaceSlot,
     ) -> bool {
         let mut visited = HashSet::new();
-        self.frame_slot_has_existing_assignment_recursive(frame, slot, &mut visited)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn frame_slot_has_existing_assignment_recursive(
-        &self,
-        frame: SelbriPlaceFrameId,
-        slot: PlaceSlot,
-        visited: &mut HashSet<(SelbriPlaceFrameId, PlaceSlot)>,
-    ) -> bool {
-        if self.frame_slot_has_blocking_assignment(frame, slot) {
-            return true;
-        }
-        if !visited.insert((frame, slot)) {
-            return false;
-        }
-        let Some(frame_data) = self.frames.get(frame.0) else {
-            return false;
-        };
-        match &frame_data.propagation {
-            PlaceFramePropagation::None => false,
-            PlaceFramePropagation::Forward { inner } => {
-                self.frame_slot_has_existing_assignment_recursive(*inner, slot, visited)
+        let mut pending = vec![(frame, slot)];
+        while let Some((frame, slot)) = pending.pop() {
+            if self.frame_slot_has_blocking_assignment(frame, slot) {
+                return true;
             }
-            PlaceFramePropagation::Conversion {
-                inner,
-                converted_place,
-            } => self.frame_slot_has_existing_assignment_recursive(
-                *inner,
-                convert_slot(slot, *converted_place),
-                visited,
-            ),
-            PlaceFramePropagation::Jai { inner } => match slot {
-                PlaceSlot::Fai => self.frame_slot_has_existing_assignment_recursive(
-                    *inner,
-                    numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
-                    visited,
-                ),
-                PlaceSlot::Numbered(place) if place.get() > 1 => {
-                    self.frame_slot_has_existing_assignment_recursive(*inner, slot, visited)
+            if !visited.insert((frame, slot)) {
+                continue;
+            }
+            let Some(frame_data) = self.frames.get(frame.0) else {
+                continue;
+            };
+            match &frame_data.propagation {
+                PlaceFramePropagation::None => {}
+                PlaceFramePropagation::Forward { inner }
+                | PlaceFramePropagation::Compound { head: inner, .. }
+                | PlaceFramePropagation::Co { leading: inner, .. } => {
+                    pending.push((*inner, slot));
                 }
-                PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => false,
-            },
-            PlaceFramePropagation::ConnectiveBranches { branches } => {
-                branches.iter().any(|branch| {
-                    self.frame_slot_has_existing_assignment_recursive(*branch, slot, visited)
-                })
-            }
-            PlaceFramePropagation::Compound { head, .. } => {
-                self.frame_slot_has_existing_assignment_recursive(*head, slot, visited)
-            }
-            PlaceFramePropagation::Co { leading, .. } => {
-                self.frame_slot_has_existing_assignment_recursive(*leading, slot, visited)
+                PlaceFramePropagation::Conversion {
+                    inner,
+                    converted_place,
+                } => {
+                    pending.push((*inner, convert_slot(slot, *converted_place)));
+                }
+                PlaceFramePropagation::Jai { inner } => match slot {
+                    PlaceSlot::Fai => pending.push((
+                        *inner,
+                        numbered_slot(NonZeroU8::new(1).expect("literal is non-zero")),
+                    )),
+                    PlaceSlot::Numbered(place) if place.get() > 1 => {
+                        pending.push((*inner, slot));
+                    }
+                    PlaceSlot::Numbered(_) | PlaceSlot::Modal(_) | PlaceSlot::PlaceQuestion => {}
+                },
+                PlaceFramePropagation::ConnectiveBranches { branches } => {
+                    for &branch in branches.iter().rev() {
+                        pending.push((branch, slot));
+                    }
+                }
             }
         }
+        false
     }
 
     #[requires(true)]
@@ -3088,16 +3059,18 @@ impl<'index, 'tree> GeneratedPlaceAnalysisBuilder<'index, 'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn co_seltau_term_frame(&self, frame: SelbriPlaceFrameId) -> Option<SelbriPlaceFrameId> {
-        let frame_data = self.frames.get(frame.0)?;
-        match &frame_data.propagation {
-            PlaceFramePropagation::Co { trailing, .. } => Some(*trailing),
-            PlaceFramePropagation::Forward { inner } => self.co_seltau_term_frame(*inner),
-            PlaceFramePropagation::None
-            | PlaceFramePropagation::Conversion { .. }
-            | PlaceFramePropagation::Jai { .. }
-            | PlaceFramePropagation::ConnectiveBranches { .. }
-            | PlaceFramePropagation::Compound { .. } => None,
+    fn co_seltau_term_frame(&self, mut frame: SelbriPlaceFrameId) -> Option<SelbriPlaceFrameId> {
+        loop {
+            let frame_data = self.frames.get(frame.0)?;
+            match &frame_data.propagation {
+                PlaceFramePropagation::Co { trailing, .. } => return Some(*trailing),
+                PlaceFramePropagation::Forward { inner } => frame = *inner,
+                PlaceFramePropagation::None
+                | PlaceFramePropagation::Conversion { .. }
+                | PlaceFramePropagation::Jai { .. }
+                | PlaceFramePropagation::ConnectiveBranches { .. }
+                | PlaceFramePropagation::Compound { .. } => return None,
+            }
         }
     }
 
@@ -4884,32 +4857,34 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_statement(&mut self, statement: &'tree generated::StatementSyntax) {
-        let statement_id = StatementNodeId(self.raw_for_node(statement));
-        for source in std::mem::take(&mut self.pending_next_utterance_sources) {
-            self.add_edge(
-                ReferenceKind::Utterance,
-                source,
-                target_resolved_node(statement_id.0),
-                ReferenceRule::DiheFollowing,
-            );
-        }
-        let previous_utterance = self.current_utterance.replace(statement_id.0);
-        match statement {
-            generated::StatementSyntax::StatementBase(statement) => {
-                self.visit_statement_base(statement);
+        jbotci_tree::with_tree_stack(|| {
+            let statement_id = StatementNodeId(self.raw_for_node(statement));
+            for source in std::mem::take(&mut self.pending_next_utterance_sources) {
+                self.add_edge(
+                    ReferenceKind::Utterance,
+                    source,
+                    target_resolved_node(statement_id.0),
+                    ReferenceRule::DiheFollowing,
+                );
             }
-            generated::StatementSyntax::IStatementConnection(connection) => {
-                self.walk_node(&connection.leading_statement);
-                for continuation in &connection.continuations {
-                    self.walk_node(continuation);
+            let previous_utterance = self.current_utterance.replace(statement_id.0);
+            match statement {
+                generated::StatementSyntax::StatementBase(statement) => {
+                    self.visit_statement_base(statement);
+                }
+                generated::StatementSyntax::IStatementConnection(connection) => {
+                    self.walk_node(&connection.leading_statement);
+                    for continuation in &connection.continuations {
+                        self.walk_node(continuation);
+                    }
+                }
+                generated::StatementSyntax::BoStatementConnection(connection) => {
+                    self.walk_node(connection);
                 }
             }
-            generated::StatementSyntax::BoStatementConnection(connection) => {
-                self.walk_node(connection);
-            }
-        }
-        self.current_utterance = previous_utterance;
-        self.utterance_history.push(statement_id.0);
+            self.current_utterance = previous_utterance;
+            self.utterance_history.push(statement_id.0);
+        });
     }
 
     #[requires(true)]
@@ -4945,7 +4920,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_subbridi(&mut self, subbridi: &'tree generated::SubbridiSyntax) {
-        match subbridi {
+        jbotci_tree::with_tree_stack(|| match subbridi {
             generated::SubbridiSyntax::BridiSubbridi(subbridi) => self.visit_predicate(&subbridi.0),
             generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
                 let previous_da_bindings = self.da_bindings.clone();
@@ -4964,7 +4939,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self.selbri_variable_bindings = previous_selbri_variable_bindings;
                 self.da_bindings = previous_da_bindings;
             }
-        }
+        });
     }
 
     #[requires(true)]
@@ -5026,14 +5001,14 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_bridi_tail(&mut self, tail: &'tree generated::BridiTailSyntax) {
-        match tail {
+        jbotci_tree::with_tree_stack(|| match tail {
             generated::BridiTailSyntax::BridiTailWithPossibleTailTerms(tail) => {
                 self.visit_bridi_tail_with_possible_tail_terms(tail);
             }
             generated::BridiTailSyntax::BridiTailWithoutTailTerms(tail) => {
                 self.visit_bridi_tail_without_tail_terms(tail);
             }
-        }
+        });
     }
 
     #[requires(true)]
@@ -5105,17 +5080,19 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_bo_grouped_bridi_tail(&mut self, tail: &'tree generated::BoGroupedBridiTailSyntax) {
-        self.visit_simple_bridi_tail(&tail.first);
-        if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
-            if let Some(tense_modal) = continuation.tense_modal {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_simple_bridi_tail(&tail.first);
+            if let Some(continuation) = tail.bo_continuation.as_deref() {
+                let continuation = GeneratedBridiTailBoJointRef::from_joint(continuation);
+                if let Some(tense_modal) = continuation.tense_modal {
+                    self.walk_node(tense_modal);
+                }
+                self.visit_bo_grouped_bridi_tail(continuation.bridi_tail);
+                for term in continuation.tail_terms {
+                    self.walk_node(term);
+                }
             }
-            self.visit_bo_grouped_bridi_tail(continuation.bridi_tail);
-            for term in continuation.tail_terms {
-                self.walk_node(term);
-            }
-        }
+        });
     }
 
     #[requires(true)]
@@ -5124,15 +5101,17 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         &mut self,
         tail: &'tree generated::BoGroupedBridiTailWithoutTailTermsSyntax,
     ) {
-        self.visit_simple_bridi_tail_without_tail_terms(&tail.first);
-        if let Some(continuation) = tail.bo_continuation.as_deref() {
-            let continuation =
-                GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
-            if let Some(tense_modal) = continuation.tense_modal {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_simple_bridi_tail_without_tail_terms(&tail.first);
+            if let Some(continuation) = tail.bo_continuation.as_deref() {
+                let continuation =
+                    GeneratedBridiTailBoJointWithoutTailTermsRef::from_joint(continuation);
+                if let Some(tense_modal) = continuation.tense_modal {
+                    self.walk_node(tense_modal);
+                }
+                self.visit_bo_grouped_bridi_tail_without_tail_terms(continuation.bridi_tail);
             }
-            self.visit_bo_grouped_bridi_tail_without_tail_terms(continuation.bridi_tail);
-        }
+        });
     }
 
     #[requires(true)]
@@ -5189,7 +5168,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionSyntax,
     ) {
-        match connection {
+        jbotci_tree::with_tree_stack(|| match connection {
             generated::ForethoughtBridiConnectionSyntax::DirectForethoughtBridiConnection(
                 connection,
             ) => {
@@ -5212,7 +5191,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             ) => {
                 self.visit_forethought_bridi_connection(&connection.inner);
             }
-        }
+        });
     }
 
     #[requires(true)]
@@ -5221,7 +5200,8 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         &mut self,
         connection: &'tree generated::ForethoughtBridiConnectionWithoutTailTermsSyntax,
     ) {
-        match connection {
+        jbotci_tree::with_tree_stack(|| {
+            match connection {
             generated::ForethoughtBridiConnectionWithoutTailTermsSyntax::DirectForethoughtBridiConnectionWithoutTailTerms(
                 connection,
             ) => {
@@ -5242,6 +5222,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self.visit_forethought_bridi_connection_without_tail_terms(&connection.inner);
             }
         }
+        });
     }
 
     #[requires(true)]
@@ -5302,30 +5283,21 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn statement_main_predicate_id(
         &self,
-        statement: &'tree generated::StatementSyntax,
+        mut statement: &'tree generated::StatementSyntax,
     ) -> Option<BridiNodeId> {
-        match statement {
-            generated::StatementSyntax::StatementBase(statement) => {
-                self.statement_base_main_predicate_id(statement)
+        loop {
+            let generated::StatementSyntax::StatementBase(base) = statement else {
+                return None;
+            };
+            match base.as_ref() {
+                generated::StatementBaseSyntax::BridiStatement(statement) => {
+                    return Some(BridiNodeId(self.raw_for_node(&statement.0)));
+                }
+                generated::StatementBaseSyntax::PrenexStatement(prenex) => {
+                    statement = &prenex.inner_statement;
+                }
+                generated::StatementBaseSyntax::TextGroupStatement(_) => return None,
             }
-            _ => None,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn statement_base_main_predicate_id(
-        &self,
-        statement: &'tree generated::StatementBaseSyntax,
-    ) -> Option<BridiNodeId> {
-        match statement {
-            generated::StatementBaseSyntax::BridiStatement(statement) => {
-                Some(BridiNodeId(self.raw_for_node(&statement.0)))
-            }
-            generated::StatementBaseSyntax::PrenexStatement(statement) => {
-                self.statement_main_predicate_id(&statement.inner_statement)
-            }
-            generated::StatementBaseSyntax::TextGroupStatement(_) => None,
         }
     }
 
@@ -5333,14 +5305,16 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[ensures(true)]
     fn subbridi_main_predicate_id(
         &self,
-        subbridi: &'tree generated::SubbridiSyntax,
+        mut subbridi: &'tree generated::SubbridiSyntax,
     ) -> Option<BridiNodeId> {
-        match subbridi {
-            generated::SubbridiSyntax::BridiSubbridi(subbridi) => {
-                Some(BridiNodeId(self.raw_for_node(&subbridi.0)))
-            }
-            generated::SubbridiSyntax::PrenexSubbridi(subbridi) => {
-                self.subbridi_main_predicate_id(&subbridi.inner_subbridi)
+        loop {
+            match subbridi {
+                generated::SubbridiSyntax::BridiSubbridi(subbridi) => {
+                    return Some(BridiNodeId(self.raw_for_node(&subbridi.0)));
+                }
+                generated::SubbridiSyntax::PrenexSubbridi(prenex) => {
+                    subbridi = &prenex.inner_subbridi;
+                }
             }
         }
     }
@@ -5361,18 +5335,20 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_argument(&mut self, sumti: &'tree generated::SumtiSyntax) {
-        let argument_id = SumtiNodeId(self.raw_for_node(sumti));
-        let handled_mention = self.visit_sumti_grouped(argument_id, &sumti.base_sumti);
-        if let Some(attachment) = &sumti.vuho_attachment {
-            self.visit_vuho_attachment(argument_id, attachment);
-        }
-        if !handled_mention {
-            self.note_self_sumti_mention_with_availability(
-                argument_id,
-                !generated_argument_wraps_ri(sumti),
-            );
-        }
-        self.note_letter_sumti_antecedent(argument_id, sumti);
+        jbotci_tree::with_tree_stack(|| {
+            let argument_id = SumtiNodeId(self.raw_for_node(sumti));
+            let handled_mention = self.visit_sumti_grouped(argument_id, &sumti.base_sumti);
+            if let Some(attachment) = &sumti.vuho_attachment {
+                self.visit_vuho_attachment(argument_id, attachment);
+            }
+            if !handled_mention {
+                self.note_self_sumti_mention_with_availability(
+                    argument_id,
+                    !generated_argument_wraps_ri(sumti),
+                );
+            }
+            self.note_letter_sumti_antecedent(argument_id, sumti);
+        });
     }
 
     #[requires(true)]
@@ -5417,16 +5393,18 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         argument_id: SumtiNodeId,
         sumti: &'tree generated::SumtiBoundSyntax,
     ) -> bool {
-        let handled = self.visit_sumti_forethought(argument_id, &sumti.leading_sumti);
-        if let Some(tail) = sumti.bound_tail.as_ref() {
-            let tail = GeneratedBoundSumtiTailRef::from_tail(tail);
-            if let Some(tense_modal) = tail.tense_modal {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            let handled = self.visit_sumti_forethought(argument_id, &sumti.leading_sumti);
+            if let Some(tail) = sumti.bound_tail.as_ref() {
+                let tail = GeneratedBoundSumtiTailRef::from_tail(tail);
+                if let Some(tense_modal) = tail.tense_modal {
+                    self.walk_node(tense_modal);
+                }
+                self.visit_sumti_bound(argument_id, tail.trailing_sumti);
+                return false;
             }
-            self.visit_sumti_bound(argument_id, tail.trailing_sumti);
-            return false;
-        }
-        handled
+            handled
+        })
     }
 
     #[requires(true)]
@@ -5436,7 +5414,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         argument_id: SumtiNodeId,
         sumti: &'tree generated::SumtiForethoughtSyntax,
     ) -> bool {
-        match sumti {
+        jbotci_tree::with_tree_stack(|| match sumti {
             generated::SumtiForethoughtSyntax::ForethoughtSumti(sumti) => {
                 self.visit_argument(&sumti.leading_sumti);
                 self.visit_sumti_forethought(argument_id, &sumti.first_branch.sumti);
@@ -5445,7 +5423,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             generated::SumtiForethoughtSyntax::SimpleSumti(sumti) => {
                 self.visit_simple_sumti(argument_id, sumti)
             }
-        }
+        })
     }
 
     #[requires(true)]
@@ -5491,7 +5469,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
         argument_id: SumtiNodeId,
         sumti: &'tree generated::SumtiBaseSyntax,
     ) -> bool {
-        match sumti {
+        jbotci_tree::with_tree_stack(|| match sumti {
             generated::SumtiBaseSyntax::ProSumti(koha) => {
                 let cmavo = koha.0.value.cmavo();
                 let resolved_target = self.resolve_koha(
@@ -5609,7 +5587,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 }
                 false
             }
-        }
+        })
     }
 
     /// Visit a VUhO attachment on the argument `argument_id`, which is the sumti
@@ -5985,7 +5963,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_relation(&mut self, selbri: &'tree generated::SelbriSyntax) {
-        match selbri {
+        jbotci_tree::with_tree_stack(|| match selbri {
             generated::SelbriSyntax::TaggedSelbri(selbri) => {
                 self.walk_node(&selbri.tense_modal);
                 self.visit_untagged_relation(&selbri.inner_selbri);
@@ -5993,7 +5971,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
             generated::SelbriSyntax::UntaggedSelbri(selbri) => {
                 self.visit_untagged_relation(selbri);
             }
-        }
+        });
     }
 
     #[requires(true)]
@@ -6012,10 +5990,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_co_selbri(&mut self, selbri: &'tree generated::CoSelbriSyntax) {
-        self.visit_tanru_selbri(&selbri.leading_selbri);
-        if let Some(tail) = selbri.co_tail.as_ref() {
-            self.visit_co_selbri(&tail.trailing_selbri);
-        }
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_tanru_selbri(&selbri.leading_selbri);
+            if let Some(tail) = selbri.co_tail.as_ref() {
+                self.visit_co_selbri(&tail.trailing_selbri);
+            }
+        });
     }
 
     #[requires(true)]
@@ -6050,10 +6030,12 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_tanru_selbri(&mut self, selbri: &'tree generated::TanruSelbriSyntax) {
-        self.visit_connected_selbri(&selbri.first_selbri);
-        for unit in &selbri.additional_selbri {
-            self.visit_connected_selbri(unit);
-        }
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_connected_selbri(&selbri.first_selbri);
+            for unit in &selbri.additional_selbri {
+                self.visit_connected_selbri(unit);
+            }
+        });
     }
 
     #[requires(true)]
@@ -6081,19 +6063,21 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_bound_selbri(&mut self, selbri: &'tree generated::BoundSelbriSyntax) {
-        self.visit_plain_bo_selbri(&selbri.leading_selbri);
-        if let Some(tail) = selbri.bo_tail.as_deref() {
-            if let Some(tense_modal) = tail.tense_modal.as_deref() {
-                self.walk_node(tense_modal);
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_plain_bo_selbri(&selbri.leading_selbri);
+            if let Some(tail) = selbri.bo_tail.as_deref() {
+                if let Some(tense_modal) = tail.tense_modal.as_deref() {
+                    self.walk_node(tense_modal);
+                }
+                self.visit_bound_selbri(&tail.trailing_selbri);
             }
-            self.visit_bound_selbri(&tail.trailing_selbri);
-        }
+        });
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_plain_bo_selbri(&mut self, selbri: &'tree generated::PlainBoSelbriSyntax) {
-        match selbri {
+        jbotci_tree::with_tree_stack(|| match selbri {
             generated::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) => {
                 self.visit_relation_unit(&unit.leading_unit);
                 if let Some(tail) = unit.bo_tail.as_deref() {
@@ -6111,7 +6095,7 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
                 self.visit_relation(&selbri.leading_selbri);
                 self.visit_plain_bo_selbri(&selbri.first_branch.selbri);
             }
-        }
+        });
     }
 
     #[requires(true)]
@@ -6126,7 +6110,9 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_tanru_unit_atom(&mut self, unit: &'tree generated::TanruUnitAtomSyntax) {
-        self.visit_tanru_unit_atom_base(&unit.base);
+        jbotci_tree::with_tree_stack(|| {
+            self.visit_tanru_unit_atom_base(&unit.base);
+        });
     }
 
     #[requires(true)]
@@ -7391,28 +7377,33 @@ fn next_generated_place_after_common_terms(
 #[requires(true)]
 #[ensures(true)]
 fn advance_cursor_for_generated_term_shape(cursor: &mut PlaceCursor, term: &generated::TermSyntax) {
-    if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
-        advance_cursor_for_generated_simple_term_shape(cursor, simple);
-        return;
-    }
-    match term {
-        generated::TermSyntax::PeheTermsetConnection(connection) => {
-            advance_cursor_for_generated_cehe_term_shape(cursor, &connection.leading_term);
-            for continuation in &connection.continuations {
-                advance_cursor_for_generated_cehe_term_shape(cursor, &continuation.trailing_term);
+    jbotci_tree::with_tree_stack(|| {
+        if let Some(simple) = GeneratedSimpleTermRef::from_term(term) {
+            advance_cursor_for_generated_simple_term_shape(cursor, simple);
+            return;
+        }
+        match term {
+            generated::TermSyntax::PeheTermsetConnection(connection) => {
+                advance_cursor_for_generated_cehe_term_shape(cursor, &connection.leading_term);
+                for continuation in &connection.continuations {
+                    advance_cursor_for_generated_cehe_term_shape(
+                        cursor,
+                        &continuation.trailing_term,
+                    );
+                }
             }
+            generated::TermSyntax::TermsetGroup(group) => {
+                advance_cursor_for_generated_termset_group_shape(cursor, group);
+            }
+            generated::TermSyntax::ConnectedTerm(connected) => {
+                advance_cursor_for_generated_connected_term_shape(cursor, connected);
+            }
+            generated::TermSyntax::StagBoundTermConnection(connection) => {
+                advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
+            }
+            _ => unreachable!("term leaf conversion rejected a non-connection variant"),
         }
-        generated::TermSyntax::TermsetGroup(group) => {
-            advance_cursor_for_generated_termset_group_shape(cursor, group);
-        }
-        generated::TermSyntax::ConnectedTerm(connected) => {
-            advance_cursor_for_generated_connected_term_shape(cursor, connected);
-        }
-        generated::TermSyntax::StagBoundTermConnection(connection) => {
-            advance_cursor_for_generated_stag_bound_term_shape(cursor, connection);
-        }
-        _ => unreachable!("term leaf conversion rejected a non-connection variant"),
-    }
+    });
 }
 
 #[requires(true)]
@@ -7664,46 +7655,44 @@ fn generated_argument_wraps_ri(sumti: &generated::SumtiSyntax) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn generated_argument_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiSyntax,
+    mut sumti: &generated::SumtiSyntax,
 ) -> Option<(Cmavo, Option<usize>)> {
-    if sumti.base_sumti.grouped_tail.is_some() {
-        return None;
-    }
-    generated_sumti_afterthought_koha_cmavo_with_subscript(&sumti.base_sumti.leading_sumti)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_sumti_afterthought_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiAfterthoughtSyntax,
-) -> Option<(Cmavo, Option<usize>)> {
-    if !sumti.continuations.is_empty() {
-        return None;
-    }
-    generated_sumti_bound_koha_cmavo_with_subscript(&sumti.leading_sumti)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_sumti_bound_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiBoundSyntax,
-) -> Option<(Cmavo, Option<usize>)> {
-    if sumti.bound_tail.is_some() {
-        return None;
-    }
-    generated_sumti_forethought_koha_cmavo_with_subscript(&sumti.leading_sumti)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_sumti_forethought_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiForethoughtSyntax,
-) -> Option<(Cmavo, Option<usize>)> {
-    match sumti {
-        generated::SumtiForethoughtSyntax::SimpleSumti(simple) => {
-            generated_simple_sumti_koha_cmavo_with_subscript(simple)
+    loop {
+        if sumti.base_sumti.grouped_tail.is_some() {
+            return None;
         }
-        generated::SumtiForethoughtSyntax::ForethoughtSumti(_) => None,
+        let afterthought = &sumti.base_sumti.leading_sumti;
+        if !afterthought.continuations.is_empty() {
+            return None;
+        }
+        let bound = &afterthought.leading_sumti;
+        if bound.bound_tail.is_some() {
+            return None;
+        }
+        let generated::SumtiForethoughtSyntax::SimpleSumti(simple) = bound.leading_sumti.as_ref()
+        else {
+            return None;
+        };
+        let base = match simple.base_sumti.as_ref() {
+            generated::SumtiAtomSyntax::SumtiBase(base) => base.as_ref(),
+            generated::SumtiAtomSyntax::QuantifiedSumti(quantified) => {
+                quantified.inner_sumti.as_ref()
+            }
+        };
+        match base {
+            generated::SumtiBaseSyntax::ProSumti(pro_sumti) => {
+                return Some((
+                    pro_sumti.0.value.cmavo()?,
+                    generated_koha_subscript_index(&pro_sumti.0.free_modifiers),
+                ));
+            }
+            generated::SumtiBaseSyntax::LaheSumti(inner) => sumti = &inner.inner_sumti,
+            generated::SumtiBaseSyntax::ScalarNegatedSumti(inner) => sumti = &inner.inner_sumti,
+            generated::SumtiBaseSyntax::ScalarNegatedSumtiWithBo(inner) => {
+                sumti = &inner.inner_sumti;
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -7712,42 +7701,31 @@ fn generated_sumti_forethought_koha_cmavo_with_subscript(
 fn generated_simple_sumti_koha_cmavo_with_subscript(
     sumti: &generated::SimpleSumtiSyntax,
 ) -> Option<(Cmavo, Option<usize>)> {
-    generated_sumti_atom_koha_cmavo_with_subscript(&sumti.base_sumti)
+    generated_sumti_atom_koha_cmavo_with_subscript(sumti.base_sumti.as_ref())
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn generated_sumti_atom_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiAtomSyntax,
+    atom: &generated::SumtiAtomSyntax,
 ) -> Option<(Cmavo, Option<usize>)> {
-    match sumti {
-        generated::SumtiAtomSyntax::SumtiBase(base) => {
-            generated_sumti_base_koha_cmavo_with_subscript(base)
-        }
-        generated::SumtiAtomSyntax::QuantifiedSumti(sumti) => {
-            generated_sumti_base_koha_cmavo_with_subscript(&sumti.inner_sumti)
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_sumti_base_koha_cmavo_with_subscript(
-    sumti: &generated::SumtiBaseSyntax,
-) -> Option<(Cmavo, Option<usize>)> {
-    match sumti {
+    let base = match atom {
+        generated::SumtiAtomSyntax::SumtiBase(base) => base.as_ref(),
+        generated::SumtiAtomSyntax::QuantifiedSumti(quantified) => quantified.inner_sumti.as_ref(),
+    };
+    match base {
         generated::SumtiBaseSyntax::ProSumti(pro_sumti) => Some((
             pro_sumti.0.value.cmavo()?,
             generated_koha_subscript_index(&pro_sumti.0.free_modifiers),
         )),
-        generated::SumtiBaseSyntax::LaheSumti(sumti) => {
-            generated_argument_koha_cmavo_with_subscript(&sumti.inner_sumti)
+        generated::SumtiBaseSyntax::LaheSumti(inner) => {
+            generated_argument_koha_cmavo_with_subscript(&inner.inner_sumti)
         }
-        generated::SumtiBaseSyntax::ScalarNegatedSumti(sumti) => {
-            generated_argument_koha_cmavo_with_subscript(&sumti.inner_sumti)
+        generated::SumtiBaseSyntax::ScalarNegatedSumti(inner) => {
+            generated_argument_koha_cmavo_with_subscript(&inner.inner_sumti)
         }
-        generated::SumtiBaseSyntax::ScalarNegatedSumtiWithBo(sumti) => {
-            generated_argument_koha_cmavo_with_subscript(&sumti.inner_sumti)
+        generated::SumtiBaseSyntax::ScalarNegatedSumtiWithBo(inner) => {
+            generated_argument_koha_cmavo_with_subscript(&inner.inner_sumti)
         }
         _ => None,
     }
@@ -7778,68 +7756,40 @@ fn generated_koha_subscript_index(
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_math_expression_to_usize(expression: &generated::MeksoSyntax) -> Option<usize> {
-    match expression {
-        generated::MeksoSyntax::InfixMekso(expression) if expression.continuations.is_empty() => {
-            generated_mekso_precedence_to_usize(&expression.first_expression)
+fn generated_math_expression_to_usize(mut expression: &generated::MeksoSyntax) -> Option<usize> {
+    loop {
+        let generated::MeksoSyntax::InfixMekso(infix) = expression else {
+            return None;
+        };
+        if !infix.continuations.is_empty() || infix.first_expression.tail.is_some() {
+            return None;
         }
-        _ => None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_mekso_precedence_to_usize(
-    expression: &generated::MeksoPrecedenceSyntax,
-) -> Option<usize> {
-    if expression.tail.is_some() {
-        return None;
-    }
-    generated_mekso_base_to_usize(&expression.left_expression)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_mekso_base_to_usize(expression: &generated::MeksoBaseSyntax) -> Option<usize> {
-    match expression {
-        generated::MeksoBaseSyntax::MeksoOperand(operand) => {
-            generated_mekso_operand_to_usize(operand)
+        let generated::MeksoBaseSyntax::MeksoOperand(operand) =
+            infix.first_expression.left_expression.as_ref()
+        else {
+            return None;
+        };
+        if operand.grouped_continuation.is_some() {
+            return None;
         }
-        generated::MeksoBaseSyntax::ForethoughtCallMekso(_) => None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_mekso_operand_to_usize(operand: &generated::MeksoOperandSyntax) -> Option<usize> {
-    if operand.grouped_continuation.is_some() {
-        return None;
-    }
-    let connected = &operand.connected_expression.0;
-    if !connected.links.is_empty() {
-        return None;
-    }
-    match connected.first.as_ref() {
-        generated::BoundOrSimpleMeksoOperandSyntax::SimpleMeksoOperand(operand) => {
-            generated_simple_mekso_operand_to_usize(operand)
+        let connected = &operand.connected_expression.0;
+        if !connected.links.is_empty() {
+            return None;
         }
-        generated::BoundOrSimpleMeksoOperandSyntax::BoundMeksoOperand(_) => None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_simple_mekso_operand_to_usize(
-    operand: &generated::SimpleMeksoOperandSyntax,
-) -> Option<usize> {
-    match operand {
-        generated::SimpleMeksoOperandSyntax::NumberMekso(number) => {
-            generated_number_words_to_usize(&number.0.number)
+        let generated::BoundOrSimpleMeksoOperandSyntax::SimpleMeksoOperand(simple) =
+            connected.first.as_ref()
+        else {
+            return None;
+        };
+        match simple.as_ref() {
+            generated::SimpleMeksoOperandSyntax::NumberMekso(number) => {
+                return generated_number_words_to_usize(&number.0.number);
+            }
+            generated::SimpleMeksoOperandSyntax::ParenthesizedMeksoOperand(inner) => {
+                expression = &inner.inner_expression;
+            }
+            _ => return None,
         }
-        generated::SimpleMeksoOperandSyntax::ParenthesizedMeksoOperand(operand) => {
-            generated_math_expression_to_usize(&operand.inner_expression)
-        }
-        _ => None,
     }
 }
 
@@ -7890,82 +7840,93 @@ fn generated_argument_name_initials(sumti: &generated::SumtiSyntax) -> Option<St
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
 fn generated_argument_letter_base(sumti: &generated::SumtiSyntax) -> Option<String> {
-    let simple = generated_simple_sumti_from_sumti(sumti)?;
-    match simple.base_sumti.as_ref() {
-        generated::SumtiAtomSyntax::SumtiBase(base) => {
-            generated_argument_letter_base_from_sumti_base(base)
-        }
-        generated::SumtiAtomSyntax::QuantifiedSumti(quantified) => {
-            generated_argument_letter_base_from_sumti_base(&quantified.inner_sumti)
-        }
+    #[invariant(true)]
+    #[invariant(::Sumti(_) => true)]
+    #[invariant(::SumtiBase(_) => true)]
+    #[invariant(::DescriptionTail(_) => true)]
+    #[invariant(::DescriptionTailBody(_) => true)]
+    enum LetterBaseWork<'a> {
+        Sumti(&'a generated::SumtiSyntax),
+        SumtiBase(&'a generated::SumtiBaseSyntax),
+        DescriptionTail(&'a generated::DescriptionTailSyntax),
+        DescriptionTailBody(&'a generated::DescriptionTailBodySyntax),
     }
-}
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
-fn generated_argument_letter_base_from_sumti_base(
-    sumti: &generated::SumtiBaseSyntax,
-) -> Option<String> {
-    match sumti {
-        generated::SumtiBaseSyntax::DescriptorWithGadriSumti(description) => {
-            generated_description_tail_base_letter(&description.tail)
+    let mut pending = vec![LetterBaseWork::Sumti(sumti)];
+    while let Some(item) = pending.pop() {
+        match item {
+            LetterBaseWork::Sumti(sumti) => {
+                let Some(simple) = generated_simple_sumti_from_sumti(sumti) else {
+                    continue;
+                };
+                match simple.base_sumti.as_ref() {
+                    generated::SumtiAtomSyntax::SumtiBase(base) => {
+                        pending.push(LetterBaseWork::SumtiBase(base));
+                    }
+                    generated::SumtiAtomSyntax::QuantifiedSumti(quantified) => {
+                        pending.push(LetterBaseWork::SumtiBase(&quantified.inner_sumti));
+                    }
+                }
+            }
+            LetterBaseWork::SumtiBase(sumti) => match sumti {
+                generated::SumtiBaseSyntax::DescriptorWithGadriSumti(description) => {
+                    pending.push(LetterBaseWork::DescriptionTail(&description.tail));
+                }
+                generated::SumtiBaseSyntax::ExpDescriptorWithLeadingSumtiSumti(description) => {
+                    pending.push(LetterBaseWork::DescriptionTailBody(
+                        description.tail.tail.as_ref(),
+                    ));
+                }
+                generated::SumtiBaseSyntax::DescriptorWithOuterQuantifierSumti(description) => {
+                    pending.push(LetterBaseWork::DescriptionTail(&description.tail));
+                }
+                generated::SumtiBaseSyntax::DescriptorWithoutGadriSumti(description) => {
+                    if let Some(letter) = generated_selbri_base_letter(&description.selbri) {
+                        return Some(letter);
+                    }
+                }
+                generated::SumtiBaseSyntax::NameSumti(name) => {
+                    if let Some(letter) =
+                        generated_token_base_letter(Some(name.names.value.first()))
+                    {
+                        return Some(letter);
+                    }
+                }
+                generated::SumtiBaseSyntax::LaheSumti(sumti) => {
+                    pending.push(LetterBaseWork::Sumti(&sumti.inner_sumti));
+                }
+                generated::SumtiBaseSyntax::ScalarNegatedSumti(sumti) => {
+                    pending.push(LetterBaseWork::Sumti(&sumti.inner_sumti));
+                }
+                generated::SumtiBaseSyntax::ScalarNegatedSumtiWithBo(sumti) => {
+                    pending.push(LetterBaseWork::Sumti(&sumti.inner_sumti));
+                }
+                _ => {}
+            },
+            LetterBaseWork::DescriptionTail(tail) => {
+                pending.push(LetterBaseWork::DescriptionTailBody(tail.tail.as_ref()));
+                if let Some(tail_sumti) = &tail.leading_tail_elements.tail_sumti {
+                    pending.push(LetterBaseWork::SumtiBase(tail_sumti.0.as_ref()));
+                }
+            }
+            LetterBaseWork::DescriptionTailBody(body) => match body {
+                generated::DescriptionTailBodySyntax::RelationDescriptionTail(tail) => {
+                    if let Some(letter) = generated_selbri_base_letter(&tail.selbri) {
+                        return Some(letter);
+                    }
+                }
+                generated::DescriptionTailBodySyntax::QuantifierRelationDescriptionTail(tail) => {
+                    if let Some(letter) = generated_selbri_base_letter(&tail.selbri) {
+                        return Some(letter);
+                    }
+                }
+                generated::DescriptionTailBodySyntax::QuantifierSumtiDescriptionTail(tail) => {
+                    pending.push(LetterBaseWork::Sumti(&tail.sumti));
+                }
+            },
         }
-        generated::SumtiBaseSyntax::ExpDescriptorWithLeadingSumtiSumti(description) => {
-            generated_description_tail_body_base_letter(description.tail.tail.as_ref())
-        }
-        generated::SumtiBaseSyntax::DescriptorWithOuterQuantifierSumti(description) => {
-            generated_description_tail_base_letter(&description.tail)
-        }
-        generated::SumtiBaseSyntax::DescriptorWithoutGadriSumti(description) => {
-            generated_selbri_base_letter(&description.selbri)
-        }
-        generated::SumtiBaseSyntax::NameSumti(name) => {
-            generated_token_base_letter(Some(name.names.value.first()))
-        }
-        generated::SumtiBaseSyntax::LaheSumti(sumti) => {
-            generated_argument_letter_base(&sumti.inner_sumti)
-        }
-        generated::SumtiBaseSyntax::ScalarNegatedSumti(sumti) => {
-            generated_argument_letter_base(&sumti.inner_sumti)
-        }
-        generated::SumtiBaseSyntax::ScalarNegatedSumtiWithBo(sumti) => {
-            generated_argument_letter_base(&sumti.inner_sumti)
-        }
-        _ => None,
     }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
-fn generated_description_tail_base_letter(
-    tail: &generated::DescriptionTailSyntax,
-) -> Option<String> {
-    if let Some(tail_sumti) = &tail.leading_tail_elements.tail_sumti
-        && let Some(letter) = generated_argument_letter_base_from_sumti_base(tail_sumti.0.as_ref())
-    {
-        return Some(letter);
-    }
-    generated_description_tail_body_base_letter(tail.tail.as_ref())
-}
-
-/// The base letter a description tail's shared body contributes, whichever leading-element
-/// route reached it.
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.is_empty()))]
-fn generated_description_tail_body_base_letter(
-    body: &generated::DescriptionTailBodySyntax,
-) -> Option<String> {
-    match body {
-        generated::DescriptionTailBodySyntax::RelationDescriptionTail(tail) => {
-            generated_selbri_base_letter(&tail.selbri)
-        }
-        generated::DescriptionTailBodySyntax::QuantifierRelationDescriptionTail(tail) => {
-            generated_selbri_base_letter(&tail.selbri)
-        }
-        generated::DescriptionTailBodySyntax::QuantifierSumtiDescriptionTail(tail) => {
-            generated_argument_letter_base(&tail.sumti)
-        }
-    }
+    None
 }
 
 #[requires(true)]
@@ -8011,39 +7972,55 @@ fn generated_token_base_letter(token: Option<&Token>) -> Option<String> {
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn generated_letter_string_tokens(letters: &generated::LetterStringSyntax) -> Vec<Token> {
-    let mut tokens = generated_letter_tokens(&letters.first_letter);
-    for continuation in &letters.continuations {
-        match continuation.as_ref() {
-            generated::LetterStringContinuationSyntax::LetterStringPaContinuation(continuation) => {
-                tokens.push(continuation.0.clone());
+    #[invariant(true)]
+    #[invariant(::String(_) => true)]
+    #[invariant(::Letter(_) => true)]
+    #[invariant(::Token(_) => true)]
+    enum LetterTokenWork<'a> {
+        String(&'a generated::LetterStringSyntax),
+        Letter(&'a generated::LetterTokensSyntax),
+        Token(&'a Token),
+    }
+
+    let mut tokens = Vec::new();
+    let mut pending = vec![LetterTokenWork::String(letters)];
+    while let Some(item) = pending.pop() {
+        match item {
+            LetterTokenWork::Token(token) => tokens.push(token.clone()),
+            LetterTokenWork::String(letters) => {
+                for continuation in letters.continuations.iter().rev() {
+                    match continuation.as_ref() {
+                        generated::LetterStringContinuationSyntax::LetterStringPaContinuation(
+                            continuation,
+                        ) => {
+                            pending.push(LetterTokenWork::Token(&continuation.0));
+                        }
+                        generated::LetterStringContinuationSyntax::LetterStringLerfuContinuation(
+                            continuation,
+                        ) => {
+                            pending.push(LetterTokenWork::Letter(&continuation.0));
+                        }
+                    }
+                }
+                pending.push(LetterTokenWork::Letter(&letters.first_letter));
             }
-            generated::LetterStringContinuationSyntax::LetterStringLerfuContinuation(
-                continuation,
-            ) => {
-                tokens.extend(generated_letter_tokens(&continuation.0));
-            }
+            LetterTokenWork::Letter(letter) => match letter {
+                generated::LetterTokensSyntax::SimpleLerfuWord(word) => {
+                    tokens.push(word.0.clone());
+                }
+                generated::LetterTokensSyntax::LauLerfuWord(word) => {
+                    pending.push(LetterTokenWork::Letter(&word.letter));
+                    tokens.push(word.lau.clone());
+                }
+                generated::LetterTokensSyntax::TeiLerfuWord(word) => {
+                    pending.push(LetterTokenWork::Token(&word.foi));
+                    pending.push(LetterTokenWork::String(&word.letters));
+                    tokens.push(word.tei.clone());
+                }
+            },
         }
     }
     tokens
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn generated_letter_tokens(letter: &generated::LetterTokensSyntax) -> Vec<Token> {
-    match letter {
-        generated::LetterTokensSyntax::SimpleLerfuWord(word) => vec![word.0.clone()],
-        generated::LetterTokensSyntax::LauLerfuWord(word) => {
-            let mut tokens = vec![word.lau.clone()];
-            tokens.extend(generated_letter_tokens(&word.letter));
-            tokens
-        }
-        generated::LetterTokensSyntax::TeiLerfuWord(word) => {
-            let mut tokens = vec![word.tei.clone()];
-            tokens.extend(generated_letter_string_tokens(&word.letters));
-            tokens.push(word.foi.clone());
-            tokens
-        }
-    }
 }
 
 #[requires(true)]
@@ -8117,78 +8094,60 @@ fn generated_relation_pro_bridi_cmavo(selbri: &generated::SelbriSyntax) -> Optio
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_relation_first_token(selbri: &generated::SelbriSyntax) -> Option<&Token> {
-    match selbri {
-        generated::SelbriSyntax::TaggedSelbri(selbri) => {
-            generated_untagged_relation_first_token(&selbri.inner_selbri)
-        }
-        generated::SelbriSyntax::UntaggedSelbri(selbri) => {
-            generated_untagged_relation_first_token(selbri)
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_untagged_relation_first_token(
-    selbri: &generated::UntaggedSelbriSyntax,
-) -> Option<&Token> {
-    match selbri {
-        generated::UntaggedSelbriSyntax::CoSelbri(selbri) => {
-            generated_tanru_selbri_first_token(&selbri.leading_selbri)
-        }
-        generated::UntaggedSelbriSyntax::NegatedSelbri(selbri) => {
-            generated_relation_first_token(&selbri.inner_selbri)
+fn generated_relation_first_token(mut selbri: &generated::SelbriSyntax) -> Option<&Token> {
+    loop {
+        let untagged = match selbri {
+            generated::SelbriSyntax::TaggedSelbri(tagged) => tagged.inner_selbri.as_ref(),
+            generated::SelbriSyntax::UntaggedSelbri(untagged) => untagged,
+        };
+        match untagged {
+            generated::UntaggedSelbriSyntax::CoSelbri(co) => {
+                return generated_tanru_selbri_first_token(&co.leading_selbri);
+            }
+            generated::UntaggedSelbriSyntax::NegatedSelbri(negated) => {
+                selbri = &negated.inner_selbri;
+            }
         }
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_connected_selbri_first_token(
-    selbri: &generated::ConnectedSelbriSyntax,
-) -> Option<&Token> {
-    generated_bound_selbri_first_token(&selbri.leading_selbri)
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn generated_tanru_selbri_first_token(selbri: &generated::TanruSelbriSyntax) -> Option<&Token> {
-    generated_connected_selbri_first_token(&selbri.first_selbri)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_bound_selbri_first_token(selbri: &generated::BoundSelbriSyntax) -> Option<&Token> {
-    generated_plain_bo_selbri_first_token(&selbri.leading_selbri)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_plain_bo_selbri_first_token(
-    selbri: &generated::PlainBoSelbriSyntax,
-) -> Option<&Token> {
-    match selbri {
-        generated::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) => {
-            generated_tanru_unit_first_token(&unit.leading_unit)
+    let mut current = selbri;
+    loop {
+        let unit_base = match current.first_selbri.leading_selbri.leading_selbri.as_ref() {
+            generated::PlainBoSelbriSyntax::PlainBoTanruUnit(unit) => {
+                &unit.leading_unit.base.base.base
+            }
+            generated::PlainBoSelbriSyntax::ExpRelativeTanruUnit(unit) => {
+                &unit.leading_unit.base.base.base
+            }
+            generated::PlainBoSelbriSyntax::ForethoughtSelbriConnection(_) => return None,
+        };
+        let mut atom_base = unit_base.as_ref();
+        loop {
+            match atom_base {
+                generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit) => {
+                    return Some(&unit.0.value);
+                }
+                generated::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(unit) => {
+                    return Some(&unit.0.value);
+                }
+                generated::TanruUnitAtomBaseSyntax::ProBridiTanruUnit(unit) => {
+                    return Some(&unit.goha.value);
+                }
+                generated::TanruUnitAtomBaseSyntax::ScalarNegatedTanruUnit(unit) => {
+                    atom_base = &unit.inner_unit.base;
+                }
+                generated::TanruUnitAtomBaseSyntax::GroupedTanruUnit(unit) => {
+                    current = &unit.selbri;
+                    break;
+                }
+                _ => return None,
+            }
         }
-        generated::PlainBoSelbriSyntax::ExpRelativeTanruUnit(unit) => {
-            generated_tanru_unit_first_token(&unit.leading_unit)
-        }
-        generated::PlainBoSelbriSyntax::ForethoughtSelbriConnection(_) => None,
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_tanru_unit_first_token(unit: &generated::TanruUnitSyntax) -> Option<&Token> {
-    generated_tanru_unit_atom_first_token(&unit.base.base)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_tanru_unit_atom_first_token(unit: &generated::TanruUnitAtomSyntax) -> Option<&Token> {
-    generated_tanru_unit_atom_base_first_token(&unit.base)
 }
 
 #[requires(true)]
@@ -8202,19 +8161,25 @@ fn generated_tanru_unit_atom_for_cei_first_token(
 #[requires(true)]
 #[ensures(true)]
 fn generated_tanru_unit_atom_base_first_token(
-    unit: &generated::TanruUnitAtomBaseSyntax,
+    mut unit: &generated::TanruUnitAtomBaseSyntax,
 ) -> Option<&Token> {
-    match unit {
-        generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit) => Some(&unit.0.value),
-        generated::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(unit) => Some(&unit.0.value),
-        generated::TanruUnitAtomBaseSyntax::ProBridiTanruUnit(unit) => Some(&unit.goha.value),
-        generated::TanruUnitAtomBaseSyntax::ScalarNegatedTanruUnit(unit) => {
-            generated_tanru_unit_atom_base_first_token(&unit.inner_unit.base)
+    loop {
+        match unit {
+            generated::TanruUnitAtomBaseSyntax::WordTanruUnit(unit) => return Some(&unit.0.value),
+            generated::TanruUnitAtomBaseSyntax::GohaWordTanruUnit(unit) => {
+                return Some(&unit.0.value);
+            }
+            generated::TanruUnitAtomBaseSyntax::ProBridiTanruUnit(unit) => {
+                return Some(&unit.goha.value);
+            }
+            generated::TanruUnitAtomBaseSyntax::ScalarNegatedTanruUnit(inner) => {
+                unit = &inner.inner_unit.base;
+            }
+            generated::TanruUnitAtomBaseSyntax::GroupedTanruUnit(grouped) => {
+                return generated_tanru_selbri_first_token(&grouped.selbri);
+            }
+            _ => return None,
         }
-        generated::TanruUnitAtomBaseSyntax::GroupedTanruUnit(unit) => {
-            generated_tanru_selbri_first_token(&unit.selbri)
-        }
-        _ => None,
     }
 }
 

@@ -1144,90 +1144,134 @@ fn visible_word_texts(tree: &TreeValue) -> HashSet<String> {
 #[requires(true)]
 #[ensures(true)]
 fn collect_visible_word_texts(tree: &TreeValue, words: &mut HashSet<String>) {
-    match tree {
-        TreeValue::Node(node) => {
-            for entry in &node.entries {
-                collect_visible_word_texts(&entry.value, words);
+    let mut pending = vec![tree];
+    while let Some(current) = pending.pop() {
+        match current {
+            TreeValue::Node(node) => {
+                for entry in node.entries.iter().rev() {
+                    pending.push(&entry.value);
+                }
             }
-        }
-        TreeValue::Collection(items) => {
-            for item in items {
-                collect_visible_word_texts(item, words);
+            TreeValue::Collection(items) => {
+                for item in items.iter().rev() {
+                    pending.push(item);
+                }
             }
+            TreeValue::Syntax { value, .. } => pending.push(value),
+            TreeValue::Word { phonemes, .. } => {
+                words.insert(phonemes.clone());
+            }
+            TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
         }
-        TreeValue::Syntax { value, .. } => collect_visible_word_texts(value, words),
-        TreeValue::Word { phonemes, .. } => {
-            words.insert(phonemes.clone());
-        }
-        TreeValue::Verbatim { .. }
-        | TreeValue::Error { .. }
-        | TreeValue::Text(_)
-        | TreeValue::Span { .. } => {}
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn word_for_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> Option<TreeWordLabel> {
-    match tree {
-        TreeValue::Syntax { syntax_ids, value } if syntax_ids.contains(&id) => {
-            first_word_label(value).or_else(|| word_for_syntax_id(value, id))
+    let mut pending = vec![tree];
+    while let Some(current) = pending.pop() {
+        match current {
+            TreeValue::Syntax { syntax_ids, value } => {
+                if syntax_ids.contains(&id)
+                    && let Some(label) = first_word_label(value)
+                {
+                    return Some(label);
+                }
+                pending.push(value);
+            }
+            TreeValue::Node(node) => {
+                for entry in node.entries.iter().rev() {
+                    pending.push(&entry.value);
+                }
+            }
+            TreeValue::Collection(items) => {
+                for item in items.iter().rev() {
+                    pending.push(item);
+                }
+            }
+            TreeValue::Word { .. }
+            | TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
         }
-        TreeValue::Syntax { value, .. } => word_for_syntax_id(value, id),
-        TreeValue::Node(node) => node
-            .entries
-            .iter()
-            .find_map(|entry| word_for_syntax_id(&entry.value, id)),
-        TreeValue::Collection(items) => items.iter().find_map(|item| word_for_syntax_id(item, id)),
-        TreeValue::Word { .. }
-        | TreeValue::Verbatim { .. }
-        | TreeValue::Error { .. }
-        | TreeValue::Text(_)
-        | TreeValue::Span { .. } => None,
     }
+    None
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn contains_syntax_id(tree: &TreeValue, id: RawSyntaxNodeId) -> bool {
-    match tree {
-        TreeValue::Syntax { syntax_ids, value } => {
-            syntax_ids.contains(&id) || contains_syntax_id(value, id)
+    let mut pending = vec![tree];
+    while let Some(current) = pending.pop() {
+        match current {
+            TreeValue::Syntax { syntax_ids, value } => {
+                if syntax_ids.contains(&id) {
+                    return true;
+                }
+                pending.push(value);
+            }
+            TreeValue::Node(node) => {
+                for entry in node.entries.iter().rev() {
+                    pending.push(&entry.value);
+                }
+            }
+            TreeValue::Collection(items) => {
+                for item in items.iter().rev() {
+                    pending.push(item);
+                }
+            }
+            TreeValue::Word { .. }
+            | TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
         }
-        TreeValue::Node(node) => node
-            .entries
-            .iter()
-            .any(|entry| contains_syntax_id(&entry.value, id)),
-        TreeValue::Collection(items) => items.iter().any(|item| contains_syntax_id(item, id)),
-        TreeValue::Word { .. }
-        | TreeValue::Verbatim { .. }
-        | TreeValue::Error { .. }
-        | TreeValue::Text(_)
-        | TreeValue::Span { .. } => false,
     }
+    false
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn first_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
-    match tree {
-        TreeValue::Node(node) => node
-            .entries
-            .iter()
-            .find_map(|entry| first_word_label(&entry.value)),
-        TreeValue::Collection(items) => items.iter().find_map(first_word_label),
-        TreeValue::Syntax { value, .. } => first_word_label(value),
-        TreeValue::Word { .. } => tree_word_label(tree),
-        TreeValue::Verbatim { .. }
-        | TreeValue::Error { .. }
-        | TreeValue::Text(_)
-        | TreeValue::Span { .. } => None,
+    let mut pending = vec![tree];
+    while let Some(current) = pending.pop() {
+        match current {
+            TreeValue::Node(node) => {
+                for entry in node.entries.iter().rev() {
+                    pending.push(&entry.value);
+                }
+            }
+            TreeValue::Collection(items) => {
+                for item in items.iter().rev() {
+                    pending.push(item);
+                }
+            }
+            TreeValue::Syntax { value, .. } => pending.push(value),
+            TreeValue::Word { .. } => {
+                if let Some(label) = tree_word_label(current) {
+                    return Some(label);
+                }
+            }
+            TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
+        }
     }
+    None
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn tree_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
+fn tree_word_label(mut tree: &TreeValue) -> Option<TreeWordLabel> {
+    while let TreeValue::Syntax { value, .. } = tree {
+        tree = value;
+    }
     match tree {
         TreeValue::Word {
             constructor,
@@ -1237,7 +1281,6 @@ fn tree_word_label(tree: &TreeValue) -> Option<TreeWordLabel> {
             constructor,
             text: phonemes.clone(),
         }),
-        TreeValue::Syntax { value, .. } => tree_word_label(value),
         _ => None,
     }
 }

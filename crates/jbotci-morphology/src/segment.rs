@@ -2336,62 +2336,64 @@ fn parse_cmavo_form_tail_span_into(
     lookahead_end: usize,
     output: &mut Option<&mut String>,
 ) -> Option<()> {
-    // The nucleus productions read through `lookahead_end`. Cutting the buffer
-    // at `cmavo_end` would hide a following vowel, and `!nucleus` would succeed
-    // on a letter that is still inside a diphthong.
-    let visible = &chars[..lookahead_end];
-    if let Some((semivowel, after_nucleus)) = parse_diphthong_end(visible, index)
-        && after_nucleus <= cmavo_end
-    {
-        if after_nucleus == cmavo_end {
-            if last_cmavo_nucleus_is_allowed(chars, index, after_nucleus, lookahead_end) {
-                append_cmavo_diphthong_nucleus(output, chars, index, after_nucleus, semivowel);
+    jbotci_tree::with_tree_stack(|| {
+        // The nucleus productions read through `lookahead_end`. Cutting the buffer
+        // at `cmavo_end` would hide a following vowel, and `!nucleus` would succeed
+        // on a letter that is still inside a diphthong.
+        let visible = &chars[..lookahead_end];
+        if let Some((semivowel, after_nucleus)) = parse_diphthong_end(visible, index)
+            && after_nucleus <= cmavo_end
+        {
+            if after_nucleus == cmavo_end {
+                if last_cmavo_nucleus_is_allowed(chars, index, after_nucleus, lookahead_end) {
+                    append_cmavo_diphthong_nucleus(output, chars, index, after_nucleus, semivowel);
+                    return Some(());
+                }
+            } else if chars.get(after_nucleus) == Some(&'\'')
+                && with_cmavo_output_rollback(output, |output| {
+                    append_cmavo_diphthong_nucleus(output, chars, index, after_nucleus, semivowel);
+                    append_cmavo_char(output, '\'');
+                    parse_cmavo_form_tail_span_into(
+                        chars,
+                        after_nucleus + 1,
+                        cmavo_end,
+                        lookahead_end,
+                        output,
+                    )
+                })
+                .is_some()
+            {
                 return Some(());
             }
-        } else if chars.get(after_nucleus) == Some(&'\'')
-            && with_cmavo_output_rollback(output, |output| {
-                append_cmavo_diphthong_nucleus(output, chars, index, after_nucleus, semivowel);
-                append_cmavo_char(output, '\'');
-                parse_cmavo_form_tail_span_into(
-                    chars,
-                    after_nucleus + 1,
-                    cmavo_end,
-                    lookahead_end,
-                    output,
-                )
-            })
-            .is_some()
-        {
-            return Some(());
         }
-    }
-    if let Some(after_nucleus) = parse_single_vowel_end(visible, index)
-        && after_nucleus <= cmavo_end
-    {
-        let value = chars[index];
-        if after_nucleus == cmavo_end {
-            if last_cmavo_nucleus_is_allowed(chars, index, after_nucleus, lookahead_end) {
-                append_cmavo_single_nucleus(output, value);
+        if let Some(after_nucleus) = parse_single_vowel_end(visible, index)
+            && after_nucleus <= cmavo_end
+        {
+            let value = chars[index];
+            if after_nucleus == cmavo_end {
+                if last_cmavo_nucleus_is_allowed(chars, index, after_nucleus, lookahead_end) {
+                    append_cmavo_single_nucleus(output, value);
+                    return Some(());
+                }
+            } else if chars.get(after_nucleus) == Some(&'\'')
+                && with_cmavo_output_rollback(output, |output| {
+                    append_cmavo_single_nucleus(output, value);
+                    append_cmavo_char(output, '\'');
+                    parse_cmavo_form_tail_span_into(
+                        chars,
+                        after_nucleus + 1,
+                        cmavo_end,
+                        lookahead_end,
+                        output,
+                    )
+                })
+                .is_some()
+            {
                 return Some(());
             }
-        } else if chars.get(after_nucleus) == Some(&'\'')
-            && with_cmavo_output_rollback(output, |output| {
-                append_cmavo_single_nucleus(output, value);
-                append_cmavo_char(output, '\'');
-                parse_cmavo_form_tail_span_into(
-                    chars,
-                    after_nucleus + 1,
-                    cmavo_end,
-                    lookahead_end,
-                    output,
-                )
-            })
-            .is_some()
-        {
-            return Some(());
         }
-    }
-    None
+        None
+    })
 }
 
 #[requires(nucleus_start < nucleus_end && nucleus_end <= lookahead_end && lookahead_end <= chars.len())]
@@ -3124,36 +3126,41 @@ fn lujvo_from_until_with_cache(
     has_initial_rafsi: bool,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
+    jbotci_tree::with_tree_stack(|| {
+        if cache.is_cancelled() {
+            return false;
+        }
 
-    if let Some(result) = cache.lujvo_from(index, end, has_initial_rafsi) {
-        return result;
-    }
-    // This checker only needs a yes or no. The failure record belongs to the
-    // part-range analysis that builds the diagnostic.
-    let mut ignored_failure = None;
-    let result = if index >= end {
-        false
-    } else if has_initial_rafsi
-        && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache).is_some()
-    {
-        true
-    } else if !has_initial_rafsi
-        && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache)
-            .is_some_and(|ranges| ranges.len() > 1)
-    {
-        true
-    } else if !has_initial_rafsi && is_lujvo_final_rafsi_alone_until(chars, index, end) {
-        true
-    } else {
-        initial_rafsi_ends_until_with_cache(chars, index, end, cache)
-            .into_iter()
-            .any(|next| next > index && lujvo_from_until_with_cache(chars, next, end, true, cache))
-    };
-    cache.record_lujvo_from(index, end, has_initial_rafsi, result);
-    result
+        if let Some(result) = cache.lujvo_from(index, end, has_initial_rafsi) {
+            return result;
+        }
+        // This checker only needs a yes or no. The failure record belongs to the
+        // part-range analysis that builds the diagnostic.
+        let mut ignored_failure = None;
+        let result = if index >= end {
+            false
+        } else if has_initial_rafsi
+            && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache)
+                .is_some()
+        {
+            true
+        } else if !has_initial_rafsi
+            && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache)
+                .is_some_and(|ranges| ranges.len() > 1)
+        {
+            true
+        } else if !has_initial_rafsi && is_lujvo_final_rafsi_alone_until(chars, index, end) {
+            true
+        } else {
+            initial_rafsi_ends_until_with_cache(chars, index, end, cache)
+                .into_iter()
+                .any(|next| {
+                    next > index && lujvo_from_until_with_cache(chars, next, end, true, cache)
+                })
+        };
+        cache.record_lujvo_from(index, end, has_initial_rafsi, result);
+        result
+    })
 }
 
 #[requires(index <= end && end <= chars.len())]
@@ -3168,29 +3175,31 @@ fn lujvo_part_ranges_from_with_cache(
     failure: &mut Option<LujvoParseFailure>,
     cache: &mut MorphologyRecognitionCache,
 ) -> Option<Vec<LujvoPartRange>> {
-    if cache.is_cancelled() {
-        return None;
-    }
+    jbotci_tree::with_tree_stack(|| {
+        if cache.is_cancelled() {
+            return None;
+        }
 
-    if let Some(memo) = cache.lujvo_part_ranges(index, end, has_initial_rafsi) {
-        merge_lujvo_failure(failure, memo.failure);
-        return memo.ranges.as_ref().map(|ranges| ranges.to_vec());
-    }
-    let mut local_failure = None;
-    let result = lujvo_part_ranges_uncached(
-        chars,
-        index,
-        end,
-        has_initial_rafsi,
-        &mut local_failure,
-        cache,
-    );
-    let ranges = result
-        .as_ref()
-        .map(|ranges| Rc::<[LujvoPartRange]>::from(ranges.as_slice()));
-    cache.record_lujvo_part_ranges(index, end, has_initial_rafsi, ranges, local_failure);
-    merge_lujvo_failure(failure, local_failure);
-    result
+        if let Some(memo) = cache.lujvo_part_ranges(index, end, has_initial_rafsi) {
+            merge_lujvo_failure(failure, memo.failure);
+            return memo.ranges.as_ref().map(|ranges| ranges.to_vec());
+        }
+        let mut local_failure = None;
+        let result = lujvo_part_ranges_uncached(
+            chars,
+            index,
+            end,
+            has_initial_rafsi,
+            &mut local_failure,
+            cache,
+        );
+        let ranges = result
+            .as_ref()
+            .map(|ranges| Rc::<[LujvoPartRange]>::from(ranges.as_slice()));
+        cache.record_lujvo_part_ranges(index, end, has_initial_rafsi, ranges, local_failure);
+        merge_lujvo_failure(failure, local_failure);
+        result
+    })
 }
 
 #[requires(index <= end && end <= chars.len())]
@@ -3308,22 +3317,24 @@ fn collect_cmevla_lujvo_part_ranges_from(
     acc: &mut Vec<LujvoPartRange>,
     out: &mut Vec<Vec<LujvoPartRange>>,
 ) {
-    if index == chars.len() {
-        if cmevla_lujvo_ranges_match_bonded(chars, acc) {
-            out.push(acc.clone());
+    jbotci_tree::with_tree_stack(|| {
+        if index == chars.len() {
+            if cmevla_lujvo_ranges_match_bonded(chars, acc) {
+                out.push(acc.clone());
+            }
+            return;
         }
-        return;
-    }
 
-    for ranges in cmevla_lujvo_range_candidates(chars, index, acc) {
-        let Some(next) = ranges.last().map(|range| range.end) else {
-            continue;
-        };
-        let previous_len = acc.len();
-        acc.extend(ranges);
-        collect_cmevla_lujvo_part_ranges_from(chars, next, acc, out);
-        acc.truncate(previous_len);
-    }
+        for ranges in cmevla_lujvo_range_candidates(chars, index, acc) {
+            let Some(next) = ranges.last().map(|range| range.end) else {
+                continue;
+            };
+            let previous_len = acc.len();
+            acc.extend(ranges);
+            collect_cmevla_lujvo_part_ranges_from(chars, next, acc, out);
+            acc.truncate(previous_len);
+        }
+    });
 }
 
 #[requires(index < chars.len())]
@@ -3634,25 +3645,27 @@ fn cvcy_initial_rafsi_star_core_before_end(
     context_end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
-    // initial_rafsi* brivla_core, with the core ending before `context_end`.
-    // `context_end` stays the stress pause and the lookahead. A shorter core
-    // end is not a pause.
-    if cache.is_cancelled() || index >= context_end {
-        return false;
-    }
-    if let Some(result) = cache.cvcy_core_before(index, context_end) {
-        return result;
-    }
-    let result = cvcy_brivla_core_before_end(chars, index, context_end, cache)
-        || initial_rafsi_ends_until_with_cache(chars, index, context_end, cache)
-            .into_iter()
-            .any(|next| {
-                next > index
-                    && next < context_end
-                    && cvcy_initial_rafsi_star_core_before_end(chars, next, context_end, cache)
-            });
-    cache.record_cvcy_core_before(index, context_end, result);
-    result
+    jbotci_tree::with_tree_stack(|| {
+        // initial_rafsi* brivla_core, with the core ending before `context_end`.
+        // `context_end` stays the stress pause and the lookahead. A shorter core
+        // end is not a pause.
+        if cache.is_cancelled() || index >= context_end {
+            return false;
+        }
+        if let Some(result) = cache.cvcy_core_before(index, context_end) {
+            return result;
+        }
+        let result = cvcy_brivla_core_before_end(chars, index, context_end, cache)
+            || initial_rafsi_ends_until_with_cache(chars, index, context_end, cache)
+                .into_iter()
+                .any(|next| {
+                    next > index
+                        && next < context_end
+                        && cvcy_initial_rafsi_star_core_before_end(chars, next, context_end, cache)
+                });
+        cache.record_cvcy_core_before(index, context_end, result);
+        result
+    })
 }
 
 #[requires(index <= context_end && context_end <= chars.len())]
@@ -4428,15 +4441,25 @@ fn brivla_rafsi_two_syllable_lookahead(chars: &[char], index: usize, lookahead_e
 #[requires(index <= lookahead_end && lookahead_end <= chars.len())]
 #[ensures(true)]
 fn syllable_after_consonantal_chain(chars: &[char], index: usize, lookahead_end: usize) -> bool {
-    if syllable_ends(chars, index, lookahead_end, lookahead_end)
-        .iter()
-        .any(|syllable_end| *syllable_end > index)
-    {
-        return true;
+    let mut pending = vec![index];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(cursor) = pending.pop() {
+        if !visited.insert(cursor) {
+            continue;
+        }
+        if syllable_ends(chars, cursor, lookahead_end, lookahead_end)
+            .iter()
+            .any(|syllable_end| *syllable_end > cursor)
+        {
+            return true;
+        }
+        for next in consonantal_syllable_ends(chars, cursor, lookahead_end, lookahead_end) {
+            if next > cursor {
+                pending.push(next);
+            }
+        }
     }
-    consonantal_syllable_ends(chars, index, lookahead_end, lookahead_end)
-        .into_iter()
-        .any(|next| next > index && syllable_after_consonantal_chain(chars, next, lookahead_end))
+    false
 }
 
 #[requires(start <= end && end <= chars.len())]
@@ -4588,14 +4611,22 @@ fn consonantal_chain_then_onset(
     span_end: usize,
     lookahead_end: usize,
 ) -> bool {
-    if chars.get(index) != Some(&'\'') && has_parse_onset_end(chars, index, span_end) {
-        return true;
+    let mut pending = vec![index];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(cursor) = pending.pop() {
+        if !visited.insert(cursor) {
+            continue;
+        }
+        if chars.get(cursor) != Some(&'\'') && has_parse_onset_end(chars, cursor, span_end) {
+            return true;
+        }
+        for next in consonantal_syllable_ends(chars, cursor, span_end, lookahead_end) {
+            if next > cursor {
+                pending.push(next);
+            }
+        }
     }
-    consonantal_syllable_ends(chars, index, span_end, lookahead_end)
-        .into_iter()
-        .any(|next| {
-            next > index && consonantal_chain_then_onset(chars, next, span_end, lookahead_end)
-        })
+    false
 }
 
 #[requires(index <= lookahead_end && lookahead_end <= chars.len())]
@@ -4936,18 +4967,23 @@ fn greedy_landing_cursor(
     lookahead_end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> usize {
-    let chain = greedy_max_chain(chars, start, lookahead_end, cache);
-    let index = chain
-        .partition_point(|cursor| *cursor <= end)
-        .saturating_sub(1);
-    let cursor = chain[index];
-    if let Some(&jump) = chain.get(index + 1)
-        && jump > end
-        && let Some(shorter) = greedy_shorter_rafsi_end(chars, cursor, end, lookahead_end, cache)
-    {
-        return greedy_landing_cursor(chars, shorter, end, lookahead_end, cache);
+    let mut current = start;
+    loop {
+        let chain = greedy_max_chain(chars, current, lookahead_end, cache);
+        let index = chain
+            .partition_point(|cursor| *cursor <= end)
+            .saturating_sub(1);
+        let cursor = chain[index];
+        if let Some(&jump) = chain.get(index + 1)
+            && jump > end
+            && let Some(shorter) =
+                greedy_shorter_rafsi_end(chars, cursor, end, lookahead_end, cache)
+        {
+            current = shorter;
+            continue;
+        }
+        return cursor;
     }
-    cursor
 }
 
 #[requires(start <= lookahead_end && lookahead_end <= chars.len())]
@@ -6436,12 +6472,22 @@ fn hyphen_then_final_syllable(chars: &[char], index: usize, lookahead_end: usize
 #[requires(index <= end && end <= chars.len())]
 #[ensures(true)]
 fn consonantal_chain_then_final(chars: &[char], index: usize, end: usize) -> bool {
-    if final_syllable_slice(chars, index, end) {
-        return true;
+    let mut pending = vec![index];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(cursor) = pending.pop() {
+        if !visited.insert(cursor) {
+            continue;
+        }
+        if final_syllable_slice(chars, cursor, end) {
+            return true;
+        }
+        for next in consonantal_syllable_ends(chars, cursor, end, end) {
+            if next > cursor {
+                pending.push(next);
+            }
+        }
     }
-    consonantal_syllable_ends(chars, index, end, end)
-        .into_iter()
-        .any(|next| next > index && consonantal_chain_then_final(chars, next, end))
+    false
 }
 
 #[requires(start <= end && end <= chars.len())]

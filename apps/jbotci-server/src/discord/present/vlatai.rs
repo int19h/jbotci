@@ -150,129 +150,154 @@ fn classification_lines_in_scope(
     prefix: &str,
     text_scope: &jbotci_output::budget::TextScope,
 ) -> Vec<String> {
+    #[bityzba::invariant(true)]
+    #[bityzba::invariant(::Classification { .. } => true)]
+    #[bityzba::invariant(::PlainWord { .. } => true)]
+    enum VlataiLineStep<'a> {
+        Classification {
+            classification: &'a ValsiClassification,
+            possible_rafsi: &'a [String],
+            prefix: &'a str,
+        },
+        PlainWord {
+            word: &'a PlainWordClassification,
+            prefix: &'a str,
+        },
+    }
+
     let mut lines = Vec::new();
-    match classification.kind() {
-        ValsiClassificationKind::PlainWord => {
-            let word = classification
-                .word()
-                .expect("plain-word classification carries word");
-            lines.extend(plain_word_lines_in_scope(
-                word,
+    let mut pending = vec![VlataiLineStep::Classification {
+        classification,
+        possible_rafsi,
+        prefix,
+    }];
+    while let Some(step) = pending.pop() {
+        match step {
+            VlataiLineStep::PlainWord { word, prefix } => {
+                lines.extend(plain_word_lines_in_scope(
+                    word,
+                    &[],
+                    phonemes,
+                    show_details,
+                    prefix,
+                    text_scope,
+                ));
+            }
+            VlataiLineStep::Classification {
+                classification,
                 possible_rafsi,
-                phonemes,
-                show_details,
                 prefix,
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::QuotedWord => {
-            lines.push(text_scope.format(format_args!("{prefix}quoted word")));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.quoted_word().expect("quoted"),
-                &[],
-                phonemes,
-                show_details,
-                "quoted: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::DelimitedNonLojbanQuote => {
-            lines.push(text_scope.format(format_args!("{prefix}delimited non-Lojban quote")));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-            lines.push(text_scope.format(format_args!(
-                "delimiter: {}",
-                inline_code_in_scope(classification.delimiter().expect("delimiter"), text_scope)
-            )));
-        }
-        ValsiClassificationKind::QuotedWords => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}quoted words ({})",
-                classification.quoted_words().len()
-            )));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::ReplacementQuote => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}replacement quote ({} raw words)",
-                classification.replacement_words().len()
-            )));
-        }
-        ValsiClassificationKind::DelimitedWordQuote => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}delimited word quote, marker {}",
-                inline_code_in_scope(
-                    classification.marker_text().expect("marker text"),
-                    text_scope
-                )
-            )));
-        }
-        ValsiClassificationKind::LerfuWord => {
-            lines.push(text_scope.format(format_args!("{prefix}lerfu word")));
-            lines.extend(classification_lines_in_scope(
-                classification.base().expect("base"),
-                &[],
-                phonemes,
-                show_details,
-                "base: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.suffix().expect("suffix"),
-                &[],
-                phonemes,
-                show_details,
-                "suffix: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::ZeiCompound => {
-            lines.push(text_scope.format(format_args!("{prefix}zei compound")));
-            lines.extend(classification_lines_in_scope(
-                classification.left().expect("left"),
-                &[],
-                phonemes,
-                show_details,
-                "left: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.link().expect("link"),
-                &[],
-                phonemes,
-                show_details,
-                "link: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.right().expect("right"),
-                &[],
-                phonemes,
-                show_details,
-                "right: ",
-                text_scope,
-            ));
+            } => match classification.kind() {
+                ValsiClassificationKind::PlainWord => {
+                    let word = classification
+                        .word()
+                        .expect("plain-word classification carries word");
+                    lines.extend(plain_word_lines_in_scope(
+                        word,
+                        possible_rafsi,
+                        phonemes,
+                        show_details,
+                        prefix,
+                        text_scope,
+                    ));
+                }
+                ValsiClassificationKind::QuotedWord => {
+                    lines.push(text_scope.format(format_args!("{prefix}quoted word")));
+                    lines.extend(plain_word_lines_in_scope(
+                        classification.marker().expect("marker"),
+                        &[],
+                        phonemes,
+                        show_details,
+                        "marker: ",
+                        text_scope,
+                    ));
+                    lines.extend(plain_word_lines_in_scope(
+                        classification.quoted_word().expect("quoted"),
+                        &[],
+                        phonemes,
+                        show_details,
+                        "quoted: ",
+                        text_scope,
+                    ));
+                }
+                ValsiClassificationKind::DelimitedNonLojbanQuote => {
+                    lines.push(
+                        text_scope.format(format_args!("{prefix}delimited non-Lojban quote")),
+                    );
+                    lines.extend(plain_word_lines_in_scope(
+                        classification.marker().expect("marker"),
+                        &[],
+                        phonemes,
+                        show_details,
+                        "marker: ",
+                        text_scope,
+                    ));
+                    lines.push(text_scope.format(format_args!(
+                        "delimiter: {}",
+                        inline_code_in_scope(
+                            classification.delimiter().expect("delimiter"),
+                            text_scope
+                        )
+                    )));
+                }
+                ValsiClassificationKind::QuotedWords => {
+                    lines.push(text_scope.format(format_args!(
+                        "{prefix}quoted words ({})",
+                        classification.quoted_words().len()
+                    )));
+                    lines.extend(plain_word_lines_in_scope(
+                        classification.marker().expect("marker"),
+                        &[],
+                        phonemes,
+                        show_details,
+                        "marker: ",
+                        text_scope,
+                    ));
+                }
+                ValsiClassificationKind::ReplacementQuote => {
+                    lines.push(text_scope.format(format_args!(
+                        "{prefix}replacement quote ({} raw words)",
+                        classification.replacement_words().len()
+                    )));
+                }
+                ValsiClassificationKind::DelimitedWordQuote => {
+                    lines.push(text_scope.format(format_args!(
+                        "{prefix}delimited word quote, marker {}",
+                        inline_code_in_scope(
+                            classification.marker_text().expect("marker text"),
+                            text_scope
+                        )
+                    )));
+                }
+                ValsiClassificationKind::LerfuWord => {
+                    lines.push(text_scope.format(format_args!("{prefix}lerfu word")));
+                    pending.push(VlataiLineStep::PlainWord {
+                        word: classification.suffix().expect("suffix"),
+                        prefix: "suffix: ",
+                    });
+                    pending.push(VlataiLineStep::Classification {
+                        classification: classification.base().expect("base"),
+                        possible_rafsi: &[],
+                        prefix: "base: ",
+                    });
+                }
+                ValsiClassificationKind::ZeiCompound => {
+                    lines.push(text_scope.format(format_args!("{prefix}zei compound")));
+                    pending.push(VlataiLineStep::PlainWord {
+                        word: classification.right().expect("right"),
+                        prefix: "right: ",
+                    });
+                    pending.push(VlataiLineStep::PlainWord {
+                        word: classification.link().expect("link"),
+                        prefix: "link: ",
+                    });
+                    pending.push(VlataiLineStep::Classification {
+                        classification: classification.left().expect("left"),
+                        possible_rafsi: &[],
+                        prefix: "left: ",
+                    });
+                }
+            },
         }
     }
     lines

@@ -127,10 +127,44 @@ pub fn with_tree_stack_unit(mut body: impl FnMut()) {
 }
 
 #[invariant(true)]
-#[derive(Serialize, Deserialize)]
 pub struct Chain<E, Links> {
     pub first: E,
     pub links: Links,
+}
+
+impl<E: Serialize, Links: Serialize> Serialize for Chain<E, Links> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        with_tree_stack(|| {
+            let mut state = serializer.serialize_struct("Chain", 2)?;
+            state.serialize_field("first", &self.first)?;
+            state.serialize_field("links", &self.links)?;
+            state.end()
+        })
+    }
+}
+
+impl<'de, E: Deserialize<'de>, Links: Deserialize<'de>> Deserialize<'de> for Chain<E, Links> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[invariant(true)]
+        #[derive(Deserialize)]
+        #[serde(rename = "Chain")]
+        struct ChainSerde<E, Links> {
+            first: E,
+            links: Links,
+        }
+        with_tree_stack(|| {
+            let decoded = ChainSerde::<E, Links>::deserialize(deserializer)?;
+            Ok(Self {
+                first: decoded.first,
+                links: decoded.links,
+            })
+        })
+    }
 }
 
 impl<E: Clone, Links: Clone> Clone for Chain<E, Links> {
@@ -330,16 +364,78 @@ impl ReleasedSlot {
 #[invariant(::Error(_) => true)]
 #[invariant(::Prefix(_) => true)]
 #[invariant(::Released(_) => true)]
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum Recovered<T, E> {
     Valid(Box<T>),
     Error(E),
     Prefix(RecoveredPrefix<T, E>),
     /// Drop-time stand-in left in a slot after the drop queue takes the node.
     #[doc(hidden)]
-    #[serde(skip)]
     Released(ReleasedSlot),
+}
+
+impl<T: Serialize, E: Serialize> Serialize for Recovered<T, E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[invariant(true)]
+        #[invariant(::Valid(_) => true)]
+        #[invariant(::Error(_) => true)]
+        #[invariant(::Prefix(_) => true)]
+        #[derive(Serialize)]
+        #[serde(
+            rename = "Recovered",
+            tag = "kind",
+            content = "value",
+            rename_all = "kebab-case"
+        )]
+        enum RecoveredSerialize<'a, T, E> {
+            Valid(&'a T),
+            Error(&'a E),
+            Prefix(&'a RecoveredPrefix<T, E>),
+        }
+        with_tree_stack(|| match self {
+            Self::Valid(value) => {
+                RecoveredSerialize::<T, E>::Valid(value.as_ref()).serialize(serializer)
+            }
+            Self::Error(error) => RecoveredSerialize::<T, E>::Error(error).serialize(serializer),
+            Self::Prefix(prefix) => {
+                RecoveredSerialize::<T, E>::Prefix(prefix).serialize(serializer)
+            }
+            Self::Released(_) => Err(serde::ser::Error::custom(
+                "the enum variant Recovered::Released cannot be serialized",
+            )),
+        })
+    }
+}
+
+impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recovered<T, E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[invariant(true)]
+        #[invariant(::Valid(_) => true)]
+        #[invariant(::Error(_) => true)]
+        #[invariant(::Prefix(_) => true)]
+        #[derive(Deserialize)]
+        #[serde(
+            rename = "Recovered",
+            tag = "kind",
+            content = "value",
+            rename_all = "kebab-case"
+        )]
+        enum RecoveredDeserialize<T, E> {
+            Valid(Box<T>),
+            Error(E),
+            Prefix(RecoveredPrefix<T, E>),
+        }
+        with_tree_stack(
+            || match RecoveredDeserialize::<T, E>::deserialize(deserializer)? {
+                RecoveredDeserialize::Valid(value) => Ok(Self::Valid(value)),
+                RecoveredDeserialize::Error(error) => Ok(Self::Error(error)),
+                RecoveredDeserialize::Prefix(prefix) => Ok(Self::Prefix(prefix)),
+            },
+        )
+    }
 }
 
 impl<T: Clone, E: Clone> Clone for Recovered<T, E> {
@@ -392,10 +488,44 @@ impl<T: fmt::Debug, E: fmt::Debug> fmt::Debug for Recovered<T, E> {
 ///
 /// The non-empty error-list invariant is encoded by `Vec1`.
 #[invariant(true)]
-#[derive(Serialize, Deserialize)]
 pub struct RecoveredPrefix<T, E> {
     pub errors: Vec1<E>,
     pub value: Box<T>,
+}
+
+impl<T: Serialize, E: Serialize> Serialize for RecoveredPrefix<T, E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        with_tree_stack(|| {
+            let mut state = serializer.serialize_struct("RecoveredPrefix", 2)?;
+            state.serialize_field("errors", &self.errors)?;
+            state.serialize_field("value", &self.value)?;
+            state.end()
+        })
+    }
+}
+
+impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for RecoveredPrefix<T, E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[invariant(true)]
+        #[derive(Deserialize)]
+        #[serde(rename = "RecoveredPrefix")]
+        struct RecoveredPrefixSerde<T, E> {
+            errors: Vec1<E>,
+            value: Box<T>,
+        }
+        with_tree_stack(|| {
+            let decoded = RecoveredPrefixSerde::<T, E>::deserialize(deserializer)?;
+            Ok(Self {
+                errors: decoded.errors,
+                value: decoded.value,
+            })
+        })
+    }
 }
 
 impl<T: Clone, E: Clone> Clone for RecoveredPrefix<T, E> {

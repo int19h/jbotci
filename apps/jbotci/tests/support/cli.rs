@@ -5103,3 +5103,61 @@ fn dialect_expansion_limits_reach_each_cli_morphology_command() {
         assert!(run.stdout.contains(&chain), "{}", run.stdout);
     }
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cli_deep_blocks_json_and_vlatai_survive_2_mib_stack() {
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let deep_nu = format!("mi klama{} ku", " lo nu mi klama".repeat(120));
+            let blocks = run_cli_capture(
+                &["jbotci", "gentufa", "--turtai", "blocks", &deep_nu],
+                false,
+            );
+            assert_eq!(blocks.status, CliStatus::Success, "{}", blocks.stderr);
+            assert!(blocks.stdout.starts_with("<svg"));
+
+            let deep_bu = format!("a{} klama", " bu".repeat(3_000));
+            let gentufa_json = run_cli_capture(
+                &[
+                    "jbotci", "gentufa", "--turtai", "json", "--indent", "0", &deep_bu,
+                ],
+                false,
+            );
+            assert_eq!(
+                gentufa_json.status,
+                CliStatus::Success,
+                "{}",
+                gentufa_json.stderr
+            );
+            assert!(gentufa_json.stdout.contains("LerfuWord"));
+
+            let deep_bu_word = format!("a{}", " bu".repeat(3_000));
+            let vlatai_text = run_cli_capture(&["jbotci", "vlatai", &deep_bu_word], false);
+            assert_eq!(
+                vlatai_text.status,
+                CliStatus::Success,
+                "{}",
+                vlatai_text.stderr
+            );
+            assert!(vlatai_text.stdout.contains("bu"));
+
+            let vlatai_json = run_cli_capture(
+                &["jbotci", "vlatai", "--turtai", "json", &deep_bu_word],
+                false,
+            );
+            assert_eq!(
+                vlatai_json.status,
+                CliStatus::Success,
+                "{}",
+                vlatai_json.stderr
+            );
+            assert!(vlatai_json.stdout.contains("bu"));
+        })
+        .expect("spawn 2 MiB thread");
+    handle
+        .join()
+        .expect("2 MiB thread completed CLI deep blocks/json/vlatai test");
+}

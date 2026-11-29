@@ -8,6 +8,42 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-gentufa/src/lib.rs:AssignDepthFrame",
+        "iterative depth-assignment traversal frame holding an in-progress block node and remaining children",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:PositionBlockFrame",
+        "iterative block-positioning traversal frame holding a borrowed block node and its column span state",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:BracketSourceFragmentVisitor",
+        "unit serde MapAccess visitor decoding tagged BracketSourceFragment objects without Content buffering",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:GuardedJsonValue",
+        "RAII wrapper that drops any serde_json::Value iteratively to prevent stack overflow",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragmentVisitor",
+        "unit serde MapAccess visitor decoding tagged GentufaBracketFragment objects without Content buffering",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:LeadingIMarkerValue",
+        "transient container holding already-rendered TreeValue parts of a leading paragraph marker",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:MaxPlaceFrame",
+        "iterative traversal frame accumulating max numbered place indices over frame links",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:ChainSerde",
+        "private serde deserialization adapter for Chain whose fields carry no additional invariant",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:RecoveredPrefixSerde",
+        "private serde deserialization adapter for RecoveredPrefix whose non-empty invariant is enforced by Vec1",
+    ),
+    (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
         "The fixture uses a validated model key and a nonzero backend dimension. Any index path can produce a normal load error.",
     ),

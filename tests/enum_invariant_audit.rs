@@ -8,6 +8,170 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "apps/jbotci-server/src/discord/present/vlatai.rs:VlataiLineStep::Classification",
+        "iterative worklist step borrowing one validated ValsiClassification for Discord line formatting",
+    ),
+    (
+        "apps/jbotci-server/src/discord/present/vlatai.rs:VlataiLineStep::PlainWord",
+        "iterative worklist step borrowing one validated PlainWordClassification for Discord line formatting",
+    ),
+    (
+        "apps/jbotci/src/commands/vlatai.rs:VlataiTextStep::Classification",
+        "iterative worklist step borrowing one validated ValsiClassification for CLI text formatting",
+    ),
+    (
+        "apps/jbotci/src/commands/vlatai.rs:VlataiTextStep::PlainWord",
+        "iterative worklist step borrowing one validated PlainWordClassification for CLI text formatting",
+    ),
+    (
+        "crates/jbotci-output/src/json.rs:ElidedTerminatorFrame::Array",
+        "iterative JSON traversal frame accumulating rewritten array elements and max char_end",
+    ),
+    (
+        "crates/jbotci-output/src/json.rs:ElidedTerminatorFrame::Object",
+        "iterative JSON traversal frame accumulating rewritten object fields and max char_end",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ArrayItems",
+        "iterative JSON writer step holding unread array items and current indentation",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseArray",
+        "iterative JSON writer step emitting a closing array bracket at the recorded indentation",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseConstructor",
+        "unit iterative JSON writer step emitting a closing brace for a single-key constructor",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::CloseObject",
+        "iterative JSON writer step emitting a closing object brace at the recorded indentation",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::ObjectFields",
+        "iterative JSON writer step holding unread object entries and current indentation",
+    ),
+    (
+        "crates/jbotci-output/src/json_writer.rs:WriteStep::Value",
+        "iterative JSON writer step borrowing one JSON value and its indentation level",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:CompactJsonFrame::Array",
+        "iterative JSON compaction frame accumulating compacted array items",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:CompactJsonFrame::KindConstructor",
+        "iterative JSON compaction frame awaiting the compacted inner object of a tagged constructor",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:CompactJsonFrame::Object",
+        "iterative JSON compaction frame accumulating compacted key-value object entries",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:CompactJsonFrame::SinglePayload",
+        "iterative JSON compaction frame awaiting the compacted value of a single-payload constructor",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredJsonFrame::Collection",
+        "iterative recovered-tree JSON conversion frame accumulating converted collection elements",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:RecoveredJsonFrame::Node",
+        "iterative recovered-tree JSON conversion frame accumulating converted node entries",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:PrependParagraphStep::CollectionFirst",
+        "iterative paragraph-marker update step recording the enclosing collection around its first item",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:PrependParagraphStep::NodeEntry",
+        "iterative paragraph-marker update step recording the enclosing node and entry position",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:PrependParagraphStep::Syntax",
+        "iterative paragraph-marker update step recording the syntax-id wrapper around the inner value",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:SingularTextFrame::Collection",
+        "iterative tree-projection frame accumulating projected collection items",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:SingularTextFrame::Node",
+        "iterative tree-projection frame accumulating projected node entries",
+    ),
+    (
+        "crates/jbotci-output/src/tree.rs:SingularTextFrame::Syntax",
+        "iterative tree-projection frame recording syntax-id metadata around a projected child",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaWorkItem::Chunk",
+        "iterative IPA worklist item holding one ready IPA surface chunk",
+    ),
+    (
+        "crates/jbotci-phonetic/src/lib.rs:IpaWorkItem::WordLike",
+        "iterative IPA worklist item borrowing one validated WordLike and its leading-pause context",
+    ),
+    (
+        "crates/jbotci-search/src/vlacku.rs:WordLikeLookupStep::Word",
+        "iterative dictionary-lookup worklist item borrowing one validated Word",
+    ),
+    (
+        "crates/jbotci-search/src/vlacku.rs:WordLikeLookupStep::WordLike",
+        "iterative dictionary-lookup worklist item borrowing one validated WordLike",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterBaseWork::DescriptionTail",
+        "iterative letter-base worklist item borrowing a validated DescriptionTailSyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterBaseWork::DescriptionTailBody",
+        "iterative letter-base worklist item borrowing a validated DescriptionTailBodySyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterBaseWork::Sumti",
+        "iterative letter-base worklist item borrowing a validated SumtiSyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterBaseWork::SumtiBase",
+        "iterative letter-base worklist item borrowing a validated SumtiBaseSyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterTokenWork::Letter",
+        "iterative letter-token worklist item borrowing a validated LetterTokensSyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterTokenWork::String",
+        "iterative letter-token worklist item borrowing a validated LetterStringSyntax node",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:LetterTokenWork::Token",
+        "iterative letter-token worklist item borrowing one validated Token leaf",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:MaxPlaceCombine::Conversion",
+        "iterative max-place continuation recording a SE conversion place index",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:MaxPlaceCombine::Jai",
+        "unit iterative max-place continuation recording a JAI place shift",
+    ),
+    (
+        "crates/jbotci-semantics/src/references.rs:MaxPlaceCombine::Max",
+        "unit iterative max-place continuation merging child maxima directly",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::Emphasized",
+        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::Plain",
+        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::WithIndicator",
+        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",
         "The cause is an already typed continuation error with no further constraint.",
     ),

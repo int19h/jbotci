@@ -1848,6 +1848,121 @@ impl WordLike {
     }
 }
 
+impl Serialize for WordLikeData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeStructVariant;
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::PlainWord(word) => {
+                serializer.serialize_newtype_variant("WordLikeData", 0, "PlainWord", word)
+            }
+            Self::QuotedWord { zo, word } => {
+                let mut state =
+                    serializer.serialize_struct_variant("WordLikeData", 1, "QuotedWord", 2)?;
+                state.serialize_field("zo", zo)?;
+                state.serialize_field("word", word)?;
+                state.end()
+            }
+            Self::SelmahoQuotedWord { mahoi, word } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WordLikeData",
+                    2,
+                    "SelmahoQuotedWord",
+                    2,
+                )?;
+                state.serialize_field("mahoi", mahoi)?;
+                state.serialize_field("word", word)?;
+                state.end()
+            }
+            Self::DelimitedNonLojbanQuote {
+                zoi,
+                opening_delimiter,
+                quoted_text,
+                closing_delimiter,
+            } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WordLikeData",
+                    3,
+                    "DelimitedNonLojbanQuote",
+                    4,
+                )?;
+                state.serialize_field("zoi", zoi)?;
+                state.serialize_field("opening_delimiter", opening_delimiter)?;
+                state.serialize_field("quoted_text", quoted_text)?;
+                state.serialize_field("closing_delimiter", closing_delimiter)?;
+                state.end()
+            }
+            Self::QuotedWords {
+                lohu,
+                quoted_words,
+                lehu,
+            } => {
+                let mut state =
+                    serializer.serialize_struct_variant("WordLikeData", 4, "QuotedWords", 3)?;
+                state.serialize_field("lohu", lohu)?;
+                state.serialize_field("quoted_words", quoted_words)?;
+                state.serialize_field("lehu", lehu)?;
+                state.end()
+            }
+            Self::ReplacementQuote { runs, lehai } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WordLikeData",
+                    5,
+                    "ReplacementQuote",
+                    2,
+                )?;
+                state.serialize_field("runs", runs)?;
+                state.serialize_field("lehai", lehai)?;
+                state.end()
+            }
+            Self::DelimitedWordQuote {
+                marker,
+                quoted_text,
+            } => {
+                let mut state = serializer.serialize_struct_variant(
+                    "WordLikeData",
+                    6,
+                    "DelimitedWordQuote",
+                    2,
+                )?;
+                state.serialize_field("marker", marker)?;
+                state.serialize_field("quoted_text", quoted_text)?;
+                state.end()
+            }
+            Self::LerfuWord { base, bu } => {
+                let mut state =
+                    serializer.serialize_struct_variant("WordLikeData", 7, "LerfuWord", 2)?;
+                state.serialize_field("base", base)?;
+                state.serialize_field("bu", bu)?;
+                state.end()
+            }
+            Self::ZeiCompound { left, zei, right } => {
+                let mut state =
+                    serializer.serialize_struct_variant("WordLikeData", 8, "ZeiCompound", 3)?;
+                state.serialize_field("left", left)?;
+                state.serialize_field("zei", zei)?;
+                state.serialize_field("right", right)?;
+                state.end()
+            }
+        })
+    }
+}
+
+impl Serialize for WordLike {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.as_data().serialize(serializer)
+    }
+}
+
 impl<'de> Deserialize<'de> for WordLike {
     #[requires(true)]
     #[ensures(true)]
@@ -3568,133 +3683,185 @@ fn is_single_word_quote_marker(word: &Word) -> bool {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn drop_json_value(value: serde_json::Value) {
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            serde_json::Value::Array(items) => pending.extend(items),
+            serde_json::Value::Object(entries) => {
+                for (_, child) in entries {
+                    pending.push(child);
+                }
+            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
+        }
+    }
+}
+
+#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
     let mut suffix_frames: Vec<(Option<Word>, Word)> = Vec::new();
-    let mut current = value;
-    let mut word_like = loop {
-        let mut object = json_object(current)?;
-        if let Some(kind) = object.remove("kind") {
-            let kind = json_string(kind)?;
-            match kind.as_str() {
-                "bare" => break WordLike::bare(word_field(&mut object, "word")?),
-                "zo-quote" => {
+    let mut current = Some(value);
+    let result = (|| {
+        let mut word_like = loop {
+            let value = current.take().expect("current json value present");
+            let mut object = match json_object(value) {
+                Ok(object) => object,
+                Err((bad_value, message)) => {
+                    drop_json_value(bad_value);
+                    return Err(message);
+                }
+            };
+            if let Some(kind) = object.remove("kind") {
+                let kind = match json_string(kind) {
+                    Ok(kind) => kind,
+                    Err(message) => {
+                        drop_json_value(serde_json::Value::Object(object));
+                        return Err(message);
+                    }
+                };
+                match kind.as_str() {
+                    "bare" => break WordLike::bare(word_field(&mut object, "word")?),
+                    "zo-quote" => {
+                        break WordLike::zo_quote(
+                            word_field(&mut object, "zo")?,
+                            word_field(&mut object, "word")?,
+                        );
+                    }
+                    "zoi-quote" => {
+                        break WordLike::zoi_quote(
+                            word_field(&mut object, "zoi")?,
+                            word_field(&mut object, "opening_delimiter")?,
+                            verbatim_field(&mut object, "quoted_text")?,
+                            word_field(&mut object, "closing_delimiter")?,
+                        );
+                    }
+                    "lohu-quote" => {
+                        break WordLike::lohu_quote(
+                            word_field(&mut object, "lohu")?,
+                            words_field(&mut object, "quoted_words")?,
+                            word_field(&mut object, "lehu")?,
+                        );
+                    }
+                    "single-word-quote" => {
+                        break WordLike::single_word_quote(
+                            word_field(&mut object, "marker")?,
+                            verbatim_field(&mut object, "quoted_text")?,
+                        );
+                    }
+                    "letter" => {
+                        let base = required_field(&mut object, "base")?;
+                        current = Some(base);
+                        let bu = word_field(&mut object, "bu")?;
+                        suffix_frames.push((None, bu));
+                        continue;
+                    }
+                    "zei-lujvo" => {
+                        let left = required_field(&mut object, "left")?;
+                        current = Some(left);
+                        let zei = word_field(&mut object, "zei")?;
+                        let right = word_field(&mut object, "right")?;
+                        suffix_frames.push((Some(zei), right));
+                        continue;
+                    }
+                    other => {
+                        drop_json_value(serde_json::Value::Object(object));
+                        return Err(format!("unknown word-like kind `{other}`"));
+                    }
+                }
+            }
+            let (constructor, payload) = single_constructor(object)?;
+            let mut payload = match json_object(payload) {
+                Ok(payload) => payload,
+                Err((bad_value, message)) => {
+                    drop_json_value(bad_value);
+                    return Err(message);
+                }
+            };
+            match constructor.as_str() {
+                "Bare" | "PlainWord" => break WordLike::bare(word_payload(payload)?),
+                "QuotedWord" => {
                     break WordLike::zo_quote(
-                        word_field(&mut object, "zo")?,
-                        word_field(&mut object, "word")?,
+                        word_field(&mut payload, "zo")?,
+                        word_field(&mut payload, "word")?,
                     );
                 }
-                "zoi-quote" => {
+                "SelmahoQuotedWord" => {
+                    break WordLike::mahoi_quote(
+                        word_field(&mut payload, "mahoi")?,
+                        word_field(&mut payload, "word")?,
+                    );
+                }
+                "DelimitedNonLojbanQuote" => {
                     break WordLike::zoi_quote(
-                        word_field(&mut object, "zoi")?,
-                        word_field(&mut object, "opening_delimiter")?,
-                        verbatim_field(&mut object, "quoted_text")?,
-                        word_field(&mut object, "closing_delimiter")?,
+                        word_field(&mut payload, "zoi")?,
+                        word_field(&mut payload, "opening_delimiter")?,
+                        verbatim_field(&mut payload, "quoted_text")?,
+                        word_field(&mut payload, "closing_delimiter")?,
                     );
                 }
-                "lohu-quote" => {
+                "QuotedWords" => {
                     break WordLike::lohu_quote(
-                        word_field(&mut object, "lohu")?,
-                        words_field(&mut object, "quoted_words")?,
-                        word_field(&mut object, "lehu")?,
+                        word_field(&mut payload, "lohu")?,
+                        words_field(&mut payload, "quoted_words")?,
+                        word_field(&mut payload, "lehu")?,
                     );
                 }
-                "single-word-quote" => {
+                "ReplacementQuote" => {
+                    let runs_value = required_field(&mut payload, "runs")?;
+                    let runs = jbotci_tree::with_tree_stack(|| {
+                        serde_json::from_value(runs_value)
+                            .map_err(|error| format!("invalid replacement runs: {error}"))
+                    })?;
+                    let lehai = word_field(&mut payload, "lehai")?;
+                    break try_new!(WordLike::ReplacementQuote {
+                        runs,
+                        lehai: Box::new(lehai)
+                    })
+                    .map_err(|error| format!("invalid replacement quote: {error}"))?;
+                }
+                "DelimitedWordQuote" => {
                     break WordLike::single_word_quote(
-                        word_field(&mut object, "marker")?,
-                        verbatim_field(&mut object, "quoted_text")?,
+                        word_field(&mut payload, "marker")?,
+                        verbatim_field(&mut payload, "quoted_text")?,
                     );
                 }
-                "letter" => {
-                    let base = required_field(&mut object, "base")?;
-                    let bu = word_field(&mut object, "bu")?;
+                "Letter" => {
+                    let base = required_field(&mut payload, "base")?;
+                    current = Some(base);
+                    let bu = word_field(&mut payload, "bu")?;
                     suffix_frames.push((None, bu));
-                    current = base;
-                    continue;
                 }
-                "zei-lujvo" => {
-                    let left = required_field(&mut object, "left")?;
-                    let zei = word_field(&mut object, "zei")?;
-                    let right = word_field(&mut object, "right")?;
+                "ZeiCompound" => {
+                    let left = required_field(&mut payload, "left")?;
+                    current = Some(left);
+                    let zei = word_field(&mut payload, "zei")?;
+                    let right = word_field(&mut payload, "right")?;
                     suffix_frames.push((Some(zei), right));
-                    current = left;
-                    continue;
                 }
-                other => return Err(format!("unknown word-like kind `{other}`")),
+                other => {
+                    drop_json_value(serde_json::Value::Object(payload));
+                    return Err(format!("unknown word-like constructor `{other}`"));
+                }
             }
-        }
-        let (constructor, payload) = single_constructor(object)?;
-        let mut payload = json_object(payload)?;
-        match constructor.as_str() {
-            "Bare" | "PlainWord" => break WordLike::bare(word_payload(payload)?),
-            "QuotedWord" => {
-                break WordLike::zo_quote(
-                    word_field(&mut payload, "zo")?,
-                    word_field(&mut payload, "word")?,
-                );
-            }
-            "SelmahoQuotedWord" => {
-                break WordLike::mahoi_quote(
-                    word_field(&mut payload, "mahoi")?,
-                    word_field(&mut payload, "word")?,
-                );
-            }
-            "DelimitedNonLojbanQuote" => {
-                break WordLike::zoi_quote(
-                    word_field(&mut payload, "zoi")?,
-                    word_field(&mut payload, "opening_delimiter")?,
-                    verbatim_field(&mut payload, "quoted_text")?,
-                    word_field(&mut payload, "closing_delimiter")?,
-                );
-            }
-            "QuotedWords" => {
-                break WordLike::lohu_quote(
-                    word_field(&mut payload, "lohu")?,
-                    words_field(&mut payload, "quoted_words")?,
-                    word_field(&mut payload, "lehu")?,
-                );
-            }
-            "ReplacementQuote" => {
-                let runs = jbotci_tree::with_tree_stack(|| {
-                    serde_json::from_value(payload.remove("runs").ok_or("missing runs")?)
-                        .map_err(|error| format!("invalid replacement runs: {error}"))
-                })?;
-                let lehai = word_field(&mut payload, "lehai")?;
-                break try_new!(WordLike::ReplacementQuote {
-                    runs,
-                    lehai: Box::new(lehai)
-                })
-                .map_err(|error| format!("invalid replacement quote: {error}"))?;
-            }
-            "DelimitedWordQuote" => {
-                break WordLike::single_word_quote(
-                    word_field(&mut payload, "marker")?,
-                    verbatim_field(&mut payload, "quoted_text")?,
-                );
-            }
-            "Letter" => {
-                let base = required_field(&mut payload, "base")?;
-                let bu = word_field(&mut payload, "bu")?;
-                suffix_frames.push((None, bu));
-                current = base;
-            }
-            "ZeiCompound" => {
-                let left = required_field(&mut payload, "left")?;
-                let zei = word_field(&mut payload, "zei")?;
-                let right = word_field(&mut payload, "right")?;
-                suffix_frames.push((Some(zei), right));
-                current = left;
-            }
-            other => return Err(format!("unknown word-like constructor `{other}`")),
-        }
-    };
-    for (zei, word) in suffix_frames.into_iter().rev() {
-        word_like = match zei {
-            None => WordLike::letter(word_like, word),
-            Some(zei) => WordLike::zei_lujvo(word_like, zei, word),
         };
+        for (zei, word) in suffix_frames.into_iter().rev() {
+            word_like = match zei {
+                None => WordLike::letter(word_like, word),
+                Some(zei) => WordLike::zei_lujvo(word_like, zei, word),
+            };
+        }
+        Ok(word_like)
+    })();
+    if let Some(remaining) = current {
+        drop_json_value(remaining);
     }
-    Ok(word_like)
+    result
 }
 
 #[requires(true)]
@@ -3752,13 +3919,23 @@ fn required_field(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[ensures(ret.as_ref().err().is_none_or(|(_, message)| !message.is_empty()))]
 fn json_object(
     value: serde_json::Value,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<serde_json::Map<String, serde_json::Value>, (serde_json::Value, String)> {
     match value {
         serde_json::Value::Object(object) => Ok(object),
-        other => Err(format!("expected object, got {other}")),
+        other => {
+            let kind = match &other {
+                serde_json::Value::Null => "null",
+                serde_json::Value::Bool(_) => "boolean",
+                serde_json::Value::Number(_) => "number",
+                serde_json::Value::String(_) => "string",
+                serde_json::Value::Array(_) => "array",
+                serde_json::Value::Object(_) => "object",
+            };
+            Err((other, format!("expected object, got {kind}")))
+        }
     }
 }
 
@@ -3767,7 +3944,18 @@ fn json_object(
 fn json_string(value: serde_json::Value) -> Result<String, String> {
     match value {
         serde_json::Value::String(text) => Ok(text),
-        other => Err(format!("expected string, got {other}")),
+        other => {
+            let kind = match &other {
+                serde_json::Value::Null => "null",
+                serde_json::Value::Bool(_) => "boolean",
+                serde_json::Value::Number(_) => "number",
+                serde_json::Value::String(_) => "string",
+                serde_json::Value::Array(_) => "array",
+                serde_json::Value::Object(_) => "object",
+            };
+            drop_json_value(other);
+            Err(format!("expected string, got {kind}"))
+        }
     }
 }
 
@@ -3777,10 +3965,9 @@ fn single_constructor(
     object: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(String, serde_json::Value), String> {
     if object.len() != 1 {
-        return Err(format!(
-            "expected single constructor key, got {}",
-            object.len()
-        ));
+        let len = object.len();
+        drop_json_value(serde_json::Value::Object(object));
+        return Err(format!("expected single constructor key, got {len}"));
     }
     Ok(object.into_iter().next().expect("object has one item"))
 }

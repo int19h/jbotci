@@ -48,7 +48,7 @@ fn render_supported_mathml(mathml: &str) -> Option<String> {
 #[requires(node.is_element())]
 #[ensures(output.len() >= old(output.len()))]
 fn render_mathml_element(node: Node<'_, '_>, output: &mut String) -> bool {
-    match node.tag_name().name() {
+    jbotci_tree::with_tree_stack(|| match node.tag_name().name() {
         "math" | "mrow" => render_mathml_children(node, output),
         "mn" => render_number(node, output),
         "mi" => render_identifier(node, output),
@@ -58,7 +58,7 @@ fn render_mathml_element(node: Node<'_, '_>, output: &mut String) -> bool {
         "msubsup" => render_subscript_and_superscript(node, output),
         "mfrac" => render_simple_fraction(node, output),
         _ => false,
-    }
+    })
 }
 
 #[requires(parent.is_element())]
@@ -196,7 +196,7 @@ fn render_subscript_and_superscript(node: Node<'_, '_>, output: &mut String) -> 
 #[requires(node.is_element())]
 #[ensures(output.len() >= old(output.len()))]
 fn render_script(node: Node<'_, '_>, position: ScriptPosition, output: &mut String) -> bool {
-    match node.tag_name().name() {
+    jbotci_tree::with_tree_stack(|| match node.tag_name().name() {
         "mrow" => {
             for child in node.children() {
                 if child.is_element() {
@@ -229,7 +229,7 @@ fn render_script(node: Node<'_, '_>, position: ScriptPosition, output: &mut Stri
             true
         }
         _ => false,
-    }
+    })
 }
 
 #[requires(node.is_element() && node.tag_name().name() == "mfrac")]

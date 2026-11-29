@@ -289,15 +289,12 @@ impl Default for WebFeatureAvailability {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", tag = "kind")]
 #[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Span { .. } => true)]
 pub enum GentufaBracketFragment {
     Text {
         text: String,
-        #[serde(default, skip_serializing_if = "GentufaBlockRole::is_normal")]
         role: GentufaBlockRole,
     },
     Span {
@@ -306,6 +303,241 @@ pub enum GentufaBracketFragment {
         tooltip: Option<DictionaryTooltipCard>,
         children: Vec<GentufaBracketFragment>,
     },
+}
+
+impl Serialize for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, role } => {
+                let field_count = if role.is_normal() { 2 } else { 3 };
+                let mut state =
+                    serializer.serialize_struct("GentufaBracketFragment", field_count)?;
+                state.serialize_field("kind", "text")?;
+                state.serialize_field("text", text)?;
+                if !role.is_normal() {
+                    state.serialize_field("role", role)?;
+                }
+                state.end()
+            }
+            Self::Span {
+                color,
+                href,
+                tooltip,
+                children,
+            } => {
+                let mut state = serializer.serialize_struct("GentufaBracketFragment", 5)?;
+                state.serialize_field("kind", "span")?;
+                state.serialize_field("color", color)?;
+                state.serialize_field("href", href)?;
+                state.serialize_field("tooltip", tooltip)?;
+                state.serialize_field("children", children)?;
+                state.end()
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Deserialize directly via MapAccess instead of `#[serde(tag = "kind")]`
+        // so recursive `children` do not buffer the entire subtree through
+        // `serde::private::de::Content` without stack growth.
+        #[invariant(true)]
+        struct GentufaBracketFragmentVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for GentufaBracketFragmentVisitor {
+            type Value = GentufaBracketFragment;
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a tagged GentufaBracketFragment object")
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut kind: Option<String> = None;
+                let mut text: Option<String> = None;
+                let mut role: Option<GentufaBlockRole> = None;
+                let mut color: Option<Option<String>> = None;
+                let mut href: Option<Option<String>> = None;
+                let mut tooltip: Option<Option<DictionaryTooltipCard>> = None;
+                let mut children: Option<Vec<GentufaBracketFragment>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "kind" => {
+                            if kind.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            kind = Some(map.next_value()?);
+                        }
+                        "text" => {
+                            if text.is_some() {
+                                return Err(serde::de::Error::duplicate_field("text"));
+                            }
+                            text = Some(map.next_value()?);
+                        }
+                        "role" => {
+                            if role.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            role = Some(map.next_value()?);
+                        }
+                        "color" => {
+                            if color.is_some() {
+                                return Err(serde::de::Error::duplicate_field("color"));
+                            }
+                            color = Some(map.next_value()?);
+                        }
+                        "href" => {
+                            if href.is_some() {
+                                return Err(serde::de::Error::duplicate_field("href"));
+                            }
+                            href = Some(map.next_value()?);
+                        }
+                        "tooltip" => {
+                            if tooltip.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tooltip"));
+                            }
+                            tooltip = Some(map.next_value()?);
+                        }
+                        "children" => {
+                            if children.is_some() {
+                                return Err(serde::de::Error::duplicate_field("children"));
+                            }
+                            children = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                match kind.as_str() {
+                    "text" => Ok(GentufaBracketFragment::Text {
+                        text: text.ok_or_else(|| serde::de::Error::missing_field("text"))?,
+                        role: role.unwrap_or_default(),
+                    }),
+                    "span" => Ok(GentufaBracketFragment::Span {
+                        color: color.unwrap_or(None),
+                        href: href.unwrap_or(None),
+                        tooltip: tooltip.unwrap_or(None),
+                        children: children
+                            .ok_or_else(|| serde::de::Error::missing_field("children"))?,
+                    }),
+                    other => Err(serde::de::Error::unknown_variant(other, &["text", "span"])),
+                }
+            }
+        }
+
+        jbotci_tree::with_tree_stack(|| deserializer.deserialize_map(GentufaBracketFragmentVisitor))
+    }
+}
+
+impl Drop for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let Self::Span { children, .. } = self else {
+            return;
+        };
+        let mut pending = std::mem::take(children);
+        while let Some(mut node) = pending.pop() {
+            if let Self::Span { children, .. } = &mut node {
+                pending.append(children);
+            }
+        }
+    }
+}
+
+impl Clone for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, role } => Self::Text {
+                text: text.clone(),
+                role: *role,
+            },
+            Self::Span {
+                color,
+                href,
+                tooltip,
+                children,
+            } => Self::Span {
+                color: color.clone(),
+                href: href.clone(),
+                tooltip: tooltip.clone(),
+                children: children.clone(),
+            },
+        })
+    }
+}
+
+impl PartialEq for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| match (self, other) {
+            (Self::Text { text: lt, role: lr }, Self::Text { text: rt, role: rr }) => {
+                lt == rt && lr == rr
+            }
+            (
+                Self::Span {
+                    color: lcol,
+                    href: lhref,
+                    tooltip: ltip,
+                    children: lch,
+                },
+                Self::Span {
+                    color: rcol,
+                    href: rhref,
+                    tooltip: rtip,
+                    children: rch,
+                },
+            ) => lcol == rcol && lhref == rhref && ltip == rtip && lch == rch,
+            _ => false,
+        })
+    }
+}
+
+impl Eq for GentufaBracketFragment {}
+
+impl std::fmt::Debug for GentufaBracketFragment {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Text { text, role } => formatter
+                .debug_struct("Text")
+                .field("text", text)
+                .field("role", role)
+                .finish(),
+            Self::Span {
+                color,
+                href,
+                tooltip,
+                children,
+            } => formatter
+                .debug_struct("Span")
+                .field("color", color)
+                .field("href", href)
+                .field("tooltip", tooltip)
+                .field("children", children)
+                .finish(),
+        })
+    }
 }
 
 #[invariant(!word.is_empty())]
@@ -6566,7 +6798,8 @@ fn append_gentufa_bracket_fragments_from_source(
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
     output: &mut Vec<GentufaBracketFragment>,
 ) {
-    for fragment in fragments {
+    let mut pending: Vec<&BracketSourceFragment> = fragments.iter().rev().collect();
+    while let Some(fragment) = pending.pop() {
         match fragment {
             BracketSourceFragment::Text { text, range, role } => {
                 if text.is_empty() {
@@ -6588,12 +6821,7 @@ fn append_gentufa_bracket_fragments_from_source(
                 ));
             }
             BracketSourceFragment::Span { children, .. } => {
-                append_gentufa_bracket_fragments_from_source(
-                    children,
-                    blocks_layout,
-                    dictionary_annotations,
-                    output,
-                );
+                pending.extend(children.iter().rev());
             }
         }
     }
@@ -12487,6 +12715,73 @@ mod tests {
                 .eligible
                 .is_subset(&eligibility.without_vote_filter)
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_gentufa_bracket_fragment_serde_and_conversion_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut source_fragment = BracketSourceFragment::Text {
+                    text: "mi".to_owned(),
+                    range: None,
+                    role: BracketSourceFragmentRole::Normal,
+                };
+                for _ in 0..4_000 {
+                    source_fragment = BracketSourceFragment::Span {
+                        range: None,
+                        constructs: Vec::new(),
+                        children: vec![source_fragment],
+                    };
+                }
+                let empty_layout = new!(GentufaBlocksLayout {
+                    blocks: Vec::new(),
+                    max_col: 0,
+                    max_row: 0,
+                });
+                let mut converted = Vec::new();
+                append_gentufa_bracket_fragments_from_source(
+                    &[source_fragment],
+                    &empty_layout,
+                    &[],
+                    &mut converted,
+                );
+                assert_eq!(converted.len(), 1);
+                drop(converted);
+
+                let mut web_fragment = GentufaBracketFragment::Text {
+                    text: "mi".to_owned(),
+                    role: GentufaBlockRole::Normal,
+                };
+                for _ in 0..4_000 {
+                    web_fragment = GentufaBracketFragment::Span {
+                        color: None,
+                        href: None,
+                        tooltip: None,
+                        children: vec![web_fragment],
+                    };
+                }
+                let cloned = web_fragment.clone();
+                assert_eq!(web_fragment, cloned);
+                let debug_text = format!("{web_fragment:?}");
+                assert!(debug_text.starts_with("Span {"));
+                let encoded = serde_json::to_string(&web_fragment)
+                    .expect("deep GentufaBracketFragment encodes");
+                let mut deserializer = serde_json::Deserializer::from_str(&encoded);
+                deserializer.disable_recursion_limit();
+                let decoded = GentufaBracketFragment::deserialize(&mut deserializer)
+                    .expect("deep GentufaBracketFragment decodes");
+                assert_eq!(web_fragment, decoded);
+                drop(decoded);
+                drop(cloned);
+                drop(web_fragment);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep GentufaBracketFragment test");
     }
 }
 

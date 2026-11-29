@@ -9471,69 +9471,77 @@ fn slot_reaches_numbered_place(
     place: u8,
     visited: &mut Vec<(usize, FixturePlaceSlot)>,
 ) -> bool {
-    if *slot == (FixturePlaceSlot::Numbered { place }) {
-        return true;
-    }
-    let visit_key = (frame, slot.clone());
-    if visited.contains(&visit_key) {
-        return false;
-    }
-    visited.push(visit_key);
-    let Some(frame_data) = projection
-        .frames
-        .iter()
-        .find(|candidate| candidate.index == frame)
-    else {
-        return false;
-    };
-    match &frame_data.propagation {
-        jbotci_semantics::references::FixturePlaceFramePropagation::None => false,
-        jbotci_semantics::references::FixturePlaceFramePropagation::Forward { inner } => {
-            slot_reaches_numbered_place(projection, *inner, slot, place, visited)
+    let mut pending = vec![(frame, slot.clone())];
+    while let Some((frame, slot)) = pending.pop() {
+        if slot == (FixturePlaceSlot::Numbered { place }) {
+            return true;
         }
-        jbotci_semantics::references::FixturePlaceFramePropagation::Conversion {
-            inner,
-            converted_place,
-        } => {
-            let converted = convert_fixture_slot(slot.clone(), *converted_place);
-            slot_reaches_numbered_place(projection, *inner, &converted, place, visited)
+        let visit_key = (frame, slot.clone());
+        if visited.contains(&visit_key) {
+            continue;
         }
-        jbotci_semantics::references::FixturePlaceFramePropagation::Jai { inner } => match slot {
-            FixturePlaceSlot::Fai => slot_reaches_numbered_place(
-                projection,
-                *inner,
-                &FixturePlaceSlot::Numbered { place: 1 },
-                place,
-                visited,
-            ),
-            FixturePlaceSlot::Numbered { place: slot_place } if *slot_place > 1 => {
-                slot_reaches_numbered_place(projection, *inner, slot, place, visited)
-            }
-            FixturePlaceSlot::Numbered { .. }
-            | FixturePlaceSlot::Modal { .. }
-            | FixturePlaceSlot::PlaceQuestion => false,
-        },
-        jbotci_semantics::references::FixturePlaceFramePropagation::ConnectiveBranches {
-            branches,
-        } => branches
+        visited.push(visit_key);
+        let Some(frame_data) = projection
+            .frames
             .iter()
-            .any(|branch| slot_reaches_numbered_place(projection, *branch, slot, place, visited)),
-        jbotci_semantics::references::FixturePlaceFramePropagation::Compound {
-            head,
-            modifiers,
-        } => {
-            slot_reaches_numbered_place(projection, *head, slot, place, visited)
-                || (matches!(slot, FixturePlaceSlot::Numbered { place: 1 })
-                    && modifiers.iter().any(|modifier| {
-                        slot_reaches_numbered_place(projection, *modifier, slot, place, visited)
-                    }))
-        }
-        jbotci_semantics::references::FixturePlaceFramePropagation::Co { leading, trailing } => {
-            slot_reaches_numbered_place(projection, *trailing, slot, place, visited)
-                || (matches!(slot, FixturePlaceSlot::Numbered { place: 1 })
-                    && slot_reaches_numbered_place(projection, *leading, slot, place, visited))
+            .find(|candidate| candidate.index == frame)
+        else {
+            continue;
+        };
+        match &frame_data.propagation {
+            jbotci_semantics::references::FixturePlaceFramePropagation::None => {}
+            jbotci_semantics::references::FixturePlaceFramePropagation::Forward { inner } => {
+                pending.push((*inner, slot));
+            }
+            jbotci_semantics::references::FixturePlaceFramePropagation::Conversion {
+                inner,
+                converted_place,
+            } => {
+                let converted = convert_fixture_slot(slot, *converted_place);
+                pending.push((*inner, converted));
+            }
+            jbotci_semantics::references::FixturePlaceFramePropagation::Jai { inner } => match slot
+            {
+                FixturePlaceSlot::Fai => {
+                    pending.push((*inner, FixturePlaceSlot::Numbered { place: 1 }));
+                }
+                FixturePlaceSlot::Numbered { place: slot_place } if slot_place > 1 => {
+                    pending.push((*inner, slot));
+                }
+                FixturePlaceSlot::Numbered { .. }
+                | FixturePlaceSlot::Modal { .. }
+                | FixturePlaceSlot::PlaceQuestion => {}
+            },
+            jbotci_semantics::references::FixturePlaceFramePropagation::ConnectiveBranches {
+                branches,
+            } => {
+                for &branch in branches.iter().rev() {
+                    pending.push((branch, slot.clone()));
+                }
+            }
+            jbotci_semantics::references::FixturePlaceFramePropagation::Compound {
+                head,
+                modifiers,
+            } => {
+                if matches!(slot, FixturePlaceSlot::Numbered { place: 1 }) {
+                    for &modifier in modifiers.iter().rev() {
+                        pending.push((modifier, slot.clone()));
+                    }
+                }
+                pending.push((*head, slot));
+            }
+            jbotci_semantics::references::FixturePlaceFramePropagation::Co {
+                leading,
+                trailing,
+            } => {
+                if matches!(slot, FixturePlaceSlot::Numbered { place: 1 }) {
+                    pending.push((*leading, slot.clone()));
+                }
+                pending.push((*trailing, slot));
+            }
         }
     }
+    false
 }
 
 #[requires(true)]
@@ -13555,9 +13563,11 @@ fn fixture_vector_stats_for_path(path: &Path) -> Result<VectorStats> {
             return Ok(stats);
         }
     };
-    let value = serde_json::to_value(&parsed).context("serializing parse tree")?;
+    let value =
+        jbotci_output::serialize_to_json_value(&parsed).context("serializing parse tree")?;
     stats.parsed = 1;
     record_json_array_lengths(&value, &mut Vec::new(), &mut stats);
+    jbotci_output::drop_json_value(value);
     Ok(stats)
 }
 
@@ -13568,28 +13578,66 @@ fn record_json_array_lengths(
     path: &mut Vec<String>,
     stats: &mut VectorStats,
 ) {
-    match value {
-        serde_json::Value::Array(items) => {
-            if let Some(field) = vector_field_path(path) {
-                stats.record_field_length(&field, items.len());
-            }
-            path.push("[]".to_owned());
-            for item in items {
-                record_json_array_lengths(item, path, stats);
-            }
-            path.pop();
-        }
-        serde_json::Value::Object(object) => {
-            for (key, item) in object {
-                path.push(key.clone());
-                record_json_array_lengths(item, path, stats);
+    #[bityzba::invariant(true)]
+    #[bityzba::invariant(::Visit { .. } => true)]
+    #[bityzba::invariant(::Pop => true)]
+    enum ArrayLengthStep<'a> {
+        Visit {
+            segment: Option<&'a str>,
+            value: &'a serde_json::Value,
+        },
+        Pop,
+    }
+
+    let mut pending = vec![ArrayLengthStep::Visit {
+        segment: None,
+        value,
+    }];
+    while let Some(step) = pending.pop() {
+        match step {
+            ArrayLengthStep::Pop => {
                 path.pop();
             }
+            ArrayLengthStep::Visit { segment, value } => {
+                if let Some(segment) = segment {
+                    path.push(segment.to_owned());
+                    pending.push(ArrayLengthStep::Pop);
+                }
+                match value {
+                    serde_json::Value::Array(items) => {
+                        if let Some(field) = vector_field_path(path) {
+                            stats.record_field_length(&field, items.len());
+                        }
+                        if !items.is_empty() {
+                            path.push("[]".to_owned());
+                            pending.push(ArrayLengthStep::Pop);
+                            for item in items.iter().rev() {
+                                pending.push(ArrayLengthStep::Visit {
+                                    segment: None,
+                                    value: item,
+                                });
+                            }
+                        }
+                    }
+                    serde_json::Value::Object(object) => {
+                        let entries: Vec<(&str, &serde_json::Value)> = object
+                            .iter()
+                            .map(|(key, item)| (key.as_str(), item))
+                            .collect();
+                        for (key, item) in entries.into_iter().rev() {
+                            pending.push(ArrayLengthStep::Visit {
+                                segment: Some(key),
+                                value: item,
+                            });
+                        }
+                    }
+                    serde_json::Value::Null
+                    | serde_json::Value::Bool(_)
+                    | serde_json::Value::Number(_)
+                    | serde_json::Value::String(_) => {}
+                }
+            }
         }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
     }
 }
 
@@ -14172,34 +14220,49 @@ fn generated_syntax_tree_eq_ignoring_spans(
     left: &jbotci_syntax::generated_model::TextSyntax,
     right: &jbotci_syntax::generated_model::TextSyntax,
 ) -> Result<bool> {
-    let mut left =
-        serde_json::to_value(left).context("serializing expected generated syntax tree")?;
-    let mut right =
-        serde_json::to_value(right).context("serializing actual generated syntax tree")?;
+    let mut left = jbotci_output::serialize_to_json_value(left)
+        .context("serializing expected generated syntax tree")?;
+    let mut right = match jbotci_output::serialize_to_json_value(right)
+        .context("serializing actual generated syntax tree")
+    {
+        Ok(right) => right,
+        Err(error) => {
+            jbotci_output::drop_json_value(left);
+            return Err(error);
+        }
+    };
     remove_generated_syntax_source_spans(&mut left);
     remove_generated_syntax_source_spans(&mut right);
-    Ok(left == right)
+    let equal = jbotci_output::json_values_eq(&left, &right);
+    jbotci_output::drop_json_value(left);
+    jbotci_output::drop_json_value(right);
+    Ok(equal)
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn remove_generated_syntax_source_spans(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("span");
-            for child in object.values_mut() {
-                remove_generated_syntax_source_spans(child);
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            serde_json::Value::Object(object) => {
+                if let Some(span) = object.remove("span") {
+                    jbotci_output::drop_json_value(span);
+                }
+                for child in object.values_mut() {
+                    pending.push(child);
+                }
             }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                remove_generated_syntax_source_spans(item);
+            serde_json::Value::Array(items) => {
+                for item in items.iter_mut() {
+                    pending.push(item);
+                }
             }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
         }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
     }
 }
 

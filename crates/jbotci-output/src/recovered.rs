@@ -368,7 +368,10 @@ pub fn compact_recovered_morphology_json_string_with_limits(
         return Err(OutputError::Interrupted);
     }
     let projection = new!(RecoveredMorphologyProjection { recovered, source });
-    let mut value = crate::compact_json_value_with_limit(&projection, projection_limit)?;
+    let mut value = crate::GuardedJsonValue::new(crate::compact_json_value_with_limit(
+        &projection,
+        projection_limit,
+    )?);
     json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
     crate::render_compact_json_value_with_limit(&value, options, text_limit)
 }
@@ -1123,106 +1126,201 @@ pub fn compact_recovered_syntax_json_string_with_limits(
         show_elided: options.show_elided,
     };
     let tree = tree::recovered_generated_model_tree_value(recovered, source, tree_options)?;
-    let value = recovered_tree_json_value(&tree);
+    let value = crate::GuardedJsonValue::new(recovered_tree_json_value(&tree));
     crate::render_compact_json_value_with_limit(&value, options, limit)
+}
+
+#[invariant(true)]
+#[invariant(::Node { .. } => true)]
+#[invariant(::Collection { .. } => true)]
+enum RecoveredJsonFrame<'a> {
+    Node {
+        constructor: &'static str,
+        has_labelled_entries: bool,
+        remaining: std::slice::Iter<'a, tree::TreeEntry>,
+        current_label: Option<&'static str>,
+        done: Vec<(Option<&'static str>, Value)>,
+    },
+    Collection {
+        remaining: std::slice::Iter<'a, TreeValue>,
+        done: Vec<Value>,
+    },
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn recovered_tree_json_value(value: &TreeValue) -> Value {
-    match value {
-        TreeValue::Node(node) => {
-            let has_labelled_entries = node.entries.iter().any(|entry| entry.label.is_some());
-            let payload = if !has_labelled_entries {
-                let mut primary = node
-                    .entries
-                    .iter()
-                    .map(|entry| recovered_tree_json_value(&entry.value))
-                    .collect::<Vec<_>>();
-                match primary.len() {
-                    0 => Value::Object(Map::new()),
-                    1 => primary.pop().expect("length checked"),
-                    _ => Value::Array(primary),
-                }
-            } else {
-                let mut fields = Map::new();
-                let mut primary = node
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.label.is_none())
-                    .map(|entry| recovered_tree_json_value(&entry.value))
-                    .collect::<Vec<_>>();
-                for entry in &node.entries {
-                    if let Some(label) = entry.label {
-                        fields.insert(label.to_owned(), recovered_tree_json_value(&entry.value));
-                    } else if !primary.is_empty() {
-                        insert_primary_json_field(&mut fields, &mut primary);
+    let mut current = value;
+    let mut stack: Vec<RecoveredJsonFrame<'_>> = Vec::new();
+    loop {
+        let mut completed = loop {
+            while let TreeValue::Syntax { value: inner, .. } = current {
+                current = inner;
+            }
+            match current {
+                TreeValue::Node(node) => {
+                    let has_labelled_entries =
+                        node.entries.iter().any(|entry| entry.label.is_some());
+                    let mut remaining = node.entries.iter();
+                    if let Some(first) = remaining.next() {
+                        stack.push(RecoveredJsonFrame::Node {
+                            constructor: node.constructor,
+                            has_labelled_entries,
+                            remaining,
+                            current_label: first.label,
+                            done: Vec::with_capacity(node.entries.len()),
+                        });
+                        current = &first.value;
+                    } else {
+                        break json::constructor_value(node.constructor, Value::Object(Map::new()));
                     }
                 }
-                Value::Object(fields)
+                TreeValue::Collection(items) => {
+                    let mut remaining = items.iter();
+                    if let Some(first) = remaining.next() {
+                        stack.push(RecoveredJsonFrame::Collection {
+                            remaining,
+                            done: Vec::with_capacity(items.len()),
+                        });
+                        current = first;
+                    } else {
+                        break Value::Array(Vec::new());
+                    }
+                }
+                TreeValue::Syntax { .. } => unreachable!("stripped above"),
+                TreeValue::Word {
+                    constructor,
+                    phonemes,
+                    span,
+                    elided,
+                } => {
+                    let mut fields = Map::new();
+                    fields.insert("phonemes".to_owned(), Value::String(phonemes.clone()));
+                    if let Some((start, end)) = span {
+                        fields.insert(
+                            "span".to_owned(),
+                            Value::Array(vec![(*start).into(), (*end).into()]),
+                        );
+                    }
+                    if *elided {
+                        fields.insert("elided".to_owned(), Value::Bool(true));
+                    }
+                    break json::constructor_value(constructor, Value::Object(fields));
+                }
+                TreeValue::Verbatim { text, span } => {
+                    let mut fields = Map::new();
+                    fields.insert("text".to_owned(), Value::String(text.clone()));
+                    if let Some((start, end)) = span {
+                        fields.insert(
+                            "span".to_owned(),
+                            Value::Array(vec![(*start).into(), (*end).into()]),
+                        );
+                    }
+                    break json::constructor_value("Verbatim", Value::Object(fields));
+                }
+                TreeValue::Error { error } => {
+                    let mut fields = Map::new();
+                    if let Some((start, end)) = error.span {
+                        fields.insert(
+                            "span".to_owned(),
+                            Value::Array(vec![start.into(), end.into()]),
+                        );
+                    }
+                    fields.insert("text".to_owned(), Value::String(error.text.clone()));
+                    fields.insert(
+                        "expected".to_owned(),
+                        Value::Array(error.expected.iter().cloned().map(Value::String).collect()),
+                    );
+                    fields.insert("error_index".to_owned(), error.error_index.into());
+                    fields.insert(
+                        "diagnostic_code".to_owned(),
+                        Value::String(error.diagnostic_code.clone()),
+                    );
+                    break json::constructor_value("Error", Value::Object(fields));
+                }
+                TreeValue::Text(text) => break Value::String(text.clone()),
+                TreeValue::Span {
+                    char_start,
+                    char_end,
+                    ..
+                } => break Value::Array(vec![(*char_start).into(), (*char_end).into()]),
+            }
+        };
+
+        loop {
+            let Some(frame) = stack.pop() else {
+                return completed;
             };
-            json::constructor_value(node.constructor, payload)
-        }
-        TreeValue::Collection(items) => {
-            Value::Array(items.iter().map(recovered_tree_json_value).collect())
-        }
-        TreeValue::Syntax { value, .. } => recovered_tree_json_value(value),
-        TreeValue::Word {
-            constructor,
-            phonemes,
-            span,
-            elided,
-        } => {
-            let mut fields = Map::new();
-            fields.insert("phonemes".to_owned(), Value::String(phonemes.clone()));
-            if let Some((start, end)) = span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![(*start).into(), (*end).into()]),
-                );
+            match frame {
+                RecoveredJsonFrame::Collection {
+                    mut remaining,
+                    mut done,
+                } => {
+                    done.push(completed);
+                    if let Some(next) = remaining.next() {
+                        stack.push(RecoveredJsonFrame::Collection { remaining, done });
+                        current = next;
+                        break;
+                    }
+                    completed = Value::Array(done);
+                }
+                RecoveredJsonFrame::Node {
+                    constructor,
+                    has_labelled_entries,
+                    mut remaining,
+                    current_label,
+                    mut done,
+                } => {
+                    done.push((current_label, completed));
+                    if let Some(next) = remaining.next() {
+                        stack.push(RecoveredJsonFrame::Node {
+                            constructor,
+                            has_labelled_entries,
+                            remaining,
+                            current_label: next.label,
+                            done,
+                        });
+                        current = &next.value;
+                        break;
+                    }
+                    let payload = if !has_labelled_entries {
+                        let mut primary =
+                            done.into_iter().map(|(_, value)| value).collect::<Vec<_>>();
+                        match primary.len() {
+                            0 => Value::Object(Map::new()),
+                            1 => primary.pop().expect("length checked"),
+                            _ => Value::Array(primary),
+                        }
+                    } else {
+                        let mut primary = Vec::new();
+                        let mut labelled = Vec::new();
+                        let mut primary_insert_at = None;
+                        for (label, value) in done {
+                            if let Some(label) = label {
+                                labelled.push((label, value));
+                            } else {
+                                if primary_insert_at.is_none() {
+                                    primary_insert_at = Some(labelled.len());
+                                }
+                                primary.push(value);
+                            }
+                        }
+                        let mut fields = Map::new();
+                        for (index, (label, value)) in labelled.into_iter().enumerate() {
+                            if primary_insert_at == Some(index) {
+                                insert_primary_json_field(&mut fields, &mut primary);
+                            }
+                            fields.insert(label.to_owned(), value);
+                        }
+                        if !primary.is_empty() {
+                            insert_primary_json_field(&mut fields, &mut primary);
+                        }
+                        Value::Object(fields)
+                    };
+                    completed = json::constructor_value(constructor, payload);
+                }
             }
-            if *elided {
-                fields.insert("elided".to_owned(), Value::Bool(true));
-            }
-            json::constructor_value(constructor, Value::Object(fields))
         }
-        TreeValue::Verbatim { text, span } => {
-            let mut fields = Map::new();
-            fields.insert("text".to_owned(), Value::String(text.clone()));
-            if let Some((start, end)) = span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![(*start).into(), (*end).into()]),
-                );
-            }
-            json::constructor_value("Verbatim", Value::Object(fields))
-        }
-        TreeValue::Error { error } => {
-            let mut fields = Map::new();
-            if let Some((start, end)) = error.span {
-                fields.insert(
-                    "span".to_owned(),
-                    Value::Array(vec![start.into(), end.into()]),
-                );
-            }
-            fields.insert("text".to_owned(), Value::String(error.text.clone()));
-            fields.insert(
-                "expected".to_owned(),
-                Value::Array(error.expected.iter().cloned().map(Value::String).collect()),
-            );
-            fields.insert("error_index".to_owned(), error.error_index.into());
-            fields.insert(
-                "diagnostic_code".to_owned(),
-                Value::String(error.diagnostic_code.clone()),
-            );
-            json::constructor_value("Error", Value::Object(fields))
-        }
-        TreeValue::Text(text) => Value::String(text.clone()),
-        TreeValue::Span {
-            char_start,
-            char_end,
-            ..
-        } => Value::Array(vec![(*char_start).into(), (*char_end).into()]),
     }
 }
 

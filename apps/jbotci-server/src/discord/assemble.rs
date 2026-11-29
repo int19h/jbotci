@@ -499,17 +499,18 @@ fn cut_markdown_in_scope(
     max_units: usize,
     scope: &jbotci_output::budget::TextScope,
 ) -> String {
-    if utf16_len(markdown) <= max_units {
-        return if markdown.matches("```").count() % 2 == 0 {
-            scope.copy(markdown)
-        } else {
-            // Unbalanced input is not produced by the presenters; closing it
-            // keeps the postcondition rather than trusting the caller.
-            cut_markdown_in_scope(markdown, max_units.saturating_sub(1), scope)
-        };
-    }
+    let markdown_units = utf16_len(markdown);
+    let mut budget = if markdown_units <= max_units {
+        if markdown.matches("```").count() % 2 == 0 {
+            return scope.copy(markdown);
+        }
+        // Unbalanced input is not produced by the presenters; closing it
+        // keeps the postcondition rather than trusting the caller.
+        markdown_units.saturating_sub(1)
+    } else {
+        max_units
+    };
     let fence_units = utf16_len(FENCE_CLOSE);
-    let mut budget = max_units;
     loop {
         if budget == 0 {
             return String::new();

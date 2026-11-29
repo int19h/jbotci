@@ -93,6 +93,42 @@ fn pad(output: &mut crate::budget::BudgetedWriter, indent: usize) -> io::Result<
     output.repeat(b' ', indent)
 }
 
+#[invariant(true)]
+#[invariant(::Value { .. } => true)]
+#[invariant(::ArrayItems { .. } => true)]
+#[invariant(::ObjectFields { .. } => true)]
+#[invariant(::CloseArray { .. } => true)]
+#[invariant(::CloseObject { .. } => true)]
+#[invariant(::CloseConstructor => true)]
+enum WriteStep<'a> {
+    Value {
+        value: &'a Value,
+        indent: usize,
+    },
+    ArrayItems {
+        rest: std::slice::Iter<'a, Value>,
+        next_indent: usize,
+        multiline: bool,
+        seen: bool,
+    },
+    ObjectFields {
+        rest: serde_json::map::Iter<'a>,
+        next_indent: usize,
+        multiline: bool,
+        constructor_key: bool,
+        seen: bool,
+    },
+    CloseArray {
+        indent: usize,
+        multiline: bool,
+    },
+    CloseObject {
+        indent: usize,
+        multiline: bool,
+    },
+    CloseConstructor,
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn write_value(
@@ -102,96 +138,168 @@ fn write_value(
     options: JsonRenderOptions,
     compact: bool,
 ) -> io::Result<()> {
-    match value {
-        Value::Array(items) => write_array(output, items, indent, options, compact),
-        Value::Object(fields) if compact && is_constructor_object(fields) => {
-            let (name, payload) = fields.iter().next().expect("one constructor");
-            punctuation(output, b"{", options)?;
-            key(output, name, true, options)?;
-            punctuation(output, b":", options)?;
-            if options.indent.spaces() != 0 {
-                output.write_all(b" ")?;
-            }
-            match payload {
-                Value::Object(fields) => write_object(output, fields, indent, options, true),
-                value => write_value(
+    let mut steps = vec![WriteStep::Value { value, indent }];
+    while let Some(step) = steps.pop() {
+        match step {
+            WriteStep::Value { value, indent } => match value {
+                Value::Array(items) => {
+                    if compact && items.is_empty() {
+                        output.write_all(b"[]")?;
+                        continue;
+                    }
+                    punctuation(output, b"[", options)?;
+                    let multiline = !items.is_empty()
+                        && options.indent.spaces() != 0
+                        && !(compact && items.iter().all(is_compact_json_scalar));
+                    let next_indent = if multiline {
+                        indent
+                            .checked_add(options.indent.spaces())
+                            .ok_or_else(|| io::Error::other("JSON indentation overflow"))?
+                    } else {
+                        indent
+                    };
+                    steps.push(WriteStep::CloseArray { indent, multiline });
+                    steps.push(WriteStep::ArrayItems {
+                        rest: items.iter(),
+                        next_indent,
+                        multiline,
+                        seen: false,
+                    });
+                }
+                Value::Object(fields) if compact && is_constructor_object(fields) => {
+                    let (name, payload) = fields.iter().next().expect("one constructor");
+                    punctuation(output, b"{", options)?;
+                    key(output, name, true, options)?;
+                    punctuation(output, b":", options)?;
+                    if options.indent.spaces() != 0 {
+                        output.write_all(b" ")?;
+                    }
+                    steps.push(WriteStep::CloseConstructor);
+                    match payload {
+                        Value::Object(inner_fields) => {
+                            open_object(&mut steps, output, inner_fields, indent, options, true)?;
+                        }
+                        other => {
+                            let next_indent = indent
+                                .checked_add(options.indent.spaces())
+                                .ok_or_else(|| io::Error::other("JSON indentation overflow"))?;
+                            steps.push(WriteStep::Value {
+                                value: other,
+                                indent: next_indent,
+                            });
+                        }
+                    }
+                }
+                Value::Object(fields) => {
+                    open_object(&mut steps, output, fields, indent, options, compact)?;
+                }
+                scalar => colored(
                     output,
+                    if matches!(scalar, Value::String(_)) {
+                        Color::String
+                    } else {
+                        Color::Number
+                    },
+                    options.color,
+                    |output| {
+                        scalar
+                            .serialize(&mut serde_json::Serializer::new(output))
+                            .map_err(json_io_error)
+                    },
+                )?,
+            },
+            WriteStep::ArrayItems {
+                mut rest,
+                next_indent,
+                multiline,
+                seen,
+            } => {
+                let Some(value) = rest.next() else {
+                    continue;
+                };
+                if seen {
+                    punctuation(output, b",", options)?;
+                    if !multiline && compact && options.indent.spaces() != 0 {
+                        output.write_all(b" ")?;
+                    }
+                }
+                if multiline {
+                    output.write_all(b"\n")?;
+                    pad(output, next_indent)?;
+                }
+                steps.push(WriteStep::ArrayItems {
+                    rest,
+                    next_indent,
+                    multiline,
+                    seen: true,
+                });
+                steps.push(WriteStep::Value {
                     value,
-                    indent
-                        .checked_add(options.indent.spaces())
-                        .ok_or_else(|| io::Error::other("JSON indentation overflow"))?,
-                    options,
-                    true,
-                ),
-            }?;
-            punctuation(output, b"}", options)
-        }
-        Value::Object(fields) => write_object(output, fields, indent, options, compact),
-        scalar => colored(
-            output,
-            if matches!(scalar, Value::String(_)) {
-                Color::String
-            } else {
-                Color::Number
-            },
-            options.color,
-            |output| {
-                scalar
-                    .serialize(&mut serde_json::Serializer::new(output))
-                    .map_err(json_io_error)
-            },
-        ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn write_array(
-    output: &mut crate::budget::BudgetedWriter,
-    items: &[Value],
-    indent: usize,
-    options: JsonRenderOptions,
-    compact: bool,
-) -> io::Result<()> {
-    if compact && items.is_empty() {
-        return output.write_all(b"[]");
-    }
-    punctuation(output, b"[", options)?;
-    let multiline = !items.is_empty()
-        && options.indent.spaces() != 0
-        && !(compact && items.iter().all(is_compact_json_scalar));
-    let next_indent = if multiline {
-        indent
-            .checked_add(options.indent.spaces())
-            .ok_or_else(|| io::Error::other("JSON indentation overflow"))?
-    } else {
-        indent
-    };
-    for (index, value) in items.iter().enumerate() {
-        if index != 0 {
-            punctuation(output, b",", options)?;
-            if !multiline && compact && options.indent.spaces() != 0 {
-                output.write_all(b" ")?;
+                    indent: next_indent,
+                });
+            }
+            WriteStep::ObjectFields {
+                mut rest,
+                next_indent,
+                multiline,
+                constructor_key,
+                seen,
+            } => {
+                let Some((name, value)) = rest.next() else {
+                    continue;
+                };
+                if seen {
+                    punctuation(output, b",", options)?;
+                }
+                if multiline {
+                    output.write_all(b"\n")?;
+                    pad(output, next_indent)?;
+                }
+                key(output, name, constructor_key, options)?;
+                punctuation(output, b":", options)?;
+                if options.indent.spaces() != 0 {
+                    output.write_all(b" ")?;
+                }
+                steps.push(WriteStep::ObjectFields {
+                    rest,
+                    next_indent,
+                    multiline,
+                    constructor_key,
+                    seen: true,
+                });
+                steps.push(WriteStep::Value {
+                    value,
+                    indent: next_indent,
+                });
+            }
+            WriteStep::CloseArray { indent, multiline } => {
+                if multiline {
+                    output.write_all(b"\n")?;
+                    pad(output, indent)?;
+                }
+                punctuation(output, b"]", options)?;
+            }
+            WriteStep::CloseObject { indent, multiline } => {
+                if multiline {
+                    output.write_all(b"\n")?;
+                    pad(output, indent)?;
+                }
+                punctuation(output, b"}", options)?;
+            }
+            WriteStep::CloseConstructor => {
+                punctuation(output, b"}", options)?;
             }
         }
-        if multiline {
-            output.write_all(b"\n")?;
-            pad(output, next_indent)?;
-        }
-        write_value(output, value, next_indent, options, compact)?;
     }
-    if multiline {
-        output.write_all(b"\n")?;
-        pad(output, indent)?;
-    }
-    punctuation(output, b"]", options)
+    Ok(())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn write_object(
+fn open_object<'a>(
+    steps: &mut Vec<WriteStep<'a>>,
     output: &mut crate::budget::BudgetedWriter,
-    fields: &Map<String, Value>,
+    fields: &'a Map<String, Value>,
     indent: usize,
     options: JsonRenderOptions,
     compact: bool,
@@ -205,31 +313,15 @@ fn write_object(
     } else {
         indent
     };
-    for (index, (name, value)) in fields.iter().enumerate() {
-        if index != 0 {
-            punctuation(output, b",", options)?;
-        }
-        if multiline {
-            output.write_all(b"\n")?;
-            pad(output, next_indent)?;
-        }
-        key(
-            output,
-            name,
-            !compact && is_constructor_object(fields),
-            options,
-        )?;
-        punctuation(output, b":", options)?;
-        if options.indent.spaces() != 0 {
-            output.write_all(b" ")?;
-        }
-        write_value(output, value, next_indent, options, compact)?;
-    }
-    if multiline {
-        output.write_all(b"\n")?;
-        pad(output, indent)?;
-    }
-    punctuation(output, b"}", options)
+    steps.push(WriteStep::CloseObject { indent, multiline });
+    steps.push(WriteStep::ObjectFields {
+        rest: fields.iter(),
+        next_indent,
+        multiline,
+        constructor_key: !compact && is_constructor_object(fields),
+        seen: false,
+    });
+    Ok(())
 }
 
 #[requires(true)]

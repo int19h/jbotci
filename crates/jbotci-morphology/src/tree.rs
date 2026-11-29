@@ -102,7 +102,7 @@ tree_model! {
     #[invariant(::DelimitedWordQuote => super::is_single_word_quote_marker(marker))]
     #[invariant(::LerfuWord => bu.is_cmavo(Cmavo::Bu))]
     #[invariant(::ZeiCompound => zei.is_cmavo(Cmavo::Zei))]
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum WordLike {
         PlainWord(#[tree_child(primary)] Word),
         QuotedWord {

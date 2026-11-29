@@ -3820,7 +3820,9 @@ pub(super) async fn compute_request(
 ) -> Result<WebComputeResponse, String> {
     let request_json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     let response_json = compute_request_json(channel, &request_json).await?;
-    serde_json::from_str(&response_json).map_err(|error| error.to_string())
+    let mut deserializer = serde_json::Deserializer::from_str(&response_json);
+    deserializer.disable_recursion_limit();
+    serde::Deserialize::deserialize(&mut deserializer).map_err(|error| error.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]

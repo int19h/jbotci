@@ -399,8 +399,7 @@ fn enter_rewrite_node(
 ) -> RewriteFrame {
     let mut node = node.into_data();
     let mut touched = HashSet::new();
-    node.leaf_parts = node
-        .leaf_parts
+    node.leaf_parts = std::mem::take(&mut node.leaf_parts)
         .into_iter()
         .filter_map(|part| {
             if let Some(&group) = owners.get(&part.id) {
@@ -518,19 +517,25 @@ fn finish_rewrite_node(
     }
     if let Some(donors) = shared_donors.remove(&node.id) {
         for donor in donors {
-            let donor = donor.into_data();
-            extend_unique_node_ids(&mut node.node_ids, donor.node_ids);
-            extend_unique_strings(&mut node.node_types, donor.node_types);
-            extend_unique_ref_markers(&mut node.ref_markers, donor.ref_markers);
+            let mut donor = donor.into_data();
+            extend_unique_node_ids(&mut node.node_ids, std::mem::take(&mut donor.node_ids));
+            extend_unique_strings(&mut node.node_types, std::mem::take(&mut donor.node_types));
+            extend_unique_ref_markers(
+                &mut node.ref_markers,
+                std::mem::take(&mut donor.ref_markers),
+            );
         }
         node.keep_structural_host = true;
     }
     if node.children.is_empty() && node.leaf_parts.is_empty() && !touched.is_empty() {
         if touched.len() == 1 {
             let group = &mut groups[*touched.iter().next().expect("one donor group")];
-            extend_unique_node_ids(&mut group.node_ids, node.node_ids);
-            extend_unique_strings(&mut group.node_types, node.node_types);
-            extend_unique_ref_markers(&mut group.ref_markers, node.ref_markers);
+            extend_unique_node_ids(&mut group.node_ids, std::mem::take(&mut node.node_ids));
+            extend_unique_strings(&mut group.node_types, std::mem::take(&mut node.node_types));
+            extend_unique_ref_markers(
+                &mut group.ref_markers,
+                std::mem::take(&mut node.ref_markers),
+            );
         } else {
             // Every participating insertion anchor is on this emptied node's
             // ancestor path. The shallowest is their LCA and owns the shared
@@ -1182,8 +1187,7 @@ mod tests {
             markers.push(marker.clone());
             node.ref_markers.push(marker);
         }
-        node.children = node
-            .children
+        node.children = std::mem::take(&mut node.children)
             .into_iter()
             .map(|child| mark_shared_donors(child, range, markers))
             .collect();
@@ -1312,8 +1316,7 @@ mod tests {
             }
             node.ref_markers.push(marker);
         }
-        node.children = node
-            .children
+        node.children = std::mem::take(&mut node.children)
             .into_iter()
             .map(|child| mark_donors(child, moved, retained))
             .collect();

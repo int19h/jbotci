@@ -1375,35 +1375,41 @@ fn legacy_expectation_marker(value: &toml::Value) -> Option<String> {
 #[requires(true)]
 #[ensures(true)]
 fn legacy_expectation_marker_in_value(value: &toml::Value) -> Option<String> {
-    let toml::Value::Table(table) = value else {
-        if let toml::Value::Array(items) = value {
-            for item in items {
-                if let Some(message) = legacy_expectation_marker_in_value(item) {
-                    return Some(message);
-                }
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            toml::Value::Array(items) => {
+                pending.extend(items.iter().rev());
             }
-        }
-        return None;
-    };
-
-    for (key, item) in table {
-        if key == "parse-tree" {
-            return Some("found legacy `parse-tree` key".to_owned());
-        }
-        if matches!(
-            key.as_str(),
-            "BaseWord" | "StandaloneIndicator" | "NotEof" | "LojbanText" | "constructor" | "words"
-        ) {
-            return Some(format!("found legacy `{key}` key"));
-        }
-        if key == "kind" && item.as_str().is_some_and(is_legacy_expectation_kind_value) {
-            return Some(format!(
-                "found legacy `kind = \"{}\"` value",
-                item.as_str().unwrap_or_default()
-            ));
-        }
-        if let Some(message) = legacy_expectation_marker_in_value(item) {
-            return Some(message);
+            toml::Value::Table(table) => {
+                let mut children = Vec::with_capacity(table.len());
+                for (key, item) in table {
+                    if key == "parse-tree" {
+                        return Some("found legacy `parse-tree` key".to_owned());
+                    }
+                    if matches!(
+                        key.as_str(),
+                        "BaseWord"
+                            | "StandaloneIndicator"
+                            | "NotEof"
+                            | "LojbanText"
+                            | "constructor"
+                            | "words"
+                    ) {
+                        return Some(format!("found legacy `{key}` key"));
+                    }
+                    if key == "kind" && item.as_str().is_some_and(is_legacy_expectation_kind_value)
+                    {
+                        return Some(format!(
+                            "found legacy `kind = \"{}\"` value",
+                            item.as_str().unwrap_or_default()
+                        ));
+                    }
+                    children.push(item);
+                }
+                pending.extend(children.into_iter().rev());
+            }
+            _ => {}
         }
     }
     None

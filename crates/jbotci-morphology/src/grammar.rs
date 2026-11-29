@@ -2871,24 +2871,26 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> bool {
-        if index >= candidate_end {
-            return false;
-        }
-        let Some(from) = normalized.boundary_at(index - start) else {
-            return false;
-        };
-        normalized.boundaries_after(from).any(|to| {
-            normalized
-                .stripped_cmavo_phonemes(from, to)
-                .is_some_and(|phonemes| is_indicator_cmavo_text(&phonemes))
-                && self.cmavo_boundary_ok(
-                    start,
-                    from,
-                    start + to.relative_end(),
-                    to,
-                    candidate_end,
-                    normalized,
-                )
+        jbotci_tree::with_tree_stack(|| {
+            if index >= candidate_end {
+                return false;
+            }
+            let Some(from) = normalized.boundary_at(index - start) else {
+                return false;
+            };
+            normalized.boundaries_after(from).any(|to| {
+                normalized
+                    .stripped_cmavo_phonemes(from, to)
+                    .is_some_and(|phonemes| is_indicator_cmavo_text(&phonemes))
+                    && self.cmavo_boundary_ok(
+                        start,
+                        from,
+                        start + to.relative_end(),
+                        to,
+                        candidate_end,
+                        normalized,
+                    )
+            })
         })
     }
 

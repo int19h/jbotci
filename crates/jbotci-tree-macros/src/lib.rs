@@ -867,10 +867,39 @@ fn recovered_with_free_modifiers(emit: bool) -> proc_macro2::TokenStream {
         // its nodes has to be able to share this sequence too; it is carried by
         // every word in the tree. The default keeps every existing
         // single-argument use compiling unchanged.
-        #[derive(::serde::Serialize, ::serde::Deserialize)]
         pub struct WithFreeModifiers<T, F = Recovered<FreeModifierSyntax>> {
             pub value: T,
             pub free_modifiers: Vec<F>,
+        }
+
+        impl<T: ::serde::Serialize, F: ::serde::Serialize> ::serde::Serialize for WithFreeModifiers<T, F> {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error> {
+                use ::serde::ser::SerializeStruct;
+                ::jbotci_tree::with_tree_stack(|| {
+                    let mut state = serializer.serialize_struct("WithFreeModifiers", 2)?;
+                    state.serialize_field("value", &self.value)?;
+                    state.serialize_field("free_modifiers", &self.free_modifiers)?;
+                    state.end()
+                })
+            }
+        }
+
+        impl<'de, T: ::serde::Deserialize<'de>, F: ::serde::Deserialize<'de>> ::serde::Deserialize<'de> for WithFreeModifiers<T, F> {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> ::core::result::Result<Self, D::Error> {
+                #[derive(::serde::Deserialize)]
+                #[serde(rename = "WithFreeModifiers")]
+                struct WithFreeModifiersSerde<T, F> {
+                    value: T,
+                    free_modifiers: Vec<F>,
+                }
+                ::jbotci_tree::with_tree_stack(|| {
+                    let decoded = <WithFreeModifiersSerde<T, F> as ::serde::Deserialize>::deserialize(deserializer)?;
+                    ::core::result::Result::Ok(Self {
+                        value: decoded.value,
+                        free_modifiers: decoded.free_modifiers,
+                    })
+                })
+            }
         }
 
         impl<T: ::core::clone::Clone, F: ::core::clone::Clone> ::core::clone::Clone for WithFreeModifiers<T, F> {

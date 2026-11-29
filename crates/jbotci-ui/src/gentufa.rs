@@ -370,7 +370,7 @@ pub(super) fn render_bracket_fragment(
     script: GentufaScript,
     page_find: &PageFindContext,
 ) -> Element {
-    match fragment {
+    jbotci_tree::with_tree_stack(|| match fragment {
         GentufaBracketFragment::Text { text, role } => match role {
             GentufaBlockRole::Normal => render_page_find_text(page_find, text),
             GentufaBlockRole::Elided => {
@@ -449,7 +449,7 @@ pub(super) fn render_bracket_fragment(
                 }
             }
         }
-    }
+    })
 }
 
 #[requires(true)]

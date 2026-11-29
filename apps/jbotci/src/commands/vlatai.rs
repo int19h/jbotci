@@ -144,14 +144,16 @@ pub(crate) fn render_vlatai_json(
         .map(|(index, analysis)| vlatai_json_value(index, analysis, phoneme_options))
         .collect::<Result<Vec<_>>>()?;
     let value = serde_json::Value::Array(reports);
-    Ok(render_json_value_with_options(
+    let rendered = render_json_value_with_options(
         &value,
         JsonRenderOptions {
             indent,
             color,
             ..JsonRenderOptions::default()
         },
-    ))
+    );
+    jbotci_output::drop_json_value(value);
+    Ok(rendered)
 }
 
 #[requires(true)]
@@ -231,109 +233,127 @@ fn render_vlatai_classification_text_with_prefix(
     phoneme_options: PhonemeRenderOptions,
     prefix: &str,
 ) {
-    match classification.kind() {
-        ValsiClassificationKind::PlainWord => {
-            render_plain_word_classification_text(
-                out,
-                classification
-                    .word()
-                    .expect("plain-word classification carries word"),
-                phoneme_options,
+    #[bityzba::invariant(true)]
+    #[bityzba::invariant(::Classification { .. } => true)]
+    #[bityzba::invariant(::PlainWord { .. } => true)]
+    enum VlataiTextStep<'a> {
+        Classification {
+            classification: &'a ValsiClassification,
+            prefix: &'a str,
+        },
+        PlainWord {
+            word: &'a PlainWordClassification,
+            prefix: &'a str,
+        },
+    }
+
+    let mut pending = vec![VlataiTextStep::Classification {
+        classification,
+        prefix,
+    }];
+    while let Some(step) = pending.pop() {
+        match step {
+            VlataiTextStep::PlainWord { word, prefix } => {
+                render_plain_word_classification_text(out, word, phoneme_options, prefix);
+            }
+            VlataiTextStep::Classification {
+                classification,
                 prefix,
-            );
-        }
-        ValsiClassificationKind::QuotedWord => {
-            out.push_str(&format!("{prefix}category: quoted-word\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quoted word marker"),
-                phoneme_options,
-                "marker ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.quoted_word().expect("quoted word payload"),
-                phoneme_options,
-                "quoted ",
-            );
-        }
-        ValsiClassificationKind::DelimitedNonLojbanQuote => {
-            out.push_str(&format!("{prefix}category: delimited-non-lojban-quote\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quote marker"),
-                phoneme_options,
-                "marker ",
-            );
-            let delimiter = classification
-                .delimiter()
-                .expect("delimited quote carries delimiter");
-            out.push_str(&format!("{prefix}delimiter: {delimiter}\n"));
-        }
-        ValsiClassificationKind::QuotedWords => {
-            out.push_str(&format!("{prefix}category: quoted-words\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quoted words marker"),
-                phoneme_options,
-                "marker ",
-            );
-            out.push_str(&format!(
-                "{prefix}quoted word count: {}\n",
-                classification.quoted_words().len()
-            ));
-        }
-        ValsiClassificationKind::ReplacementQuote => {
-            out.push_str(&format!("{prefix}category: replacement-quote\n"));
-            out.push_str(&format!(
-                "{prefix}raw word count: {}\n",
-                classification.replacement_words().len()
-            ));
-        }
-        ValsiClassificationKind::DelimitedWordQuote => {
-            out.push_str(&format!("{prefix}category: delimited-word-quote\n"));
-            out.push_str(&format!(
-                "{prefix}marker: {}\n",
-                classification
-                    .marker_text()
-                    .expect("delimited word quote marker")
-            ));
-        }
-        ValsiClassificationKind::LerfuWord => {
-            out.push_str(&format!("{prefix}category: lerfu-word\n"));
-            render_vlatai_classification_text_with_prefix(
-                out,
-                classification.base().expect("lerfu base"),
-                phoneme_options,
-                "base ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.suffix().expect("lerfu suffix"),
-                phoneme_options,
-                "suffix ",
-            );
-        }
-        ValsiClassificationKind::ZeiCompound => {
-            out.push_str(&format!("{prefix}category: zei-compound\n"));
-            render_vlatai_classification_text_with_prefix(
-                out,
-                classification.left().expect("zei left"),
-                phoneme_options,
-                "left ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.link().expect("zei link"),
-                phoneme_options,
-                "link ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.right().expect("zei right"),
-                phoneme_options,
-                "right ",
-            );
+            } => match classification.kind() {
+                ValsiClassificationKind::PlainWord => {
+                    render_plain_word_classification_text(
+                        out,
+                        classification
+                            .word()
+                            .expect("plain-word classification carries word"),
+                        phoneme_options,
+                        prefix,
+                    );
+                }
+                ValsiClassificationKind::QuotedWord => {
+                    out.push_str(&format!("{prefix}category: quoted-word\n"));
+                    render_plain_word_classification_text(
+                        out,
+                        classification.marker().expect("quoted word marker"),
+                        phoneme_options,
+                        "marker ",
+                    );
+                    render_plain_word_classification_text(
+                        out,
+                        classification.quoted_word().expect("quoted word payload"),
+                        phoneme_options,
+                        "quoted ",
+                    );
+                }
+                ValsiClassificationKind::DelimitedNonLojbanQuote => {
+                    out.push_str(&format!("{prefix}category: delimited-non-lojban-quote\n"));
+                    render_plain_word_classification_text(
+                        out,
+                        classification.marker().expect("quote marker"),
+                        phoneme_options,
+                        "marker ",
+                    );
+                    let delimiter = classification
+                        .delimiter()
+                        .expect("delimited quote carries delimiter");
+                    out.push_str(&format!("{prefix}delimiter: {delimiter}\n"));
+                }
+                ValsiClassificationKind::QuotedWords => {
+                    out.push_str(&format!("{prefix}category: quoted-words\n"));
+                    render_plain_word_classification_text(
+                        out,
+                        classification.marker().expect("quoted words marker"),
+                        phoneme_options,
+                        "marker ",
+                    );
+                    out.push_str(&format!(
+                        "{prefix}quoted word count: {}\n",
+                        classification.quoted_words().len()
+                    ));
+                }
+                ValsiClassificationKind::ReplacementQuote => {
+                    out.push_str(&format!("{prefix}category: replacement-quote\n"));
+                    out.push_str(&format!(
+                        "{prefix}raw word count: {}\n",
+                        classification.replacement_words().len()
+                    ));
+                }
+                ValsiClassificationKind::DelimitedWordQuote => {
+                    out.push_str(&format!("{prefix}category: delimited-word-quote\n"));
+                    out.push_str(&format!(
+                        "{prefix}marker: {}\n",
+                        classification
+                            .marker_text()
+                            .expect("delimited word quote marker")
+                    ));
+                }
+                ValsiClassificationKind::LerfuWord => {
+                    out.push_str(&format!("{prefix}category: lerfu-word\n"));
+                    pending.push(VlataiTextStep::PlainWord {
+                        word: classification.suffix().expect("lerfu suffix"),
+                        prefix: "suffix ",
+                    });
+                    pending.push(VlataiTextStep::Classification {
+                        classification: classification.base().expect("lerfu base"),
+                        prefix: "base ",
+                    });
+                }
+                ValsiClassificationKind::ZeiCompound => {
+                    out.push_str(&format!("{prefix}category: zei-compound\n"));
+                    pending.push(VlataiTextStep::PlainWord {
+                        word: classification.right().expect("zei right"),
+                        prefix: "right ",
+                    });
+                    pending.push(VlataiTextStep::PlainWord {
+                        word: classification.link().expect("zei link"),
+                        prefix: "link ",
+                    });
+                    pending.push(VlataiTextStep::Classification {
+                        classification: classification.left().expect("zei left"),
+                        prefix: "left ",
+                    });
+                }
+            },
         }
     }
 }
@@ -460,7 +480,8 @@ fn vlatai_classification_json(
                 .expect("plain-word classification carries word"),
             phoneme_options,
         ),
-        _ => serde_json::to_value(classification).expect("vlatai classification serializes"),
+        _ => jbotci_output::serialize_to_json_value(classification)
+            .expect("vlatai classification serializes"),
     }
 }
 

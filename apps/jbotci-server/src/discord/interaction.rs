@@ -485,22 +485,28 @@ impl DiscordService {
         #[requires(!custom_id.is_empty())]
         #[ensures(true)]
         fn walk(component: &Value, custom_id: &str) -> bool {
-            if component.get("type").and_then(Value::as_u64) == Some(u64::from(TYPE_BUTTON))
-                && component.get("custom_id").and_then(Value::as_str) == Some(custom_id)
-            {
-                return !component
-                    .get("disabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+            let mut pending = vec![component];
+            while let Some(current) = pending.pop() {
+                if current.get("type").and_then(Value::as_u64) == Some(u64::from(TYPE_BUTTON))
+                    && current.get("custom_id").and_then(Value::as_str) == Some(custom_id)
+                {
+                    if !current
+                        .get("disabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                if let Some(accessory) = current.get("accessory") {
+                    pending.push(accessory);
+                }
+                if let Some(items) = current.get("components").and_then(Value::as_array) {
+                    pending.extend(items.iter().rev());
+                }
             }
-            let held = component
-                .get("components")
-                .and_then(Value::as_array)
-                .map(|items| items.iter().any(|item| walk(item, custom_id)))
-                .unwrap_or(false);
-            held || component
-                .get("accessory")
-                .is_some_and(|accessory| walk(accessory, custom_id))
+            false
         }
         !custom_id.is_empty() && walk(message, custom_id)
     }
@@ -1637,41 +1643,45 @@ fn message_fingerprint(message: &Value) -> Vec<String> {
     #[requires(true)]
     #[ensures(true)]
     fn walk(value: &Value, into: &mut Vec<String>) {
-        match value {
-            Value::Object(object) => {
-                if let Some(kind) = object.get("type").and_then(Value::as_u64) {
-                    into.push(format!("type={kind}"));
-                }
-                if let Some(content) = object.get("content").and_then(Value::as_str) {
-                    into.push(format!("content={content}"));
-                }
-                if let Some(custom_id) = object.get("custom_id").and_then(Value::as_str) {
-                    into.push(format!("custom_id={custom_id}"));
-                }
-                for key in ["file", "media"] {
-                    if let Some(url) = object
-                        .get(key)
-                        .and_then(|nested| nested.get("url"))
-                        .and_then(Value::as_str)
-                    {
-                        into.push(format!("{key}={}", attachment_name_of(url)));
+        let mut pending = vec![value];
+        while let Some(current) = pending.pop() {
+            match current {
+                Value::Object(object) => {
+                    if let Some(kind) = object.get("type").and_then(Value::as_u64) {
+                        into.push(format!("type={kind}"));
                     }
-                }
-                for (key, nested) in object {
-                    if matches!(
-                        key.as_str(),
-                        "components" | "component" | "accessory" | "items"
-                    ) {
-                        walk(nested, into);
+                    if let Some(content) = object.get("content").and_then(Value::as_str) {
+                        into.push(format!("content={content}"));
                     }
+                    if let Some(custom_id) = object.get("custom_id").and_then(Value::as_str) {
+                        into.push(format!("custom_id={custom_id}"));
+                    }
+                    for key in ["file", "media"] {
+                        if let Some(url) = object
+                            .get(key)
+                            .and_then(|nested| nested.get("url"))
+                            .and_then(Value::as_str)
+                        {
+                            into.push(format!("{key}={}", attachment_name_of(url)));
+                        }
+                    }
+                    let nested: Vec<&Value> = object
+                        .iter()
+                        .filter(|(key, _)| {
+                            matches!(
+                                key.as_str(),
+                                "components" | "component" | "accessory" | "items"
+                            )
+                        })
+                        .map(|(_, value)| value)
+                        .collect();
+                    pending.extend(nested.into_iter().rev());
                 }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, into);
+                Value::Array(items) => {
+                    pending.extend(items.iter().rev());
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
     let mut fingerprint = Vec::new();
@@ -1894,18 +1904,24 @@ fn input_block_of(message: &Value) -> Option<String> {
     #[requires(true)]
     #[ensures(true)]
     fn walk(value: &Value) -> Option<String> {
-        match value {
-            Value::Object(object) => {
-                if object.get("id").and_then(Value::as_u64) == Some(u64::from(INPUT_COMPONENT_ID))
-                    && let Some(content) = object.get("content").and_then(Value::as_str)
-                {
-                    return Some(content.to_owned());
+        let mut pending = vec![value];
+        while let Some(current) = pending.pop() {
+            match current {
+                Value::Object(object) => {
+                    if object.get("id").and_then(Value::as_u64)
+                        == Some(u64::from(INPUT_COMPONENT_ID))
+                        && let Some(content) = object.get("content").and_then(Value::as_str)
+                    {
+                        return Some(content.to_owned());
+                    }
+                    let values: Vec<&Value> = object.values().collect();
+                    pending.extend(values.into_iter().rev());
                 }
-                object.values().find_map(walk)
+                Value::Array(items) => pending.extend(items.iter().rev()),
+                _ => {}
             }
-            Value::Array(items) => items.iter().find_map(walk),
-            _ => None,
         }
+        None
     }
     walk(message.get("components")?)
 }
@@ -1931,18 +1947,23 @@ impl RequestHeader {
         #[requires(true)]
         #[ensures(true)]
         fn walk(value: &Value) -> Option<RequestHeader> {
-            match value {
-                Value::Object(object) => {
-                    if let Some(custom_id) = object.get("custom_id").and_then(Value::as_str)
-                        && let Ok(header) = RequestHeader::decode(custom_id)
-                    {
-                        return Some(header);
+            let mut pending = vec![value];
+            while let Some(current) = pending.pop() {
+                match current {
+                    Value::Object(object) => {
+                        if let Some(custom_id) = object.get("custom_id").and_then(Value::as_str)
+                            && let Ok(header) = RequestHeader::decode(custom_id)
+                        {
+                            return Some(header);
+                        }
+                        let values: Vec<&Value> = object.values().collect();
+                        pending.extend(values.into_iter().rev());
                     }
-                    object.values().find_map(walk)
+                    Value::Array(items) => pending.extend(items.iter().rev()),
+                    _ => {}
                 }
-                Value::Array(items) => items.iter().find_map(walk),
-                _ => None,
             }
+            None
         }
         walk(message.get("components")?)
     }

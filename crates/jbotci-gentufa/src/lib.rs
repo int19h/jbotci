@@ -1631,24 +1631,27 @@ fn split_generated_chain_link_block_node(
     let Some(element_span) = node.children[element_index].span else {
         return vec![node];
     };
-    let node_data = node.into_data();
+    let mut node_data = node.into_data();
     let original = new!(GeneratedChainLinkFragmentSource {
         id: node_data.id,
         field_label: node_data.field_label,
-        node_ids: node_data.node_ids,
-        label: node_data.label,
+        node_ids: std::mem::take(&mut node_data.node_ids),
+        label: std::mem::take(&mut node_data.label),
         role: node_data.role,
         error_index: node_data.error_index,
         token_kind: node_data.token_kind,
-        ref_markers: node_data.ref_markers,
-        node_types: node_data.node_types,
-        computed_gloss: node_data.computed_gloss,
+        ref_markers: std::mem::take(&mut node_data.ref_markers),
+        node_types: std::mem::take(&mut node_data.node_types),
+        computed_gloss: node_data.computed_gloss.take(),
     });
 
     let mut prefix_children = Vec::new();
     let mut suffix_children = Vec::new();
     let mut element = None;
-    for (index, child) in node_data.children.into_iter().enumerate() {
+    for (index, child) in std::mem::take(&mut node_data.children)
+        .into_iter()
+        .enumerate()
+    {
         if index == element_index {
             element = Some(child);
         } else if index < element_index {
@@ -1660,7 +1663,7 @@ fn split_generated_chain_link_block_node(
 
     let mut prefix_leaf_parts = Vec::new();
     let mut suffix_leaf_parts = Vec::new();
-    for part in node_data.leaf_parts {
+    for part in std::mem::take(&mut node_data.leaf_parts) {
         if leaf_part_precedes_chain_element(&part, element_span) {
             prefix_leaf_parts.push(part);
         } else {
@@ -1792,7 +1795,6 @@ fn generated_chain_link_element_field(constructor: &str) -> Option<&'static str>
     role.is_error() == error_index.is_some(),
     "error block tree nodes must carry exactly one diagnostic index"
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct BlockTreeNode {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
@@ -1812,6 +1814,130 @@ struct BlockTreeNode {
     computed_gloss: Option<String>,
     keep_structural_host: bool,
     children: Vec<BlockTreeNode>,
+}
+
+impl Drop for BlockTreeNodeData {
+    #[requires(true)]
+    #[ensures(self.children.is_empty())]
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(node) = pending.pop() {
+            let mut data = node.into_data();
+            pending.append(&mut data.children);
+        }
+    }
+}
+
+impl Clone for BlockTreeNodeData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| Self {
+            id: self.id,
+            field_label: self.field_label,
+            node_ids: self.node_ids.clone(),
+            label: self.label.clone(),
+            role: self.role,
+            error_index: self.error_index,
+            token_kind: self.token_kind,
+            ref_markers: self.ref_markers.clone(),
+            span: self.span,
+            leaf_parts: self.leaf_parts.clone(),
+            node_types: self.node_types.clone(),
+            ancestors: self.ancestors.clone(),
+            depth: self.depth,
+            raw_text: self.raw_text.clone(),
+            leaf_word: self.leaf_word.clone(),
+            computed_gloss: self.computed_gloss.clone(),
+            keep_structural_host: self.keep_structural_host,
+            children: self.children.clone(),
+        })
+    }
+}
+
+impl PartialEq for BlockTreeNodeData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| {
+            self.id == other.id
+                && self.field_label == other.field_label
+                && self.node_ids == other.node_ids
+                && self.label == other.label
+                && self.role == other.role
+                && self.error_index == other.error_index
+                && self.token_kind == other.token_kind
+                && self.ref_markers == other.ref_markers
+                && self.span == other.span
+                && self.leaf_parts == other.leaf_parts
+                && self.node_types == other.node_types
+                && self.ancestors == other.ancestors
+                && self.depth == other.depth
+                && self.raw_text == other.raw_text
+                && self.leaf_word == other.leaf_word
+                && self.computed_gloss == other.computed_gloss
+                && self.keep_structural_host == other.keep_structural_host
+                && self.children == other.children
+        })
+    }
+}
+
+impl Eq for BlockTreeNodeData {}
+
+impl std::fmt::Debug for BlockTreeNodeData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("BlockTreeNodeData")
+                .field("id", &self.id)
+                .field("field_label", &self.field_label)
+                .field("node_ids", &self.node_ids)
+                .field("label", &self.label)
+                .field("role", &self.role)
+                .field("error_index", &self.error_index)
+                .field("token_kind", &self.token_kind)
+                .field("ref_markers", &self.ref_markers)
+                .field("span", &self.span)
+                .field("leaf_parts", &self.leaf_parts)
+                .field("node_types", &self.node_types)
+                .field("ancestors", &self.ancestors)
+                .field("depth", &self.depth)
+                .field("raw_text", &self.raw_text)
+                .field("leaf_word", &self.leaf_word)
+                .field("computed_gloss", &self.computed_gloss)
+                .field("keep_structural_host", &self.keep_structural_host)
+                .field("children", &self.children)
+                .finish()
+        })
+    }
+}
+
+impl Clone for BlockTreeNode {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        Self::from_data(self.as_data().clone())
+    }
+}
+
+impl PartialEq for BlockTreeNode {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_data() == other.as_data()
+    }
+}
+
+impl Eq for BlockTreeNode {}
+
+impl std::fmt::Debug for BlockTreeNode {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_data().fmt(formatter)
+    }
 }
 
 #[invariant(
@@ -1973,29 +2099,31 @@ fn spans_compatible(parent: Option<WebSourceRange>, child: Option<WebSourceRange
 #[requires(true)]
 #[ensures(true)]
 fn merge_parent_into_child(parent: BlockTreeNode, child: BlockTreeNode) -> BlockTreeNode {
-    let parent = parent.into_data();
+    let mut parent = parent.into_data();
     let mut child = child.into_data();
-    let mut node_ids = parent.node_ids;
-    extend_unique_node_ids(&mut node_ids, child.node_ids);
-    let mut node_types = parent.node_types;
-    extend_unique_strings(&mut node_types, child.node_types);
-    let mut ref_markers = parent.ref_markers;
-    extend_unique_ref_markers(&mut ref_markers, child.ref_markers);
+    let mut node_ids = std::mem::take(&mut parent.node_ids);
+    extend_unique_node_ids(&mut node_ids, std::mem::take(&mut child.node_ids));
+    let mut node_types = std::mem::take(&mut parent.node_types);
+    extend_unique_strings(&mut node_types, std::mem::take(&mut child.node_types));
+    let mut ref_markers = std::mem::take(&mut parent.ref_markers);
+    extend_unique_ref_markers(&mut ref_markers, std::mem::take(&mut child.ref_markers));
     child.node_ids = node_ids;
     child.node_types = node_types;
     child.ref_markers = ref_markers;
     child.span = child.span.or(parent.span);
-    child.leaf_parts = if child.leaf_parts.is_empty() {
-        parent.leaf_parts
-    } else {
-        child.leaf_parts
-    };
-    if child.raw_text.is_empty() {
-        child.raw_text = parent.raw_text;
+    if child.leaf_parts.is_empty() {
+        child.leaf_parts = std::mem::take(&mut parent.leaf_parts);
     }
-    child.leaf_word = child.leaf_word.or(parent.leaf_word);
+    if child.raw_text.is_empty() {
+        child.raw_text = std::mem::take(&mut parent.raw_text);
+    }
+    if child.leaf_word.is_none() {
+        child.leaf_word = parent.leaf_word.take();
+    }
     child.token_kind = child.token_kind.or(parent.token_kind);
-    child.computed_gloss = child.computed_gloss.or(parent.computed_gloss);
+    if child.computed_gloss.is_none() {
+        child.computed_gloss = parent.computed_gloss.take();
+    }
     if child.role.is_normal() {
         child.role = parent.role;
         child.error_index = parent.error_index;
@@ -2036,18 +2164,51 @@ fn extend_unique_ref_markers(target: &mut Vec<ReferenceMarker>, source: Vec<Refe
 #[requires(true)]
 #[ensures(true)]
 fn collapse_safe_multi_child_parents(node: BlockTreeNode) -> BlockTreeNode {
-    let mut node_data = node.into_data();
-    let mut children = Vec::new();
-    for child in std::mem::take(&mut node_data.children) {
-        let child = collapse_safe_multi_child_parents(child);
-        if should_collapse_safe_multi_child_parent(&child) {
-            children.extend(child.into_data().children);
-        } else {
-            children.push(child);
+    let mut frames = Vec::new();
+    let mut next = Some(node);
+    let mut completed = None;
+    loop {
+        if let Some(node) = next.take() {
+            let mut node_data = node.into_data();
+            let mut remaining_children = std::mem::take(&mut node_data.children);
+            remaining_children.reverse();
+            frames.push(BlockCollapseFrame {
+                node: node_data,
+                remaining_children,
+                collapsed_children: Vec::new(),
+            });
+            continue;
         }
+
+        if let Some(node) = completed.take() {
+            if let Some(mut parent) = frames.pop() {
+                if should_collapse_safe_multi_child_parent(&node) {
+                    let mut child_data = node.into_data();
+                    parent
+                        .collapsed_children
+                        .extend(std::mem::take(&mut child_data.children));
+                } else {
+                    parent.collapsed_children.push(node);
+                }
+                frames.push(parent);
+            } else {
+                return node;
+            }
+        }
+
+        let Some(mut frame) = frames.pop() else {
+            panic!("safe multi-child collapse traversal lost its root frame");
+        };
+        if let Some(child) = frame.remaining_children.pop() {
+            frames.push(frame);
+            next = Some(child);
+            continue;
+        }
+
+        let mut node_data = frame.node;
+        node_data.children = frame.collapsed_children;
+        completed = Some(BlockTreeNode::from_data(node_data));
     }
-    node_data.children = children;
-    BlockTreeNode::from_data(node_data)
 }
 
 #[requires(true)]
@@ -2066,53 +2227,95 @@ fn should_collapse_safe_multi_child_parent(node: &BlockTreeNode) -> bool {
         && node.computed_gloss.is_none()
 }
 
-#[requires(true)]
-#[ensures(ret.depth == 0)]
-fn assign_tree_depths_and_ancestors(root: BlockTreeNode) -> BlockTreeNode {
-    assign_tree_depths_and_ancestors_inner(root, 0, &mut Vec::new())
+#[invariant(true)]
+struct AssignDepthFrame {
+    node: BlockTreeNodeData,
+    remaining_children: Vec<BlockTreeNode>,
+    updated_children: Vec<BlockTreeNode>,
 }
 
 #[requires(true)]
-#[ensures(ret.depth == depth)]
-fn assign_tree_depths_and_ancestors_inner(
-    node: BlockTreeNode,
-    depth: usize,
-    ancestors: &mut Vec<String>,
-) -> BlockTreeNode {
-    let mut node_data = node.into_data();
-    node_data.depth = depth;
-    node_data.ancestors = ancestors.clone();
-    ancestors.push(node_data.label.clone());
-    let children = std::mem::take(&mut node_data.children);
-    node_data.children = children
-        .into_iter()
-        .map(|child| assign_tree_depths_and_ancestors_inner(child, depth + 1, ancestors))
-        .collect();
-    ancestors.pop();
-    BlockTreeNode::from_data(node_data)
+#[ensures(ret.depth == 0)]
+fn assign_tree_depths_and_ancestors(root: BlockTreeNode) -> BlockTreeNode {
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut frames: Vec<AssignDepthFrame> = Vec::new();
+    let mut next = Some(root);
+    let mut completed = None;
+
+    loop {
+        if let Some(node) = next.take() {
+            let mut node_data = node.into_data();
+            node_data.depth = ancestors.len();
+            node_data.ancestors = ancestors.clone();
+            ancestors.push(node_data.label.clone());
+            let mut remaining_children = std::mem::take(&mut node_data.children);
+            remaining_children.reverse();
+            frames.push(AssignDepthFrame {
+                node: node_data,
+                remaining_children,
+                updated_children: Vec::new(),
+            });
+            continue;
+        }
+
+        if let Some(node) = completed.take() {
+            if let Some(mut parent) = frames.pop() {
+                parent.updated_children.push(node);
+                frames.push(parent);
+            } else {
+                return node;
+            }
+        }
+
+        let Some(mut frame) = frames.pop() else {
+            panic!("depth assignment traversal lost its root frame");
+        };
+        if let Some(child) = frame.remaining_children.pop() {
+            frames.push(frame);
+            next = Some(child);
+            continue;
+        }
+
+        ancestors.pop();
+        let mut node_data = frame.node;
+        node_data.children = frame.updated_children;
+        completed = Some(BlockTreeNode::from_data(node_data));
+    }
 }
 
 #[requires(true)]
 #[ensures(ret >= node.depth)]
 fn block_tree_max_depth(node: &BlockTreeNode) -> usize {
-    if node.children.is_empty() {
-        return if node.leaf_parts.len() > 1 {
-            node.depth + 1
+    let mut max_depth = node.depth;
+    let mut pending = vec![node];
+    while let Some(current) = pending.pop() {
+        if current.children.is_empty() {
+            let depth = if current.leaf_parts.len() > 1 {
+                current.depth + 1
+            } else {
+                current.depth
+            };
+            max_depth = max_depth.max(depth);
         } else {
-            node.depth
-        };
+            let depth = if has_uncovered_leaf_parts(current) {
+                current.depth + 1
+            } else {
+                current.depth
+            };
+            max_depth = max_depth.max(depth);
+            pending.extend(current.children.iter());
+        }
     }
-    let child_max = node
-        .children
-        .iter()
-        .map(block_tree_max_depth)
-        .max()
-        .unwrap_or(node.depth);
-    if has_uncovered_leaf_parts(node) {
-        child_max.max(node.depth + 1)
-    } else {
-        child_max.max(node.depth)
-    }
+    max_depth
+}
+
+#[invariant(true)]
+struct PositionBlockFrame<'a> {
+    node: &'a BlockTreeNode,
+    parent_id: Option<RawSyntaxNodeId>,
+    start_col: usize,
+    child_ids: Vec<RawSyntaxNodeId>,
+    remaining_children: std::vec::IntoIter<BlockLayoutChild<'a>>,
 }
 
 #[requires(true)]
@@ -2131,31 +2334,71 @@ fn push_positioned_blocks<Tooltip>(
         push_leaf_or_structural_block(node, col, max_depth, parent_id, blocks);
         return col + node.leaf_parts.first().map_or(1, |part| part.columns.get());
     }
-    let start_col = col;
+
     let mut next_col = col;
-    let children = layout_children(node);
-    let child_ids = children
-        .iter()
-        .map(|child| match child {
-            BlockLayoutChild::Node(child) => child.id,
-            BlockLayoutChild::Leaf(part) => part.id,
-        })
-        .collect::<Vec<_>>();
-    for child in children {
+    let mut frames = vec![open_position_block_frame(node, parent_id, next_col)];
+    while let Some(frame) = frames.last_mut() {
+        let Some(child) = frame.remaining_children.next() else {
+            let frame = frames.pop().expect("active frame exists");
+            let col_span = next_col.saturating_sub(frame.start_col).max(1);
+            blocks.push(BlockTemp {
+                id: frame.node.id,
+                child_ids: frame.child_ids,
+                block: block_from_tree_node(
+                    frame.node,
+                    frame.parent_id,
+                    false,
+                    frame.start_col,
+                    col_span,
+                    frame.node.depth,
+                    1,
+                    node_display_text(frame.node),
+                ),
+            });
+            continue;
+        };
+        let parent_node = frame.node;
         match child {
             BlockLayoutChild::Node(child) => {
-                next_col =
-                    push_positioned_blocks(child, next_col, max_depth, Some(node.id), blocks);
+                if child.children.is_empty() {
+                    if child.leaf_parts.len() > 1 {
+                        next_col = push_split_leaf_blocks(
+                            child,
+                            next_col,
+                            max_depth,
+                            Some(parent_node.id),
+                            blocks,
+                        );
+                    } else {
+                        push_leaf_or_structural_block(
+                            child,
+                            next_col,
+                            max_depth,
+                            Some(parent_node.id),
+                            blocks,
+                        );
+                        next_col += child
+                            .leaf_parts
+                            .first()
+                            .map_or(1, |part| part.columns.get());
+                    }
+                } else {
+                    frames.push(open_position_block_frame(
+                        child,
+                        Some(parent_node.id),
+                        next_col,
+                    ));
+                }
             }
             BlockLayoutChild::Leaf(part) => {
-                let leaf_depth = node.depth + 1;
+                let leaf_depth = parent_node.depth + 1;
                 blocks.push(BlockTemp {
                     id: part.id,
                     child_ids: Vec::new(),
                     block: synthetic_leaf_block(
-                        node,
+                        parent_node,
                         part,
-                        Some(node.id),
+                        Some(parent_node.id),
                         next_col,
                         leaf_depth,
                         max_depth.saturating_sub(leaf_depth) + 1,
@@ -2165,22 +2408,31 @@ fn push_positioned_blocks<Tooltip>(
             }
         }
     }
-    let col_span = next_col.saturating_sub(start_col).max(1);
-    blocks.push(BlockTemp {
-        id: node.id,
-        child_ids,
-        block: block_from_tree_node(
-            node,
-            parent_id,
-            false,
-            start_col,
-            col_span,
-            node.depth,
-            1,
-            node_display_text(node),
-        ),
-    });
     next_col
+}
+
+#[requires(!node.children.is_empty())]
+#[ensures(ret.start_col == start_col)]
+fn open_position_block_frame<'a>(
+    node: &'a BlockTreeNode,
+    parent_id: Option<RawSyntaxNodeId>,
+    start_col: usize,
+) -> PositionBlockFrame<'a> {
+    let children = layout_children(node);
+    let child_ids = children
+        .iter()
+        .map(|child| match child {
+            BlockLayoutChild::Node(child) => child.id,
+            BlockLayoutChild::Leaf(part) => part.id,
+        })
+        .collect::<Vec<_>>();
+    PositionBlockFrame {
+        node,
+        parent_id,
+        start_col,
+        child_ids,
+        remaining_children: children.into_iter(),
+    }
 }
 
 #[requires(true)]
@@ -3676,5 +3928,154 @@ mod tests {
             computed_gloss: None,
             children: Vec::new(),
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_blocks_layout_and_svg_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // Deep real Lojban nesting (`mi klama` + N x `lo nu mi klama` + `ku`):
+                // produces deep BlockTreeNode nesting through strict + reference analysis + SVG.
+                let strict_source = format!("mi klama{} ku", " lo nu mi klama".repeat(120));
+                let strict_words = segment_words_with_modifiers(&strict_source)
+                    .expect("strict deep lo nu source has valid morphology");
+                let strict_parse = jbotci_syntax::parse_syntax_tree_with_source_and_options(
+                    &strict_words,
+                    &strict_source,
+                    &jbotci_syntax::ParseOptions::default(),
+                )
+                .expect("strict deep lo nu source parses");
+                let display = jbotci_output::generated_reference_display(
+                    strict_parse.parse_tree.as_ref(),
+                    &strict_source,
+                    jbotci_output::TreeRenderOptions {
+                        show_refs: true,
+                        ..jbotci_output::TreeRenderOptions::default()
+                    },
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .expect("reference display succeeds");
+                let layout = generated_model_blocks_layout_with_references(
+                    strict_parse.parse_tree.as_ref(),
+                    &strict_source,
+                    Some(&display.analysis.syntax_index),
+                    Some(&display.references),
+                    &Vec::<GentufaBlockAnnotation<()>>::new(),
+                    &GentufaBlockOptions::default(),
+                );
+                assert!(layout.max_row >= 120, "rows={}", layout.max_row);
+                assert!(!layout.blocks.is_empty());
+                let svg = render_gentufa_blocks_svg::<(), ()>(
+                    &layout,
+                    &GentufaSvgOptions::default(),
+                    EmbeddedGentufaFonts::get(),
+                )
+                .expect("deep blocks SVG renders");
+                assert!(svg.starts_with("<svg"));
+                drop(svg);
+                drop(layout);
+                drop(display);
+                drop(strict_parse);
+                drop(strict_words);
+
+                // Deep recovered blocks layout on 2 MiB stack.
+                let recovered_source =
+                    format!("mi klama{} ku .i cu", " lo nu mi klama".repeat(100));
+                let recovered_words = segment_words_with_modifiers(&recovered_source)
+                    .expect("recovered deep lo nu source has valid morphology");
+                let recovered_parse =
+                    jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                        &recovered_words,
+                        &recovered_source,
+                        &jbotci_syntax::ParseOptions::default(),
+                    )
+                    .expect("recovered deep lo nu source parses");
+                let recovered_layout = recovered_generated_model_blocks_layout(
+                    recovered_parse.parse_tree.as_ref(),
+                    &recovered_source,
+                    recovered_parse.errors.len(),
+                    &Vec::<GentufaBlockAnnotation<()>>::new(),
+                    &GentufaBlockOptions::default(),
+                );
+                assert!(recovered_layout.max_row >= 100);
+                drop(recovered_layout);
+                drop(recovered_parse);
+                drop(recovered_words);
+
+                // Very deep synthetic BlockTreeNode chain to guarantee stack safety well past
+                // native recursion limits in both debug and release builds.
+                let range = test_range(0, 2);
+                let mut deep = test_generated_block_node(0, "Leaf", None, range, "mi");
+                for depth in 1..=5_000 {
+                    let parent = new!(BlockTreeNode {
+                        keep_structural_host: true,
+                        id: RawSyntaxNodeId(depth),
+                        field_label: None,
+                        node_ids: vec![RawSyntaxNodeId(depth)],
+                        label: "Subsentence".to_owned(),
+                        role: GentufaBlockRole::Normal,
+                        error_index: None,
+                        token_kind: None,
+                        ref_markers: Vec::new(),
+                        span: Some(range),
+                        leaf_parts: Vec::new(),
+                        node_types: vec!["Subsentence".to_owned()],
+                        ancestors: Vec::new(),
+                        depth: 0,
+                        raw_text: String::new(),
+                        leaf_word: None,
+                        computed_gloss: None,
+                        children: vec![deep],
+                    });
+                    deep = parent;
+                }
+                let cloned = deep.clone();
+                assert_eq!(deep, cloned);
+                let debug_text = format!("{deep:?}");
+                assert!(debug_text.starts_with("BlockTreeNode"));
+                let collapsed = collapse_safe_multi_child_parents(cloned);
+                let _ = block_tree_max_depth(&collapsed);
+                drop(collapsed);
+                drop(deep);
+
+                let mut positioned_root = test_generated_block_node(0, "Leaf", None, range, "mi");
+                for depth in 1..=1_000 {
+                    positioned_root = new!(BlockTreeNode {
+                        keep_structural_host: true,
+                        id: RawSyntaxNodeId(depth),
+                        field_label: None,
+                        node_ids: vec![RawSyntaxNodeId(depth)],
+                        label: "Subsentence".to_owned(),
+                        role: GentufaBlockRole::Normal,
+                        error_index: None,
+                        token_kind: None,
+                        ref_markers: Vec::new(),
+                        span: Some(range),
+                        leaf_parts: Vec::new(),
+                        node_types: vec!["Subsentence".to_owned()],
+                        ancestors: Vec::new(),
+                        depth: 0,
+                        raw_text: String::new(),
+                        leaf_word: None,
+                        computed_gloss: None,
+                        children: vec![positioned_root],
+                    });
+                }
+                let with_depths = assign_tree_depths_and_ancestors(positioned_root);
+                assert_eq!(block_tree_max_depth(&with_depths), 1_000);
+                let mut blocks: Vec<BlockTemp<()>> = Vec::new();
+                let max_col = push_positioned_blocks(&with_depths, 0, 1_000, None, &mut blocks);
+                assert_eq!(max_col, 1);
+                assert_eq!(blocks.len(), 1_001);
+                drop(blocks);
+                drop(with_depths);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep blocks layout test");
     }
 }

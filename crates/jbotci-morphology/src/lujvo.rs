@@ -273,38 +273,40 @@ fn choose_best_candidate_from_parts<'a>(
     cancellation: &CancellationToken,
     accept: &mut impl FnMut(&[crate::LujvoPart]) -> bool,
 ) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
-    let Some((next_choices, rest)) = choices.split_first() else {
-        let Some(bonded) = bond_lujvo_build_part_refs(selected) else {
-            return Ok(best);
+    jbotci_tree::with_tree_stack(|| {
+        let Some((next_choices, rest)) = choices.split_first() else {
+            let Some(bonded) = bond_lujvo_build_part_refs(selected) else {
+                return Ok(best);
+            };
+            let word = bonded.concat();
+            let candidate = new!(LujvoCandidate {
+                score: lujvo_score(&bonded),
+                parts: bonded,
+                word,
+            });
+            if mode == LujvoBuildMode::Lujvo
+                && !is_valid_lujvo_candidate(&candidate, cancellation, accept)?
+            {
+                return Ok(best);
+            }
+            return Ok(Some(select_better_candidate(best, candidate)));
         };
-        let word = bonded.concat();
-        let candidate = new!(LujvoCandidate {
-            score: lujvo_score(&bonded),
-            parts: bonded,
-            word,
-        });
-        if mode == LujvoBuildMode::Lujvo
-            && !is_valid_lujvo_candidate(&candidate, cancellation, accept)?
-        {
-            return Ok(best);
-        }
-        return Ok(Some(select_better_candidate(best, candidate)));
-    };
 
-    let mut current_best = best;
-    for choice in next_choices {
-        selected.push(choice);
-        current_best = choose_best_candidate_from_parts(
-            mode,
-            rest,
-            selected,
-            current_best,
-            cancellation,
-            accept,
-        )?;
-        selected.pop();
-    }
-    Ok(current_best)
+        let mut current_best = best;
+        for choice in next_choices {
+            selected.push(choice);
+            current_best = choose_best_candidate_from_parts(
+                mode,
+                rest,
+                selected,
+                current_best,
+                cancellation,
+                accept,
+            )?;
+            selected.pop();
+        }
+        Ok(current_best)
+    })
 }
 
 #[requires(true)]

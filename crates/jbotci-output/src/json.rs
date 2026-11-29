@@ -431,43 +431,165 @@ fn generated_elided_cmavo_token_value(
     )
 }
 
+#[invariant(true)]
+#[invariant(::Array { .. } => true)]
+#[invariant(::Object { .. } => true)]
+enum ElidedTerminatorFrame {
+    Array {
+        remaining: std::vec::IntoIter<Value>,
+        done: Vec<Value>,
+        max_end: Option<usize>,
+    },
+    Object {
+        remaining: serde_json::map::IntoIter,
+        current_key: String,
+        done: Vec<(String, Value, Option<usize>)>,
+        single_key: bool,
+    },
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn insert_generated_model_elided_terminators(
     value: &mut Value,
     options: crate::JsonRenderOptions,
 ) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                insert_generated_model_elided_terminators(item, options);
-            }
-        }
-        Value::Object(object) => {
-            let constructor = if object.len() == 1 {
-                object.keys().next().cloned()
-            } else {
-                None
-            };
-            if let Some(constructor) = constructor {
-                if let Some(inner) = object.get_mut(&constructor) {
-                    insert_generated_model_elided_terminators(inner, options);
-                    if let Value::Object(fields) = inner {
-                        insert_generated_model_elided_terminator_fields(
-                            &constructor,
-                            fields,
-                            options,
-                        );
+    let mut current = std::mem::replace(value, Value::Null);
+    let mut stack: Vec<ElidedTerminatorFrame> = Vec::new();
+    loop {
+        let (mut completed, mut completed_end, mut completed_field_ends) = loop {
+            match current {
+                Value::Array(items) => {
+                    let mut remaining = items.into_iter();
+                    if let Some(first) = remaining.next() {
+                        stack.push(ElidedTerminatorFrame::Array {
+                            remaining,
+                            done: Vec::new(),
+                            max_end: None,
+                        });
+                        current = first;
+                    } else {
+                        break (Value::Array(Vec::new()), None, None);
                     }
                 }
-            } else {
-                for child in object.values_mut() {
-                    insert_generated_model_elided_terminators(child, options);
+                Value::Object(object) => {
+                    let single_key = object.len() == 1;
+                    let mut remaining = object.into_iter();
+                    if let Some((first_key, first_value)) = remaining.next() {
+                        stack.push(ElidedTerminatorFrame::Object {
+                            remaining,
+                            current_key: first_key,
+                            done: Vec::new(),
+                            single_key,
+                        });
+                        current = first_value;
+                    } else {
+                        break (Value::Object(Map::new()), None, Some(Vec::new()));
+                    }
+                }
+                scalar => break (scalar, None, None),
+            }
+        };
+
+        loop {
+            let Some(frame) = stack.pop() else {
+                *value = completed;
+                return;
+            };
+            match frame {
+                ElidedTerminatorFrame::Array {
+                    mut remaining,
+                    mut done,
+                    mut max_end,
+                } => {
+                    max_end = max_option_usize(max_end, completed_end);
+                    done.push(completed);
+                    if let Some(next) = remaining.next() {
+                        stack.push(ElidedTerminatorFrame::Array {
+                            remaining,
+                            done,
+                            max_end,
+                        });
+                        current = next;
+                        break;
+                    }
+                    completed = Value::Array(done);
+                    completed_end = max_end;
+                    completed_field_ends = None;
+                }
+                ElidedTerminatorFrame::Object {
+                    mut remaining,
+                    current_key,
+                    mut done,
+                    single_key,
+                } => {
+                    if single_key {
+                        if let Value::Object(mut fields) = completed {
+                            let child_ends = completed_field_ends.take().unwrap_or_default();
+                            insert_generated_model_elided_terminator_fields(
+                                &current_key,
+                                &mut fields,
+                                &child_ends,
+                                options,
+                            );
+                            completed = Value::Object(fields);
+                        }
+                    }
+                    done.push((current_key, completed, completed_end));
+                    if let Some((next_key, next_value)) = remaining.next() {
+                        stack.push(ElidedTerminatorFrame::Object {
+                            remaining,
+                            current_key: next_key,
+                            done,
+                            single_key,
+                        });
+                        current = next_value;
+                        break;
+                    }
+                    let mut span_end = None;
+                    let mut max_end = None;
+                    let mut object = Map::with_capacity(done.len());
+                    let mut field_ends = Vec::with_capacity(done.len());
+                    for (key, child, child_end) in done {
+                        if key == "span" {
+                            span_end = span_field_char_end(&child);
+                        }
+                        max_end = max_option_usize(max_end, child_end);
+                        field_ends.push((key.clone(), child_end));
+                        object.insert(key, child);
+                    }
+                    completed = Value::Object(object);
+                    completed_end = span_end.or(max_end);
+                    completed_field_ends = Some(field_ends);
                 }
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn max_option_usize(left: Option<usize>, right: Option<usize>) -> Option<usize> {
+    match (left, right) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn span_field_char_end(value: &Value) -> Option<usize> {
+    let Value::Array(span) = value else {
+        return None;
+    };
+    if span.len() != 2 {
+        return None;
+    }
+    span.get(1)
+        .and_then(Value::as_u64)
+        .and_then(|end| usize::try_from(end).ok())
 }
 
 #[requires(!constructor.is_empty())]
@@ -475,6 +597,7 @@ pub(crate) fn insert_generated_model_elided_terminators(
 fn insert_generated_model_elided_terminator_fields(
     constructor: &str,
     fields: &mut Map<String, Value>,
+    field_ends: &[(String, Option<usize>)],
     options: crate::JsonRenderOptions,
 ) {
     let Some(order) = generated_model_field_order(constructor) else {
@@ -485,7 +608,11 @@ fn insert_generated_model_elided_terminator_fields(
     let mut previous_end = None;
     for (index, field) in order.iter().copied().enumerate() {
         if let Some(value) = original.remove(field) {
-            previous_end = json_value_char_end_position(&value).or(previous_end);
+            let field_end = field_ends
+                .iter()
+                .find(|(key, _)| key == field)
+                .and_then(|(_, end)| *end);
+            previous_end = field_end.or(previous_end);
             rebuilt.insert(field.to_owned(), value);
             continue;
         }
@@ -518,50 +645,32 @@ fn generated_model_field_order(constructor: &str) -> Option<&'static [&'static s
 
 #[requires(true)]
 #[ensures(true)]
-fn json_value_char_end_position(value: &Value) -> Option<usize> {
-    match value {
-        Value::Array(items) => items.iter().filter_map(json_value_char_end_position).max(),
-        Value::Object(object) => {
-            if let Some(Value::Array(span)) = object.get("span")
-                && span.len() == 2
-                && let Some(end) = span.get(1).and_then(Value::as_u64)
-            {
-                return usize::try_from(end).ok();
-            }
-            object
-                .values()
-                .filter_map(json_value_char_end_position)
-                .max()
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub(crate) fn render_phoneme_fields_in_json_value(
     value: &mut Value,
     phonemes: PhonemeRenderOptions,
 ) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                render_phoneme_fields_in_json_value(item, phonemes);
-            }
-        }
-        Value::Object(object) => {
-            for (key, value) in object {
-                if key == "phonemes"
-                    && let Value::String(text) = value
-                    && let Ok(rendered) = Phonemes::render_canonical(text, phonemes)
-                {
-                    *text = rendered;
-                } else {
-                    render_phoneme_fields_in_json_value(value, phonemes);
+    let mut pending = vec![value];
+    while let Some(current) = pending.pop() {
+        match current {
+            Value::Array(items) => {
+                for item in items.iter_mut().rev() {
+                    pending.push(item);
                 }
             }
+            Value::Object(object) => {
+                for (key, value) in object {
+                    if key == "phonemes"
+                        && let Value::String(text) = value
+                        && let Ok(rendered) = Phonemes::render_canonical(text, phonemes)
+                    {
+                        *text = rendered;
+                    } else {
+                        pending.push(value);
+                    }
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
