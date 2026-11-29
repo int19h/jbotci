@@ -336,18 +336,53 @@ class CargoUnitTests(unittest.TestCase):
                 self.assertNotIn("incomplete-processes", [event["event"] for event in events])
                 self.assertEqual(parser.waiting, {})
 
-        parser, events = self._parse([
-            '1 execve("/bin/true", ["true"], []) = 0',
-            '2 execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
-            "2 +++ killed by SIGKILL +++",
-        ])
+        output = io.StringIO()
+        diagnostic = io.StringIO()
+        parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)
+        with redirect_stderr(diagnostic):
+            parser.feed([
+                b'1 execve("/bin/true", ["true"], []) = 0\n',
+                b'2 execve("/usr/bin/sleep", ["sleep", "secret-arg"], ["GH_TOKEN=secret-token"]) <unfinished ...>\n',
+                b"2 +++ killed by SIGKILL +++\n",
+            ])
+        raw_output = output.getvalue()
+        events = [json.loads(line) for line in raw_output.splitlines()]
         self.assertEqual(self._open_units(events), [])
         self.assertEqual(events[-1], {"event": "complete", "errors": 0})
         proof = next(event for event in events if event["event"] == "unattributed-exit")
         self.assertEqual(proof["pid"], 2)
-        self.assertEqual(proof["unfinished_events"], [
-            'execve("/usr/bin/sleep", ["sleep", "30"], <unfinished ...>',
-        ])
+        self.assertEqual(proof["unfinished_events"], ["execve"])
+        self.assertNotIn("secret", raw_output)
+        self.assertNotIn("secret", diagnostic.getvalue())
+
+    def test_unattributed_exit_redacts_arguments_and_environment(self) -> None:
+        for label, line in (
+            (
+                "unfinished-execve",
+                b'2 execve("/usr/bin/sleep", ["sleep", "secret-arg"], ["GH_TOKEN=secret-token"]) <unfinished ...>\n',
+            ),
+            (
+                "pid-changed-execve",
+                b'2 execve("/usr/bin/sleep", ["sleep", "secret-arg"], ["GH_TOKEN=secret-token"]) <pid changed to 1 ...>\n',
+            ),
+        ):
+            with self.subTest(form=label):
+                output = io.StringIO()
+                diagnostic = io.StringIO()
+                parser = Parser(self.workspace, self.layout.target, output, compiler=FIXTURE_COMPILER)
+                with redirect_stderr(diagnostic):
+                    parser.feed([
+                        b'1 execve("/bin/true", ["true"], []) = 0\n',
+                        line,
+                        b"2 +++ killed by SIGKILL +++\n",
+                    ])
+                raw_output = output.getvalue()
+                events = [json.loads(line_text) for line_text in raw_output.splitlines()]
+                proof = next(event for event in events if event["event"] == "unattributed-exit")
+                self.assertEqual(proof["unfinished_events"], ["execve"])
+                self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                self.assertNotIn("secret", raw_output)
+                self.assertNotIn("secret", diagnostic.getvalue())
 
     def test_killed_exec_with_an_unknown_result_has_no_cache_input(self) -> None:
         # The third local trace of issue #1166. The clone result is `= ?`.
@@ -1046,6 +1081,265 @@ class CargoUnitTests(unittest.TestCase):
         self.assertEqual([event["pid"] for event in exits], [8245])
         forks = [event for event in events if event["event"] == "interrupted-fork"]
         self.assertEqual([event["pid"] for event in forks], [30])
+
+    def test_buffered_killed_clone_does_not_stay_in_flight(self) -> None:
+        # Process-group SIGKILL teardown where both parent 30 and unattributed
+        # child 8245 die inside clone(<unfinished ...>.
+        parser, events = self._parse([
+            "30 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "30 +++ killed by SIGKILL +++",
+            "8245 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "8245 +++ killed by SIGKILL +++",
+            '9000 openat(AT_FDCWD, "/source/ten-input", O_RDONLY) = 3</source/ten-input>',
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+            "9000 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [("/source/ten-input", "unit-ten")])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual(parser.processes[9000].parent, 10)
+        exits = [event for event in events if event["event"] == "unattributed-exit"]
+        self.assertEqual([event["pid"] for event in exits], [8245])
+        self.assertEqual(exits[0]["unfinished_events"], ["clone"])
+
+        # Same invariant when the buffered child opened a file (buffer_closed,
+        # not unattributed-exit) before dying in clone(<unfinished ...>.
+        parser, events = self._parse([
+            "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '100 openat(AT_FDCWD, "/source/hundred-input", O_RDONLY) = 3</source/hundred-input>',
+            "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "100 +++ killed by SIGKILL +++",
+            "1 <... clone resumed>) = 100",
+            '9000 openat(AT_FDCWD, "/source/ten-input", O_RDONLY) = 3</source/ten-input>',
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+            "9000 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [
+            ("/source/hundred-input", "unit-one"),
+            ("/source/ten-input", "unit-ten"),
+        ])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual(parser.processes[9000].parent, 10)
+        forks = [event for event in events if event["event"] == "interrupted-fork"]
+        self.assertEqual([event["pid"] for event in forks], [100])
+
+        # Even if 100 is never adopted, its killed buffered clone must not stay
+        # IN_FLIGHT and block unrelated 10 clone() = 9000.
+        parser, events = self._parse([
+            '100 openat(AT_FDCWD, "/source/hundred-input", O_RDONLY) = 3</source/hundred-input>',
+            "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "100 +++ killed by SIGKILL +++",
+            '9000 openat(AT_FDCWD, "/source/ten-input", O_RDONLY) = 3</source/ten-input>',
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+            "9000 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [("/source/ten-input", "unit-ten")])
+        self.assertEqual(parser.processes[9000].parent, 10)
+        self.assertNotIn("unbound-clone", self._names(events))
+
+    def test_buffered_completed_clone_does_not_defer_unrelated_generations(self) -> None:
+        # Buffered parent 100 finishes/fails/resumes a clone before 1 adopts it.
+        # Unrelated pid 9000 runs across two generations and must not defer.
+        cases = (
+            (
+                "one-line-eagain",
+                [
+                    "100 clone(child_stack=NULL, flags=SIGCHLD) = -1 EAGAIN (Resource temporarily unavailable)",
+                ],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                ],
+                False,
+            ),
+            (
+                "one-line-returned-child",
+                [
+                    "100 clone(child_stack=NULL, flags=SIGCHLD) = 200",
+                    '200 openat(AT_FDCWD, "/source/grandchild", O_RDONLY) = 3</source/grandchild>',
+                    "200 +++ exited with 0 +++",
+                ],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                    ("/source/grandchild", "unit-one"),
+                ],
+                False,
+            ),
+            (
+                "resumed-eagain",
+                [
+                    "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    "100 <... clone resumed>) = -1 EAGAIN (Resource temporarily unavailable)",
+                ],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                ],
+                False,
+            ),
+            (
+                "resumed-returned-child",
+                [
+                    "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    "100 <... clone resumed>) = 200",
+                    '200 openat(AT_FDCWD, "/source/grandchild", O_RDONLY) = 3</source/grandchild>',
+                    "200 +++ exited with 0 +++",
+                ],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                    ("/source/grandchild", "unit-one"),
+                ],
+                False,
+            ),
+            (
+                "resumed-unknown",
+                [
+                    "100 clone3({flags=SIGCHLD}, 88 <unfinished ...>",
+                    "100 <... clone3 resumed> <unfinished ...>) = ?",
+                ],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                ],
+                True,
+            ),
+        )
+        for name, clone_lines, expected_opens, expect_interrupted_fork in cases:
+            with self.subTest(case=name):
+                parser, events = self._parse([
+                    *clone_lines,
+                    '9000 openat(AT_FDCWD, "/source/ten-first", O_RDONLY) = 3</source/ten-first>',
+                    "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+                    "9000 +++ exited with 0 +++",
+                    '9000 openat(AT_FDCWD, "/source/twenty-second", O_RDONLY) = 4</source/twenty-second>',
+                    "20 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+                    "9000 +++ exited with 0 +++",
+                    "1 clone(child_stack=NULL, flags=SIGCHLD) = 100",
+                    "100 +++ exited with 0 +++",
+                ], preset=self._carbon_owners)
+                self.assertEqual(self._open_units(events), expected_opens)
+                self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                self.assertNotIn("unbound-clone", self._names(events))
+                self.assertEqual(parser.processes[9000].parent, 20)
+                forks = [event for event in events if event["event"] == "interrupted-fork"]
+                if expect_interrupted_fork:
+                    self.assertEqual([event["pid"] for event in forks], [100])
+                else:
+                    self.assertEqual(forks, [])
+
+        # While `1 clone(<unfinished ...>` is open, buffered 100 finishes a
+        # clone; when 1 resumes, 9000 gen 1 is released and gen 2 succeeds.
+        for label, clone_lines, expected_opens in (
+            (
+                "open-parent-eagain",
+                ["100 clone(child_stack=NULL, flags=SIGCHLD) = -1 EAGAIN (Resource temporarily unavailable)"],
+                [
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                ],
+            ),
+            (
+                "open-parent-returned-child",
+                [
+                    "100 clone(child_stack=NULL, flags=SIGCHLD) = 200",
+                    '200 openat(AT_FDCWD, "/source/grandchild", O_RDONLY) = 3</source/grandchild>',
+                    "200 +++ exited with 0 +++",
+                ],
+                [
+                    ("/source/grandchild", "unit-one"),
+                    ("/source/ten-first", "unit-ten"),
+                    ("/source/twenty-second", "unit-twenty"),
+                ],
+            ),
+        ):
+            with self.subTest(case=label):
+                parser, events = self._parse([
+                    "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    *clone_lines,
+                    '9000 openat(AT_FDCWD, "/source/ten-first", O_RDONLY) = 3</source/ten-first>',
+                    "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+                    "9000 +++ exited with 0 +++",
+                    "1 <... clone resumed>) = 100",
+                    '9000 openat(AT_FDCWD, "/source/twenty-second", O_RDONLY) = 4</source/twenty-second>',
+                    "20 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+                    "9000 +++ exited with 0 +++",
+                    "100 +++ exited with 0 +++",
+                ], preset=self._carbon_owners)
+                self.assertEqual(self._open_units(events), expected_opens)
+                self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                self.assertNotIn("unbound-clone", self._names(events))
+                self.assertEqual(parser.processes[9000].parent, 20)
+
+    def test_failed_clone_releases_a_deferred_generation(self) -> None:
+        # Both live and buffered failed clones must release a deferred generation.
+        for label, lines in (
+            (
+                "live-eagain",
+                [
+                    "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+                    "2 +++ exited with 0 +++",
+                    "10 <... clone resumed>) = 2",
+                    "20 <... clone resumed>) = -1 EAGAIN (Resource temporarily unavailable)",
+                ],
+            ),
+            (
+                "buffered-eagain",
+                [
+                    "10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+                    '2 openat(AT_FDCWD, "/source/input", O_RDONLY) = 3</source/input>',
+                    "2 +++ exited with 0 +++",
+                    "10 <... clone resumed>) = 2",
+                    "100 <... clone resumed>) = -1 EAGAIN (Resource temporarily unavailable)",
+                    "1 clone(child_stack=NULL, flags=SIGCHLD) = 100",
+                    "100 +++ exited with 0 +++",
+                ],
+            ),
+        ):
+            with self.subTest(case=label):
+                parser, events = self._parse(lines, preset=self._carbon_owners)
+                self.assertEqual(self._open_units(events), [("/source/input", "unit-ten")])
+                self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+                self.assertEqual(parser.processes[2].parent, 10)
+
+    def test_buffered_clone_returning_same_pid_blocks_live_deferred_release(self) -> None:
+        # Buffered 100 returning = 2 while 20 holds a live deferred claim on 2
+        # must not release 2 to 20.
+        _parser, events = self._parse([
+            "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '2 openat(AT_FDCWD, "/source/unit-ten-secret", O_RDONLY) = 3</source/unit-ten-secret>',
+            "20 clone(child_stack=NULL, flags=SIGCHLD) = 2",
+            "100 <... clone resumed>) = 2",
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 100",
+            "100 +++ exited with 0 +++",
+            "2 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [])
+        self.assertGreaterEqual(events[-1]["errors"], 1)
+        self.assertIn("unbound-clone", self._names(events))
+
+    def test_buffered_superseded_closes_open_clone(self) -> None:
+        # A buffered leader superseded by execve closes its in-flight clone
+        # before replay, so unrelated 10 clone() = 9000 is not deferred.
+        parser, events = self._parse([
+            "100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM}, 88) = 101",
+            "100 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            '101 execve("/bin/true", ["true"], ["PATH=/usr/bin:/bin"] <unfinished ...>',
+            "100 +++ superseded by execve in pid 101 +++",
+            "100 <... execve resumed>) = 0",
+            '9000 openat(AT_FDCWD, "/source/ten-input", O_RDONLY) = 3</source/ten-input>',
+            "10 clone(child_stack=NULL, flags=SIGCHLD) = 9000",
+            "9000 +++ exited with 0 +++",
+            "1 clone(child_stack=NULL, flags=SIGCHLD) = 100",
+            "100 +++ exited with 0 +++",
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [("/source/ten-input", "unit-ten")])
+        self.assertEqual(events[-1], {"event": "complete", "errors": 0})
+        self.assertEqual(parser.processes[9000].parent, 10)
+        self.assertEqual(parser.processes[100].exe, "/bin/true")
 
     def test_r1_nonleader_exec_failure_is_a_trace_error(self) -> None:
         # Real strace lines from a non-leader execve. The environment array is
