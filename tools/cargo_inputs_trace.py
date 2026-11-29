@@ -1,7 +1,8 @@
 """Trace build input reads without retaining command secrets or environment values."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from enum import Enum
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,14 @@ from tools.release_compiler import CompilerPinError, toolchain_channel
 LINE = re.compile(r"\s*(\d+)(?:<([^>]*)>)?\s+(.*)")
 EXIT = re.compile(r"\+\+\+ (?:exited with \d+|killed by SIG[A-Z0-9]+(?: \(core dumped\))?) \+\+\+")
 TEARDOWN = re.compile(r"(?:\?\?\?\(\s*<unfinished \.\.\.>|<\.\.\. \?\?\? resumed>\)\s*=\s*\?|\?\?\?\(\)\s*=\s*\?)")
+UNFINISHED_MARK = " <unfinished ...>"
+RESUME_LINE = re.compile(r"<\.\.\. (\w+) resumed>(.*)", re.DOTALL)
+PID_CHANGED = re.compile(r"^(.*) <pid changed to (\d+) \.\.\.>$")
+SUPERSEDED = re.compile(r"\+\+\+ superseded by execve in pid (\d+) \+\+\+")
+CLONE_CALL = re.compile(r"(?:clone3?|fork|vfork)\(")
+CHILD_PID = re.compile(r"= (\d+)(?:<[^>]*>)?\s*$")
+FAILED_CLONE = re.compile(r"= (?:-1\b|\?\s*ERESTART)")
+UNKNOWN_RESULT = re.compile(r"= \?\s*$")
 
 
 class TraceError(Exception):
@@ -44,6 +53,55 @@ class Process:
     def identity(self) -> dict:
         return {"parent": self.parent, "exe": self.exe,
                 "cmdline": {"arguments": "<redacted>", "argument_count": self.argument_count}}
+
+
+class CloneState(Enum):
+    """Result of one clone, fork, vfork, or clone3 call.
+
+    `IN_FLIGHT` has no result yet. `UNKNOWN_CHILD` is a bare `= ?`, or the
+    parent exited before strace read the result: a child can still exist.
+    `FAILED` is `-1` or `? ERESTART`. `RETURNED` names one child pid.
+    """
+
+    IN_FLIGHT = "in-flight"
+    UNKNOWN_CHILD = "unknown-child"
+    FAILED = "failed"
+    RETURNED = "returned"
+
+
+@dataclass
+class CloneCall:
+    """One clone call. `saved` is the parent process at the call."""
+
+    id: int
+    parent: int
+    entry: int
+    saved: Process | None
+    phase: CloneState
+    child: int | None = None
+    slot: Generation | None = None
+
+
+@dataclass
+class Generation:
+    """State for one lifetime of a numeric pid."""
+
+    first: int
+    exit: int | None = None
+    eligible: set[int] = field(default_factory=set)
+    blocked: bool = False
+    accepted: bool = False
+    owned: bool = False
+    owner: int | None = None
+    process: Process | None = None
+    pending: str | None = None
+    waiting: list[tuple[int, str]] = field(default_factory=list)
+    identity: dict = field(default_factory=lambda: {"exe": None, "cmdline": None, "parent": None})
+    buffer_closed: bool = False
+    deferred: CloneCall | None = None
+    open_clone: int | None = None
+    # The pending text was moved here by `superseded by execve`.
+    exec_switch: bool = False
 
 
 def process_snapshot(pid: int) -> dict:
@@ -617,9 +675,9 @@ class Parser:
         self.generation_of: dict[int, int] = {}
         self.line_no = 0
         self.next_clone_id = 1
-        self.clone_calls: dict[int, dict] = {}
-        self.generation_info: dict[tuple[int, int], dict] = {}
-        self._replay: tuple[int, dict] | None = None
+        self.clone_calls: dict[int, CloneCall] = {}
+        self.generation_info: dict[tuple[int, int], Generation] = {}
+        self._replay: tuple[int, Generation] | None = None
         self._releasing = False
         self.cargo_home: Path | None = None
         self.compiler = Path(os.path.realpath(compiler))
@@ -665,47 +723,32 @@ class Parser:
         found: dict[int, list[tuple[int, str]]] = {}
         for pid, generation in self.generation_of.items():
             info = self.generation_info.get((pid, generation))
-            if info is not None and info["waiting"]:
-                found[pid] = info["waiting"]
+            if info is not None and info.waiting:
+                found[pid] = info.waiting
         return found
 
-    def _blank_generation(self, first: int) -> dict:
-        return {
-            "first": first,
-            "exit": None,
-            "eligible": set(),
-            "blocked": False,
-            "accepted": False,
-            "owned": False,
-            "owner": None,
-            "process": None,
-            "pending": None,
-            "waiting": [],
-            "identity": {"exe": None, "cmdline": None, "parent": None},
-            "buffer_closed": False,
-            "deferred": None,
-            "open_clone": None,
-        }
+    def _blank_generation(self, first: int, *, owned: bool = False) -> Generation:
+        return Generation(first=first, owned=owned)
 
-    def _current_info(self, pid: int) -> dict | None:
+    def _current_info(self, pid: int) -> Generation | None:
         generation = self.generation_of.get(pid)
         if generation is None:
             return None
         return self.generation_info.get((pid, generation))
 
-    def _is_current(self, pid: int, info: dict) -> bool:
+    def _is_current(self, pid: int, info: Generation) -> bool:
         return self._current_info(pid) is info
 
-    def _assign_process(self, pid: int, info: dict, process: Process) -> None:
+    def _assign_process(self, pid: int, info: Generation, process: Process) -> None:
         """Store `process` on this generation. Update the pid slot only when it is current."""
-        info["process"] = process
+        info.process = process
         if self._is_current(pid, info):
             self.processes[pid] = process
 
     def _generation_has_exited(self, pid: int) -> bool:
         """Return true when the current generation is a known process that has exited."""
         info = self._current_info(pid)
-        return info is not None and info["process"] is not None and info["exit"] is not None
+        return info is not None and info.process is not None and info.exit is not None
 
     def _bump_generation(self, pid: int) -> None:
         """Move the pid index to the next generation. The old record stays intact."""
@@ -728,7 +771,7 @@ class Parser:
             if EXIT.fullmatch(body):
                 saw_exit = True
                 continue
-            if TEARDOWN.fullmatch(body) or "<unfinished ...>" in body:
+            if TEARDOWN.fullmatch(body) or body.endswith(UNFINISHED_MARK) or PID_CHANGED.search(body):
                 continue
             # `= ?` means the process died during exec. That is not a completed exec.
             if body.startswith(("execve(", "<... execve resumed>")) and not re.search(r"= 0\s*$", body):
@@ -749,23 +792,25 @@ class Parser:
         """Keep a closed unknown generation out of the next generation."""
         self._bump_generation(pid)
 
-    def _remember_generation(self, pid: int) -> dict:
+    def _remember_generation(self, pid: int) -> Generation:
         """Bind this unknown generation to the clone calls that can create it.
 
         Strace serializes lines. A child's first event cannot precede the entry
         of the clone that created it. A clone that already returned cannot
-        create a generation that starts later.
+        create a generation that starts later. A bare `= ?` can still be the
+        creator, so that call stays eligible.
         """
         generation = self.generation_of.setdefault(pid, 1)
         key = (pid, generation)
         info = self.generation_info.get(key)
         if info is None:
             eligible = {
-                call["id"] for call in self.clone_calls.values()
-                if not call["settled"] and call["entry"] < self.line_no
+                call.id for call in self.clone_calls.values()
+                if call.phase in (CloneState.IN_FLIGHT, CloneState.UNKNOWN_CHILD)
+                and call.entry < self.line_no
             }
             info = self._blank_generation(self.line_no)
-            info["eligible"] = eligible
+            info.eligible = eligible
             self.generation_info[key] = info
         return info
 
@@ -774,60 +819,111 @@ class Parser:
         if generation is None:
             return
         info = self.generation_info.get((pid, generation))
-        if info is not None and info["exit"] is None:
-            info["exit"] = self.line_no
+        if info is not None and info.exit is None:
+            info.exit = self.line_no
 
-    def _begin_clone(self, parent: int, state: Process, parent_info: dict) -> dict:
-        clone_id = self.next_clone_id
-        self.next_clone_id += 1
-        call = {"id": clone_id, "parent": parent, "entry": self.line_no,
-                "state": state, "settled": False, "child": None, "slot": parent_info}
-        self.clone_calls[clone_id] = call
-        parent_info["open_clone"] = clone_id
-        # A buffered parent records this call on replay. Bind generations that
-        # already started after this entry. Their first pass could not see it.
-        for info in self.generation_info.values():
-            if info["owned"] or info["blocked"]:
-                continue
-            if call["entry"] < info["first"] and (info["exit"] is None or call["entry"] <= info["exit"]):
-                info["eligible"].add(clone_id)
+    def _clone_by_entry(self, parent: int) -> CloneCall | None:
+        for call in self.clone_calls.values():
+            if call.parent == parent and call.entry == self.line_no:
+                return call
+        return None
+
+    def _begin_clone(self, parent: int, state: Process | None, parent_info: Generation,
+                     *, hold: bool) -> CloneCall:
+        """Register one clone call. `hold` keeps it as the parent's open call."""
+        call = self._clone_by_entry(parent)
+        if call is None:
+            clone_id = self.next_clone_id
+            self.next_clone_id += 1
+            call = CloneCall(id=clone_id, parent=parent, entry=self.line_no,
+                             saved=state, phase=CloneState.IN_FLIGHT, slot=parent_info)
+            self.clone_calls[clone_id] = call
+            # A buffered parent records this call before replay. Bind generations
+            # that already started after this entry.
+            for info in self.generation_info.values():
+                if info.owned or info.blocked:
+                    continue
+                if call.entry < info.first and (info.exit is None or call.entry <= info.exit):
+                    info.eligible.add(clone_id)
+        else:
+            if call.saved is None and state is not None:
+                call.saved = state
+            call.slot = parent_info
+        if hold:
+            parent_info.open_clone = call.id
         return call
 
-    def _settle_clone(self, call: dict, child: int | None) -> None:
-        """A returned clone created one pid. It is not a creator of any other pid."""
-        call["settled"] = True
-        call["child"] = child
-        slot = call.get("slot")
-        if slot is not None and slot.get("open_clone") == call["id"]:
-            slot["open_clone"] = None
-        if child is None:
-            return
-        for (pid, _generation), info in self.generation_info.items():
-            if pid != child:
-                info["eligible"].discard(call["id"])
+    def _clear_open_clone(self, call: CloneCall) -> None:
+        slot = call.slot
+        if slot is not None and slot.open_clone == call.id:
+            slot.open_clone = None
 
-    def _unsettled_creators(self, info: dict, call: dict) -> bool:
-        """Return true when another unsettled clone can still create this generation."""
-        for clone_id in info["eligible"]:
-            if clone_id == call["id"]:
+    def _discard_creator(self, call: CloneCall, *, keep_pid: int | None) -> None:
+        for (pid, _generation), info in self.generation_info.items():
+            if pid != keep_pid:
+                info.eligible.discard(call.id)
+
+    def _mark_returned(self, call: CloneCall, child: int) -> None:
+        """A returned clone created one pid. It is not a creator of any other pid."""
+        call.phase = CloneState.RETURNED
+        call.child = child
+        self._clear_open_clone(call)
+        self._discard_creator(call, keep_pid=child)
+
+    def _mark_failed(self, call: CloneCall) -> None:
+        """A failed clone created no child. Drop the interrupted-fork snapshot."""
+        call.phase = CloneState.FAILED
+        call.child = None
+        self._clear_open_clone(call)
+        self.fork_states.pop(call.parent, None)
+        self._discard_creator(call, keep_pid=None)
+
+    def _mark_unknown(self, call: CloneCall) -> None:
+        """The child pid is unknown. The call can still be that child's creator."""
+        call.phase = CloneState.UNKNOWN_CHILD
+        call.child = None
+        self._clear_open_clone(call)
+        for (pid, _generation), info in list(self.generation_info.items()):
+            if call.id not in info.eligible or info.owned or info.accepted:
+                continue
+            claim = info.deferred
+            if claim is None or claim.id == call.id:
+                continue
+            info.deferred = None
+            info.blocked = True
+            self._reject_claim(claim.parent, pid)
+
+    def _unsettled_creators(self, info: Generation, call: CloneCall) -> bool:
+        """Return true when another in-flight clone can still create this generation."""
+        for clone_id in info.eligible:
+            if clone_id == call.id:
                 continue
             other = self.clone_calls.get(clone_id)
-            if other is not None and not other["settled"]:
+            if other is not None and other.phase == CloneState.IN_FLIGHT:
                 return True
         return False
 
-    def _deferred_conflict(self, call: dict, child: int) -> dict | None:
+    def _has_unknown_creator(self, info: Generation, call: CloneCall) -> bool:
+        for clone_id in info.eligible:
+            if clone_id == call.id:
+                continue
+            other = self.clone_calls.get(clone_id)
+            if other is not None and other.phase == CloneState.UNKNOWN_CHILD:
+                return True
+        return False
+
+    def _deferred_conflict(self, call: CloneCall, child: int) -> Generation | None:
         """Return a generation that a late result and this result both claim."""
         for (pid, _generation), info in self.generation_info.items():
             if pid != child:
                 continue
-            deferred = info.get("deferred")
-            if deferred is None or deferred["id"] == call["id"]:
+            deferred = info.deferred
+            if deferred is None or deferred.id == call.id:
                 continue
-            if info["blocked"] or info["owned"]:
+            if info.blocked or info.owned:
                 continue
-            if call["id"] in info["eligible"] or (
-                info["exit"] is None and info is self._current_info(child)
+            if call.id in info.eligible or (
+                info.exit is None and info is self._current_info(child)
             ):
                 return info
         return None
@@ -838,14 +934,14 @@ class Parser:
         self.emit({"event": "unbound-clone", "pid": child, "parent": parent,
                    "reason": "The clone result does not name one generation"})
 
-    def _competing_generation(self, child: int, current: dict) -> bool:
+    def _competing_generation(self, child: int, current: Generation) -> bool:
         """Return true when another generation of `child` still has no creator."""
         for (pid, _generation), info in self.generation_info.items():
-            if pid == child and info is not current and not info["owned"]:
+            if pid == child and info is not current and not info.owned:
                 return True
         return False
 
-    def _eligible_generations(self, call: dict, child: int) -> list[dict]:
+    def _eligible_generations(self, call: CloneCall, child: int) -> list[Generation]:
         """Return generations of `child` that this clone call can still own.
 
         The clone entry is before the generation's first event. The generation
@@ -853,40 +949,55 @@ class Parser:
         """
         found = []
         for (pid, _generation), info in self.generation_info.items():
-            if pid != child or info["blocked"] or info["owned"]:
+            if pid != child or info.blocked or info.owned:
                 continue
-            if call["id"] not in info["eligible"]:
+            if call.id not in info.eligible:
                 continue
-            if info["exit"] is not None and info["exit"] < call["entry"]:
+            if info.exit is not None and info.exit < call.entry:
                 continue
             found.append(info)
         return found
 
-    def _attach_fresh(self, parent: int, child: int, call: dict) -> None:
+    def _defer_exited(self, info: Generation, call: CloneCall) -> bool:
+        """An exited generation waits only while another clone is still in flight.
+
+        An unknown child is not a wait. That call can still be the creator, so
+        the result fails instead of waiting.
+        """
+        if self._has_unknown_creator(info, call):
+            return False
+        return self._unsettled_creators(info, call)
+
+    def _attach_fresh(self, parent: int, child: int, call: CloneCall) -> None:
         """Record a new child that has no buffered generation yet."""
+        if call.saved is None:
+            self._reject_claim(parent, child)
+            return
         generation = self.generation_of.setdefault(child, 1)
         key = (child, generation)
         info = self.generation_info.get(key)
         if info is None:
             info = self._blank_generation(self.line_no)
             self.generation_info[key] = info
-        process = replace(call["state"], parent=parent)
-        info["first"] = self.line_no
-        info["exit"] = None
-        info["eligible"] = {call["id"]}
-        info["blocked"] = False
-        info["accepted"] = False
-        info["owned"] = True
-        info["owner"] = call["id"]
-        info["buffer_closed"] = False
-        info["deferred"] = None
-        info["waiting"] = []
+        process = replace(call.saved, parent=parent)
+        info.first = self.line_no
+        info.exit = None
+        info.eligible = {call.id}
+        info.blocked = False
+        info.accepted = False
+        info.owned = True
+        info.owner = call.id
+        info.buffer_closed = False
+        info.deferred = None
+        info.waiting = []
+        info.pending = None
+        info.open_clone = None
         self._assign_process(child, info, process)
-        info["identity"].update(process.identity(), source="journal")
-        self.emit({"event": "process", "pid": child, **info["identity"]})
+        info.identity.update(process.identity(), source="journal")
+        self.emit({"event": "process", "pid": child, **info.identity})
 
-    def _replay_lines(self, pid: int, info: dict, lines: list[tuple[int, str]]) -> None:
-        """Replay one generation's lines against that generation's record."""
+    def _replay_lines(self, pid: int, info: Generation, lines: list[tuple[int, str]]) -> None:
+        """Replay one generation's lines. A bad line reports that line and continues."""
         for original, buffered in lines:
             saved_line = self.line_no
             saved_replay = self._replay
@@ -894,42 +1005,47 @@ class Parser:
             self._replay = (pid, info)
             try:
                 self.consume(buffered)
+            except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
+                self._report_trace_error(buffered, error, unit=self._process_unit(info), unit_known=True)
             finally:
                 self.line_no = saved_line
                 self._replay = saved_replay
 
-    def _adopt_generation(self, parent: int, child: int, call: dict, info: dict) -> None:
+    def _adopt_generation(self, parent: int, child: int, call: CloneCall, info: Generation) -> None:
         """Replay one certain generation under the clone's parent.
 
         Write only that generation's record. A later generation keeps its unit.
         """
-        if info.get("owner") not in (None, call["id"]):
+        if info.owned and info.owner != call.id:
             self._reject_claim(parent, child)
             return
-        info["owned"] = True
-        info["owner"] = call["id"]
-        info["buffer_closed"] = False
-        info["deferred"] = None
-        process = replace(call["state"], parent=parent)
+        if call.saved is None:
+            self._reject_claim(parent, child)
+            return
+        info.owned = True
+        info.owner = call.id
+        info.buffer_closed = False
+        info.deferred = None
+        process = replace(call.saved, parent=parent)
         self._assign_process(child, info, process)
-        info["identity"].update(process.identity(), source="journal")
-        self.emit({"event": "process", "pid": child, **info["identity"]})
+        info.identity.update(process.identity(), source="journal")
+        self.emit({"event": "process", "pid": child, **info.identity})
         # Replay at the original line numbers. A clone entry stays before the
         # child events that follow it in the trace.
-        lines = list(info["waiting"])
-        info["waiting"] = []
+        lines = list(info.waiting)
+        info.waiting = []
         self._replay_lines(child, info, lines)
 
-    def _refuse_clone(self, parent: int, child: int, call: dict, *, attach: bool) -> None:
+    def _refuse_clone(self, parent: int, child: int, call: CloneCall, *, attach: bool) -> None:
         """Keep a buffer that this result cannot own, and fail the run."""
         self.errors += 1
         self.emit({"event": "unbound-clone", "pid": child, "parent": parent,
                    "reason": "The clone result does not name one generation"})
         info = self._current_info(child)
-        if info is not None and info["exit"] is None:
-            info["blocked"] = True
+        if info is not None and info.exit is None:
+            info.blocked = True
             return
-        if info is not None and (info["waiting"] or info["buffer_closed"]):
+        if info is not None and (info.waiting or info.buffer_closed):
             self._retire_closed(child)
         if not attach:
             return
@@ -937,51 +1053,57 @@ class Parser:
             self._start_new_generation(child)
         self._attach_fresh(parent, child, call)
 
+    def _exited_release_blocked(self, info: Generation, claim: CloneCall, pid: int) -> bool:
+        """Return true when an exited generation still has another possible creator."""
+        for clone_id in info.eligible:
+            if clone_id == claim.id:
+                continue
+            other = self.clone_calls.get(clone_id)
+            if other is None:
+                return True
+            if other.phase in (CloneState.IN_FLIGHT, CloneState.UNKNOWN_CHILD):
+                return True
+            if other.phase == CloneState.RETURNED and other.child == pid:
+                return True
+        return False
+
     def _release_deferred(self) -> None:
-        """Adopt a late result after every other creator of that generation has settled."""
+        """Adopt a late result after every other in-flight creator is ruled out."""
         if self._releasing:
             return
         self._releasing = True
         try:
             while True:
-                chosen: tuple[int, dict, dict] | None = None
+                chosen: tuple[int, Generation, CloneCall] | None = None
                 for (pid, _generation), info in list(self.generation_info.items()):
-                    claim = info.get("deferred")
-                    if claim is None or info["owned"] or info["blocked"] or info["accepted"]:
+                    claim = info.deferred
+                    if claim is None or info.owned or info.blocked or info.accepted:
                         continue
                     if self._unsettled_creators(info, claim):
                         continue
+                    if self._has_unknown_creator(info, claim):
+                        continue
                     if self._competing_generation(pid, info):
                         continue
-                    if info["exit"] is not None:
-                        blocked = False
-                        for clone_id in info["eligible"]:
-                            if clone_id == claim["id"]:
-                                continue
-                            other = self.clone_calls.get(clone_id)
-                            if other is None or not other["settled"] or other.get("child") == pid:
-                                blocked = True
-                                break
-                        if blocked:
-                            continue
+                    if info.exit is not None and self._exited_release_blocked(info, claim, pid):
+                        continue
                     chosen = (pid, info, claim)
                     break
                 if chosen is None:
                     return
                 pid, info, claim = chosen
-                info["deferred"] = None
-                info["eligible"].add(claim["id"])
-                self._adopt_generation(claim["parent"], pid, claim, info)
+                info.deferred = None
+                info.eligible.add(claim.id)
+                self._adopt_generation(claim.parent, pid, claim, info)
         finally:
             self._releasing = False
 
-    def _resolve_clone(self, parent: int, child: int | None, call: dict) -> None:
+    def _resolve_clone(self, parent: int, child: int, call: CloneCall) -> None:
         """Adopt pid `child` only when one generation has a certain creator.
 
         A live generation has one creator. The result names that creator.
-        An exited generation needs every other clone call ruled out.
-        A result of `= ?` does not name a pid. The parent's clone snapshot stays
-        in place, so a later kill still reports an interrupted fork.
+        An exited generation waits only for another in-flight clone.
+        A bare `= ?` does not reach this method. The clone stays an unknown child.
         A second result that claims an owned generation fails the run.
         """
         try:
@@ -989,59 +1111,64 @@ class Parser:
         finally:
             self._release_deferred()
 
-    def _resolve_clone_body(self, parent: int, child: int | None, call: dict) -> None:
-        if child is None:
-            self._settle_clone(call, None)
-            return
-        self.fork_states.pop(parent, None)
-        self._settle_clone(call, child)
+    def _resolve_clone_body(self, parent: int, child: int, call: CloneCall) -> None:
+        self._mark_returned(call, child)
         conflict = self._deferred_conflict(call, child)
         if conflict is not None:
-            conflict["deferred"] = None
-            conflict["blocked"] = True
+            conflict.deferred = None
+            conflict.blocked = True
             self._reject_claim(parent, child)
             return
         found = self._eligible_generations(call, child)
         if len(found) == 1:
             info = found[0]
             # A live pid has not been reused. This result names that generation.
-            # When another call can create an exited generation, leave it unowned.
-            live = info["exit"] is None
-            sole = info["eligible"] == {call["id"]}
+            # When another in-flight call can create an exited generation, wait.
+            live = info.exit is None
+            sole = info.eligible == {call.id}
             # This generation recorded no cache input. There is nothing to adopt.
-            if info["accepted"]:
+            if info.accepted:
                 return
             if live or sole:
                 self._adopt_generation(parent, child, call, info)
                 return
+            if self._defer_exited(info, call):
+                info.deferred = call
+                return
         if found:
             for info in found:
-                info["blocked"] = True
+                info.blocked = True
             self._refuse_clone(parent, child, call, attach=False)
             return
         info = self._current_info(child)
-        if info is not None and info["exit"] is None:
+        if info is not None and info.exit is None:
             # Strace can print the completed clone after the child has run.
             # The printed line is then after the first event.
-            if info["owned"]:
-                if info.get("owner") != call["id"]:
+            if info.owned:
+                if info.owner != call.id:
                     self._reject_claim(parent, child)
                 return
-            if info["blocked"] or info["accepted"] or self._competing_generation(child, info):
+            if info.blocked or info.accepted or self._competing_generation(child, info):
                 self._refuse_clone(parent, child, call, attach=False)
                 return
-            # Another unsettled clone can still be the creator. Do not emit yet.
+            # Another in-flight clone can still be the creator. Do not emit yet.
+            # An unknown child does not hold this generation.
             if self._unsettled_creators(info, call):
-                info["deferred"] = call
+                info.deferred = call
                 return
-            info["eligible"].add(call["id"])
+            info.eligible.add(call.id)
             self._adopt_generation(parent, child, call, info)
             return
-        if info is not None and (info["waiting"] or info["buffer_closed"]):
+        if info is not None and (info.waiting or info.buffer_closed):
             self._refuse_clone(parent, child, call, attach=True)
             return
+        # A known exit frees the pid for a new generation before the preset check.
+        # The check still rejects a live preset or the root pid with no generation.
         if self._generation_has_exited(child):
             self._start_new_generation(child)
+        if child in self.processes or child == self.root_pid:
+            self._reject_claim(parent, child)
+            return
         self._attach_fresh(parent, child, call)
 
     def consume(self, line: str) -> None:
@@ -1053,7 +1180,7 @@ class Parser:
         if self._replay is not None and pid == self._replay[0]:
             info = self._replay[1]
             if name:
-                info["identity"]["comm"] = name
+                info.identity["comm"] = name
             self._apply_body(pid, info, body)
             return
         self.generation_of.setdefault(pid, 1)
@@ -1062,38 +1189,49 @@ class Parser:
                 self._start_new_generation(pid)
         else:
             current = self._current_info(pid)
-            if current is not None and current["buffer_closed"] and not body.startswith("<... "):
+            if current is not None and current.buffer_closed and not body.startswith("<... "):
                 self._retire_closed(pid)
         info = self._current_info(pid)
         if info is None and pid in self.processes:
-            info = self._blank_generation(self.line_no)
-            info["process"] = self.processes[pid]
+            # A preset process is owned before its first line. A clone cannot take it.
+            info = self._blank_generation(self.line_no, owned=True)
+            info.process = self.processes[pid]
             self.generation_info[(pid, self.generation_of[pid])] = info
-        if info is not None and info["process"] is not None:
+        if info is not None and info.process is not None:
             if name:
-                info["identity"]["comm"] = name
+                info.identity["comm"] = name
             self._apply_body(pid, info, body)
             return
         if self.root_pid is None and not self.processes:
-            info = self._blank_generation(self.line_no)
+            info = self._blank_generation(self.line_no, owned=True)
             process = Process(str(self.workspace))
-            info["process"] = process
+            info.process = process
             self.generation_info[(pid, self.generation_of[pid])] = info
             self.processes[pid] = process
             self.root_pid = pid
             if name:
-                info["identity"]["comm"] = name
+                info.identity["comm"] = name
             self._apply_body(pid, info, body)
             return
         info = self._remember_generation(pid)
         if name:
-            info["identity"]["comm"] = name
+            info.identity["comm"] = name
         self._buffer_unknown(pid, info, body, line)
 
-    def _buffer_unknown(self, pid: int, info: dict, body: str, line: str) -> None:
+    def _register_buffered_clone(self, pid: int, info: Generation, body: str) -> None:
+        """Record a clone a buffered parent makes, before replay fills its process."""
+        if body.startswith("<... "):
+            return
+        unfinished = body.endswith(UNFINISHED_MARK)
+        text = body[: -len(UNFINISHED_MARK)] if unfinished else body
+        if not CLONE_CALL.match(text):
+            return
+        self._begin_clone(pid, None, info, hold=unfinished)
+
+    def _buffer_unknown(self, pid: int, info: Generation, body: str, line: str) -> None:
         """Keep an event whose generation has no reported parent yet."""
-        identity = info["identity"]
-        if not info["waiting"] and self.inspect_process is not None:
+        identity = info.identity
+        if not info.waiting and self.inspect_process is not None:
             identity.update(self.inspect_process(pid))
             self.emit({"event": "process", "pid": pid, **identity})
         if body.startswith("execve(") and body.endswith("= 0"):
@@ -1102,7 +1240,8 @@ class Parser:
             identity.update(exe=executable, cmdline={"arguments": "<redacted>",
                                                      "argument_count": max(0, len(arguments) - 1)})
             self.emit({"event": "process", "pid": pid, **identity})
-        bodies = [LINE.fullmatch(item)[3] for _line_no, item in info["waiting"]]
+        self._register_buffered_clone(pid, info, body)
+        bodies = [LINE.fullmatch(item)[3] for _line_no, item in info.waiting]
         if EXIT.fullmatch(body) and self._no_cache_input(bodies + [body]):
             # A dying thread can have no reported clone result. The same
             # rule covers the killed child of `sh -c sleep` (issue #1166).
@@ -1116,75 +1255,191 @@ class Parser:
                      "teardown_events": len(teardown),
                      "observed_teardown": teardown,
                      "termination": body}
-            unfinished = [item for item in bodies if "<unfinished ...>" in item]
+            unfinished = [item for item in bodies if item.endswith(UNFINISHED_MARK) or PID_CHANGED.search(item)]
             if unfinished:
                 event["unfinished_events"] = unfinished
             self.emit(event)
-            info["exit"] = self.line_no
-            info["accepted"] = True
-            info["waiting"] = []
+            info.exit = self.line_no
+            info.accepted = True
+            info.waiting = []
             self._bump_generation(pid)
             return
-        info["waiting"].append((self.line_no, line))
+        info.waiting.append((self.line_no, line))
         if EXIT.fullmatch(body):
             self._mark_exit(pid)
-            info["buffer_closed"] = True
+            info.buffer_closed = True
 
-    def _apply_body(self, pid: int, info: dict, body: str) -> None:
-        """Apply one line to the generation record in `info`."""
+    def _apply_body(self, pid: int, info: Generation, body: str) -> None:
+        """Apply one strace line to the generation record in `info`.
+
+        Resume lines are classified before the unfinished marker. The marker
+        counts only at the end of a line. A quoted copy of that marker does not.
+        """
         if EXIT.fullmatch(body):
-            # strace can show an unfinished syscall when a thread exits.
-            # An explicit exit proves that the operation cannot return or read.
-            # The exit ends this generation. A later line does not keep its state.
-            # An open clone stays a possible creator. The exit drops its pending text.
-            info["pending"] = None
-            if self._is_current(pid, info):
-                info["open_clone"] = None
-                fork = self.fork_states.pop(pid, None)
-                if fork is not None:
-                    event = {"event": "interrupted-fork", "pid": pid, **fork.identity(),
-                             "comm": info["identity"].get("comm")}
-                    self.interrupted_forks.append(event)
-                    self.emit(event)
-                self._mark_exit(pid)
-            elif info["exit"] is None:
-                info["exit"] = self.line_no
+            self._apply_exit(pid, info)
             return
-        if "<unfinished ...>" in body:
-            info["pending"] = body.split("<unfinished ...>", 1)[0]
-            if re.match(r"(?:clone3?|fork|vfork)\(", body):
-                state = replace(info["process"])
-                if self._is_current(pid, info):
-                    self.fork_states[pid] = state
-                self._begin_clone(pid, state, info)
+        superseded = SUPERSEDED.fullmatch(body)
+        if superseded:
+            self._supersede(pid, info, int(superseded[1]))
             return
-        if body.startswith("<... "):
-            resumed = re.match(r"<\.\.\. (\w+) resumed>(.*)", body)
-            if not resumed:
-                return
-            if not info["pending"]:
-                # The exit dropped the unfinished text, or the trace never saved
-                # the call. A completed read is evidence. Do not drop it.
-                if resumed[1] in {"open", "openat", "openat2"} and re.search(r"= \d+<", resumed[2]):
-                    raise TraceError("A resumed read has no saved call")
-                return
-            body = info["pending"] + resumed[2]
-            info["pending"] = None
-        process = info["process"]
-        if re.match(r"(?:clone3?|fork|vfork)\(", body):
-            child = re.search(r"= (\d+)(?:<[^>]*>)?\s*$", body)
-            clone_id = info.get("open_clone")
-            call = self.clone_calls.get(clone_id) if clone_id else None
-            if call is None:
-                call = self._begin_clone(pid, replace(process), info)
-            self._resolve_clone(pid, int(child[1]) if child else None, call)
+        changed = PID_CHANGED.fullmatch(body)
+        if changed:
+            self._pid_changed(info, changed[1])
+            return
+        # The marker counts only at the end of the line. The form
+        # `<... NAME resumed> <unfinished ...>) = ?` does not end with it.
+        if body.endswith(UNFINISHED_MARK):
+            self._apply_unfinished(pid, info, body)
+            return
+        resumed = RESUME_LINE.fullmatch(body)
+        if resumed:
+            self._apply_resume(pid, info, resumed[1], resumed[2])
+            return
+        if body.startswith("--- "):
+            return
+        if info.pending:
+            raise TraceError("A new call arrived while another call is pending")
+        self._apply_complete(pid, info, body, from_resume=False)
+
+    def _apply_exit(self, pid: int, info: Generation) -> None:
+        """End this generation. An in-flight clone becomes an unknown child."""
+        open_id = info.open_clone
+        if open_id is not None:
+            call = self.clone_calls.get(open_id)
+            if call is not None and call.phase == CloneState.IN_FLIGHT:
+                self._mark_unknown(call)
+        info.pending = None
+        info.open_clone = None
+        if self._is_current(pid, info):
+            fork = self.fork_states.pop(pid, None)
+            if fork is not None:
+                event = {"event": "interrupted-fork", "pid": pid, **fork.identity(),
+                         "comm": info.identity.get("comm")}
+                self.interrupted_forks.append(event)
+                self.emit(event)
+            self._mark_exit(pid)
+        elif info.exit is None:
+            info.exit = self.line_no
+
+    def _pid_changed(self, info: Generation, prefix: str) -> None:
+        """Save an execve that Linux moved onto the thread-group leader."""
+        if info.pending:
+            raise TraceError("A new call arrived while another call is pending")
+        info.pending = prefix
+
+    def _supersede(self, leader: int, leader_info: Generation, thread: int) -> None:
+        """Move a non-leader execve onto the leader, or fail the run.
+
+        Linux switches the execve thread to the leader pid. Strace then prints
+        this line on the leader and resumes the execve there.
+        """
+        thread_info = self._current_info(thread)
+        prefix = None if thread_info is None else thread_info.pending
+        thread_process = None if thread_info is None else thread_info.process
+        if thread_process is None:
+            thread_process = self.processes.get(thread)
+        leader_process = leader_info.process
+        if leader_process is None:
+            leader_process = self.processes.get(leader)
+        shared = (
+            prefix is not None
+            and prefix.startswith("execve(")
+            and thread_process is not None
+            and leader_process is not None
+            and thread_process.parent == leader
+        )
+        if thread_info is not None:
+            open_id = thread_info.open_clone
+            if open_id is not None:
+                call = self.clone_calls.get(open_id)
+                if call is not None and call.phase == CloneState.IN_FLIGHT:
+                    self._mark_unknown(call)
+            thread_info.pending = None
+            thread_info.open_clone = None
+            self.fork_states.pop(thread, None)
+            if thread_info.exit is None:
+                thread_info.exit = self.line_no
+            if self._is_current(thread, thread_info):
+                self._bump_generation(thread)
+        open_id = leader_info.open_clone
+        if open_id is not None:
+            call = self.clone_calls.get(open_id)
+            if call is not None and call.phase == CloneState.IN_FLIGHT:
+                self._mark_unknown(call)
+        leader_info.pending = None
+        leader_info.open_clone = None
+        if not shared:
+            raise TraceError("An execve pid switch has no shared owner")
+        leader_info.pending = prefix
+        leader_info.exec_switch = True
+
+    def _apply_unfinished(self, pid: int, info: Generation, body: str) -> None:
+        if info.pending:
+            raise TraceError("A new call arrived while another call is pending")
+        info.pending = body[: -len(UNFINISHED_MARK)]
+        if not CLONE_CALL.match(info.pending):
+            return
+        state = None if info.process is None else replace(info.process)
+        if self._is_current(pid, info) and state is not None:
+            self.fork_states[pid] = state
+        self._begin_clone(pid, state, info, hold=True)
+
+    def _apply_resume(self, pid: int, info: Generation, name: str, rest: str) -> None:
+        """Join a resume to the saved call, or fail when the join is not certain."""
+        if not info.pending:
+            # The exit dropped the unfinished text, or the trace never saved the
+            # call. A successful result is evidence. An unknown or failed result
+            # is not.
+            if self._succeeded_result(rest):
+                raise TraceError("A resumed read has no saved call")
+            return
+        if name != operation_name(info.pending):
+            raise TraceError("A resumed call does not match the pending call")
+        joined = info.pending + rest
+        if self._open_paths_conflict(info.pending, joined):
+            raise TraceError("A resumed path does not match the pending path")
+        info.pending = None
+        switched = info.exec_switch
+        info.exec_switch = False
+        if switched and joined.startswith("execve(") and not re.search(r"= 0\s*$", joined):
+            raise TraceError("An execve pid switch did not return success")
+        self._apply_complete(pid, info, joined, from_resume=True)
+
+    def _succeeded_result(self, text: str) -> bool:
+        """Return true for `= 0` or `= N`. A failure or `= ?` is not a success."""
+        return re.search(r"= (?:0|\d+)(?:\s|$|<)", text) is not None
+
+    def _open_paths_conflict(self, pending: str, joined: str) -> bool:
+        """Return true when an absolute open path and its resolved path differ."""
+        if not pending.startswith(("open(", "openat(", "openat2(")):
+            return False
+        resolved = re.search(r"= \d+<(.*)>\s*$", joined)
+        if not resolved:
+            return False
+        try:
+            literal, _end = string_at(pending)
+        except TraceError:
+            return False
+        opened = resolved[1]
+        if opened.endswith(" (deleted)"):
+            opened = opened[:-10]
+        if not literal.startswith("/"):
+            return False
+        return os.path.normpath(literal) != os.path.normpath(opened)
+
+    def _apply_complete(self, pid: int, info: Generation, body: str, *, from_resume: bool) -> None:
+        if CLONE_CALL.match(body):
+            self._apply_clone_result(pid, info, body, from_resume=from_resume)
+            return
+        process = info.process
+        if process is None:
             return
         if body.startswith("chdir(") and body.endswith("= 0"):
             directory, _ = string_at(body)
             process.cwd = str(Path(process.cwd) / directory)
             return
-        if body.startswith("execve(") and body.endswith("= 0"):
-            self.consume_exec(pid, process, info["identity"], body)
+        if body.startswith("execve(") and re.search(r"= 0\s*$", body):
+            self.consume_exec(pid, process, info.identity, body)
             return
         if not body.startswith(("open(", "openat(", "openat2(")):
             return
@@ -1211,6 +1466,29 @@ class Parser:
             return
         self.emit({"event": "open", "unit": process.unit, "path": opened,
                    "write": writing, "read": access[1] != "WRONLY"})
+
+    def _apply_clone_result(self, pid: int, info: Generation, body: str, *, from_resume: bool) -> None:
+        """Apply one clone result. A one-line call does not read `open_clone`."""
+        child_match = CHILD_PID.search(body)
+        failed = FAILED_CLONE.search(body) is not None
+        unknown = not failed and UNKNOWN_RESULT.search(body) is not None
+        state = None if info.process is None else replace(info.process)
+        if from_resume:
+            call = self.clone_calls.get(info.open_clone) if info.open_clone else None
+            if call is None:
+                call = self._begin_clone(pid, state, info, hold=False)
+        else:
+            call = self._begin_clone(pid, state, info, hold=False)
+        if call.phase != CloneState.IN_FLIGHT:
+            return
+        if child_match:
+            self.fork_states.pop(pid, None)
+            self._resolve_clone(pid, int(child_match[1]), call)
+            return
+        if failed:
+            self._mark_failed(call)
+            return
+        self._mark_unknown(call)
 
     def consume_exec(self, pid: int, process: Process, identity: dict, body: str) -> None:
         executable, end = string_at(body)
@@ -1379,21 +1657,12 @@ class Parser:
 
     def feed(self, stream) -> None:
         for raw in stream:
+            line = raw.decode("utf-8", errors="surrogateescape").rstrip("\n")
             try:
-                self.consume(raw.decode("utf-8", errors="surrogateescape").rstrip("\n"))
+                self.consume(line)
             except (TraceError, ValueError, SyntaxError, IndexError, KeyError, OSError) as error:
-                # A raw line can contain credentials. Record no argument and no environment value.
-                # An executable under the traced target has no credential, so keep that relative path.
-                self.errors += 1
-                match = re.match(rb"\s*(\d+)(?:<[^>]*>)?\s+(\w+)\(", raw)
-                event = {"event": "trace-error", "pid": int(match[1]) if match else None,
-                         "operation": match[2].decode("ascii") if match else "resumed",
-                         "unit": self._reported_unit(int(match[1])) if match else None,
-                         "reason": str(error) if isinstance(error, TraceError) else type(error).__name__}
-                relative = self.executable_in_target(raw)
-                if relative is not None:
-                    event["path"] = relative
-                self.emit(event)
+                self._report_trace_error(line, error, unit=None, raw=raw)
+        self._fail_unresolved_deferred()
         pending, waiting, retired = self._incomplete_state()
         if pending or waiting or retired:
             self.errors += len(pending) + len(waiting) + len(retired)
@@ -1407,12 +1676,61 @@ class Parser:
             self.emit(event)
         self.emit({"event": "complete", "errors": self.errors})
 
+    def _process_unit(self, info: Generation) -> str | None:
+        process = info.process
+        return None if process is None else process.unit
+
     def _reported_unit(self, pid: int) -> str | None:
         info = self._current_info(pid)
-        process = None if info is None else info["process"]
+        process = None if info is None else info.process
         if process is None:
             process = self.processes.get(pid)
         return None if process is None else process.unit
+
+    def _line_pid_operation(self, line: str) -> tuple[int | None, str]:
+        match = LINE.fullmatch(line)
+        if not match:
+            return None, "unknown"
+        pid = int(match[1])
+        body = match[3]
+        resumed = RESUME_LINE.fullmatch(body)
+        if resumed:
+            return pid, resumed[1]
+        named = re.match(r"(\w+)\(", body)
+        if named:
+            return pid, named[1]
+        return pid, "unknown"
+
+    def _report_trace_error(self, line: str, error: Exception, *,
+                            unit: str | None, raw: bytes | None = None,
+                            unit_known: bool = False) -> None:
+        """Record one sanitized trace error for `line`.
+
+        A raw line can contain credentials. Record no argument and no environment value.
+        An executable under the traced target has no credential, so keep that relative path.
+        """
+        self.errors += 1
+        pid, operation = self._line_pid_operation(line)
+        if not unit_known and unit is None and pid is not None:
+            unit = self._reported_unit(pid)
+        event = {"event": "trace-error", "pid": pid, "operation": operation, "unit": unit,
+                 "reason": str(error) if isinstance(error, TraceError) else type(error).__name__}
+        if raw is None:
+            raw = line.encode("utf-8", errors="surrogateescape")
+        relative = self.executable_in_target(raw)
+        if relative is not None:
+            event["path"] = relative
+        self.emit(event)
+
+    def _fail_unresolved_deferred(self) -> None:
+        """Fail a late clone claim that never learned its creator."""
+        for (pid, _generation), info in list(self.generation_info.items()):
+            claim = info.deferred
+            if claim is None or info.owned or info.accepted:
+                continue
+            info.deferred = None
+            info.blocked = True
+            self._reject_claim(claim.parent, pid)
 
     def _incomplete_state(self) -> tuple[dict, dict, list]:
         """Return unfinished calls, current buffers, and closed buffers still unowned."""
@@ -1424,15 +1742,15 @@ class Parser:
             if info is None:
                 continue
             current.add((pid, generation))
-            if info["pending"]:
-                process = info["process"]
+            if info.pending:
+                process = info.process
                 pending[pid] = {"unit": None if process is None else process.unit,
-                                "operation": operation_name(info["pending"])}
-            if info["waiting"] and not info["accepted"]:
-                waiting[pid] = info["identity"]
+                                "operation": operation_name(info.pending)}
+            if info.waiting and not info.accepted:
+                waiting[pid] = info.identity
         retired = []
         for key, info in self.generation_info.items():
-            if key in current or info["accepted"] or info["owned"] or not info["waiting"]:
+            if key in current or info.accepted or info.owned or not info.waiting:
                 continue
             retired.append(key[0])
         return pending, waiting, retired

@@ -264,6 +264,66 @@ When `TARGET` differs from that directory, the trace rejects the script.
 The trace records the run unit next to `OUT_DIR`.
 When the executable matches the Cargo 1.100.0 build-script place, a missing compile fingerprint is an error.
 
+## Strace line forms
+
+The parser reads each strace line as one change to process state.
+A line that contradicts this model fails the run.
+
+A complete call has its arguments and its result on one line.
+The parser applies that result to the current generation.
+A `clone`, `fork`, `vfork`, or `clone3` call on that line starts a new clone record.
+The record stays in flight until the result is known.
+
+An unfinished call ends with the marker ` <unfinished ...>`.
+The marker counts at the end of the line.
+The same words inside a quoted path or a quoted argument do not start an unfinished call.
+The parser saves the call text and waits for the matching resume line.
+A clone call in this form stays in flight.
+
+A resume line starts with `<... NAME resumed>`.
+NAME is the syscall that the resume finishes.
+The parser joins the saved call text to the resume text.
+The joined text is then one complete call.
+A resume whose NAME differs from the saved call fails the run.
+
+A resume with no saved call fails the run for a success result.
+A success result is `= 0` or `= N`.
+N stands for a numeric pid or a file descriptor.
+A result of `= ?` or `= -1` with no saved call is dropped.
+
+One resume form is `<... NAME resumed> <unfinished ...>) = ?`.
+This form is a resume with an unknown result.
+It is not a new unfinished call.
+For a clone, the child pid stays unknown.
+The clone record becomes an unknown child.
+
+A result `= -1 E...` means the call failed.
+A result `= ? ERESTART...` also means the call failed.
+A failed clone creates no child.
+The parser drops that clone record.
+The parser also clears the in-flight marker on that parent.
+
+A bare result `= ?` means strace did not read the return value.
+For a clone, a child can still exist.
+The parser keeps that clone as an unknown child.
+The parser does not record that clone as a failure.
+
+`+++ exited with N +++` ends the current generation.
+`+++ killed by SIG +++` ends the current generation.
+An in-flight clone on that process becomes an unknown child.
+The next event for that pid starts a new generation.
+The new generation does not keep the old unit.
+
+`<pid changed to L ...>` saves the call text on the current pid.
+The call continues on pid L after the switch line.
+This line does not finish the call.
+
+`L +++ superseded by execve in pid T +++` ends generation T.
+When T and L share one known owner, the parser moves the saved `execve` text from T to L.
+When T and L do not share an owner, the line fails the run.
+A later `<... execve resumed>` on L must end with `= 0`.
+Any other result on that resume fails the run.
+
 ## Process diagnostics
 
 Strace's `-Y` option supplies process names, including names for short-lived threads.
@@ -274,9 +334,15 @@ Only reported fork results supply the parent context for input accounting.
 When one buffered generation has a certain owner, the clone result adopts that generation.
 The clone entry is before that generation's first event.
 No exit of that generation is before the clone entry.
-A live generation has one creator, and the clone result names that creator.
-When another unsettled clone can still create that live generation, the trace does not adopt it yet.
-When a second result names that same generation, the trace fails and records no open for it.
+When the clone entry is before the first event of a live generation, that result adopts the generation.
+The trace records the open on that generation.
+A second result for that same generation fails the run.
+
+The recorded open stays on that generation.
+When another in-flight clone can still create a live generation, a late result waits.
+The trace records no open until that other clone is ruled out.
+When a second result names the waited generation, the trace fails.
+The trace records no open for that waited generation.
 
 When that generation has no cache input, the result does not fail the run.
 Every other result retires the buffer and fails the run.
