@@ -221,7 +221,7 @@ fn style_punctuation(text: &str, color: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bityzba::{ensures, requires};
+    use bityzba::requires;
     use jbotci_diagnostics::{
         TraceLevel, TraceOptions, TracePhase, TraceRecorder, TraceReplayOutcome,
     };
