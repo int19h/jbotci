@@ -4,6 +4,7 @@
 //! Shutdown and drop report the stored text.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -69,4 +70,58 @@ impl StubFailures {
             panic!("{}", messages.join("\n"));
         }
     }
+}
+
+const STUB_STOP_LIMIT: Duration = Duration::from_secs(1);
+
+/// Handle the outcome of a stub server task.
+/// Cancellation is a normal stop.
+/// A panic keeps its message, or uses `{label} panicked`.
+/// Any other join error panics with `{label} failed: {error}`.
+#[requires(!label.is_empty())]
+#[ensures(true)]
+fn handle_stub_task_result(result: Result<(), tokio::task::JoinError>, label: &str) {
+    match result {
+        Ok(()) => {}
+        Err(error) if error.is_cancelled() => {}
+        Err(error) if error.is_panic() => {
+            let fallback = format!("{label} panicked");
+            panic!(
+                "{}",
+                jbotci_interrupt::panic_message(error.into_panic().as_ref(), &fallback)
+            );
+        }
+        Err(error) => panic!("{label} failed: {error}"),
+    }
+}
+
+/// Await a stub server task.
+/// Cancellation is a normal stop.
+/// A panic keeps its message.
+#[requires(!label.is_empty())]
+#[ensures(true)]
+pub(crate) async fn await_stub_server(task: tokio::task::JoinHandle<()>, label: &str) {
+    handle_stub_task_result(task.await, label);
+}
+
+/// Await an aborted stub server task.
+/// The wait stops at [`STUB_STOP_LIMIT`].
+/// Cancellation is a normal stop.
+/// A panic keeps its message.
+/// A task that stays after the limit is left stopped.
+#[requires(!label.is_empty())]
+#[ensures(true)]
+pub(crate) async fn await_aborted_stub_server(task: tokio::task::JoinHandle<()>, label: &str) {
+    if let Ok(result) = tokio::time::timeout(STUB_STOP_LIMIT, task).await {
+        handle_stub_task_result(result, label);
+    }
+}
+
+/// Abort a stub server task and await it.
+/// The await stops at [`STUB_STOP_LIMIT`].
+#[requires(!label.is_empty())]
+#[ensures(true)]
+pub(crate) async fn shutdown_stub_server(task: tokio::task::JoinHandle<()>, label: &str) {
+    task.abort();
+    await_aborted_stub_server(task, label).await;
 }

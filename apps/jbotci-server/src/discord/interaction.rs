@@ -2182,60 +2182,6 @@ mod tests {
         panic!("discord handler sentinel");
     }
 
-    /// The text of a task panic.
-    /// The text is not empty.
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    fn discord_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-        jbotci_interrupt::panic_message(payload, "the discord stub server panicked")
-    }
-
-    /// Await a Discord stub task.
-    /// Cancellation is a normal stop.
-    /// A panic keeps its message.
-    #[requires(true)]
-    #[ensures(true)]
-    async fn await_discord_server(task: tokio::task::JoinHandle<()>) {
-        match task.await {
-            Ok(()) => {}
-            Err(error) if error.is_cancelled() => {}
-            Err(error) if error.is_panic() => {
-                panic!("{}", discord_panic_text(error.into_panic().as_ref()));
-            }
-            Err(error) => panic!("the discord stub server failed: {error}"),
-        }
-    }
-
-    const DISCORD_STOP_LIMIT: Duration = Duration::from_secs(1);
-
-    /// Await an aborted Discord stub task.
-    /// The wait stops at [`DISCORD_STOP_LIMIT`].
-    /// Cancellation is a normal stop.
-    /// A panic keeps its message.
-    /// A task that stays after the limit is left stopped.
-    #[requires(true)]
-    #[ensures(true)]
-    async fn await_aborted_discord_server(task: tokio::task::JoinHandle<()>) {
-        match tokio::time::timeout(DISCORD_STOP_LIMIT, task).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) if error.is_cancelled() => {}
-            Ok(Err(error)) if error.is_panic() => {
-                panic!("{}", discord_panic_text(error.into_panic().as_ref()));
-            }
-            Ok(Err(error)) => panic!("the discord stub server failed: {error}"),
-            Err(_elapsed) => {}
-        }
-    }
-
-    /// Abort a Discord stub task and await it.
-    /// The await stops at [`DISCORD_STOP_LIMIT`].
-    #[requires(true)]
-    #[ensures(true)]
-    async fn shutdown_discord_server(task: tokio::task::JoinHandle<()>) {
-        task.abort();
-        await_aborted_discord_server(task).await;
-    }
-
     /// A Discord that answers on localhost and remembers what it was asked.
     #[invariant(true)]
     #[derive(Debug)]
@@ -2305,12 +2251,14 @@ mod tests {
         assert_eq!(calls, 2);
     }
 
+    const DISCORD_STUB_LABEL: &str = "the discord stub server";
+
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
     async fn discord_server_cancellation_is_normal() {
         let task = tokio::spawn(std::future::pending::<()>());
-        shutdown_discord_server(task).await;
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     #[tokio::test]
@@ -2331,7 +2279,7 @@ mod tests {
         while !task.is_finished() {
             tokio::task::yield_now().await;
         }
-        shutdown_discord_server(task).await;
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2369,7 +2317,8 @@ mod tests {
         assert!(response.contains("500"), "{response}");
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(discord)));
         let message = caught.expect_err("the handler panic reaches drop");
-        let reported = discord_panic_text(message.as_ref());
+        let reported =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
         assert!(reported.contains("discord handler sentinel"), "{reported}");
     }
 
@@ -2389,7 +2338,8 @@ mod tests {
             });
         }));
         let message = result.expect_err("the sentinel panic is caught");
-        let text = discord_panic_text(message.as_ref());
+        let text =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
         assert!(text.contains("discord drop unwind sentinel"), "{text}");
     }
 
@@ -2402,7 +2352,7 @@ mod tests {
         while !task.is_finished() {
             tokio::task::yield_now().await;
         }
-        await_discord_server(task).await;
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2416,7 +2366,7 @@ mod tests {
         });
         tokio::task::yield_now().await;
         assert!(!task.is_finished(), "the server task is still running");
-        await_discord_server(task).await;
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     impl FakeDiscord {
@@ -2427,7 +2377,7 @@ mod tests {
         #[ensures(self.server.is_none())]
         async fn shutdown(&mut self) {
             if let Some(server) = self.server.take() {
-                shutdown_discord_server(server).await;
+                crate::stub_failure::shutdown_stub_server(server, DISCORD_STUB_LABEL).await;
             }
             self.failures.report();
         }

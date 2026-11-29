@@ -698,50 +698,14 @@ mod tests {
         }
     }
 
-    /// The text of a task panic.
-    /// The text is not empty.
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    fn task_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-        jbotci_interrupt::panic_message(payload, "the server task panicked")
-    }
-
-    /// Await a probe server task.
-    /// Cancellation is a normal stop.
-    /// A panic keeps its message.
-    #[requires(true)]
-    #[ensures(true)]
-    async fn await_probe_server(task: tokio::task::JoinHandle<()>) {
-        match task.await {
-            Ok(()) => {}
-            Err(error) if error.is_cancelled() => {}
-            Err(error) if error.is_panic() => {
-                panic!("{}", task_panic_text(error.into_panic().as_ref()));
-            }
-            Err(error) => panic!("the delivery probe server failed: {error}"),
-        }
-    }
-
-    /// Abort a probe server task and await it.
-    /// The await stops after one second.
-    /// A panic keeps its message.
-    /// A task that stays after the limit is left stopped.
+    /// Abort a probe server task, await it, and report any recorded handler failures.
     #[requires(true)]
     #[ensures(true)]
     async fn finish_probe_server(
         task: tokio::task::JoinHandle<()>,
         failures: &crate::stub_failure::StubFailures,
     ) {
-        task.abort();
-        match tokio::time::timeout(std::time::Duration::from_secs(1), task).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) if error.is_cancelled() => {}
-            Ok(Err(error)) if error.is_panic() => {
-                panic!("{}", task_panic_text(error.into_panic().as_ref()));
-            }
-            Ok(Err(error)) => panic!("the delivery probe server failed: {error}"),
-            Err(_elapsed) => {}
-        }
+        crate::stub_failure::shutdown_stub_server(task, "the delivery probe server").await;
         failures.report();
     }
 
@@ -1324,7 +1288,7 @@ mod tests {
         });
         tokio::task::yield_now().await;
         assert!(!task.is_finished(), "the server task is still running");
-        await_probe_server(task).await;
+        crate::stub_failure::await_stub_server(task, "the delivery probe server").await;
     }
 
     #[tokio::test]

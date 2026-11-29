@@ -79,12 +79,6 @@ fn socket_error_text(error: &std::io::Error) -> String {
     "socket error".to_owned()
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn pack_io_is_a_stall(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::WouldBlock || error.kind() == std::io::ErrorKind::TimedOut
-}
-
 /// Read one request line.
 /// An interrupt returns to this loop.
 /// The stop flag and the hang limit are checked on every pass.
@@ -110,45 +104,51 @@ fn read_pack_line_for(
     stop: &AtomicBool,
     limit: std::time::Duration,
 ) -> PackRead {
-    let mut line = Vec::new();
-    let mut byte = [0_u8; 1];
-    let mut progressed = std::time::Instant::now();
-    loop {
-        if stop.load(AtomicOrdering::Acquire) {
-            return new!(PackRead::Stopped);
-        }
-        if progressed.elapsed() >= limit {
-            panic!("this limit only stops a hang");
-        }
-        match std::io::Read::read(stream, &mut byte) {
-            Ok(0) => {
-                if progressed.elapsed() >= limit {
-                    panic!("this limit only stops a hang");
-                }
-                if line.is_empty() {
-                    return new!(PackRead::End);
-                }
-                return new!(PackRead::Line(String::from_utf8_lossy(&line).into_owned(),));
+    use std::cell::Cell;
+    use std::ops::ControlFlow;
+    let progressed = Cell::new(std::time::Instant::now());
+    xtask_common::stub_io::read_bytes_loop(
+        stream,
+        |_| {
+            if stop.load(AtomicOrdering::Acquire) {
+                return ControlFlow::Break(new!(PackRead::Stopped));
             }
-            Ok(_) => {
-                if progressed.elapsed() >= limit {
-                    panic!("this limit only stops a hang");
-                }
-                progressed = std::time::Instant::now();
-                line.push(byte[0]);
-                if byte[0] == b'\n' {
-                    return new!(PackRead::Line(String::from_utf8_lossy(&line).into_owned(),));
-                }
+            if progressed.get().elapsed() >= limit {
+                panic!("this limit only stops a hang");
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::Interrupted
-                    || pack_io_is_a_stall(&error) =>
-            {
-                continue;
+            ControlFlow::Continue(())
+        },
+        |line| {
+            if progressed.get().elapsed() >= limit {
+                panic!("this limit only stops a hang");
             }
-            Err(error) => return new!(PackRead::Broken(socket_error_text(&error))),
-        }
-    }
+            progressed.set(std::time::Instant::now());
+            if line.last() == Some(&b'\n') {
+                ControlFlow::Break(new!(PackRead::Line(
+                    String::from_utf8_lossy(line).into_owned(),
+                )))
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |line| {
+            if progressed.get().elapsed() >= limit {
+                panic!("this limit only stops a hang");
+            }
+            if line.is_empty() {
+                new!(PackRead::End)
+            } else {
+                new!(PackRead::Line(String::from_utf8_lossy(&line).into_owned(),))
+            }
+        },
+        |error| {
+            if xtask_common::stub_io::is_poll_stall(&error) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(new!(PackRead::Broken(socket_error_text(&error))))
+            }
+        },
+    )
 }
 
 /// Milestones and the worker result for one pack server.
@@ -217,39 +217,45 @@ fn write_pack_bytes_for(
     wake: &Condvar,
     limit: std::time::Duration,
 ) -> PackWrite {
-    let mut offset = 0;
-    let mut progressed = std::time::Instant::now();
-    while offset < bytes.len() {
-        if stop.load(AtomicOrdering::Acquire) {
-            return new!(PackWrite::Stopped);
-        }
-        if progressed.elapsed() >= limit {
-            panic!("this limit only stops a hang");
-        }
-        match std::io::Write::write(stream, &bytes[offset..]) {
-            Ok(0) => {
-                return new!(PackWrite::Broken(
-                    "the pack server write returned no bytes".to_owned(),
-                ));
+    use std::cell::Cell;
+    use std::ops::ControlFlow;
+    let progressed = Cell::new(std::time::Instant::now());
+    xtask_common::stub_io::write_bytes_loop(
+        stream,
+        bytes,
+        || {
+            if stop.load(AtomicOrdering::Acquire) {
+                return ControlFlow::Break(new!(PackWrite::Stopped));
             }
-            Ok(count) => {
-                if progressed.elapsed() >= limit {
-                    panic!("this limit only stops a hang");
-                }
-                offset += count;
-                progressed = std::time::Instant::now();
+            if progressed.get().elapsed() >= limit {
+                panic!("this limit only stops a hang");
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) if pack_io_is_a_stall(&error) => {
+            ControlFlow::Continue(())
+        },
+        |_| {
+            if progressed.get().elapsed() >= limit {
+                panic!("this limit only stops a hang");
+            }
+            progressed.set(std::time::Instant::now());
+            ControlFlow::Continue(())
+        },
+        || {
+            new!(PackWrite::Broken(
+                "the pack server write returned no bytes".to_owned(),
+            ))
+        },
+        |error| {
+            if xtask_common::stub_io::is_poll_stall(&error) {
                 if !stop.load(AtomicOrdering::Acquire) {
                     record_pack_write_stall(progress, wake);
                 }
-                continue;
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(new!(PackWrite::Broken(socket_error_text(&error))))
             }
-            Err(error) => return new!(PackWrite::Broken(socket_error_text(&error))),
-        }
-    }
-    new!(PackWrite::Done)
+        },
+        || new!(PackWrite::Done),
+    )
 }
 
 /// Record that a write stalled before the stop flag.
@@ -292,38 +298,40 @@ fn read_pack_response_header_for(
     stream: &mut impl std::io::Read,
     limit: std::time::Duration,
 ) -> String {
-    let mut bytes = Vec::new();
-    let mut buf = [0_u8; 1];
+    use std::ops::ControlFlow;
     let started = std::time::Instant::now();
-    loop {
-        if started.elapsed() >= limit {
-            panic!("this limit only stops a hang");
-        }
-        match std::io::Read::read(stream, &mut buf) {
-            Ok(0) => {
-                if started.elapsed() >= limit {
-                    panic!("this limit only stops a hang");
-                }
-                return String::from_utf8_lossy(&bytes).into_owned();
+    xtask_common::stub_io::read_bytes_loop(
+        stream,
+        |_| {
+            if started.elapsed() >= limit {
+                panic!("this limit only stops a hang");
             }
-            Ok(_) => {
-                if started.elapsed() >= limit {
-                    panic!("this limit only stops a hang");
-                }
-                bytes.push(buf[0]);
-                if bytes.ends_with(b"\r\n\r\n") {
-                    return String::from_utf8_lossy(&bytes).into_owned();
-                }
+            ControlFlow::Continue(())
+        },
+        |bytes| {
+            if started.elapsed() >= limit {
+                panic!("this limit only stops a hang");
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::Interrupted
-                    || pack_io_is_a_stall(&error) =>
-            {
-                continue;
+            if bytes.ends_with(b"\r\n\r\n") {
+                ControlFlow::Break(String::from_utf8_lossy(bytes).into_owned())
+            } else {
+                ControlFlow::Continue(())
             }
-            Err(error) => panic!("the pack response header failed: {error}"),
-        }
-    }
+        },
+        |bytes| {
+            if started.elapsed() >= limit {
+                panic!("this limit only stops a hang");
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        },
+        |error| {
+            if xtask_common::stub_io::is_poll_stall(&error) {
+                ControlFlow::Continue(())
+            } else {
+                panic!("the pack response header failed: {error}")
+            }
+        },
+    )
 }
 
 /// Read the response header from a pack client socket.
@@ -1452,7 +1460,8 @@ fn pack_receive_step(read: std::io::Result<usize>) -> PackReceiveStep {
         Ok(0) => new!(PackReceiveStep::Closed),
         Ok(count) => new!(PackReceiveStep::Bytes(count)),
         Err(error)
-            if error.kind() == std::io::ErrorKind::Interrupted || pack_io_is_a_stall(&error) =>
+            if error.kind() == std::io::ErrorKind::Interrupted
+                || xtask_common::stub_io::is_poll_stall(&error) =>
         {
             new!(PackReceiveStep::Retry)
         }

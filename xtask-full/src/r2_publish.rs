@@ -989,19 +989,6 @@ mod tests {
     const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
     const STUB_SOCKET_POLL: Duration = Duration::from_millis(100);
 
-    /// A socket poll that this loop can retry.
-    /// An interrupt, a timeout, and a would-block result are polls.
-    #[requires(true)]
-    #[ensures(true)]
-    fn stub_io_is_a_poll(error: &std::io::Error) -> bool {
-        matches!(
-            error.kind(),
-            std::io::ErrorKind::Interrupted
-                | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::WouldBlock
-        )
-    }
-
     /// Read one HTTP request head.
     /// An interrupt returns to this loop.
     /// The stop flag is checked on every pass.
@@ -1018,27 +1005,36 @@ mod tests {
         socket: &mut impl std::io::Read,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<Vec<u8>>, String> {
-        let mut request = Vec::new();
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            if request.ends_with(b"\r\n\r\n") {
-                return Ok(Some(request));
-            }
-            let mut byte = [0];
-            match socket.read(&mut byte) {
-                Ok(0) => return Ok(Some(request)),
-                Ok(_) => {
-                    request.push(byte[0]);
-                    if request.len() >= REQUEST_HEAD_LIMIT {
-                        return Err("the stub server request is longer than 16 KiB".to_owned());
-                    }
+        use std::ops::ControlFlow;
+        xtask_common::stub_io::read_bytes_loop(
+            socket,
+            |request| {
+                if stop.load(Ordering::Relaxed) {
+                    return ControlFlow::Break(Ok(None));
                 }
-                Err(error) if stub_io_is_a_poll(&error) => continue,
-                Err(error) => return Err(format!("the stub server read failed: {error}")),
-            }
-        }
+                if request.ends_with(b"\r\n\r\n") {
+                    return ControlFlow::Break(Ok(Some(std::mem::take(request))));
+                }
+                ControlFlow::Continue(())
+            },
+            |request| {
+                if request.len() >= REQUEST_HEAD_LIMIT {
+                    ControlFlow::Break(Err(
+                        "the stub server request is longer than 16 KiB".to_owned()
+                    ))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+            |request| Ok(Some(request)),
+            |error| {
+                if xtask_common::stub_io::is_poll_stall(&error) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(Err(format!("the stub server read failed: {error}")))
+                }
+            },
+        )
     }
 
     /// Write every byte.
@@ -1052,21 +1048,28 @@ mod tests {
         bytes: &[u8],
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<bool, String> {
-        let mut offset = 0;
-        while offset < bytes.len() {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
-            match socket.write(&bytes[offset..]) {
-                Ok(0) => {
-                    return Err("the stub server write returned no bytes".to_owned());
+        use std::ops::ControlFlow;
+        xtask_common::stub_io::write_bytes_loop(
+            socket,
+            bytes,
+            || {
+                if stop.load(Ordering::Relaxed) {
+                    ControlFlow::Break(Ok(false))
+                } else {
+                    ControlFlow::Continue(())
                 }
-                Ok(count) => offset += count,
-                Err(error) if stub_io_is_a_poll(&error) => continue,
-                Err(error) => return Err(format!("the stub server write failed: {error}")),
-            }
-        }
-        Ok(true)
+            },
+            |_| ControlFlow::Continue(()),
+            || Err("the stub server write returned no bytes".to_owned()),
+            |error| {
+                if xtask_common::stub_io::is_poll_stall(&error) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(Err(format!("the stub server write failed: {error}")))
+                }
+            },
+            || Ok(true),
+        )
     }
 
     /// Apply one socket option.
