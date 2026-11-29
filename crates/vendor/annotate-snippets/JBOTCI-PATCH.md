@@ -16,3 +16,10 @@ The no-graphics renderer has no layout buffer.
 The shared server policy uses this entry point for diagnostics in issue #945.
 A bound on the final capture buffer cannot control an earlier allocation inside the diagnostic renderer.
 Preprocess, the source map, and whitespace normalization allocate before the layout limit applies.
+
+A short message borrows each primary label.
+The renderer appends that label and its separator straight to the layout buffer.
+It does not build an owned copy of the label text before the layout limit applies.
+
+The package manifest ends with an empty workspace table.
+A Cargo command started in this directory uses that table.

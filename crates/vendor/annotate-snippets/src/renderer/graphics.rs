@@ -257,7 +257,8 @@ fn render_short_message(
     limit: usize,
 ) -> Result<(), fmt::Error> {
     let mut buffer = StyledBuffer::new(limit);
-    let mut labels = None;
+    // Borrow each primary label. Copying the text here would escape the layout limit.
+    let mut labels: Vec<&str> = Vec::new();
     let group = groups.first().expect("Expected at least one group");
 
     let Some(title) = &group.title else {
@@ -269,24 +270,20 @@ fn render_short_message(
         .iter()
         .find(|e| matches!(e, Element::Cause(_)))
     {
-        let labels_inner = cause
+        labels = cause
             .markers
             .iter()
             .filter_map(|ann| match &ann.label {
                 Some(msg) if ann.kind.is_primary() => {
                     if !msg.trim().is_empty() {
-                        Some(msg.to_string())
+                        Some(msg.as_ref())
                     } else {
                         None
                     }
                 }
                 _ => None,
             })
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !labels_inner.is_empty() {
-            labels = Some(labels_inner);
-        }
+            .collect::<Vec<_>>();
 
         if let Some(mut origin) = cause.to_origin() {
             let source_map = SourceMap::new(&cause.source, cause.line_start);
@@ -324,8 +321,13 @@ fn render_short_message(
         0,
     );
 
-    if let Some(labels) = labels {
-        buffer.append(0, &format!(": {labels}"), ElementStyle::NoStyle);
+    for (index, label) in labels.iter().enumerate() {
+        buffer.append(
+            0,
+            if index == 0 { ": " } else { ", " },
+            ElementStyle::NoStyle,
+        );
+        buffer.append(0, label, ElementStyle::NoStyle);
     }
 
     buffer.render(&title.level, &renderer.stylesheet, output)
@@ -2720,4 +2722,106 @@ mod test {
         let actual = format_replacements(OUTPUT_REPLACEMENTS.to_owned());
         snapbox::assert_data_eq!(actual, expected.into_data().raw());
     }
+
+    /// A small layout limit must refuse a short message before the primary
+    /// label is copied. The recorder flags an allocation at least as large as
+    /// that label.
+    #[test]
+    fn a_short_message_refuses_a_large_primary_label_under_a_small_layout_limit() {
+        let label = "L".repeat(1 << 20);
+        let report = [crate::Level::ERROR.primary_title("t").element(
+            crate::Snippet::source("ab").annotation(
+                crate::AnnotationKind::Primary
+                    .span(0..1)
+                    .label(label.as_str()),
+            ),
+        )];
+        let renderer = super::Renderer::plain().short_message(true);
+        let mut output = String::new();
+        super::alloc_probe::arm(label.len());
+        let result = renderer.render_into(report.as_slice(), &mut output, 16);
+        let probe = super::alloc_probe::disarm();
+        assert!(result.is_err());
+        assert!(probe.saw_allocation);
+        assert!(!probe.saw_label_sized);
+    }
+}
+
+#[cfg(test)]
+mod alloc_probe {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static DEPTH: Cell<bool> = const { Cell::new(false) };
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+        static LABEL_LEN: Cell<usize> = const { Cell::new(usize::MAX) };
+        static SAW_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+        static SAW_LABEL_SIZED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) struct Probe {
+        pub(super) saw_allocation: bool,
+        pub(super) saw_label_sized: bool,
+    }
+
+    pub(super) fn arm(label_len: usize) {
+        ARMED.with(|armed| armed.set(true));
+        LABEL_LEN.with(|len| len.set(label_len));
+        SAW_ALLOCATION.with(|saw| saw.set(false));
+        SAW_LABEL_SIZED.with(|saw| saw.set(false));
+    }
+
+    pub(super) fn disarm() -> Probe {
+        ARMED.with(|armed| armed.set(false));
+        Probe {
+            saw_allocation: SAW_ALLOCATION.with(|saw| saw.get()),
+            saw_label_sized: SAW_LABEL_SIZED.with(|saw| saw.get()),
+        }
+    }
+
+    fn note(size: usize) {
+        DEPTH.with(|depth| {
+            if depth.get() {
+                return;
+            }
+            depth.set(true);
+            if ARMED.with(|armed| armed.get()) {
+                SAW_ALLOCATION.with(|saw| saw.set(true));
+                if size >= LABEL_LEN.with(|len| len.get()) {
+                    SAW_LABEL_SIZED.with(|saw| saw.set(true));
+                }
+            }
+            depth.set(false);
+        });
+    }
+
+    struct Recorder;
+
+    // SAFETY: every method forwards to the system allocator after recording
+    // the requested size. Recording uses thread-local cells and does not
+    // allocate on the re-entrant path.
+    unsafe impl GlobalAlloc for Recorder {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            note(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static RECORDER: Recorder = Recorder;
 }
