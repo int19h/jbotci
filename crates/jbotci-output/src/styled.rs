@@ -472,11 +472,12 @@ pub(crate) fn is_raw_terminal_control(character: char) -> bool {
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(is_raw_terminal_control) {
+    let Some(len) = owned_control_escape_len(text) else {
         return std::borrow::Cow::Borrowed(text);
-    }
-    let mut output = String::new();
+    };
+    let mut output = String::with_capacity(len);
     push_escaped_controls(&mut output, text);
+    debug_assert_eq!(output.len(), len);
     std::borrow::Cow::Owned(output)
 }
 
@@ -486,10 +487,10 @@ pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> 
 #[requires(true)]
 #[ensures(!ret.contains('\n') && !ret.contains('\r'))]
 pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(is_single_line_control) {
+    let Some(len) = owned_field_escape_len(text) else {
         return std::borrow::Cow::Borrowed(text);
-    }
-    let mut output = String::new();
+    };
+    let mut output = String::with_capacity(len);
     for character in text.chars() {
         if is_single_line_control(character) {
             push_control_escape(&mut output, character);
@@ -497,7 +498,38 @@ pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
             output.push(character);
         }
     }
+    debug_assert_eq!(output.len(), len);
     std::borrow::Cow::Owned(output)
+}
+
+/// Owned byte length of [`escape_terminal_field`]. Zero means the text is borrowed.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn field_escape_owned_len(text: &str) -> usize {
+    owned_field_escape_len(text).unwrap_or(0)
+}
+
+/// Byte length of the escaped field the renderer receives.
+#[requires(true)]
+#[ensures(ret >= text.len() || field_escape_owned_len(text) > 0)]
+pub(crate) fn field_kept_len(text: &str) -> usize {
+    owned_field_escape_len(text).unwrap_or(text.len())
+}
+
+/// Display width of the escaped field as computed by the diagnostic renderer.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn field_kept_width(text: &str) -> usize {
+    let mut width = 0usize;
+    for character in text.chars() {
+        let step = if is_single_line_control(character) {
+            control_escape_len(character)
+        } else {
+            annotate_snippets::renderer::char_width(character)
+        };
+        width = width.saturating_add(step);
+    }
+    width
 }
 
 /// Turn CR LF and a lone CR into LF. Escape every other terminal control.
@@ -507,10 +539,153 @@ pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
 #[ensures(!ret.contains('\r'))]
 pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
     let normalized = normalize_note_breaks(text);
-    match escape_terminal_controls(normalized.as_ref()) {
-        std::borrow::Cow::Borrowed(_) => normalized,
-        std::borrow::Cow::Owned(escaped) => std::borrow::Cow::Owned(escaped),
+    let Some(len) = owned_control_escape_len(normalized.as_ref()) else {
+        return normalized;
+    };
+    let mut escaped = String::with_capacity(len);
+    push_escaped_controls(&mut escaped, normalized.as_ref());
+    debug_assert_eq!(escaped.len(), len);
+    std::borrow::Cow::Owned(escaped)
+}
+
+/// Bytes allocated while escaping one plain note.
+///
+/// `normalized` is the break-normalized copy. Zero means that step borrows.
+/// `escaped` is the control-escaped copy. Zero means that step borrows.
+/// The two copies are live together when both are non-zero.
+#[invariant(*kept_len >= *newlines)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NoteEscapeAlloc {
+    pub normalized: usize,
+    pub escaped: usize,
+    /// Byte length of the string the renderer receives.
+    pub kept_len: usize,
+    /// Newline bytes in that string.
+    pub newlines: usize,
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn note_escape_alloc(text: &str) -> NoteEscapeAlloc {
+    let has_break = text.chars().any(|character| character == '\r');
+    let escaped = escaped_len_after_note_breaks(text);
+    let (kept_len, newlines) = kept_note_shape(text);
+    new!(NoteEscapeAlloc {
+        // `normalize_note_breaks` reserves `text.len()` bytes, including spare
+        // when a CR LF pair shrinks.
+        normalized: if has_break { text.len() } else { 0 },
+        escaped: escaped.unwrap_or(0),
+        kept_len,
+        newlines,
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn kept_note_shape(text: &str) -> (usize, usize) {
+    let mut len = 0usize;
+    let mut newlines = 0usize;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let character = if character == '\r' {
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            '\n'
+        } else {
+            character
+        };
+        if is_raw_terminal_control(character) {
+            len += control_escape_len(character);
+        } else {
+            if character == '\n' {
+                newlines += 1;
+            }
+            len += character.len_utf8();
+        }
     }
+    (len, newlines)
+}
+
+/// Owned normalize bytes and an upper bound on title cells for an escaped field.
+///
+/// The primary title is normalized after escaping. A borrowed title has no
+/// normalize allocation. Cells still cover the escaped text.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn normalized_field_charge(text: &str) -> (usize, usize) {
+    let mut normalized = 0usize;
+    let mut replaced = false;
+    for character in text.chars() {
+        if is_single_line_control(character) {
+            normalized += control_escape_len(character);
+        } else {
+            if annotate_snippets::renderer::char_is_normalized(character) {
+                replaced = true;
+            }
+            normalized += annotate_snippets::renderer::normalized_char_len(character);
+        }
+    }
+    (if replaced { normalized } else { 0 }, normalized)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn owned_control_escape_len(text: &str) -> Option<usize> {
+    let mut replaced = false;
+    let mut len = 0usize;
+    for character in text.chars() {
+        if is_raw_terminal_control(character) {
+            replaced = true;
+            len += control_escape_len(character);
+        } else {
+            len += character.len_utf8();
+        }
+    }
+    replaced.then_some(len)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn owned_field_escape_len(text: &str) -> Option<usize> {
+    let mut replaced = false;
+    let mut len = 0usize;
+    for character in text.chars() {
+        if is_single_line_control(character) {
+            replaced = true;
+            len += control_escape_len(character);
+        } else {
+            len += character.len_utf8();
+        }
+    }
+    replaced.then_some(len)
+}
+
+/// Escaped length of the break-normalized note.
+/// `None` means the escape step borrows.
+#[requires(true)]
+#[ensures(true)]
+fn escaped_len_after_note_breaks(text: &str) -> Option<usize> {
+    let mut replaced = false;
+    let mut len = 0usize;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let character = if character == '\r' {
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            '\n'
+        } else {
+            character
+        };
+        if is_raw_terminal_control(character) {
+            replaced = true;
+            len += control_escape_len(character);
+        } else {
+            len += character.len_utf8();
+        }
+    }
+    replaced.then_some(len)
 }
 
 /// Turn CR LF and a lone CR into LF. Keep every other byte.
@@ -574,7 +749,7 @@ fn push_control_escape(output: &mut String, character: char) {
 
 #[requires(true)]
 #[ensures(ret == 5 || ret == 6)]
-fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usize {
+pub(crate) fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usize {
     let code = character as u32;
     let hex = b"0123456789abcdef";
     bytes[0] = b'\\';

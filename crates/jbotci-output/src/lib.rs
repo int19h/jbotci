@@ -14,6 +14,7 @@ pub use brackets::{
     pretty_morphology_brackets_with_limit,
 };
 pub mod budget;
+mod diagnostic_bound;
 mod diagnostics;
 mod indentation;
 mod json;

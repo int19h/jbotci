@@ -32,7 +32,9 @@ impl<'a> SourceMap<'a> {
 
         let mut current_index = 0;
 
-        let mut mapping = vec![];
+        // The line count is known before the records are stored. `with_capacity`
+        // requests that many slots and no geometric spare.
+        let mut mapping = Vec::with_capacity(source_line_count(source));
         for (idx, (line, end_line)) in CursorLines::new(source).enumerate() {
             let line_length = line.len();
             let line_range = current_index..current_index + line_length;
@@ -158,17 +160,35 @@ impl<'a> SourceMap<'a> {
             panic!("Annotation range `{bigger:?}` is beyond the end of buffer `{source_len}`")
         }
 
-        let mut annotated_line_infos = self
-            .lines
-            .iter()
-            .map(|info| AnnotatedLineInfo {
+        let line_count = self.lines.len();
+        let origin = self.lines.first().map(|info| info.line_index).unwrap_or(0);
+        // One record per source line. Folding later drops some records but does not
+        // shrink this allocation, so the preflight charges `line_count` slots.
+        let mut annotated_line_infos = Vec::with_capacity(line_count);
+        for info in &self.lines {
+            annotated_line_infos.push(AnnotatedLineInfo {
                 line: info.line,
                 line_index: info.line_index,
-                annotations: vec![],
+                annotations: Vec::new(),
                 keep: false,
-            })
-            .collect::<Vec<_>>();
-        let mut multiline_annotations = vec![];
+            });
+        }
+
+        let mut single_count = 0usize;
+        let mut multi_count = 0usize;
+        for annotation in &annotations {
+            if annotation.kind == AnnotationKind::Visible {
+                continue;
+            }
+            let (lo, hi) = self.span_to_locations(annotation.span.clone());
+            if lo.line == hi.line {
+                single_count += 1;
+            } else {
+                multi_count += 1;
+            }
+        }
+        let mut singles: Vec<(usize, LineAnnotation<'a>)> = Vec::with_capacity(single_count);
+        let mut multiline_annotations = Vec::with_capacity(multi_count);
 
         for Annotation {
             span,
@@ -195,15 +215,17 @@ impl<'a> SourceMap<'a> {
             }
 
             if lo.line == hi.line {
-                let line_ann = LineAnnotation {
-                    start: lo,
-                    end: hi,
-                    kind,
-                    label,
-                    annotation_type: LineAnnotationType::Singleline,
-                    highlight_source,
-                };
-                self.add_annotation_to_file(&mut annotated_line_infos, lo.line, line_ann);
+                singles.push((
+                    lo.line,
+                    LineAnnotation {
+                        start: lo,
+                        end: hi,
+                        kind,
+                        label,
+                        annotation_type: LineAnnotationType::Singleline,
+                        highlight_source,
+                    },
+                ));
             } else {
                 multiline_annotations.push(MultilineAnnotation {
                     depth: 1,
@@ -217,29 +239,45 @@ impl<'a> SourceMap<'a> {
             }
         }
 
-        let mut primary_spans = vec![];
-
-        // Find overlapping multiline annotations, put them at different depths
+        // Find overlapping multiline annotations, put them at different depths.
+        // The outer kind is the kind from before this loop. A side vector keeps
+        // that kind. The annotation vector itself is not cloned.
         multiline_annotations.sort_by_key(|ml| (ml.start.line, usize::MAX - ml.end.line));
-        for (outer_i, ann) in multiline_annotations.clone().into_iter().enumerate() {
-            if ann.kind.is_primary() {
-                primary_spans.push((ann.start, ann.end));
+        let mut original_kinds = Vec::with_capacity(multiline_annotations.len());
+        for ann in &multiline_annotations {
+            original_kinds.push(ann.kind);
+        }
+        let mut primary_spans = Vec::with_capacity(multiline_annotations.len());
+        for outer_i in 0..multiline_annotations.len() {
+            let ann_start = multiline_annotations[outer_i].start;
+            let ann_end = multiline_annotations[outer_i].end;
+            let ann_kind = original_kinds[outer_i];
+            if ann_kind.is_primary() {
+                primary_spans.push((ann_start, ann_end));
             }
-            for (inner_i, a) in &mut multiline_annotations.iter_mut().enumerate() {
-                // Move all other multiline annotations overlapping with this one
-                // one level to the right.
-                if !ann.same_span(a)
-                    && num_overlap(ann.start.line, ann.end.line, a.start.line, a.end.line, true)
+            for inner_i in 0..multiline_annotations.len() {
+                let inner_start = multiline_annotations[inner_i].start;
+                let inner_end = multiline_annotations[inner_i].end;
+                let same_span =
+                    multiline_annotations[outer_i].same_span(&multiline_annotations[inner_i]);
+                if !same_span
+                    && num_overlap(
+                        ann_start.line,
+                        ann_end.line,
+                        inner_start.line,
+                        inner_end.line,
+                        true,
+                    )
                 {
-                    a.increase_depth();
-                } else if ann.same_span(a) && outer_i != inner_i {
-                    a.overlaps_exactly = true;
+                    multiline_annotations[inner_i].increase_depth();
+                } else if same_span && outer_i != inner_i {
+                    multiline_annotations[inner_i].overlaps_exactly = true;
                 } else {
-                    if primary_spans
-                        .iter()
-                        .any(|(s, e)| a.start == *s && a.end == *e)
-                    {
-                        a.kind = AnnotationKind::Primary;
+                    if primary_spans.iter().any(|(start, end)| {
+                        multiline_annotations[inner_i].start == *start
+                            && multiline_annotations[inner_i].end == *end
+                    }) {
+                        multiline_annotations[inner_i].kind = AnnotationKind::Primary;
                     }
                     break;
                 }
@@ -254,69 +292,55 @@ impl<'a> SourceMap<'a> {
         for a in &mut multiline_annotations {
             a.depth = max_depth - a.depth + 1;
         }
-        for ann in multiline_annotations {
-            let mut end_ann = ann.as_end();
-            if ann.overlaps_exactly {
-                end_ann.annotation_type = LineAnnotationType::Singleline;
-            } else {
-                // avoid output like
-                //
-                //  |        foo(
-                //  |   _____^
-                //  |  |_____|
-                //  | ||         bar,
-                //  | ||     );
-                //  | ||      ^
-                //  | ||______|
-                //  |  |______foo
-                //  |         baz
-                //
-                // and instead get
-                //
-                //  |       foo(
-                //  |  _____^
-                //  | |         bar,
-                //  | |     );
-                //  | |      ^
-                //  | |      |
-                //  | |______foo
-                //  |        baz
-                self.add_annotation_to_file(
-                    &mut annotated_line_infos,
-                    ann.start.line,
-                    ann.as_start(),
-                );
-                // 4 is the minimum vertical length of a multiline span when presented: two lines
-                // of code and two lines of underline. This is not true for the special case where
-                // the beginning doesn't have an underline, but the current logic seems to be
-                // working correctly.
-                let middle = min(ann.start.line + 4, ann.end.line);
-                // We'll show up to 4 lines past the beginning of the multispan start.
-                // We will *not* include the tail of lines that are only whitespace, a comment or
-                // a bare delimiter.
-                let filter = |s: &str| {
-                    let s = s.trim();
-                    // Consider comments as empty, but don't consider docstrings to be empty.
-                    !(s.starts_with("//") && !(s.starts_with("///") || s.starts_with("//!")))
-                        // Consider lines with nothing but whitespace, a single delimiter as empty.
-                        && !["", "{", "}", "(", ")", "[", "]"].contains(&s)
-                };
-                let until = (ann.start.line..middle)
-                    .rev()
-                    .filter_map(|line| self.get_line(line).map(|s| (line + 1, s)))
-                    .find(|(_, s)| filter(s))
-                    .map_or(ann.start.line, |(line, _)| line);
-                for line in ann.start.line + 1..until {
-                    // Every `|` that joins the beginning of the span (`___^`) to the end (`|__^`).
-                    self.add_annotation_to_file(&mut annotated_line_infos, line, ann.as_line());
-                }
-                let line_end = ann.end.line - 1;
-                let end_is_empty = self.get_line(line_end).is_some_and(|s| !filter(s));
-                if middle < line_end && !end_is_empty {
-                    self.add_annotation_to_file(&mut annotated_line_infos, line_end, ann.as_line());
-                }
+
+        // The place count is known before the per-line vectors grow.
+        // `reserve_exact` requests that many slots and no geometric spare.
+        let mut counts = vec![0usize; line_count];
+        for (line_index, _) in &singles {
+            counts[line_index - origin] += 1;
+        }
+        for ann in &multiline_annotations {
+            for_each_multiline_place(
+                ann.start.line,
+                ann.end.line,
+                ann.overlaps_exactly,
+                |line| self.get_line(line),
+                |line, _place| {
+                    counts[line - origin] += 1;
+                },
+            );
+        }
+        for (slot, count) in counts.iter().copied().enumerate() {
+            if count > 0 {
+                annotated_line_infos[slot].annotations.reserve_exact(count);
             }
-            self.add_annotation_to_file(&mut annotated_line_infos, end_ann.end.line, end_ann);
+        }
+        drop(counts);
+
+        for (line_index, line_ann) in singles {
+            self.add_annotation_to_file(&mut annotated_line_infos, line_index, line_ann);
+        }
+        for ann in multiline_annotations {
+            for_each_multiline_place(
+                ann.start.line,
+                ann.end.line,
+                ann.overlaps_exactly,
+                |line| self.get_line(line),
+                |line, place| {
+                    let line_ann = match place {
+                        MultilinePlace::Start => ann.as_start(),
+                        MultilinePlace::Line => ann.as_line(),
+                        MultilinePlace::End => {
+                            let mut end_ann = ann.as_end();
+                            if ann.overlaps_exactly {
+                                end_ann.annotation_type = LineAnnotationType::Singleline;
+                            }
+                            end_ann
+                        }
+                    };
+                    self.add_annotation_to_file(&mut annotated_line_infos, line, line_ann);
+                },
+            );
         }
 
         if fold {
@@ -343,10 +367,13 @@ impl<'a> SourceMap<'a> {
                 .iter()
                 .find(|l| l.line_index == line_index)
                 .unwrap();
+            annotated_line_infos.reserve_exact(1);
+            let mut annotations = Vec::with_capacity(1);
+            annotations.push(line_ann);
             annotated_line_infos.push(AnnotatedLineInfo {
                 line: info.line,
                 line_index,
-                annotations: vec![line_ann],
+                annotations,
                 keep: false,
             });
             annotated_line_infos.sort_by_key(|l| l.line_index);
@@ -365,10 +392,11 @@ impl<'a> SourceMap<'a> {
                 .iter()
                 .find(|l| l.line_index == line_index)
                 .unwrap();
+            annotated_line_infos.reserve_exact(1);
             annotated_line_infos.push(AnnotatedLineInfo {
                 line: info.line,
                 line_index,
-                annotations: vec![],
+                annotations: Vec::new(),
                 keep: true,
             });
             annotated_line_infos.sort_by_key(|l| l.line_index);
@@ -662,6 +690,105 @@ pub(crate) struct Loc {
     pub(crate) byte: usize,
 }
 
+/// Lines of a multiline span that can show the head of the span, including the start line.
+/// The body loop then keeps at most three lines inside that window.
+pub(crate) const MULTILINE_HEAD_LINES: usize = 4;
+
+/// One multiline marker places at most this many [`LineAnnotation`]s.
+/// The places are the start, at most three body lines, one bar before the end, and the end.
+pub(crate) const MAX_LINE_ANNOTATIONS_PER_MARKER: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MultilinePlace {
+    Start,
+    Line,
+    End,
+}
+
+/// A line that still shows source inside a multiline span.
+/// A comment, a blank line, or a lone delimiter does not.
+pub(crate) fn multiline_body_line(line: &str) -> bool {
+    let line = line.trim();
+    !(line.starts_with("//") && !(line.starts_with("///") || line.starts_with("//!")))
+        && !["", "{", "}", "(", ")", "[", "]"].contains(&line)
+}
+
+/// Visit each source line that receives one piece of a multiline span.
+/// `overlaps_exactly` keeps only the end line.
+pub(crate) fn for_each_multiline_place<'source>(
+    start_line: usize,
+    end_line: usize,
+    overlaps_exactly: bool,
+    mut line_at: impl FnMut(usize) -> Option<&'source str>,
+    mut visit: impl FnMut(usize, MultilinePlace),
+) {
+    let mut visits = 0usize;
+    let mut visit = |line, place| {
+        visits += 1;
+        debug_assert!(visits <= MAX_LINE_ANNOTATIONS_PER_MARKER);
+        visit(line, place);
+    };
+    if overlaps_exactly {
+        visit(end_line, MultilinePlace::End);
+        return;
+    }
+    visit(start_line, MultilinePlace::Start);
+    let middle = min(start_line + MULTILINE_HEAD_LINES, end_line);
+    let until = (start_line..middle)
+        .rev()
+        .filter_map(|line| line_at(line).map(|text| (line + 1, multiline_body_line(text))))
+        .find(|(_, keep)| *keep)
+        .map_or(start_line, |(line, _)| line);
+    for line in start_line + 1..until {
+        visit(line, MultilinePlace::Line);
+    }
+    let line_end = end_line - 1;
+    let end_is_empty = line_at(line_end).is_some_and(|text| !multiline_body_line(text));
+    if middle < line_end && !end_is_empty {
+        visit(line_end, MultilinePlace::Line);
+    }
+    visit(end_line, MultilinePlace::End);
+}
+
+/// Line count for [`SourceMap::new`]. An empty source is one empty line.
+/// A trailing newline does not add a line.
+pub(crate) fn source_line_count(source: &str) -> usize {
+    if source.is_empty() {
+        1
+    } else {
+        CursorLines::new(source).count()
+    }
+}
+
+/// One source line. `start` is the byte offset of the line body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SourceLine<'a> {
+    pub(crate) start: usize,
+    pub(crate) body: &'a str,
+    pub(crate) ending: usize,
+}
+
+pub(crate) fn for_each_source_line(source: &str, mut visit: impl FnMut(SourceLine<'_>)) {
+    if source.is_empty() {
+        visit(SourceLine {
+            start: 0,
+            body: "",
+            ending: 0,
+        });
+        return;
+    }
+    let mut offset = 0usize;
+    for (body, ending) in CursorLines::new(source) {
+        let ending = ending.len();
+        visit(SourceLine {
+            start: offset,
+            body,
+            ending,
+        });
+        offset += body.len() + ending;
+    }
+}
+
 struct CursorLines<'a>(&'a str);
 
 impl CursorLines<'_> {
@@ -843,5 +970,27 @@ fn as_substr<'a>(original: &'a str, suggestion: &'a str) -> Option<(usize, &'a s
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_LINE_ANNOTATIONS_PER_MARKER, SourceMap};
+    use crate::AnnotationKind;
+
+    #[test]
+    fn a_long_multiline_span_places_at_most_six_annotations() {
+        let mut source = String::new();
+        for _ in 0..20 {
+            source.push_str("x\n");
+        }
+        let map = SourceMap::new(&source, 0);
+        let annotation = AnnotationKind::Primary.span(0..source.len()).label("end");
+        let (_depth, lines) = map.annotated_lines(vec![annotation], true);
+        let placed = lines
+            .iter()
+            .map(|line| line.annotations.len())
+            .sum::<usize>();
+        assert_eq!(placed, MAX_LINE_ANNOTATIONS_PER_MARKER);
     }
 }

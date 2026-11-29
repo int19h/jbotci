@@ -60,44 +60,6 @@ pub fn render_diagnostics(
     )
 }
 
-/// Bytes of line records the renderer allocates before it folds.
-///
-/// `LineInfo` is a borrowed string and four `usize` fields: 16 + 32 = 48.
-/// `AnnotatedLineInfo` is a borrowed string, one `usize`, one `Vec`, and one `bool`:
-/// 16 + 8 + 24 + 1, padded to 56.
-/// Both vectors exist before folding drops unannotated lines.
-const DIAGNOSTIC_LINE_RECORD_BYTES: usize = 48 + 56;
-
-#[requires(true)]
-#[ensures(ret >= 1)]
-fn diagnostic_line_count(source: &str) -> usize {
-    if source.is_empty() {
-        return 1;
-    }
-    let newlines = source.bytes().filter(|byte| *byte == b'\n').count();
-    if source.as_bytes().last() == Some(&b'\n') {
-        newlines
-    } else {
-        newlines + 1
-    }
-}
-
-#[requires(true)]
-#[ensures(!unlimited || !ret)]
-#[ensures(remaining == usize::MAX -> !ret)]
-fn diagnostic_source_exceeds_budget(source: &str, remaining: usize, unlimited: bool) -> bool {
-    if unlimited || remaining == usize::MAX {
-        return false;
-    }
-    if source.len() > remaining {
-        return true;
-    }
-    match diagnostic_line_count(source).checked_mul(DIAGNOSTIC_LINE_RECORD_BYTES) {
-        Some(bytes) => bytes > remaining,
-        None => true,
-    }
-}
-
 #[requires(!source_label.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn render_diagnostics_with_limit(
@@ -112,26 +74,43 @@ pub fn render_diagnostics_with_limit(
     }
     let renderer = diagnostic_renderer(options);
     let mut output = OutputBudget::new(limit).writer();
-    let source_label = crate::styled::escape_terminal_field(source_label);
-    let unlimited = limit.get() == usize::MAX;
+    let limited = limit.get() != usize::MAX;
+    let mut escaped_label: Option<Cow<'_, str>> = None;
     for diagnostic in diagnostics {
         let remaining =
             ByteLimit::new(output.remaining()).ok_or_else(|| OutputError::Limit { limit })?;
-        if diagnostic_source_exceeds_budget(source, remaining.get(), unlimited) {
-            return Err(OutputError::Limit { limit });
+        if limited {
+            let escaped_label_live = match &escaped_label {
+                Some(Cow::Owned(text)) => text.capacity(),
+                _ => 0,
+            };
+            let _charge = crate::diagnostic_bound::diagnostic_heap_charge(
+                source_label,
+                source,
+                diagnostic,
+                options,
+                output.as_bytes().len(),
+                output.capacity(),
+                escaped_label_live,
+                limit.get(),
+            )
+            .filter(|charge| charge.total <= limit.get())
+            .ok_or(OutputError::Limit { limit })?;
         }
+        if escaped_label.is_none() {
+            escaped_label = Some(crate::styled::escape_terminal_field(source_label));
+        }
+        let source_label = escaped_label.as_ref().expect("label escaped above");
         let message = crate::styled::escape_terminal_field(&diagnostic.message);
         let code = crate::styled::escape_terminal_field(&diagnostic.code);
-        let notes = diagnostic
-            .notes
-            .iter()
-            .map(|note| crate::styled::escape_terminal_note(note))
-            .collect::<Vec<_>>();
-        let label_messages = diagnostic
-            .labels
-            .iter()
-            .map(|label| crate::styled::escape_terminal_field(&label.message))
-            .collect::<Vec<_>>();
+        let mut notes = Vec::with_capacity(diagnostic.notes.len());
+        for note in &diagnostic.notes {
+            notes.push(crate::styled::escape_terminal_note(note));
+        }
+        let mut label_messages = Vec::with_capacity(diagnostic.labels.len());
+        for label in &diagnostic.labels {
+            label_messages.push(crate::styled::escape_terminal_field(&label.message));
+        }
         let group = diagnostic_group(
             source_label.as_ref(),
             source,
@@ -142,6 +121,7 @@ pub fn render_diagnostics_with_limit(
             &notes,
             options,
             remaining,
+            limited,
         )?;
         renderer
             .render_into(&[group], &mut output, remaining.get())
@@ -169,40 +149,74 @@ fn diagnostic_group<'diagnostic>(
     notes: &'diagnostic [Cow<'diagnostic, str>],
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
+    limited: bool,
 ) -> Result<Group<'diagnostic>, OutputError> {
-    let annotations = diagnostic
-        .labels
-        .iter()
-        .zip(label_messages)
-        .map(|(label, label_message)| annotation_for_label(label, label_message.as_ref()))
-        .collect::<Vec<_>>();
     let snippet = Snippet::source(source)
         .line_start(1)
         .path(source_label)
-        .annotations(annotations);
+        .annotations(
+            diagnostic
+                .labels
+                .iter()
+                .zip(label_messages)
+                .map(|(label, label_message)| annotation_for_label(label, label_message.as_ref())),
+        );
+    let visible_styled = diagnostic
+        .styled_notes
+        .iter()
+        .filter(|note| note.mode.visible_in(options.detail))
+        .count();
     let mut group = Group::with_title(
         severity_level(diagnostic.severity)
             .primary_title(message)
             .id(code),
-    )
-    .element(snippet);
+    );
+    // The snippet, each plain note, and each visible styled note.
+    group.reserve_elements(1 + notes.len() + visible_styled);
+    group = group.element(snippet);
 
     for note in notes {
         group = group.element(Level::NOTE.message(note.as_ref()));
     }
-    let mut remaining = limit.get();
-    for note in &diagnostic.styled_notes {
-        if note.mode.visible_in(options.detail) {
-            let note_limit =
-                ByteLimit::new(remaining).ok_or_else(|| OutputError::Limit { limit })?;
-            let rendered = render_styled_note_with_limit(note, options, note_limit)
-                .map_err(|error| OutputError::from_render_io(error, limit))?;
-            let rendered = crate::styled::normalize_terminal_breaks(&rendered).into_owned();
-            remaining -= rendered.len();
-            group = group.element(Level::NOTE.message(rendered));
+    if limited {
+        for note in &diagnostic.styled_notes {
+            if note.mode.visible_in(options.detail) {
+                let bound = crate::diagnostic_bound::styled_note_bound(note, options)
+                    .ok_or(OutputError::Limit { limit })?;
+                let note_limit = ByteLimit::new(bound.output_bytes.max(1))
+                    .ok_or(OutputError::Limit { limit })?;
+                let rendered = render_styled_note_with_limit(note, options, note_limit)
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
+                group = group.element(Level::NOTE.message(kept_styled_note(&rendered)));
+            }
+        }
+    } else {
+        let mut remaining = limit.get();
+        for note in &diagnostic.styled_notes {
+            if note.mode.visible_in(options.detail) {
+                let note_limit =
+                    ByteLimit::new(remaining).ok_or_else(|| OutputError::Limit { limit })?;
+                let rendered = render_styled_note_with_limit(note, options, note_limit)
+                    .map_err(|error| OutputError::from_render_io(error, limit))?;
+                let kept = kept_styled_note(&rendered);
+                remaining -= kept.len();
+                group = group.element(Level::NOTE.message(kept));
+            }
         }
     }
     Ok(group)
+}
+
+/// Keep one styled note at the normalized length.
+///
+/// The renderer string can have spare capacity. The stored note does not.
+#[requires(true)]
+#[ensures(ret.len() == crate::styled::normalize_terminal_breaks(rendered).len())]
+fn kept_styled_note(rendered: &str) -> String {
+    let normalized = crate::styled::normalize_terminal_breaks(rendered);
+    let mut kept = String::with_capacity(normalized.len());
+    kept.push_str(normalized.as_ref());
+    kept
 }
 
 #[requires(true)]
@@ -450,6 +464,10 @@ fn push_visible_run(
         }
     }
     *line_width += width;
+    let extra = visible_text.len();
+    if line_text.len().saturating_add(extra) > line_text.capacity() {
+        line_text.reserve_exact(extra);
+    }
     line_text.push_str(visible_text);
     Ok(())
 }
@@ -493,32 +511,27 @@ fn visible_segment_text<'text>(
 ) -> std::io::Result<Cow<'text, str>> {
     match (color, role) {
         (false, DiagnosticTextRole::SpecificWord) => {
-            let limit = ByteLimit::new(remaining).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "diagnostic byte limit reached",
-                )
-            })?;
-            Ok(Cow::Owned(crate::budget::bounded_format(
-                format_args!("{{{text}}}"),
-                limit,
-            )?))
+            let len = text.len().checked_add(2).ok_or_else(note_byte_limit)?;
+            if len > remaining {
+                return Err(note_byte_limit());
+            }
+            let mut owned = String::with_capacity(len);
+            owned.push('{');
+            owned.push_str(text);
+            owned.push('}');
+            Ok(Cow::Owned(owned))
         }
         (true, DiagnosticTextRole::WordCategory) => {
-            let limit = ByteLimit::new(remaining).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "diagnostic byte limit reached",
-                )
-            })?;
-            let mut lowercase = OutputBudget::new(limit).writer();
-            for character in text.chars().flat_map(char::to_lowercase) {
-                let mut bytes = [0; 4];
-                lowercase.write_all(character.encode_utf8(&mut bytes).as_bytes())?;
+            let len = lowercase_byte_len(text);
+            if len > remaining {
+                return Err(note_byte_limit());
             }
-            Ok(Cow::Owned(
-                lowercase.into_string().expect("lowercase text is UTF-8"),
-            ))
+            let mut owned = String::with_capacity(len);
+            for character in text.chars().flat_map(char::to_lowercase) {
+                owned.push(character);
+            }
+            debug_assert_eq!(owned.len(), len);
+            Ok(Cow::Owned(owned))
         }
         _ => Ok(Cow::Borrowed(text)),
     }
@@ -535,12 +548,34 @@ fn continuation_indent(line_text: &str) -> String {
     let leading_spaces = &line_text[..leading_spaces_len];
     let rest = &line_text[leading_spaces_len..];
     if rest.starts_with("- ") {
-        format!("{leading_spaces}  ")
+        let mut owned = String::with_capacity(leading_spaces.len().saturating_add(2));
+        owned.push_str(leading_spaces);
+        owned.push_str("  ");
+        owned
     } else if !leading_spaces.is_empty() {
         leading_spaces.to_owned()
     } else {
         "  ".to_owned()
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn note_byte_limit() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::FileTooLarge,
+        "diagnostic byte limit reached",
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn lowercase_byte_len(text: &str) -> usize {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .fold(0usize, |total, character| {
+            total.saturating_add(character.len_utf8())
+        })
 }
 
 #[requires(terminal_width > 0)]
@@ -1178,40 +1213,70 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn a_source_longer_than_the_budget_is_refused_before_the_snippet() {
-        // One line costs 48 + 56 = 104 record bytes, which is under this budget.
-        // The source itself is longer than the budget, so the length check is the one that fires.
+        // The charge is the renderer heap, not the source length.
+        // One byte under the charge refuses. The charge itself renders.
         let source = "a".repeat(200);
         let diagnostic = primary_on_first_byte(&source);
         let options = plain_options();
-        let limited = render_diagnostics_with_limit(
+        let charge = crate::diagnostic_bound::diagnostic_heap_charge(
+            "<input>",
+            &source,
+            &diagnostic,
+            options,
+            0,
+            0,
+            0,
+            usize::MAX,
+        )
+        .expect("charge");
+        let refused = render_diagnostics_with_limit(
+            "<input>",
+            &source,
+            &[diagnostic.clone()],
+            options,
+            ByteLimit::new(charge.total - 1).expect("positive limit"),
+        );
+        assert!(
+            matches!(refused, Err(OutputError::Limit { .. })),
+            "{refused:?}"
+        );
+        let rendered = render_diagnostics_with_limit(
             "<input>",
             &source,
             &[diagnostic],
             options,
-            ByteLimit::new(150).expect("positive limit"),
-        );
-        assert!(
-            matches!(limited, Err(OutputError::Limit { .. })),
-            "{limited:?}"
-        );
+            ByteLimit::new(charge.total).expect("positive limit"),
+        )
+        .expect("the charge fits");
+        assert!(rendered.contains('a'), "{rendered}");
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn many_lines_are_refused_when_their_records_exceed_the_budget() {
-        // `LineInfo` is 48 bytes and `AnnotatedLineInfo` is 56. The product is 104 per line.
-        // The source is shorter than the budget. Twenty lines cost 2,080 record bytes.
+        // Twenty line records exceed a budget that still holds the source text.
         let source = format!("a{}", "\n".repeat(20));
-        assert!(source.len() <= 104);
         let diagnostic = primary_on_first_byte(&source);
         let options = plain_options();
+        let charge = crate::diagnostic_bound::diagnostic_heap_charge(
+            "<input>",
+            &source,
+            &diagnostic,
+            options,
+            0,
+            0,
+            0,
+            usize::MAX,
+        )
+        .expect("charge");
+        assert!(charge.line_record_bytes > source.len(), "{charge:?}");
         let limited = render_diagnostics_with_limit(
             "<input>",
             &source,
             &[diagnostic],
             options,
-            ByteLimit::new(104).expect("positive limit"),
+            ByteLimit::new(charge.total - 1).expect("positive limit"),
         );
         assert!(
             matches!(limited, Err(OutputError::Limit { .. })),

@@ -69,6 +69,9 @@ impl StyledBuffer {
             if !self.set_bytes(self.bytes.checked_add(extra_newlines)) {
                 return false;
             }
+            if self.limit != usize::MAX && count > self.lines.capacity() {
+                self.lines.reserve_exact(count - self.lines.len());
+            }
             self.lines.resize(count, Vec::new());
         }
         true
@@ -126,9 +129,62 @@ impl StyledBuffer {
             return;
         }
         if padding > 0 {
-            self.lines[line].resize(count, StyledChar::SPACE);
+            let row = &mut self.lines[line];
+            if self.limit != usize::MAX && count > row.capacity() {
+                row.reserve_exact(count - row.len());
+            }
+            row.resize(count, StyledChar::SPACE);
         }
         self.lines[line][col] = StyledChar::new(chr, style);
+    }
+
+    /// Writes `chr` across `col_from..col_to` with one budget check and at most one resize.
+    pub(crate) fn put_repeat(
+        &mut self,
+        line: usize,
+        col_from: usize,
+        col_to: usize,
+        chr: char,
+        style: ElementStyle,
+    ) {
+        if col_from >= col_to {
+            return;
+        }
+        if !self.ensure_lines(line) {
+            return;
+        }
+        let line_len = self.lines[line].len();
+        let gap = col_from.saturating_sub(line_len);
+        let overlap_end = col_to.min(line_len);
+        let removed = if col_from < overlap_end {
+            self.lines[line][col_from..overlap_end]
+                .iter()
+                .map(|cell| cell.ch.len_utf8())
+                .sum::<usize>()
+        } else {
+            0
+        };
+        let added = (col_to - col_from).checked_mul(chr.len_utf8());
+        let bytes = added.and_then(|added| {
+            self.bytes
+                .checked_add(gap)
+                .and_then(|bytes| bytes.checked_add(added))
+                .and_then(|bytes| bytes.checked_sub(removed))
+        });
+        if !self.set_bytes(bytes) {
+            return;
+        }
+        let row = &mut self.lines[line];
+        if col_to > row.len() {
+            if self.limit != usize::MAX && col_to > row.capacity() {
+                row.reserve_exact(col_to - row.len());
+            }
+            row.resize(col_to, StyledChar::SPACE);
+        }
+        let cell = StyledChar::new(chr, style);
+        for slot in &mut row[col_from..col_to] {
+            *slot = cell;
+        }
     }
 
     /// Sets `string` with `style` for given `line`, starting from `col`.
@@ -168,6 +224,9 @@ impl StyledBuffer {
         }
         let row = &mut self.lines[line];
         if new_len > row.len() {
+            if self.limit != usize::MAX && new_len > row.capacity() {
+                row.reserve_exact(new_len - row.len());
+            }
             row.resize(new_len, StyledChar::SPACE);
         }
         for (offset, chr) in string.chars().enumerate() {
@@ -300,5 +359,25 @@ mod bounded_tests {
         assert!(buffer.exceeded);
         assert_eq!(buffer.lines[0].capacity(), 0);
         assert_eq!(buffer.bytes, 0);
+    }
+
+    #[test]
+    fn put_repeat_accounts_for_gap_overlap_and_refuses_before_resize() {
+        let mut buffer = StyledBuffer::new(4);
+        buffer.put_repeat(0, 2, 5, '^', ElementStyle::UnderlinePrimary);
+        assert!(buffer.exceeded);
+        assert_eq!(buffer.lines[0].capacity(), 0);
+        assert_eq!(buffer.bytes, 0);
+
+        let mut buffer = StyledBuffer::new(6);
+        buffer.put_repeat(0, 2, 5, '^', ElementStyle::UnderlinePrimary);
+        assert!(!buffer.exceeded);
+        assert_eq!(buffer.bytes, 5);
+        assert_eq!(buffer.lines[0].len(), 5);
+        assert_eq!(buffer.lines[0].capacity(), 5);
+        // Overwriting an existing range does not double-count.
+        buffer.put_repeat(0, 2, 5, '-', ElementStyle::UnderlineSecondary);
+        assert!(!buffer.exceeded);
+        assert_eq!(buffer.bytes, 5);
     }
 }

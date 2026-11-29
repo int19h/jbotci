@@ -1,8 +1,7 @@
 // Most of this file is adapted from https://github.com/rust-lang/rust/blob/160905b6253f42967ed4aef4b98002944c7df24c/compiler/rustc_errors/src/emitter.rs
 
 use alloc::borrow::Cow;
-use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::{format, vec, vec::Vec};
 use core::cmp::{Ordering, Reverse, max, min};
 use core::fmt::{self, Write};
@@ -528,7 +527,28 @@ fn render_origin(
 fn format_origin(origin: &Origin<'_>, anonymized_origin_line_numbers: bool) -> String {
     use core::fmt::Write as _;
 
-    let mut buffer = String::new();
+    let mut len = 0usize;
+    if let Some(path) = &origin.path {
+        len += path.len();
+    }
+    if let Some(section) = &origin.section {
+        if len > 0 {
+            len += 1;
+        }
+        len += section.len();
+    }
+    if let Some(line) = origin.line {
+        len += 1;
+        if anonymized_origin_line_numbers {
+            len += ANONYMIZED_LINE_NUM.len();
+        } else {
+            len += num_decimal_digits(Some(line));
+        }
+        if let Some(column) = origin.char_column {
+            len += 1 + num_decimal_digits(Some(column));
+        }
+    }
+    let mut buffer = String::with_capacity(len);
     if let Some(path) = &origin.path {
         write!(&mut buffer, "{path}").unwrap();
     }
@@ -549,6 +569,7 @@ fn format_origin(origin: &Origin<'_>, anonymized_origin_line_numbers: bool) -> S
             write!(&mut buffer, ":{col}").unwrap();
         }
     }
+    debug_assert_eq!(buffer.len(), buffer.capacity());
     buffer
 }
 
@@ -677,8 +698,9 @@ fn render_snippet_annotations(
         }
     }
 
-    // Contains the vertical lines' positions for active multiline annotations
-    let mut multilines = Vec::new();
+    // Contains the vertical lines' positions for active multiline annotations.
+    // Each push reserves one slot. Capacity stays equal to the length.
+    let mut multilines: Vec<(usize, ElementStyle)> = Vec::new();
 
     // Get the left-side margin to remove it
     let mut whitespace_margin = usize::MAX;
@@ -769,15 +791,20 @@ fn render_snippet_annotations(
             snippet.line_numbering,
         );
 
-        let mut to_add = BTreeMap::new();
+        let mut to_add = Vec::with_capacity(depths.len());
 
         for (depth, style) in depths {
             if let Some(index) = multilines.iter().position(|(d, _)| d == &depth) {
                 multilines.swap_remove(index);
+            } else if let Some(slot) = to_add.iter_mut().find(|(d, _)| *d == depth) {
+                *slot = (depth, style);
             } else {
-                to_add.insert(depth, style);
+                to_add.push((depth, style));
             }
         }
+        // Depths in `to_add` are unique, so unstable sort matches the BTreeMap order without
+        // allocating a merge buffer.
+        to_add.sort_unstable_by_key(|(depth, _)| *depth);
 
         // Set the multiline annotation vertical lines to the left of
         // the code in this line.
@@ -888,6 +915,9 @@ fn render_snippet_annotations(
             }
         }
 
+        if multilines.capacity() - multilines.len() < to_add.len() {
+            multilines.reserve_exact(to_add.len());
+        }
         multilines.extend(to_add);
     }
 }
@@ -961,35 +991,37 @@ fn render_source_line(
     // 3 | |
     // 4 | | }
     //   | |_^ test
-    let mut buffer_ops = vec![];
-    let mut annotations = vec![];
-    let mut short_start = true;
-    for ann in &line_info.annotations {
-        if let LineAnnotationType::MultilineStart(depth) = ann.annotation_type {
-            if source_string
-                .chars()
-                .take(ann.start.display)
-                .all(char::is_whitespace)
-            {
-                let uline = renderer.decor_style.underline(ann.is_primary());
-                let chr = uline.multiline_whole_line;
-                annotations.push((depth, uline.style));
-                buffer_ops.push((line_offset, width_offset + depth - 1, chr, uline.style));
+    {
+        let mut buffer_ops = Vec::with_capacity(line_info.annotations.len());
+        let mut annotations = Vec::with_capacity(line_info.annotations.len());
+        let mut short_start = true;
+        for ann in &line_info.annotations {
+            if let LineAnnotationType::MultilineStart(depth) = ann.annotation_type {
+                if source_string
+                    .chars()
+                    .take(ann.start.display)
+                    .all(char::is_whitespace)
+                {
+                    let uline = renderer.decor_style.underline(ann.is_primary());
+                    let chr = uline.multiline_whole_line;
+                    annotations.push((depth, uline.style));
+                    buffer_ops.push((line_offset, width_offset + depth - 1, chr, uline.style));
+                } else {
+                    short_start = false;
+                    break;
+                }
+            } else if let LineAnnotationType::MultilineLine(_) = ann.annotation_type {
             } else {
                 short_start = false;
                 break;
             }
-        } else if let LineAnnotationType::MultilineLine(_) = ann.annotation_type {
-        } else {
-            short_start = false;
-            break;
         }
-    }
-    if short_start {
-        for (y, x, c, s) in buffer_ops {
-            buffer.putc(y, x, c, s);
+        if short_start {
+            for (y, x, c, s) in buffer_ops {
+                buffer.putc(y, x, c, s);
+            }
+            return annotations;
         }
-        return annotations;
     }
 
     // We want to display like this:
@@ -1090,7 +1122,7 @@ fn render_source_line(
     //      <EMPTY LINE>
     //
     let mut overlap = vec![false; annotations.len()];
-    let mut annotations_position = vec![];
+    let mut annotations_position = Vec::with_capacity(annotations.len());
     let mut line_len: usize = 0;
     let mut p = 0;
     for (i, annotation) in annotations.iter().enumerate() {
@@ -1396,14 +1428,28 @@ fn render_source_line(
     //   |  _^  test
     for &(pos, annotation) in &annotations_position {
         let uline = renderer.decor_style.underline(annotation.is_primary());
-        for p in annotation.start.display..annotation.end.display {
-            // The default span label underline.
-            buffer.putc(
-                line_offset + 1,
-                (code_offset + p).saturating_sub(left),
-                uline.underline,
-                uline.style,
-            );
+        if annotation.start.display < annotation.end.display {
+            let start_col = (code_offset + annotation.start.display).saturating_sub(left);
+            let end_col = (code_offset + annotation.end.display).saturating_sub(left);
+            if start_col < end_col && (code_offset + annotation.start.display) >= left {
+                buffer.put_repeat(
+                    line_offset + 1,
+                    start_col,
+                    end_col,
+                    uline.underline,
+                    uline.style,
+                );
+            } else {
+                for p in annotation.start.display..annotation.end.display {
+                    // The default span label underline.
+                    buffer.putc(
+                        line_offset + 1,
+                        (code_offset + p).saturating_sub(left),
+                        uline.underline,
+                        uline.style,
+                    );
+                }
+            }
         }
 
         if pos == 0
@@ -1487,20 +1533,21 @@ fn render_source_line(
             );
         }
     }
-    annotations_position
-        .iter()
-        .filter_map(|&(_, annotation)| match annotation.annotation_type {
+    let mut depths = Vec::with_capacity(annotations_position.len());
+    for &(_, annotation) in &annotations_position {
+        match annotation.annotation_type {
             LineAnnotationType::MultilineStart(p) | LineAnnotationType::MultilineEnd(p) => {
                 let style = if annotation.is_primary() {
                     ElementStyle::LabelPrimary
                 } else {
                     ElementStyle::LabelSecondary
                 };
-                Some((p, style))
+                depths.push((p, style));
             }
-            _ => None,
-        })
-        .collect::<Vec<_>>()
+            _ => {}
+        }
+    }
+    depths
 }
 
 #[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
@@ -2061,27 +2108,38 @@ fn draw_line(
 
     let mut taken = 0;
     let mut skipped = 0;
-    let code: String = source_string
-        .chars()
-        .skip_while(|ch| {
-            let w = char_width(*ch);
-            // If `skipped` is less than `left`, always skip the next `ch`,
-            // even if `ch` is a multi-width char that would make `skipped`
-            // exceed `left`. This ensures that we do not exceed term width on
-            // source lines.
-            if skipped < left {
-                skipped += w;
-                true
-            } else {
-                false
-            }
-        })
-        .take_while(|ch| {
-            // Make sure that the trimming on the right will fall within the terminal width.
-            taken += char_width(*ch);
-            taken <= (right - left)
-        })
-        .collect();
+    let mut start = 0usize;
+    let mut end = 0usize;
+    let mut copying = false;
+    for (index, ch) in source_string.char_indices() {
+        let width = char_width(ch);
+        // If `skipped` is less than `left`, always skip the next `ch`,
+        // even if `ch` is a multi-width char that would make `skipped`
+        // exceed `left`. This ensures that we do not exceed term width on
+        // source lines.
+        if !copying && skipped < left {
+            skipped += width;
+            start = index + ch.len_utf8();
+            continue;
+        }
+        if !copying {
+            copying = true;
+            end = start;
+        }
+        // Make sure that the trimming on the right will fall within the terminal width.
+        taken += width;
+        if taken <= (right - left) {
+            end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if !copying {
+        start = source_string.len();
+        end = start;
+    }
+    let mut code = String::with_capacity(end - start);
+    code.push_str(&source_string[start..end]);
     // If we skipped more than `left`, adjust `left` to account for it.
     if skipped > left {
         left += skipped - left;
@@ -2160,9 +2218,7 @@ fn draw_range(
     col_to: usize,
     style: ElementStyle,
 ) {
-    for col in col_from..col_to {
-        buffer.putc(line, col, symbol, style);
-    }
+    buffer.put_repeat(line, col_from, col_to, symbol, style);
 }
 
 fn draw_multiline_line(
@@ -2197,7 +2253,8 @@ fn draw_multiline_line(
 
 fn draw_col_separator(renderer: &Renderer, buffer: &mut StyledBuffer, line: usize, col: usize) {
     let chr = renderer.decor_style.col_separator();
-    buffer.puts(line, col, &format!("{chr} "), ElementStyle::LineNumber);
+    buffer.putc(line, col, chr, ElementStyle::LineNumber);
+    buffer.putc(line, col + 1, ' ', ElementStyle::LineNumber);
 }
 
 fn draw_col_separator_no_space(
@@ -2291,16 +2348,34 @@ fn maybe_anonymized(
     max_line_num_len: usize,
     line_numbering: bool,
 ) -> String {
-    format!(
-        "{:>max_line_num_len$}",
-        if !line_numbering {
-            Cow::Borrowed("")
-        } else if renderer.anonymized_snippet_line_numbers {
-            Cow::Borrowed(ANONYMIZED_LINE_NUM)
-        } else {
-            Cow::Owned(line_num.to_string())
-        }
-    )
+    let mut digits = [0u8; 20];
+    let text = if !line_numbering {
+        ""
+    } else if renderer.anonymized_snippet_line_numbers {
+        ANONYMIZED_LINE_NUM
+    } else {
+        format_decimal(line_num, &mut digits)
+    };
+    let mut out = String::with_capacity(text.len().max(max_line_num_len));
+    for _ in 0..max_line_num_len.saturating_sub(text.len()) {
+        out.push(' ');
+    }
+    out.push_str(text);
+    out
+}
+
+fn format_decimal(mut value: usize, buf: &mut [u8; 20]) -> &str {
+    if value == 0 {
+        buf[19] = b'0';
+        return core::str::from_utf8(&buf[19..]).expect("one digit");
+    }
+    let mut index = 20usize;
+    while value > 0 {
+        index -= 1;
+        buf[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    core::str::from_utf8(&buf[index..]).expect("decimal digits")
 }
 
 fn draw_note_separator(
@@ -2376,7 +2451,7 @@ fn extra_width_from_tabs(s: &str, n: usize) -> usize {
 // we're higher. If the loop isn't exited by the `return`, the last multiplication will wrap, which
 // is OK, because while we cannot fit a higher power of 10 in a usize, the loop will end anyway.
 // This is also why we need the max number of decimal digits within a `usize`.
-fn num_decimal_digits(num: Option<usize>) -> usize {
+pub(crate) fn num_decimal_digits(num: Option<usize>) -> usize {
     #[cfg(target_pointer_width = "64")]
     const MAX_DIGITS: usize = 20;
 
@@ -2404,7 +2479,8 @@ pub(crate) fn str_width(s: &str) -> usize {
     s.chars().map(char_width).sum()
 }
 
-pub(crate) fn char_width(ch: char) -> usize {
+/// Display width of `ch` as computed by the graphics renderer.
+pub fn char_width(ch: char) -> usize {
     // FIXME: `unicode_width` sometimes disagrees with terminals on how wide a `char` is. For now,
     // just accept that sometimes the code line will be longer than desired.
     match ch {
@@ -2588,24 +2664,70 @@ const OUTPUT_REPLACEMENTS: &[(char, &str)] = &[
     ('\u{2069}', "�"),
 ];
 
-pub(crate) fn normalize_whitespace(s: &str) -> Cow<'_, str> {
-    if !s
-        .chars()
-        .any(|user| OUTPUT_REPLACEMENTS.iter().any(|(bad, _)| user == *bad))
-    {
-        return Cow::Borrowed(s);
+/// Largest `replacement.len() / source_char.len_utf8()` in [`OUTPUT_REPLACEMENTS`], rounded up.
+/// A normalized line is at most the source bytes times this factor.
+pub fn output_replacement_growth() -> usize {
+    let mut growth = 1usize;
+    for (ch, replacement) in OUTPUT_REPLACEMENTS {
+        let factor = replacement.len().div_ceil(ch.len_utf8());
+        growth = growth.max(factor);
     }
+    growth
+}
 
-    // Scan the input string for a character in the ordered table above.
-    // If it's present, replace it with its alternative string (it can be more than 1 char!).
-    // Otherwise, retain the input char.
-    let normalized = s.chars().fold(String::with_capacity(s.len()), |mut s, c| {
-        match OUTPUT_REPLACEMENTS.binary_search_by_key(&c, |(k, _)| *k) {
-            Ok(i) => s.push_str(OUTPUT_REPLACEMENTS[i].1),
-            _ => s.push(c),
+/// Byte length of `ch` after [`normalize_whitespace`].
+pub fn normalized_char_len(ch: char) -> usize {
+    match OUTPUT_REPLACEMENTS.binary_search_by_key(&ch, |(key, _)| *key) {
+        Ok(index) => OUTPUT_REPLACEMENTS[index].1.len(),
+        Err(_) => ch.len_utf8(),
+    }
+}
+
+/// `true` when [`normalize_whitespace`] replaces `ch`.
+pub fn char_is_normalized(ch: char) -> bool {
+    OUTPUT_REPLACEMENTS
+        .binary_search_by_key(&ch, |(key, _)| *key)
+        .is_ok()
+}
+
+/// Owned byte length (if any char is replaced) and character count after [`normalize_whitespace`].
+pub(crate) fn normalized_line_stats(text: &str) -> (Option<usize>, usize) {
+    let mut replaced = false;
+    let mut len = 0usize;
+    let mut chars = 0usize;
+    for ch in text.chars() {
+        match OUTPUT_REPLACEMENTS.binary_search_by_key(&ch, |(key, _)| *key) {
+            Ok(index) => {
+                replaced = true;
+                let replacement = OUTPUT_REPLACEMENTS[index].1;
+                len += replacement.len();
+                chars += replacement.chars().count();
+            }
+            Err(_) => {
+                len += ch.len_utf8();
+                chars += 1;
+            }
         }
-        s
-    });
+    }
+    (replaced.then_some(len), chars)
+}
+
+pub(crate) fn owned_normalized_len(text: &str) -> Option<usize> {
+    normalized_line_stats(text).0
+}
+
+pub(crate) fn normalize_whitespace(text: &str) -> Cow<'_, str> {
+    let Some(len) = owned_normalized_len(text) else {
+        return Cow::Borrowed(text);
+    };
+    let mut normalized = String::with_capacity(len);
+    for ch in text.chars() {
+        match OUTPUT_REPLACEMENTS.binary_search_by_key(&ch, |(key, _)| *key) {
+            Ok(index) => normalized.push_str(OUTPUT_REPLACEMENTS[index].1),
+            Err(_) => normalized.push(ch),
+        }
+    }
+    debug_assert_eq!(normalized.len(), len);
     Cow::Owned(normalized)
 }
 
@@ -2709,6 +2831,21 @@ mod test {
             .map(|r| format!("    {r:?}"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn replacement_growth_matches_every_table_entry() {
+        let growth = super::output_replacement_growth();
+        let mut max_growth = 1usize;
+        for (ch, replacement) in OUTPUT_REPLACEMENTS {
+            let factor = replacement.len().div_ceil(ch.len_utf8());
+            max_growth = max_growth.max(factor);
+            assert!(
+                replacement.len() <= ch.len_utf8() * growth,
+                "{ch:?} grows past the factor"
+            );
+        }
+        assert_eq!(growth, max_growth);
     }
 
     #[test]

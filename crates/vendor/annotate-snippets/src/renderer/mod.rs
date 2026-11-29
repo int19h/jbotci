@@ -23,9 +23,15 @@ pub(crate) mod no_graphics;
 pub(crate) mod source_map;
 pub(crate) mod stylesheet;
 
+mod heap;
 mod margin;
 mod preprocess;
 mod styled_buffer;
+
+pub use graphics::{
+    char_is_normalized, char_width, normalized_char_len, output_replacement_growth,
+};
+pub use heap::{SnippetHeapBound, SnippetHeapInput, diagnostic_snippet_heap};
 
 use alloc::string::String;
 
@@ -34,7 +40,7 @@ use crate::Report;
 pub(crate) use graphics::ElementStyle;
 pub(crate) use graphics::UnderlineParts;
 pub(crate) use graphics::normalize_whitespace;
-pub(crate) use graphics::{LineAnnotation, LineAnnotationType, char_width, num_overlap};
+pub(crate) use graphics::{LineAnnotation, LineAnnotationType, num_overlap};
 pub(crate) use stylesheet::Stylesheet;
 
 pub use anstyle::*;

@@ -1312,6 +1312,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
     ),
     (
+        "crates/jbotci-output/src/diagnostic_bound.rs:AllocProbe",
+        "zero-sized test global allocator wrapper has no state to validate",
+    ),
+    (
+        "crates/jbotci-output/src/diagnostic_bound.rs:Count",
+        "stack-only fmt::Write byte counter is valid for every usize count",
+    ),
+    (
         "crates/jbotci-output/src/indentation.rs:InvalidIndentation",
         "The unit error marker carries no data and has no invalid state.",
     ),

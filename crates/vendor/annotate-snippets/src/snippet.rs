@@ -77,6 +77,11 @@ impl<'a> Group<'a> {
         }
     }
 
+    /// Reserve room for `additional` elements. The allocation matches that count.
+    pub fn reserve_elements(&mut self, additional: usize) {
+        self.elements.reserve_exact(additional);
+    }
+
     /// Append an [`Element`] that adds context to the [`Title`]
     pub fn element(mut self, section: impl Into<Element<'a>>) -> Self {
         self.elements.push(section.into());
@@ -339,6 +344,11 @@ impl<'a> Snippet<'a, Annotation<'a>> {
 
     /// Highlight and describe spans of text within the [`source`][Self::source]
     pub fn annotations(mut self, annotation: impl IntoIterator<Item = Annotation<'a>>) -> Self {
+        let annotation = annotation.into_iter();
+        // `extend` reserves the lower bound with geometric spare.
+        // `reserve_exact` requests that many slots. The later `extend` sees
+        // the capacity and does not grow.
+        self.markers.reserve_exact(annotation.size_hint().0);
         self.markers.extend(annotation);
         self
     }

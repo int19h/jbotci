@@ -7652,8 +7652,7 @@ mod tests {
                 source,
                 &[primary_on_first_byte(source)],
                 diagnostic_options(),
-                jbotci_output::budget::ByteLimit::new(if source.len() > 150 { 150 } else { 104 })
-                    .expect("positive limit"),
+                jbotci_output::budget::ByteLimit::new(1).expect("positive limit"),
             )
             .expect_err("the server budget refuses this source");
             let mapped = web_compute_error_for_output(&error).expect("the refusal maps");
