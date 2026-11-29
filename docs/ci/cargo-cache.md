@@ -298,6 +298,10 @@ Strace can add a file-type note after the resolved path.
 The note sits inside the same brackets, as in `</dev/null<char 1:3>>`.
 The parser removes that note before it compares or records the path.
 
+A result that is not an absolute path is a kernel object note.
+One example is `pipe:[inode]`.
+That note is not a second file.
+
 A resume with no saved call fails the run for a success result.
 A success result is `= 0` or `= N`.
 N stands for a numeric pid or a file descriptor.

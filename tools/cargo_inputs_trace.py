@@ -1441,7 +1441,9 @@ class Parser:
         except TraceError:
             return False
         _descriptor, opened = resolved
-        if not literal.startswith("/"):
+        if not literal.startswith("/") or not opened.startswith("/"):
+            # `pipe:[inode]` and `socket:[inode]` name a kernel object.
+            # They are not a second file path.
             return False
         return not self._same_resolved_path(literal, opened, pid)
 
