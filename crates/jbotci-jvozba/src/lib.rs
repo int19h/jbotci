@@ -492,8 +492,6 @@ fn input_can_enter_jvozba_pane(
             JvozbaMode::Lujvo,
             dictionary,
             is_last_input,
-            true,
-            false,
             input.clone(),
             cancellation,
             false,
@@ -791,17 +789,10 @@ fn first_error_before_failed_plan(
     for plan in earlier {
         plan.append_to(&mut expanded);
     }
-    for (index, input) in expanded.iter().enumerate() {
-        if let Err(error) = candidate_list_for_input(
-            mode,
-            dictionary,
-            false,
-            index == 0,
-            false,
-            input.clone(),
-            cancellation,
-            false,
-        ) {
+    for input in expanded {
+        if let Err(error) =
+            candidate_list_for_input(mode, dictionary, false, input, cancellation, false)
+        {
             return error;
         }
     }
@@ -1199,7 +1190,7 @@ fn build_candidate_lists(
     allow_final_rafsi_fallback: bool,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
     let total_count = inputs.len();
-    let mut lists = inputs
+    inputs
         .iter()
         .enumerate()
         .map(|(index, input)| {
@@ -1207,42 +1198,12 @@ fn build_candidate_lists(
                 mode,
                 dictionary,
                 index + 1 == total_count,
-                index == 0,
-                false,
                 input.clone(),
                 cancellation,
                 allow_final_rafsi_fallback,
             )
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    // A prescribed hyphen belongs to the pair it was written between.
-    // When the following final part can actually take a form other
-    // than the written one (a switched rafsi, a long stem), that pair
-    // changed on its right side, so the first piece's candidate is
-    // rebuilt with the builder choosing that joint. When every
-    // candidate of the next piece is the written form, the pair is
-    // unchanged and the hyphen stays.
-    if total_count > 1
-        && matches!(inputs.first(), Some(ExpandedInput::KeptRafsi(_)))
-        && let Some(ExpandedInput::FinalPart(part)) = inputs.get(1)
-        && lists.get(1).is_some_and(|candidates| {
-            candidates
-                .iter()
-                .any(|candidate| candidate.as_text() != part.form)
-        })
-    {
-        lists[0] = candidate_list_for_input(
-            mode,
-            dictionary,
-            false,
-            true,
-            true,
-            inputs[0].clone(),
-            cancellation,
-            allow_final_rafsi_fallback,
-        )?;
-    }
-    Ok(lists)
+        .collect()
 }
 
 #[requires(true)]
@@ -1251,8 +1212,6 @@ fn candidate_list_for_input(
     mode: JvozbaMode,
     dictionary: &Dictionary<'_>,
     is_last_input: bool,
-    is_first_piece: bool,
-    next_piece_may_change: bool,
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
     allow_final_rafsi_fallback: bool,
@@ -1313,36 +1272,24 @@ fn candidate_list_for_input(
             // A hyphen the input wrote is prescribed, so this joint is
             // copied as the input wrote it. Without one, the builder
             // chooses the hyphen for the joint. One exception, in cmevla
-            // mode: a written hyphen belongs to the pair it was written
-            // for, and after the first rafsi the name reader accepts
-            // only the hyphen that bonding that pair produces. An `r`
-            // or `n` after a later piece, and a `y` after a later
-            // ordinary rafsi, can both outlive a change to either side
-            // of the pair (a switched final rafsi, a re-chosen
-            // neighbor), so after the first piece the builder chooses
-            // those joints in cmevla mode too, on the first attempt
-            // already, so a built name always decomposes back into its
-            // parts. A valid hyphen after the first rafsi stays
-            // prescribed, unless the piece after it may take a form
-            // other than the one the hyphen was written for (a final
-            // part that switches rafsi, or takes its long stem): then
-            // that pair changed on its right side too, wherever it
-            // sits. A `y` also stays where the left piece chooses it
-            // by its own shape: after a fu'ivla rafsi, and after a
-            // sourceless pinned long gismu rafsi, whose written form is
-            // the stem plus that hyphen.
-            let builder_chooses = !is_first_piece || next_piece_may_change;
+            // mode: the name reader accepts only the hyphen that
+            // bonding the built pair produces, and a written hyphen
+            // belongs to the pair it was written between, which the
+            // build may change on either side (a switched final rafsi,
+            // a stemmed final part, a neighbor in a longer name). So
+            // in cmevla mode the builder chooses every ordinary kept
+            // joint, on the first attempt already; bonding reproduces
+            // a written hyphen exactly when that hyphen is valid for
+            // the new pair (`bairgau` keeps its `r`, `li'enrai` its
+            // `n`), so a built name always decomposes back into its
+            // parts. The one hyphen that stays prescribed is a `y`
+            // the left piece chooses by its own shape: after a fu'ivla
+            // rafsi, and after a sourceless pinned long gismu rafsi,
+            // whose written form is the stem plus that hyphen.
             let hyphen_after = match (&hyphen_after, mode) {
                 (Some(hyphen), JvozbaMode::Cmevla)
-                    if builder_chooses && matches!(hyphen.as_str(), "r" | "n") =>
-                {
-                    None
-                }
-                (Some(hyphen), JvozbaMode::Cmevla)
-                    if builder_chooses
-                        && matches!(hyphen.as_str(), "y" | "'y" | "y'")
-                        && source.is_some()
-                        && !is_fuhivla_rafsi_form(&form) =>
+                    if !(matches!(hyphen.as_str(), "y" | "'y" | "y'")
+                        && (source.is_none() || is_fuhivla_rafsi_form(&form))) =>
                 {
                     None
                 }
@@ -3784,6 +3731,15 @@ mod tests {
             "bisladryklam",
             &["bis", "ladr", "klam"],
         );
+        // A chain of CVC rafsi keeps no written `y` either: bonding
+        // the plain rafsi produces the joints the name reader accepts
+        // (`ciblajyterkrucyklam`, as on main), while the written
+        // `ciby...` spelling does not decompose.
+        check(
+            &[word("cibylajyterkruca"), word("klama")],
+            "ciblajyterkrucyklam",
+            &["cib", "laj", "ter", "kruc", "klam"],
+        );
     }
 
     #[test]
@@ -4073,8 +4029,6 @@ mod tests {
                                     JvozbaMode::Cmevla,
                                     dictionary,
                                     true,
-                                    false,
-                                    false,
                                     last_piece,
                                     &token,
                                     false,
