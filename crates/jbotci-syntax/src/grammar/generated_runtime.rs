@@ -230,10 +230,46 @@ fn trace_rule_enter_replay<'tokens>(
     start_location: usize,
     end_location: usize,
 ) {
+    // An untraced parse must not pay for the event: no label selection, no
+    // span conversion, no recorder call (#1168).
+    if !input.state().trace_enabled() {
+        return;
+    }
+    #[cfg(test)]
+    if input.state().replay_event_suppressed(name) {
+        return;
+    }
     let label = context.unwrap_or(name);
     let byte_start = input.state().byte_offset_for_location(start_location);
     let byte_end = input.state().byte_offset_for_location(end_location);
-    #[cfg(test)]
+    input
+        .state()
+        .trace_replayed_construct(label, name, outcome, byte_start, byte_end);
+}
+
+/// Count one `rule_enter` early return for the exactness test (#1168). This
+/// is deliberately separate from [`trace_rule_enter_replay`]: the test must
+/// not share its ground truth with the emitter, so each branch records its
+/// return here whether or not the emitter then produces the event.
+#[cfg(test)]
+#[requires(!name.is_empty())]
+#[requires(context.is_none_or(|construct| !construct.is_empty()))]
+#[requires(start_location <= end_location)]
+#[ensures(true)]
+fn record_rule_enter_branch<'tokens>(
+    input: &mut InputRef<'tokens, '_>,
+    name: &'static str,
+    context: Option<&'static str>,
+    outcome: TraceReplayOutcome,
+    start_location: usize,
+    end_location: usize,
+) {
+    if !input.state().trace_enabled() {
+        return;
+    }
+    let label = context.unwrap_or(name);
+    let byte_start = input.state().byte_offset_for_location(start_location);
+    let byte_end = input.state().byte_offset_for_location(end_location);
     input
         .state()
         .record_rule_enter_return(new!(super::RuleEnterReturnRecord {
@@ -248,9 +284,6 @@ fn trace_rule_enter_replay<'tokens>(
             byte_end,
             outcome,
         }));
-    input
-        .state()
-        .trace_replayed_construct(label, name, outcome, byte_start, byte_end);
 }
 
 /// Memo lookup and entry bookkeeping shared by every generated rule wrapper.
@@ -283,6 +316,15 @@ fn rule_enter<'tokens, 'parse>(
         let value = hit.value();
         if (*value).type_id() == output_type {
             let replay = input.state().apply_syntax_memo_success(hit);
+            #[cfg(test)]
+            record_rule_enter_branch(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::Success,
+                start_location,
+                replay.end_location,
+            );
             trace_rule_enter_replay(
                 input,
                 name,
@@ -303,6 +345,15 @@ fn rule_enter<'tokens, 'parse>(
         .state()
         .syntax_memo_failure(name, start_location, memo_context.clone());
     if let Some(failure) = failure {
+        #[cfg(test)]
+        record_rule_enter_branch(
+            input,
+            name,
+            context,
+            TraceReplayOutcome::Failure,
+            start_location,
+            failure.end_location,
+        );
         trace_rule_enter_replay(
             input,
             name,
@@ -320,21 +371,39 @@ fn rule_enter<'tokens, 'parse>(
         input.state().finish_syntax_memo_rule_frame();
         return RuleEntry::Fail(failure.into_error_for(&caller_rules));
     }
-    if !input
+    match input
         .state()
         .enter_syntax_memo_rule(name, start_location, memo_context.clone())
     {
-        trace_rule_enter_replay(
-            input,
-            name,
-            context,
-            TraceReplayOutcome::InProgress,
-            start_location,
-            start_location,
-        );
-        input.rewind(checkpoint);
-        input.state().finish_syntax_memo_rule_frame();
-        return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        super::SyntaxMemoRuleEntry::Entered => {}
+        super::SyntaxMemoRuleEntry::AlreadyInProgress => {
+            #[cfg(test)]
+            record_rule_enter_branch(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::InProgress,
+                start_location,
+                start_location,
+            );
+            trace_rule_enter_replay(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::InProgress,
+                start_location,
+                start_location,
+            );
+            input.rewind(checkpoint);
+            input.state().finish_syntax_memo_rule_frame();
+            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        }
+        super::SyntaxMemoRuleEntry::Stopped => {
+            // The parse is stopping, not replaying anything: no event.
+            input.rewind(checkpoint);
+            input.state().finish_syntax_memo_rule_frame();
+            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        }
     }
     let warning_start = input.state().warning_count();
     let start_byte = input.state().byte_offset_for_location(start_location);

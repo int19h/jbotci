@@ -184,6 +184,23 @@ pub(crate) fn take_rule_enter_returns() -> Vec<RuleEnterReturnRecord> {
     RULE_ENTER_RETURNS.with(|records| std::mem::take(&mut *records.borrow_mut()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SUPPRESSED_REPLAY_RULE: RefCell<Option<String>> =
+        const { RefCell::new(None) };
+}
+
+/// Test-only negative control for the exactness test (#1168): while a rule
+/// is named here, `rule_enter` still records its early returns but the
+/// emitter drops the replay event for that rule, so the exactness test must
+/// fail. Pass `None` to clear.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn set_replay_event_suppression(rule: Option<String>) {
+    SUPPRESSED_REPLAY_RULE.with(|suppressed| *suppressed.borrow_mut() = rule);
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn syntax_memo_lookups_disabled() -> bool {
@@ -319,6 +336,19 @@ impl ContinuationTimeLimit {
     fn exhausted(self) -> bool {
         self.started.elapsed() >= self.duration
     }
+}
+
+/// Outcome of entering a rule instance for memoization: the instance was
+/// entered, the same instance is already in progress (a recursive entry),
+/// or the parse is stopping (cancellation or a continuation deadline). The
+/// three cases used to share one `bool`, and the trace read every `false`
+/// as recursion (#1168).
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SyntaxMemoRuleEntry {
+    Entered,
+    AlreadyInProgress,
+    Stopped,
 }
 
 /// Why a parse should stop, or that it should continue.
@@ -2700,8 +2730,8 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(!rule_name.is_empty())]
     #[requires(self.syntax_location_byte_offsets.is_empty() || start_location < self.syntax_location_byte_offsets.len())]
-    #[ensures(ret && !self.recovery_enabled() -> self.syntax_memo_in_progress.contains(&(rule_name, start_location)))]
-    #[ensures(ret && self.recovery_enabled() -> self.syntax_recovery_memo_in_progress.contains(&(rule_name, start_location, context.recovery_index)))]
+    #[ensures(ret == SyntaxMemoRuleEntry::Entered && !self.recovery_enabled() -> self.syntax_memo_in_progress.contains(&(rule_name, start_location)))]
+    #[ensures(ret == SyntaxMemoRuleEntry::Entered && self.recovery_enabled() -> self.syntax_recovery_memo_in_progress.contains(&(rule_name, start_location, context.recovery_index)))]
     // A completion deadline must be observable inside a single recovery
     // trial. Keep the query in this existing non-generic descent boundary so
     // ordinary generated rule frames retain their original stack shape.
@@ -2711,15 +2741,17 @@ impl<'tokens> ParserState<'tokens> {
         rule_name: &'static str,
         start_location: usize,
         context: SyntaxMemoContext,
-    ) -> bool {
+    ) -> SyntaxMemoRuleEntry {
         // Parses stop only through `parse_stop`, including the post-parse
-        // discards. A false return does not store a failure memo: the caller
-        // rewinds the attempt, and the memo stores refuse a set flag.
+        // discards. A stopped entry does not store a failure memo: the
+        // caller rewinds the attempt, and the memo stores refuse a set flag.
+        // Entry, recursion and a stop are three different outcomes and the
+        // caller must not have to guess which one a `false` meant (#1168).
         if !matches!(
             parse_stop(&self.cancellation, self.continuation_time_limit),
             ParseStop::Continue
         ) {
-            return false;
+            return SyntaxMemoRuleEntry::Stopped;
         }
         let entered = if self.recovery_enabled() {
             self.syntax_recovery_memo_in_progress.insert((
@@ -2731,7 +2763,11 @@ impl<'tokens> ParserState<'tokens> {
             self.syntax_memo_in_progress
                 .insert((rule_name, start_location))
         };
-        entered
+        if entered {
+            SyntaxMemoRuleEntry::Entered
+        } else {
+            SyntaxMemoRuleEntry::AlreadyInProgress
+        }
     }
 
     #[requires(!rule_name.is_empty())]
@@ -3760,6 +3796,13 @@ impl<'tokens> ParserState<'tokens> {
     ) {
         self.trace
             .enter_construct(level, label, byte_start, byte_end);
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn replay_event_suppressed(&self, rule: &str) -> bool {
+        SUPPRESSED_REPLAY_RULE.with(|suppressed| suppressed.borrow().as_deref() == Some(rule))
     }
 
     #[cfg(test)]
@@ -6512,6 +6555,101 @@ mod tests {
         );
         let _ = trial.syntax_memo_context();
         trial.finish_syntax_memo_rule_frame();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_memo_rule_entry_names_enter_recursion_and_stop() {
+        // #1168: entry, recursion, and a stop are three named outcomes of
+        // entering a memo rule; a stopped entry is not recursion and must
+        // never be traced as an in-progress replay.
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+
+        let mut strict = ParserState::new(&tokens, &ParseOptions::default());
+        strict.begin_syntax_memo_rule_frame();
+        let context = strict.syntax_memo_context();
+        assert_eq!(
+            strict.enter_syntax_memo_rule("example_rule", 0, context),
+            SyntaxMemoRuleEntry::Entered
+        );
+        assert_eq!(
+            strict.enter_syntax_memo_rule("example_rule", 0, context),
+            SyntaxMemoRuleEntry::AlreadyInProgress
+        );
+        strict.exit_syntax_memo_rule("example_rule", 0, context);
+        strict.finish_syntax_memo_rule_frame();
+
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        source.cancel();
+        let cancelled_options = ParseOptions::default().with_cancellation(&token);
+        let mut cancelled = ParserState::new(&tokens, &cancelled_options);
+        cancelled.begin_syntax_memo_rule_frame();
+        let context = cancelled.syntax_memo_context();
+        assert_eq!(
+            cancelled.enter_syntax_memo_rule("example_rule", 0, context),
+            SyntaxMemoRuleEntry::Stopped
+        );
+        cancelled.finish_syntax_memo_rule_frame();
+
+        let deadline = ContinuationTimeLimit::new(Duration::from_nanos(1));
+        let mut timed = ParserState::new_for_expected_continuations(
+            &tokens,
+            &ParseOptions::default(),
+            tokens.len() - 1,
+            Some(deadline),
+        );
+        timed.begin_syntax_memo_rule_frame();
+        let context = timed.syntax_memo_context();
+        assert_eq!(
+            timed.enter_syntax_memo_rule("example_rule", 0, context),
+            SyntaxMemoRuleEntry::Stopped
+        );
+        timed.finish_syntax_memo_rule_frame();
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_deadline_attempt_marks_no_in_progress_replay() {
+        // #1168: with the continuation deadline already exhausted, every
+        // rule entry of the tracked attempt is a stop, so the attempt's
+        // trace contains no in-progress replay event.
+        let traced_options = ParseOptions::default().with_trace_options(
+            crate::TraceOptions::enabled(crate::TraceLevel::Top, None, TracePhase::Syntax, 100_000),
+        );
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let cut_byte = words
+            .last()
+            .and_then(WordLike::byte_range)
+            .map_or(0, |range| range.end);
+        let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
+        bare_tokens.push(expected_continuation_sentinel(cut_byte));
+        let mut tokens = prepare_syntax_tokens(bare_tokens);
+        let sentinel_index = tokens.len() - 1;
+        tokens[sentinel_index] = Token::bare(tokens[sentinel_index].core_word().clone());
+        let deadline = ContinuationTimeLimit::new(Duration::from_nanos(1));
+        let attempt = generated::generated_model::
+            parse_text_detailed_tracked_attempt_for_expected_continuations(
+                &tokens,
+                &traced_options,
+                sentinel_index,
+                Some(deadline),
+            );
+        assert!(attempt.result.is_err());
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced attempt reports its events");
+        assert!(
+            !trace.events.iter().any(|event| {
+                event.kind == TraceEventKind::ConstructReplayed
+                    && event.outcome == Some(TraceReplayOutcome::InProgress)
+            }),
+            "a deadline stop is not an in-progress replay"
+        );
     }
 
     #[requires(true)]

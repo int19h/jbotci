@@ -3577,6 +3577,7 @@ mod tests {
             TracePhase::Syntax,
             100_000,
         ));
+        let mut in_progress_total = 0usize;
         for source in [
             "mi klama",
             "mi klama klama klama klama le zarci",
@@ -3598,6 +3599,10 @@ mod tests {
             );
             let records = grammar::take_rule_enter_returns();
             assert!(!records.is_empty(), "{source}");
+            in_progress_total += records
+                .iter()
+                .filter(|record| record.branch == grammar::RuleEnterReturnBranch::InProgress)
+                .count();
             for record in &records {
                 let branch_matches_outcome = matches!(
                     (record.branch, record.outcome),
@@ -3666,6 +3671,122 @@ mod tests {
                 assert_eq!(failures, 231, "{source}");
             }
         }
+        // No in-progress returns: entering the same rule at the same
+        // location while it is still running needs a zero-consumption cycle
+        // in the grammar, and every recursive rule occurrence in the
+        // generated grammar is preceded by a consumed terminal, so the
+        // recursion guard cannot fire through a public parse. That was
+        // confirmed over these inputs, 29 further sentences, two long
+        // fixture texts, and recovered parses (all zero). The guard itself
+        // is covered directly by the grammar unit test
+        // `syntax_memo_rule_entry_names_enter_recursion_and_stop`, and if a
+        // future grammar change makes it reachable, `in_progress_total`
+        // becomes positive and this comment must be revisited.
+        assert_eq!(in_progress_total, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn suppressed_replay_event_breaks_exactness() {
+        // Negative control for `traced_memo_replays_are_marked_exactly`
+        // (#1168): the branch counter records a return even when the
+        // emitter is told to drop that rule's event, so the exactness
+        // comparison must detect the missing events.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        grammar::reset_rule_enter_returns();
+        grammar::set_replay_event_suppression(Some("sumti_term".to_owned()));
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced_options,
+        );
+        grammar::set_replay_event_suppression(None);
+        let records = grammar::take_rule_enter_returns();
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let actual = replay_events_of(trace);
+        let suppressed = records
+            .iter()
+            .filter(|record| record.rule == "sumti_term")
+            .count();
+        assert!(suppressed > 0, "mi klama replays sumti_term");
+        assert_eq!(actual.len() + suppressed, records.len());
+        let remaining: Vec<(String, String, TraceReplayOutcome, usize, usize)> = records
+            .iter()
+            .filter(|record| record.rule != "sumti_term")
+            .map(|record| {
+                (
+                    record.label.clone(),
+                    record.rule.clone(),
+                    record.outcome,
+                    record.byte_start,
+                    record.byte_end,
+                )
+            })
+            .collect();
+        assert_eq!(actual, remaining);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_cancelled_parse_marks_no_in_progress_replay() {
+        // #1168: a parse stopped by cancellation must not report any rule
+        // entry as an in-progress replay; the entry result is `Stopped`,
+        // and a stopped entry produces no replay event at all.
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        let traced = |token: &CancellationToken| {
+            ParseOptions::default()
+                .with_cancellation(token)
+                .with_trace_options(TraceOptions::enabled(
+                    TraceLevel::Top,
+                    None,
+                    TracePhase::Syntax,
+                    100_000,
+                ))
+        };
+        let (counting, seen) = CancellationToken::counting();
+        let finished = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced(&counting),
+        );
+        assert!(finished.result.is_ok());
+        let total = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(total > 4, "the parse consults the token: {total}");
+        let tripped = CancellationToken::trip_after_checks(total / 2);
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced(&tripped),
+        );
+        assert!(
+            matches!(attempt.result, Err(SyntaxError::Interrupted)),
+            "the tripped parse stops as interrupted"
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced stopped parse still reports its events");
+        assert!(!trace.events.is_empty(), "events precede the stop");
+        assert!(
+            !trace.events.iter().any(|event| {
+                event.kind == TraceEventKind::ConstructReplayed
+                    && event.outcome == Some(TraceReplayOutcome::InProgress)
+            }),
+            "a stopped entry is not an in-progress replay"
+        );
     }
 
     #[test]
