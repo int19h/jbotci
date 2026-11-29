@@ -12,7 +12,7 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
+use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike, WordLikeData};
 use jbotci_tree::FieldRef;
 use serde::ser::{SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
@@ -325,7 +325,6 @@ mod source_attribution_tests {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithFreeModifiers<T, F> {
     pub value: T,
     pub free_modifiers: Vec<F>,
@@ -342,6 +341,43 @@ impl<T, F> WithFreeModifiers<T, F> {
     }
 }
 
+impl<T: Clone, F: Clone> Clone for WithFreeModifiers<T, F> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| Self {
+            value: self.value.clone(),
+            free_modifiers: self.free_modifiers.clone(),
+        })
+    }
+}
+
+impl<T: PartialEq, F: PartialEq> PartialEq for WithFreeModifiers<T, F> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        jbotci_tree::with_tree_stack(|| {
+            self.value == other.value && self.free_modifiers == other.free_modifiers
+        })
+    }
+}
+
+impl<T: Eq, F: Eq> Eq for WithFreeModifiers<T, F> {}
+
+impl<T: fmt::Debug, F: fmt::Debug> fmt::Debug for WithFreeModifiers<T, F> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("WithFreeModifiers")
+                .field("value", &self.value)
+                .field("free_modifiers", &self.free_modifiers)
+                .finish()
+        })
+    }
+}
+
 impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
     #[requires(true)]
     #[ensures(true)]
@@ -349,15 +385,17 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
     where
         S: Serializer,
     {
-        if self.free_modifiers.is_empty() {
-            return self.value.serialize(serializer);
-        }
-        let mut seq = serializer.serialize_seq(Some(1 + self.free_modifiers.len()))?;
-        seq.serialize_element(&self.value)?;
-        for free_modifier in &self.free_modifiers {
-            seq.serialize_element(free_modifier)?;
-        }
-        seq.end()
+        jbotci_tree::with_tree_stack(|| {
+            if self.free_modifiers.is_empty() {
+                return self.value.serialize(serializer);
+            }
+            let mut seq = serializer.serialize_seq(Some(1 + self.free_modifiers.len()))?;
+            seq.serialize_element(&self.value)?;
+            for free_modifier in &self.free_modifiers {
+                seq.serialize_element(free_modifier)?;
+            }
+            seq.end()
+        })
     }
 }
 
@@ -376,7 +414,7 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
         && crate::is_indicator_word(indicator)
         && nai_bahe.iter().all(is_bahe_modifier_word)
         && nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum WithIndicators<T> {
     Plain(T),
     Emphasized {
@@ -392,6 +430,142 @@ pub enum WithIndicators<T> {
         nai: Option<Word>,
     },
 }
+
+impl<T> Drop for WithIndicatorsData<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let Self::WithIndicator { base, .. } = self else {
+            return;
+        };
+        while let Some(inner) = Arc::get_mut(base) {
+            let Self::WithIndicator {
+                base: next_base,
+                indicator_bahe,
+                nai_bahe,
+                nai,
+                ..
+            } = &mut inner.0
+            else {
+                break;
+            };
+            drop(std::mem::take(indicator_bahe));
+            drop(std::mem::take(nai_bahe));
+            drop(nai.take());
+            // Clone `next_base` before replacing `*base` so its refcount is at
+            // least 2 when the old `inner` drops: the nested `drop` sees
+            // `Arc::get_mut(next_base) == None` and returns in O(1) stack, then
+            // `inner`'s drop glue brings `next_base` back down to refcount 1.
+            let next = Arc::clone(next_base);
+            *base = next;
+        }
+    }
+}
+
+impl<T: Clone> Clone for WithIndicatorsData<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Plain(word_like) => Self::Plain(word_like.clone()),
+            Self::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            } => Self::Emphasized {
+                bahe: bahe.clone(),
+                extra_bahe: extra_bahe.clone(),
+                word_like: word_like.clone(),
+            },
+            Self::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+            } => Self::WithIndicator {
+                base: Arc::clone(base),
+                indicator_bahe: indicator_bahe.clone(),
+                indicator: indicator.clone(),
+                nai_bahe: nai_bahe.clone(),
+                nai: nai.clone(),
+            },
+        })
+    }
+}
+
+impl<T: Clone> Clone for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: PartialEq> PartialEq for WithIndicatorsData<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        let mut left = self;
+        let mut right = other;
+        loop {
+            match (left, right) {
+                (Self::Plain(lw), Self::Plain(rw)) => {
+                    return jbotci_tree::with_tree_stack(|| lw == rw);
+                }
+                (
+                    Self::Emphasized {
+                        bahe: lb,
+                        extra_bahe: le,
+                        word_like: lw,
+                    },
+                    Self::Emphasized {
+                        bahe: rb,
+                        extra_bahe: re,
+                        word_like: rw,
+                    },
+                ) => {
+                    return lb == rb && le == re && jbotci_tree::with_tree_stack(|| lw == rw);
+                }
+                (
+                    Self::WithIndicator {
+                        base: lbase,
+                        indicator_bahe: lib,
+                        indicator: li,
+                        nai_bahe: lnb,
+                        nai: ln,
+                    },
+                    Self::WithIndicator {
+                        base: rbase,
+                        indicator_bahe: rib,
+                        indicator: ri,
+                        nai_bahe: rnb,
+                        nai: rn,
+                    },
+                ) => {
+                    if lib != rib || li != ri || lnb != rnb || ln != rn {
+                        return false;
+                    }
+                    left = lbase.as_data();
+                    right = rbase.as_data();
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl<T: Eq> Eq for WithIndicatorsData<T> {}
+
+impl<T: PartialEq> PartialEq for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_data() == other.as_data()
+    }
+}
+
+impl<T: Eq> Eq for WithIndicators<T> {}
 
 impl<T> WithIndicators<T> {
     #[requires(true)]
@@ -450,31 +624,29 @@ impl<T> WithIndicators<T> {
     }
 }
 
-impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
+impl<T: fmt::Debug> fmt::Debug for WithIndicatorsData<T> {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.as_data() {
-            data!(WithIndicators::Plain(word_like)) => {
-                formatter.debug_tuple("Plain").field(word_like).finish()
-            }
-            data!(WithIndicators::Emphasized {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Plain(word_like) => formatter.debug_tuple("Plain").field(word_like).finish(),
+            Self::Emphasized {
                 bahe,
                 extra_bahe,
                 word_like,
-            }) => formatter
+            } => formatter
                 .debug_struct("Emphasized")
                 .field("bahe", bahe)
                 .field("extra_bahe", extra_bahe)
                 .field("word_like", word_like)
                 .finish(),
-            data!(WithIndicators::WithIndicator {
+            Self::WithIndicator {
                 base,
                 indicator_bahe,
                 indicator,
                 nai_bahe,
                 nai,
-            }) => formatter
+            } => formatter
                 .debug_struct("WithIndicator")
                 .field("base", base)
                 .field("indicator_bahe", indicator_bahe)
@@ -482,7 +654,15 @@ impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
                 .field("nai_bahe", nai_bahe)
                 .field("nai", nai)
                 .finish(),
-        }
+        })
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_data().fmt(formatter)
     }
 }
 
@@ -490,32 +670,58 @@ impl<T: Clone> WithIndicators<T> {
     #[requires(is_bahe_modifier_word(&bahe))]
     #[ensures(true)]
     pub fn with_prepended_bahe(&self, bahe: Word) -> Self {
-        match self.as_data() {
-            data!(WithIndicators::Plain(word_like)) => Self::emphasized(bahe, word_like.clone()),
-            data!(WithIndicators::Emphasized {
-                bahe: first_bahe,
-                extra_bahe,
-                word_like,
-            }) => {
-                let mut new_extra = Vec::with_capacity(extra_bahe.len() + 1);
-                new_extra.push(first_bahe.clone());
-                new_extra.extend(extra_bahe.iter().cloned());
-                Self::emphasized_with_extra_bahe(bahe, new_extra, word_like.clone())
+        self.with_prepended_bahes(vec![bahe])
+    }
+
+    #[requires(!bahes.is_empty())]
+    #[requires(bahes.iter().all(is_bahe_modifier_word))]
+    #[ensures(true)]
+    pub(crate) fn with_prepended_bahes(&self, bahes: Vec<Word>) -> Self {
+        let mut layers: Vec<(&[Word], &Word, &[Word], Option<&Word>)> = Vec::new();
+        let mut current = self;
+        let mut rebuilt = loop {
+            match current.as_data() {
+                data!(WithIndicators::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                }) => {
+                    layers.push((indicator_bahe, indicator, nai_bahe, nai.as_ref()));
+                    current = base;
+                }
+                data!(WithIndicators::Plain(word_like)) => {
+                    let mut iter = bahes.into_iter();
+                    let first = iter.next().expect("non-empty bahes");
+                    let extra: Vec<Word> = iter.collect();
+                    break Self::emphasized_with_extra_bahe(first, extra, word_like.clone());
+                }
+                data!(WithIndicators::Emphasized {
+                    bahe: first_bahe,
+                    extra_bahe,
+                    word_like,
+                }) => {
+                    let mut iter = bahes.into_iter();
+                    let first = iter.next().expect("non-empty bahes");
+                    let mut new_extra = Vec::with_capacity(iter.len() + 1 + extra_bahe.len());
+                    new_extra.extend(iter);
+                    new_extra.push(first_bahe.clone());
+                    new_extra.extend(extra_bahe.iter().cloned());
+                    break Self::emphasized_with_extra_bahe(first, new_extra, word_like.clone());
+                }
             }
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai,
-            }) => new!(WithIndicators::WithIndicator {
-                base: Arc::new(base.with_prepended_bahe(bahe)),
-                indicator_bahe: indicator_bahe.clone(),
+        };
+        for (indicator_bahe, indicator, nai_bahe, nai) in layers.into_iter().rev() {
+            rebuilt = new!(WithIndicators::WithIndicator {
+                base: Arc::new(rebuilt),
+                indicator_bahe: indicator_bahe.to_vec(),
                 indicator: indicator.clone(),
-                nai_bahe: nai_bahe.clone(),
-                nai: nai.clone(),
-            }),
+                nai_bahe: nai_bahe.to_vec(),
+                nai: nai.cloned(),
+            });
         }
+        rebuilt
     }
 }
 
@@ -525,7 +731,24 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
     word.is_one_of_cmavo(&[Cmavo::Bahe, Cmavo::Zahe])
 }
 
-#[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
+#[invariant(
+    match self.as_indicators().as_data() {
+        data!(WithIndicators::Plain(word_like))
+        | data!(WithIndicators::Emphasized { word_like, .. }) => match word_like.as_data() {
+            data!(WordLike::PlainWord(word)) => word.span().char_len() > 0,
+            data!(WordLike::QuotedWord { word, .. })
+            | data!(WordLike::SelmahoQuotedWord { word, .. })
+            | data!(WordLike::DelimitedNonLojbanQuote { zoi: word, .. })
+            | data!(WordLike::QuotedWords { lohu: word, .. })
+            | data!(WordLike::ReplacementQuote { lehai: word, .. })
+            | data!(WordLike::DelimitedWordQuote { marker: word, .. })
+            | data!(WordLike::LerfuWord { bu: word, .. })
+            | data!(WordLike::ZeiCompound { right: word, .. }) => word.span().char_len() > 0,
+        },
+        data!(WithIndicators::WithIndicator { indicator, .. }) => indicator.span().char_len() > 0,
+    },
+    "syntax tokens must cover source bytes"
+)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Token(Arc<WithIndicators<WordLike>>);
@@ -591,6 +814,13 @@ impl Token {
     #[ensures(true)]
     pub fn with_prepended_bahe(&self, bahe: Word) -> Self {
         Self::from_indicators(self.as_indicators().with_prepended_bahe(bahe))
+    }
+
+    #[requires(!bahes.is_empty())]
+    #[requires(bahes.iter().all(is_bahe_modifier_word))]
+    #[ensures(true)]
+    pub(crate) fn with_prepended_bahes(&self, bahes: Vec<Word>) -> Self {
+        Self::from_indicators(self.as_indicators().with_prepended_bahes(bahes))
     }
 
     #[requires(crate::is_indicator_word(&indicator))]
@@ -736,10 +966,16 @@ impl WithIndicators<WordLike> {
     #[requires(true)]
     #[ensures(true)]
     pub fn core_word(&self) -> &WordLike {
-        match self.as_data() {
+        let mut current = self;
+        while let data!(WithIndicators::WithIndicator { base, .. }) = current.as_data() {
+            current = base;
+        }
+        match current.as_data() {
             data!(WithIndicators::Plain(word_like))
             | data!(WithIndicators::Emphasized { word_like, .. }) => word_like,
-            data!(WithIndicators::WithIndicator { base, .. }) => base.core_word(),
+            data!(WithIndicators::WithIndicator { .. }) => {
+                unreachable!("indicator chain terminates at a plain or emphasized word")
+            }
         }
     }
 
@@ -797,37 +1033,48 @@ impl WithIndicators<WordLike> {
     #[requires(true)]
     #[ensures(true)]
     pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a jbotci_source::SourceSpan>) {
-        match self.as_data() {
-            data!(WithIndicators::Plain(word_like)) => word_like.source_spans_into(out),
-            data!(WithIndicators::Emphasized {
-                bahe,
-                extra_bahe,
-                word_like,
-            }) => {
-                out.push(bahe.span());
-                for bahe in extra_bahe {
-                    out.push(bahe.span());
+        let mut layers: Vec<(&'a [Word], &'a Word, &'a [Word], Option<&'a Word>)> = Vec::new();
+        let mut current = self;
+        loop {
+            match current.as_data() {
+                data!(WithIndicators::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                }) => {
+                    layers.push((indicator_bahe, indicator, nai_bahe, nai.as_ref()));
+                    current = base;
                 }
-                word_like.source_spans_into(out);
+                data!(WithIndicators::Plain(word_like)) => {
+                    word_like.source_spans_into(out);
+                    break;
+                }
+                data!(WithIndicators::Emphasized {
+                    bahe,
+                    extra_bahe,
+                    word_like,
+                }) => {
+                    out.push(bahe.span());
+                    for bahe in extra_bahe {
+                        out.push(bahe.span());
+                    }
+                    word_like.source_spans_into(out);
+                    break;
+                }
             }
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai,
-            }) => {
-                base.source_spans_into(out);
-                for bahe in indicator_bahe {
-                    out.push(bahe.span());
-                }
-                out.push(indicator.span());
-                for bahe in nai_bahe {
-                    out.push(bahe.span());
-                }
-                if let Some(nai) = nai {
-                    out.push(nai.span());
-                }
+        }
+        for (indicator_bahe, indicator, nai_bahe, nai) in layers.into_iter().rev() {
+            for bahe in indicator_bahe {
+                out.push(bahe.span());
+            }
+            out.push(indicator.span());
+            for bahe in nai_bahe {
+                out.push(bahe.span());
+            }
+            if let Some(nai) = nai {
+                out.push(nai.span());
             }
         }
     }
@@ -887,40 +1134,51 @@ impl<T: fmt::Display> fmt::Display for WithIndicators<T> {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.as_data() {
-            data!(WithIndicators::Plain(word_like)) => write!(f, "{word_like}"),
-            data!(WithIndicators::Emphasized {
-                bahe,
-                extra_bahe,
-                word_like,
-            }) => {
-                write!(f, "{bahe}")?;
-                for bahe in extra_bahe {
-                    write!(f, "-{bahe}")?;
+        let mut layers: Vec<(&[Word], &Word, &[Word], Option<&Word>)> = Vec::new();
+        let mut current = self;
+        loop {
+            match current.as_data() {
+                data!(WithIndicators::WithIndicator {
+                    base,
+                    indicator_bahe,
+                    indicator,
+                    nai_bahe,
+                    nai,
+                }) => {
+                    layers.push((indicator_bahe, indicator, nai_bahe, nai.as_ref()));
+                    current = base;
                 }
-                write!(f, "-{word_like}")
-            }
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai,
-            }) => {
-                write!(f, "{base}")?;
-                for bahe in indicator_bahe {
-                    write!(f, "-{bahe}")?;
+                data!(WithIndicators::Plain(word_like)) => {
+                    jbotci_tree::with_tree_stack(|| write!(f, "{word_like}"))?;
+                    break;
                 }
-                write!(f, "-{indicator}")?;
-                if let Some(nai) = nai {
-                    for bahe in nai_bahe {
+                data!(WithIndicators::Emphasized {
+                    bahe,
+                    extra_bahe,
+                    word_like,
+                }) => {
+                    write!(f, "{bahe}")?;
+                    for bahe in extra_bahe {
                         write!(f, "-{bahe}")?;
                     }
-                    write!(f, "-{nai}")?;
+                    jbotci_tree::with_tree_stack(|| write!(f, "-{word_like}"))?;
+                    break;
                 }
-                Ok(())
             }
         }
+        for (indicator_bahe, indicator, nai_bahe, nai) in layers.into_iter().rev() {
+            for bahe in indicator_bahe {
+                write!(f, "-{bahe}")?;
+            }
+            write!(f, "-{indicator}")?;
+            if let Some(nai) = nai {
+                for bahe in nai_bahe {
+                    write!(f, "-{bahe}")?;
+                }
+                write!(f, "-{nai}")?;
+            }
+        }
+        Ok(())
     }
 }
 

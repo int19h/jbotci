@@ -952,7 +952,6 @@ pub(super) struct SyntaxDiagnosticCheckpoint<'tokens> {
 /// evaluation, which has `caller_rule_len` frames. The frames above it belong to the rule,
 /// and they are the same for every caller.
 #[invariant(!observations.is_empty())]
-#[derive(Debug)]
 struct SyntaxDiagnosticObservations<'tokens> {
     id: SyntaxDiagnosticObservationId,
     caller_rule_len: usize,
@@ -960,6 +959,38 @@ struct SyntaxDiagnosticObservations<'tokens> {
     /// No candidate in these observations starts after this position (see
     /// [`furthest_candidate_start`]). Computed when first needed.
     furthest_start: std::cell::OnceCell<Option<usize>>,
+}
+
+impl std::fmt::Debug for SyntaxDiagnosticObservationsData<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("SyntaxDiagnosticObservationsData")
+                .field("id", &self.id)
+                .field("caller_rule_len", &self.caller_rule_len)
+                .field("observations", &self.observations)
+                .field("furthest_start", &self.furthest_start)
+                .finish()
+        })
+    }
+}
+
+impl std::fmt::Debug for SyntaxDiagnosticObservations<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("SyntaxDiagnosticObservations")
+                .field("id", &self.id)
+                .field("caller_rule_len", &self.caller_rule_len)
+                .field("observations", &self.observations)
+                .field("furthest_start", &self.furthest_start)
+                .finish()
+        })
+    }
 }
 
 /// Observations of a nested rule, with the rule stack at the point where the enclosing
@@ -976,7 +1007,7 @@ struct SyntaxDiagnosticReplay<'tokens> {
 #[invariant(::Nested(replay) => !replay.observations.observations.is_empty())]
 #[invariant(::Restricted { observations, .. } => !observations.is_empty())]
 #[invariant(::Preserved(_) => true)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum SyntaxDiagnosticObservation<'tokens> {
     Candidate(SyntaxParseError<'tokens>),
     Nested(SyntaxDiagnosticReplay<'tokens>),
@@ -997,6 +1028,36 @@ enum SyntaxDiagnosticObservation<'tokens> {
     /// depends on what the parse did before. The `Restricted` region before it holds the
     /// paths.
     Preserved(SyntaxParseError<'tokens>),
+}
+
+impl std::fmt::Debug for SyntaxDiagnosticObservationData<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self {
+            Self::Candidate(error) => formatter.debug_tuple("Candidate").field(error).finish(),
+            Self::Nested(replay) => formatter.debug_tuple("Nested").field(replay).finish(),
+            Self::Restricted {
+                start,
+                observations,
+                restored_at,
+            } => formatter
+                .debug_struct("Restricted")
+                .field("start", start)
+                .field("observations", observations)
+                .field("restored_at", restored_at)
+                .finish(),
+            Self::Preserved(error) => formatter.debug_tuple("Preserved").field(error).finish(),
+        })
+    }
+}
+
+impl std::fmt::Debug for SyntaxDiagnosticObservation<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_data().fmt(formatter)
+    }
 }
 
 /// A shallow replay used to break a nested diagnostic chain before it is dropped.
@@ -1170,10 +1231,38 @@ struct RecoveryCheckpointObservationRange {
 }
 
 #[invariant(!checkpoints.is_empty() || !children.is_empty())]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct SyntaxRecoveryCheckpointObservations {
     checkpoints: Rc<[RecoveryCheckpoint]>,
     children: Rc<[Rc<SyntaxRecoveryCheckpointObservations>]>,
+}
+
+impl std::fmt::Debug for SyntaxRecoveryCheckpointObservationsData {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("SyntaxRecoveryCheckpointObservationsData")
+                .field("checkpoints", &self.checkpoints)
+                .field("children", &self.children)
+                .finish()
+        })
+    }
+}
+
+impl std::fmt::Debug for SyntaxRecoveryCheckpointObservations {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        jbotci_tree::with_tree_stack(|| {
+            formatter
+                .debug_struct("SyntaxRecoveryCheckpointObservations")
+                .field("checkpoints", &self.checkpoints)
+                .field("children", &self.children)
+                .finish()
+        })
+    }
 }
 
 #[requires(true)]
@@ -6254,10 +6343,11 @@ fn attach_bahe(words: Vec<Token>) -> Vec<Token> {
             continue;
         }
 
-        let mut word = word;
-        while let Some(bahe) = pending_bahe.pop() {
-            word = word.with_prepended_bahe(bahe);
-        }
+        let word = if pending_bahe.is_empty() {
+            word
+        } else {
+            word.with_prepended_bahes(std::mem::take(&mut pending_bahe))
+        };
         out.push(word);
     }
     debug_assert!(pending_bahe.is_empty());
@@ -6272,8 +6362,29 @@ fn is_bahe_word(word: &Token) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
+fn push_attached_token(
+    out: &mut Vec<Token>,
+    last_is_leading_indicator_nai: &mut bool,
+    last_is_pa: &mut bool,
+    token: Token,
+) {
+    let core = modifier_word(&token);
+    let is_nai = core.is_some_and(|word| word.is_cmavo(Cmavo::Nai));
+    *last_is_leading_indicator_nai = is_nai
+        && out
+            .last()
+            .and_then(modifier_word)
+            .is_some_and(is_indicator_word);
+    *last_is_pa = core.is_some_and(|word| word.is_selmaho(Selmaho::Pa));
+    out.push(token);
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
+    let mut last_is_leading_indicator_nai = false;
+    let mut last_is_pa = false;
     let mut iter = words.into_iter().peekable();
     while let Some(word) = iter.next() {
         if modifier_word(&word).is_some_and(is_indicator_word) {
@@ -6288,22 +6399,30 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
                 None
             };
             if let (Some(prev), Some((indicator_bahe, indicator))) = (out.pop(), indicator) {
-                let prev_is_leading_indicator_nai = modifier_word(&prev)
-                    .is_some_and(|word| word.is_cmavo(Cmavo::Nai))
-                    && out
-                        .last()
-                        .and_then(modifier_word)
-                        .is_some_and(is_indicator_word);
-                if prev_is_leading_indicator_nai || !should_attach_indicator(&prev, &indicator) {
+                let can_attach = !last_is_leading_indicator_nai
+                    && !(indicator.is_selmaho(Selmaho::Roi) && last_is_pa);
+                if !can_attach {
                     out.push(prev);
-                    out.push(word);
+                    push_attached_token(
+                        &mut out,
+                        &mut last_is_leading_indicator_nai,
+                        &mut last_is_pa,
+                        word,
+                    );
                     if let Some((nai_bahe, nai)) = nai {
-                        out.push(token_from_modifier_parts(nai_bahe, nai));
+                        push_attached_token(
+                            &mut out,
+                            &mut last_is_leading_indicator_nai,
+                            &mut last_is_pa,
+                            token_from_modifier_parts(nai_bahe, nai),
+                        );
                     }
                 } else {
                     let (nai_bahe, nai) = nai
                         .map(|(bahe, word)| (bahe, Some(word)))
                         .unwrap_or((Vec::new(), None));
+                    // Attaching an indicator preserves `prev`'s core word and the preceding token,
+                    // so `last_is_leading_indicator_nai` and `last_is_pa` remain valid in O(1).
                     out.push(Token::with_indicator_with_modifiers(
                         prev,
                         indicator_bahe,
@@ -6313,13 +6432,28 @@ fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
                     ));
                 }
             } else {
-                out.push(word);
+                push_attached_token(
+                    &mut out,
+                    &mut last_is_leading_indicator_nai,
+                    &mut last_is_pa,
+                    word,
+                );
                 if let Some((nai_bahe, nai)) = nai {
-                    out.push(token_from_modifier_parts(nai_bahe, nai));
+                    push_attached_token(
+                        &mut out,
+                        &mut last_is_leading_indicator_nai,
+                        &mut last_is_pa,
+                        token_from_modifier_parts(nai_bahe, nai),
+                    );
                 }
             }
         } else {
-            out.push(word);
+            push_attached_token(
+                &mut out,
+                &mut last_is_leading_indicator_nai,
+                &mut last_is_pa,
+                word,
+            );
         }
     }
     out
@@ -6376,13 +6510,6 @@ fn is_indicator_word(word: &Word) -> bool {
     word.cmavo().is_some_and(|cmavo| {
         cmavo.is_selmaho(Selmaho::Ui) || cmavo.is_selmaho(Selmaho::Cai) || cmavo == Cmavo::Y
     })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn should_attach_indicator(prev: &Token, indicator: &Word) -> bool {
-    !(indicator.is_selmaho(Selmaho::Roi)
-        && modifier_word(prev).is_some_and(|prev| prev.is_selmaho(Selmaho::Pa)))
 }
 
 /// The furthest candidate start in a run of observations. It is an upper bound: a restricted

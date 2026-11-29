@@ -276,32 +276,35 @@ fn warn_experimental_indicators_inner(
     word: &WithIndicators<WordLike>,
     context: &Token,
 ) {
-    let data!(WithIndicators::WithIndicator {
+    let mut layers: Vec<(&Word, Option<&Word>)> = Vec::new();
+    let mut current = word;
+    while let data!(WithIndicators::WithIndicator {
         base,
         indicator,
         nai,
         ..
-    }) = word.as_data()
-    else {
-        return;
-    };
-
-    warn_experimental_indicators_inner(state, base, context);
-
-    if let Some(cmavo_context) = indicator_cmavo_context(indicator)
-        && let Some(cmavo) = indicator.cmavo()
-        && let Some(construct) = experimental_construct_for_cmavo(cmavo_context, cmavo)
+    }) = current.as_data()
     {
-        state.warn_word(construct, context, indicator);
+        layers.push((indicator, nai.as_ref()));
+        current = base;
     }
 
-    if let Some(nai) = nai
-        && let Some(construct) = experimental_construct_for_cmavo(
-            ExperimentalCmavoContext::Selmaho(Selmaho::Nai),
-            Cmavo::Nai,
-        )
-    {
-        state.warn_word(construct, context, nai);
+    for (indicator, nai) in layers.into_iter().rev() {
+        if let Some(cmavo_context) = indicator_cmavo_context(indicator)
+            && let Some(cmavo) = indicator.cmavo()
+            && let Some(construct) = experimental_construct_for_cmavo(cmavo_context, cmavo)
+        {
+            state.warn_word(construct, context, indicator);
+        }
+
+        if let Some(nai) = nai
+            && let Some(construct) = experimental_construct_for_cmavo(
+                ExperimentalCmavoContext::Selmaho(Selmaho::Nai),
+                Cmavo::Nai,
+            )
+        {
+            state.warn_word(construct, context, nai);
+        }
     }
 }
 
@@ -508,21 +511,8 @@ pub(crate) fn is_relation_word(word: &Token) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn is_relation_indicators(word: &WithIndicators<WordLike>) -> bool {
-    if let data!(WithIndicators::WithIndicator { base, .. }) = word.as_data() {
-        return is_relation_indicators(base);
-    }
-
-    if word.is_selmaho(Selmaho::Goha) {
-        return true;
-    }
-
-    match word.as_data() {
-        data!(WithIndicators::Plain(word_like))
-        | data!(WithIndicators::Emphasized { word_like, .. }) => {
-            word_like_is_relation_word(word_like)
-        }
-        _ => false,
-    }
+    let word_like = word.core_word();
+    word_like.is_selmaho(Selmaho::Goha) || word_like_is_relation_word(word_like)
 }
 
 #[requires(true)]
@@ -555,13 +545,7 @@ pub(crate) fn is_cmevla_word(word: &Token) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn is_cmevla_indicators(word: &WithIndicators<WordLike>) -> bool {
-    match word.as_data() {
-        data!(WithIndicators::Plain(word_like))
-        | data!(WithIndicators::Emphasized { word_like, .. }) => {
-            word_like_kind(word_like).is_some_and(|kind| kind == WordKind::Cmevla)
-        }
-        data!(WithIndicators::WithIndicator { base, .. }) => is_cmevla_indicators(base),
-    }
+    word_like_kind(word.core_word()).is_some_and(|kind| kind == WordKind::Cmevla)
 }
 
 #[requires(true)]
@@ -573,22 +557,18 @@ pub(crate) fn is_letter_word(word: &Token) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn is_letter_indicators(word: &WithIndicators<WordLike>) -> bool {
-    match word.as_data() {
-        data!(WithIndicators::Plain(word_like))
-        | data!(WithIndicators::Emphasized { word_like, .. }) => match word_like.as_data() {
-            data!(WordLike::LerfuWord { .. }) => true,
-            data!(WordLike::PlainWord(word)) => {
-                word.kind() == WordKind::Cmavo
-                    && word.cmavo().is_some_and(|cmavo| {
-                        (!matches!(cmavo, Cmavo::A | Cmavo::E | Cmavo::I | Cmavo::O | Cmavo::U)
-                            && cmavo.is_selmaho(Selmaho::By))
-                            || cmavo == Cmavo::Sehe
-                            || cmavo == Cmavo::Y
-                    })
-            }
-            _ => false,
-        },
-        data!(WithIndicators::WithIndicator { base, .. }) => is_letter_indicators(base),
+    match word.core_word().as_data() {
+        data!(WordLike::LerfuWord { .. }) => true,
+        data!(WordLike::PlainWord(word)) => {
+            word.kind() == WordKind::Cmavo
+                && word.cmavo().is_some_and(|cmavo| {
+                    (!matches!(cmavo, Cmavo::A | Cmavo::E | Cmavo::I | Cmavo::O | Cmavo::U)
+                        && cmavo.is_selmaho(Selmaho::By))
+                        || cmavo == Cmavo::Sehe
+                        || cmavo == Cmavo::Y
+                })
+        }
+        _ => false,
     }
 }
 
@@ -626,85 +606,59 @@ pub(super) fn word_byte_range(word: &Token) -> Option<Range<usize>> {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 fn word_indicators_byte_range(word: &WithIndicators<WordLike>) -> Option<Range<usize>> {
-    match word.as_data() {
-        data!(WithIndicators::Plain(word_like)) => word_like_byte_range(word_like),
-        data!(WithIndicators::Emphasized {
-            bahe,
-            extra_bahe,
-            word_like,
-        }) => word_like_byte_range(word_like).map(|range| {
-            let start = extra_bahe
-                .iter()
-                .fold(bahe.span().byte_start, |start, bahe| {
-                    start.min(bahe.span().byte_start)
-                });
-            let end = extra_bahe.iter().fold(bahe.span().byte_end, |end, bahe| {
-                end.max(bahe.span().byte_end)
-            });
-            start.min(range.start)..end.max(range.end)
-        }),
-        data!(WithIndicators::WithIndicator {
-            base,
-            indicator_bahe,
-            indicator,
-            nai_bahe,
-            nai,
-        }) => word_indicators_byte_range(base).map(|range| {
-            let indicator_start = indicator_bahe
-                .iter()
-                .fold(indicator.span().byte_start, |start, bahe| {
-                    start.min(bahe.span().byte_start)
-                });
-            let end = nai
-                .as_ref()
-                .map(|nai| {
-                    nai_bahe.iter().fold(nai.span().byte_end, |end, bahe| {
-                        end.max(bahe.span().byte_end)
+    let mut max_end: usize = 0;
+    let mut current = word;
+    loop {
+        match current.as_data() {
+            data!(WithIndicators::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai,
+            }) => {
+                let indicator_start = indicator_bahe
+                    .iter()
+                    .fold(indicator.span().byte_start, |start, bahe| {
+                        start.min(bahe.span().byte_start)
+                    });
+                let end = nai
+                    .as_ref()
+                    .map(|nai| {
+                        nai_bahe.iter().fold(nai.span().byte_end, |end, bahe| {
+                            end.max(bahe.span().byte_end)
+                        })
                     })
-                })
-                .unwrap_or_else(|| indicator.span().byte_end);
-            range.start
-                ..end
+                    .unwrap_or_else(|| indicator.span().byte_end);
+                max_end = max_end
+                    .max(end)
                     .max(indicator_start)
-                    .max(indicator.span().byte_end)
-                    .max(range.end)
-        }),
-    }
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
-fn word_like_byte_range(word_like: &WordLike) -> Option<Range<usize>> {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => Some(word.span().byte_start..word.span().byte_end),
-        data!(WordLike::QuotedWord { zo, word }) => {
-            Some(zo.span().byte_start..word.span().byte_end)
+                    .max(indicator.span().byte_end);
+                current = base;
+            }
+            data!(WithIndicators::Plain(word_like)) => {
+                return word_like
+                    .byte_range()
+                    .map(|range| range.start..range.end.max(max_end));
+            }
+            data!(WithIndicators::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like,
+            }) => {
+                return word_like.byte_range().map(|range| {
+                    let start = extra_bahe
+                        .iter()
+                        .fold(bahe.span().byte_start, |start, bahe| {
+                            start.min(bahe.span().byte_start)
+                        });
+                    let end = extra_bahe.iter().fold(bahe.span().byte_end, |end, bahe| {
+                        end.max(bahe.span().byte_end)
+                    });
+                    start.min(range.start)..end.max(range.end).max(max_end)
+                });
+            }
         }
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            Some(mahoi.span().byte_start..word.span().byte_end)
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            closing_delimiter,
-            ..
-        }) => Some(zoi.span().byte_start..closing_delimiter.span().byte_end),
-        data!(WordLike::QuotedWords { lohu, lehu, .. }) => {
-            Some(lohu.span().byte_start..lehu.span().byte_end)
-        }
-        data!(WordLike::DelimitedWordQuote {
-            marker,
-            quoted_text,
-        }) => Some(marker.span().byte_start..quoted_text.span.byte_end),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => Some(
-            runs.first()
-                .map_or(lehai.span().byte_start, |run| run.marker.span().byte_start)
-                ..lehai.span().byte_end,
-        ),
-        data!(WordLike::LerfuWord { base, bu }) => {
-            word_like_byte_range(base).map(|range| range.start..bu.span().byte_end.max(range.end))
-        }
-        data!(WordLike::ZeiCompound { left, right, .. }) => word_like_byte_range(left)
-            .map(|range| range.start..right.span().byte_end.max(range.end)),
     }
 }
 

@@ -5293,4 +5293,134 @@ mod tests {
                 .iter()
                 .any(|expectation| expectation.reason.construct() == construct)
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_bu_zei_and_ui_inputs_parse_and_drop_on_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let time_limit = std::time::Duration::from_secs(30);
+                for (label, source) in [
+                    ("20k bu", format!("a{} klama", " bu".repeat(20_000))),
+                    (
+                        "20k zei broda",
+                        format!("mi broda{}", " zei broda".repeat(20_000)),
+                    ),
+                    ("20k ui", format!("mi{} klama", " ui".repeat(20_000))),
+                ] {
+                    let started = std::time::Instant::now();
+                    let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                        .unwrap_or_else(|error| panic!("{label}: morphology failed: {error}"));
+                    let strict = parse_syntax_tree_with_source_and_options(
+                        &words,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: strict parse failed: {error:?}"));
+                    let cloned_tree = strict.parse_tree.clone();
+                    assert_eq!(strict.parse_tree, cloned_tree, "{label}");
+                    let debug_text = format!("{:?}", strict.parse_tree);
+                    assert!(!debug_text.is_empty(), "{label}");
+                    drop(cloned_tree);
+                    drop(strict);
+
+                    let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: recovered parse failed: {error:?}"));
+                    assert!(recovered.errors.is_empty(), "{label}");
+                    let cloned_recovered = recovered.parse_tree.clone();
+                    assert_eq!(recovered.parse_tree, cloned_recovered, "{label}");
+                    drop(cloned_recovered);
+                    drop(recovered);
+                    drop(words);
+
+                    let elapsed = started.elapsed();
+                    assert!(
+                        elapsed < time_limit,
+                        "{label} took {elapsed:?}, exceeding {time_limit:?}"
+                    );
+                }
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed 20k bu/zei/ui parses and drops without stack overflow");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_with_indicators_and_with_free_modifiers_survive_2_mib_stack() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn assert_traits<T: std::fmt::Debug + Clone + PartialEq + Eq>() {}
+        assert_traits::<tree::WithIndicators<WordLike>>();
+        assert_traits::<tree::WithIndicatorsData<WordLike>>();
+        assert_traits::<tree::WithFreeModifiers<tree::Token, tree::Token>>();
+
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let started = std::time::Instant::now();
+                let words = jbotci_morphology::segment_words_with_modifiers("mi ui ba'e")
+                    .expect("valid morphology");
+                let base_word = words[0].clone();
+                let ui = words[1].bare_word().expect("ui word").clone();
+                let bahe = words[2].bare_word().expect("ba'e word").clone();
+
+                let mut token = tree::Token::bare(base_word);
+                for _ in 0..20_000 {
+                    token = tree::Token::with_indicator(token, ui.clone(), None);
+                }
+                let build_elapsed = started.elapsed();
+                assert!(
+                    build_elapsed < std::time::Duration::from_secs(10),
+                    "20k indicator attachment took {build_elapsed:?} (must stay linear)"
+                );
+
+                assert_eq!(
+                    token.core_word().bare_word().unwrap().phonemes().as_str(),
+                    "mi"
+                );
+                assert_eq!(token.source_spans().len(), 20_001);
+                let expected_prefix = format!("{}-{ui}", words[0]);
+                let display = token.to_string();
+                assert!(
+                    display.starts_with(&expected_prefix),
+                    "expected prefix {expected_prefix:?}, got {:?}",
+                    &display[..display.len().min(40)]
+                );
+                let debug_text = format!("{token:?}");
+                assert!(debug_text.starts_with("WithIndicator {"));
+
+                let cloned = token.clone();
+                assert_eq!(token, cloned);
+                assert_eq!(token.as_indicators(), cloned.as_indicators());
+                assert_eq!(
+                    token.as_indicators().as_data(),
+                    cloned.as_indicators().as_data()
+                );
+
+                let emphasized = token.with_prepended_bahe(bahe);
+                assert_eq!(emphasized.source_spans().len(), 20_002);
+                drop(emphasized);
+
+                let wrapped = tree::WithFreeModifiers::new(token, vec![cloned]);
+                let wrapped_clone = wrapped.clone();
+                assert_eq!(wrapped, wrapped_clone);
+                let wrapped_debug = format!("{wrapped:?}");
+                assert!(wrapped_debug.starts_with("WithFreeModifiers {"));
+                drop(wrapped_clone);
+                drop(wrapped);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB thread completed deep WithIndicators/WithFreeModifiers test");
+    }
 }

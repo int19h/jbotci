@@ -387,7 +387,21 @@ impl<'tokens> DerefMut for SyntaxParseError<'tokens> {
 }
 
 #[invariant(true)]
-#[invariant(::Token(token) => token.core_word().byte_range().is_some(), "found syntax token must cover source bytes")]
+#[invariant(::Token(token) => match token.as_indicators().as_data() {
+    data!(crate::tree::WithIndicators::Plain(word_like))
+    | data!(crate::tree::WithIndicators::Emphasized { word_like, .. }) => match word_like.as_data() {
+        data!(jbotci_morphology::WordLike::PlainWord(word)) => word.span().char_len() > 0,
+        data!(jbotci_morphology::WordLike::QuotedWord { word, .. })
+        | data!(jbotci_morphology::WordLike::SelmahoQuotedWord { word, .. })
+        | data!(jbotci_morphology::WordLike::DelimitedNonLojbanQuote { zoi: word, .. })
+        | data!(jbotci_morphology::WordLike::QuotedWords { lohu: word, .. })
+        | data!(jbotci_morphology::WordLike::ReplacementQuote { lehai: word, .. })
+        | data!(jbotci_morphology::WordLike::DelimitedWordQuote { marker: word, .. })
+        | data!(jbotci_morphology::WordLike::LerfuWord { bu: word, .. })
+        | data!(jbotci_morphology::WordLike::ZeiCompound { right: word, .. }) => word.span().char_len() > 0,
+    },
+    data!(crate::tree::WithIndicators::WithIndicator { indicator, .. }) => indicator.span().char_len() > 0,
+}, "found syntax token must cover source bytes")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SyntaxFound {
     Token(Token),
