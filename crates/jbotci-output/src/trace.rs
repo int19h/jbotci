@@ -1,6 +1,7 @@
 use bityzba::{invariant, requires};
 use jbotci_diagnostics::{
-    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase, TraceReport,
+    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase,
+    TraceReplayOutcome, TraceReport,
 };
 use owo_colors::OwoColorize;
 
@@ -64,6 +65,19 @@ fn push_trace_event(output: &mut String, event: &TraceEvent, color: bool) {
         output.push_str(&style_punctuation(": ", color));
         output.push_str(detail);
     }
+    if event.kind == TraceEventKind::ConstructReplayed {
+        output.push_str(&style_punctuation(": ", color));
+        output.push_str("replayed from memo");
+        if let Some(rule) = &event.rule {
+            output.push_str(&style_punctuation(" (rule ", color));
+            output.push_str(rule);
+            if let Some(outcome) = &event.outcome {
+                output.push_str(&style_punctuation(", ", color));
+                output.push_str(outcome.name());
+            }
+            output.push_str(&style_punctuation(")", color));
+        }
+    }
     output.push('\n');
 }
 
@@ -72,6 +86,7 @@ fn push_trace_event(output: &mut String, event: &TraceEvent, color: bool) {
 fn trace_event_marker(kind: TraceEventKind) -> &'static str {
     match kind {
         TraceEventKind::ConstructEnter => "->",
+        TraceEventKind::ConstructReplayed => "memo",
         TraceEventKind::ConstructSuccess | TraceEventKind::TerminalSuccess => "ok",
         TraceEventKind::ConstructFailure
         | TraceEventKind::TerminalFailure

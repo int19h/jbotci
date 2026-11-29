@@ -13,7 +13,7 @@ use std::{
 };
 
 use jbotci_diagnostics::{
-    TraceEventKind, TraceLevel, TracePhase, TraceRecorder, TraceReport,
+    TraceEventKind, TraceLevel, TracePhase, TraceRecorder, TraceReplayOutcome, TraceReport,
     source_span_from_byte_offsets,
 };
 use jbotci_dialect::DialectFeature;
@@ -135,6 +135,53 @@ fn without_syntax_memo_lookups<T>(operation: impl FnOnce() -> T) -> T {
     let result = operation();
     SYNTAX_MEMO_LOOKUPS_DISABLED.with(|disabled| disabled.set(false));
     result
+}
+
+/// Which `rule_enter` early return a test-only replay record came from
+/// (#1168): a memoized success, a memoized failure, or the in-progress
+/// recursion guard. The exact-trace test counts returns per branch and
+/// matches each one against the `ConstructReplayed` event it must produce.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleEnterReturnBranch {
+    MemoSuccess,
+    MemoFailure,
+    InProgress,
+}
+
+/// One `rule_enter` early return, recorded test-only so a test can assert
+/// that the trace holds exactly one matching replay event per return.
+#[cfg(test)]
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleEnterReturnRecord {
+    pub branch: RuleEnterReturnBranch,
+    pub rule: String,
+    pub label: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub outcome: TraceReplayOutcome,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RULE_ENTER_RETURNS: RefCell<Vec<RuleEnterReturnRecord>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn reset_rule_enter_returns() {
+    RULE_ENTER_RETURNS.with(|records| records.borrow_mut().clear());
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn take_rule_enter_returns() -> Vec<RuleEnterReturnRecord> {
+    RULE_ENTER_RETURNS.with(|records| std::mem::take(&mut *records.borrow_mut()))
 }
 
 #[requires(true)]
@@ -3713,6 +3760,34 @@ impl<'tokens> ParserState<'tokens> {
     ) {
         self.trace
             .enter_construct(level, label, byte_start, byte_end);
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn record_rule_enter_return(&self, record: RuleEnterReturnRecord) {
+        // Only returns on a traced state can produce trace events. An
+        // isolated warning probe runs on an untraced state and must not be
+        // counted (#1168).
+        if self.trace_enabled() {
+            RULE_ENTER_RETURNS.with(|records| records.borrow_mut().push(record));
+        }
+    }
+
+    #[requires(!label.is_empty())]
+    #[requires(!rule.is_empty())]
+    #[requires(byte_start <= byte_end)]
+    #[ensures(true)]
+    pub(super) fn trace_replayed_construct(
+        &mut self,
+        label: &str,
+        rule: &str,
+        outcome: TraceReplayOutcome,
+        byte_start: usize,
+        byte_end: usize,
+    ) {
+        self.trace
+            .record_replayed(TraceLevel::Top, label, rule, outcome, byte_start, byte_end);
     }
 
     #[requires(byte_start <= byte_end)]

@@ -1,7 +1,7 @@
 //! Generic runtime primitives for declarative generated syntax parsers.
 
 use bityzba::{contract_trait, invariant, new, requires};
-use jbotci_diagnostics::{TraceEventKind, TraceLevel};
+use jbotci_diagnostics::{TraceEventKind, TraceLevel, TraceReplayOutcome};
 use jbotci_dialect::{DialectFeature, DialectFeatureCondition, DialectFeatureSet};
 use jbotci_morphology::{Cmavo, Selmaho};
 use std::{
@@ -212,6 +212,47 @@ enum RuleEntry<'tokens, 'parse> {
     Run(RuleRun<'tokens, 'parse>),
 }
 
+/// Mark a rule instance that returns without running (#1168): its result
+/// came from a memo entry, or the rule is already in progress at this
+/// location. The trace gets one replay event carrying the construct label
+/// (the rule name for rules without a construct label), the rule, the real
+/// span from the memo entry, and the outcome, so a traced parse still
+/// accounts for every construct it visits.
+#[requires(!name.is_empty())]
+#[requires(context.is_none_or(|construct| !construct.is_empty()))]
+#[requires(start_location <= end_location)]
+#[ensures(true)]
+fn trace_rule_enter_replay<'tokens>(
+    input: &mut InputRef<'tokens, '_>,
+    name: &'static str,
+    context: Option<&'static str>,
+    outcome: TraceReplayOutcome,
+    start_location: usize,
+    end_location: usize,
+) {
+    let label = context.unwrap_or(name);
+    let byte_start = input.state().byte_offset_for_location(start_location);
+    let byte_end = input.state().byte_offset_for_location(end_location);
+    #[cfg(test)]
+    input
+        .state()
+        .record_rule_enter_return(super::RuleEnterReturnRecord {
+            branch: match outcome {
+                TraceReplayOutcome::Success => super::RuleEnterReturnBranch::MemoSuccess,
+                TraceReplayOutcome::Failure => super::RuleEnterReturnBranch::MemoFailure,
+                TraceReplayOutcome::InProgress => super::RuleEnterReturnBranch::InProgress,
+            },
+            rule: name.to_owned(),
+            label: label.to_owned(),
+            byte_start,
+            byte_end,
+            outcome,
+        });
+    input
+        .state()
+        .trace_replayed_construct(label, name, outcome, byte_start, byte_end);
+}
+
 /// Memo lookup and entry bookkeeping shared by every generated rule wrapper.
 ///
 /// `output_type` is the rule's output type; a memoized value of another type is ignored
@@ -242,6 +283,14 @@ fn rule_enter<'tokens, 'parse>(
         let value = hit.value();
         if (*value).type_id() == output_type {
             let replay = input.state().apply_syntax_memo_success(hit);
+            trace_rule_enter_replay(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::Success,
+                start_location,
+                replay.end_location,
+            );
             advance_to_location(input, replay.end_location);
             input
                 .state()
@@ -254,6 +303,14 @@ fn rule_enter<'tokens, 'parse>(
         .state()
         .syntax_memo_failure(name, start_location, memo_context.clone());
     if let Some(failure) = failure {
+        trace_rule_enter_replay(
+            input,
+            name,
+            context,
+            TraceReplayOutcome::Failure,
+            start_location,
+            failure.end_location,
+        );
         input.rewind(checkpoint);
         input.state().replay_syntax_diagnostic_observations(
             failure.diagnostic_observations.as_ref(),
@@ -267,6 +324,14 @@ fn rule_enter<'tokens, 'parse>(
         .state()
         .enter_syntax_memo_rule(name, start_location, memo_context.clone())
     {
+        trace_rule_enter_replay(
+            input,
+            name,
+            context,
+            TraceReplayOutcome::InProgress,
+            start_location,
+            start_location,
+        );
         input.rewind(checkpoint);
         input.state().finish_syntax_memo_rule_frame();
         return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
