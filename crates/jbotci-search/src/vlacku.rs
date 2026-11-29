@@ -1054,7 +1054,7 @@ fn cards_for_valsi(
 
     // Query validity comes only from the typed text. This scan precedes lookup
     // so the caller's cancellation flag can stop a long query.
-    let analysis = exact_query_analysis(raw_query, &options.cancellation)?;
+    let analysis = exact_query_analysis(raw_query, &options.cancellation)?.into_data();
     let raw_words = analysis.words;
     let lexical_word = analysis.lexical_word;
     let (key, rejection) = match LookupKey::from_typed(query) {
@@ -2094,7 +2094,16 @@ fn resolve_segmented_lookup<'lookup, 'a>(
     Some(entries)
 }
 
-#[invariant(true)]
+#[invariant(match (words.as_ref(), lexical_word.as_ref()) {
+    (Some(words), Some(word)) => {
+        words.words.len() == 1
+            && words.words[0]
+                .bare_word()
+                .is_some_and(|plain| plain.key() == word.key())
+    }
+    (Some(_), None) | (None, None) => true,
+    (None, Some(_)) => false,
+})]
 struct ExactQueryAnalysis {
     words: Option<ModifierSegmentation>,
     lexical_word: Option<Word>,
@@ -2107,7 +2116,9 @@ fn exact_query_words(
     raw_query: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<ModifierSegmentation>, jbotci_interrupt::Interrupted> {
-    Ok(exact_query_analysis(raw_query, cancellation)?.words)
+    Ok(exact_query_analysis(raw_query, cancellation)?
+        .into_data()
+        .words)
 }
 
 /// Analyze the raw query once for validity, lookup words, and vote exemption.
@@ -2128,14 +2139,14 @@ fn exact_query_analysis(
         Ok(Some(word)) => {
             let source_spans = vec![word.span().clone()];
             let lexical_word = word.clone();
-            return Ok(ExactQueryAnalysis {
+            return Ok(new!(ExactQueryAnalysis {
                 words: Some(new!(ModifierSegmentation {
                     words: vec![WordLike::bare(word)],
                     source_spans,
                     faho_terminator: None,
                 })),
                 lexical_word: Some(lexical_word),
-            });
+            }));
         }
         Ok(None) => {}
         Err(error) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
@@ -2156,10 +2167,10 @@ fn exact_query_analysis(
         Err(error) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
         Err(_) => None,
     };
-    Ok(ExactQueryAnalysis {
+    Ok(new!(ExactQueryAnalysis {
         words,
         lexical_word: None,
-    })
+    }))
 }
 
 #[requires(terminator.as_ref().is_none_or(|span| {
