@@ -898,6 +898,35 @@ class CargoUnitTests(unittest.TestCase):
         errors = [event for event in events if event["event"] == "trace-error"]
         self.assertIn("A resumed path does not match the pending path", [event["reason"] for event in errors])
 
+    def test_resumed_open_accepts_two_names_for_one_file(self) -> None:
+        directory = self.root / "links"
+        directory.mkdir()
+        target = directory / "target-file"
+        target.write_text("x", encoding="utf-8")
+        link = directory / "link-file"
+        link.symlink_to(target)
+        parser, events = self._parse([
+            f'10 openat(AT_FDCWD, "{link}", O_RDONLY <unfinished ...>',
+            f"10 <... openat resumed>) = 4<{target}>",
+            '10 chdir("/tmp") = 0',
+        ], preset=self._carbon_owners)
+        self.assertEqual(self._open_units(events), [(str(target), "unit-ten")])
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(parser.processes[10].cwd, "/tmp")
+
+    def test_resumed_proc_self_path_is_the_same_file(self) -> None:
+        parser, events = self._parse([
+            '10 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 4</proc/10/maps>",
+            '10 openat(AT_FDCWD, "/proc/thread-self/attr/current", O_RDONLY <unfinished ...>',
+            "10 <... openat resumed>) = 5</proc/10/task/99/attr/current>",
+            '10 chdir("/tmp") = 0',
+        ], preset=self._carbon_owners)
+        reasons = [event["reason"] for event in events if event["event"] == "trace-error"]
+        self.assertNotIn("A resumed path does not match the pending path", reasons)
+        self.assertEqual(events[-1]["errors"], 0)
+        self.assertEqual(parser.processes[10].cwd, "/tmp")
+
     def test_p5b_resumed_name_must_match_the_pending_call(self) -> None:
         _parser, events = self._parse([
             "20 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",

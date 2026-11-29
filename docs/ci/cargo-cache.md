@@ -286,6 +286,13 @@ The parser joins the saved call text to the resume text.
 The joined text is then one complete call.
 A resume whose NAME differs from the saved call fails the run.
 
+An open resume must name the same file as the absolute path in the saved call.
+Strace can print a symbolic link in the call and the target file in the result.
+`/proc/self` in the call and `/proc/<pid>` in the result are the same file.
+`/proc/thread-self` in the call and `/proc/<pid>/task/<tid>` in the result are the same file.
+Two different files fail the run.
+The parser keeps the saved call so the real resume can still arrive.
+
 A resume with no saved call fails the run for a success result.
 A success result is `= 0` or `= N`.
 N stands for a numeric pid or a file descriptor.

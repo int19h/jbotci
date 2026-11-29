@@ -1396,7 +1396,7 @@ class Parser:
         if name != operation_name(info.pending):
             raise TraceError("A resumed call does not match the pending call")
         joined = info.pending + rest
-        if self._open_paths_conflict(info.pending, joined):
+        if self._open_paths_conflict(info.pending, joined, pid):
             raise TraceError("A resumed path does not match the pending path")
         info.pending = None
         switched = info.exec_switch
@@ -1409,8 +1409,13 @@ class Parser:
         """Return true for `= 0` or `= N`. A failure or `= ?` is not a success."""
         return re.search(r"= (?:0|\d+)(?:\s|$|<)", text) is not None
 
-    def _open_paths_conflict(self, pending: str, joined: str) -> bool:
-        """Return true when an absolute open path and its resolved path differ."""
+    def _open_paths_conflict(self, pending: str, joined: str, pid: int) -> bool:
+        """Return true when an open argument and its result name two files.
+
+        Strace prints the path argument and, after `-yy`, the path it resolved.
+        A symbolic link uses two strings for one file. `/proc/self` and
+        `/proc/thread-self` print as the traced pid. Those forms are one call.
+        """
         if not pending.startswith(("open(", "openat(", "openat2(")):
             return False
         resolved = re.search(r"= \d+<(.*)>\s*$", joined)
@@ -1425,7 +1430,27 @@ class Parser:
             opened = opened[:-10]
         if not literal.startswith("/"):
             return False
-        return os.path.normpath(literal) != os.path.normpath(opened)
+        return not self._same_resolved_path(literal, opened, pid)
+
+    def _same_resolved_path(self, literal: str, opened: str, pid: int) -> bool:
+        """Return true when both strings name one file for this pid."""
+        literal_path = os.path.normpath(literal)
+        opened_path = os.path.normpath(opened)
+        if literal_path == opened_path:
+            return True
+        if literal_path == "/proc/self" or literal_path.startswith("/proc/self/"):
+            suffix = literal_path.removeprefix("/proc/self")
+            if opened_path == f"/proc/{pid}{suffix}":
+                return True
+        thread_prefix = "/proc/thread-self/"
+        if literal_path.startswith(thread_prefix):
+            suffix = literal_path.removeprefix(thread_prefix)
+            if re.fullmatch(rf"/proc/{pid}/task/\d+/{re.escape(suffix)}", opened_path):
+                return True
+        try:
+            return os.path.realpath(literal_path) == os.path.realpath(opened_path)
+        except OSError:
+            return False
 
     def _apply_complete(self, pid: int, info: Generation, body: str, *, from_resume: bool) -> None:
         if CLONE_CALL.match(body):
