@@ -1065,8 +1065,8 @@ fn cards_for_valsi(
                 false,
             ),
             data!(ExactQueryAnalysis::Segmented(segmentation)) => (Some(segmentation), None, false),
-            data!(ExactQueryAnalysis::EmptyOrTerminated) => (None, None, false),
-            data!(ExactQueryAnalysis::Rejected) => (None, None, true),
+            data!(ExactQueryAnalysis::EmptyOrTerminated { .. }) => (None, None, false),
+            data!(ExactQueryAnalysis::Rejected { .. }) => (None, None, true),
         };
     let (key, rejection) = match LookupKey::from_typed(query) {
         Ok(key) => (key, None),
@@ -2166,8 +2166,8 @@ impl ExactVoteExemption {
             .is_some_and(|plain| plain.key() == raw_word.key())
 })]
 #[invariant(::Segmented(segmentation) => !segmentation.words.is_empty())]
-#[invariant(::EmptyOrTerminated => true)]
-#[invariant(::Rejected => true)]
+#[invariant(::EmptyOrTerminated { remaining_words } => *remaining_words == 0)]
+#[invariant(::Rejected { reason } => !reason.is_empty())]
 #[derive(Debug, Clone)]
 enum ExactQueryAnalysis {
     SingleWord {
@@ -2175,8 +2175,12 @@ enum ExactQueryAnalysis {
         raw_word: Word,
     },
     Segmented(ModifierSegmentation),
-    EmptyOrTerminated,
-    Rejected,
+    EmptyOrTerminated {
+        remaining_words: usize,
+    },
+    Rejected {
+        reason: &'static str,
+    },
 }
 
 /// Return modifier-applied words and source coverage when a query is valid Lojban text.
@@ -2190,9 +2194,8 @@ fn exact_query_words(
         match exact_query_analysis(raw_query, cancellation)?.into_data() {
             data!(ExactQueryAnalysis::SingleWord { segmentation, .. })
             | data!(ExactQueryAnalysis::Segmented(segmentation)) => Some(segmentation),
-            data!(ExactQueryAnalysis::EmptyOrTerminated) | data!(ExactQueryAnalysis::Rejected) => {
-                None
-            }
+            data!(ExactQueryAnalysis::EmptyOrTerminated { .. })
+            | data!(ExactQueryAnalysis::Rejected { .. }) => None,
         },
     )
 }
@@ -2239,9 +2242,13 @@ fn exact_query_analysis(
         {
             Ok(new!(ExactQueryAnalysis::Segmented(segmentation)))
         }
-        Ok(_) => Ok(new!(ExactQueryAnalysis::EmptyOrTerminated)),
+        Ok(_) => Ok(new!(ExactQueryAnalysis::EmptyOrTerminated {
+            remaining_words: 0,
+        })),
         Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
-        Err(_) => Ok(new!(ExactQueryAnalysis::Rejected)),
+        Err(_) => Ok(new!(ExactQueryAnalysis::Rejected {
+            reason: "morphology rejected the query",
+        })),
     }
 }
 
@@ -4106,7 +4113,7 @@ mod tests {
                 exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
                     .expect("clear cancellation")
                     .into_data(),
-                data!(ExactQueryAnalysis::EmptyOrTerminated)
+                data!(ExactQueryAnalysis::EmptyOrTerminated { .. })
             ));
         }
         for query in ["klamÁ", "prulamdeÍ"] {
@@ -4114,7 +4121,7 @@ mod tests {
                 exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
                     .expect("clear cancellation")
                     .into_data(),
-                data!(ExactQueryAnalysis::Rejected)
+                data!(ExactQueryAnalysis::Rejected { .. })
             ));
         }
     }
