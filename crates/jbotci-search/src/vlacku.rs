@@ -6203,11 +6203,7 @@ mod tests {
             ("aktyiismu", "akti", "iismu", "bajy'aktyiismu"),
             ("klalefmo", "klama", "lefmo", "bajyklalefmo"),
         ] {
-            let result = search(
-                dictionary,
-                &[VlackuRequest::valsi(lujvo)],
-                &options,
-            );
+            let result = search(dictionary, &[VlackuRequest::valsi(lujvo)], &options);
             let card_words = words(&result.cards);
             assert!(card_words.contains(&source_word), "{lujvo}: {card_words:?}");
             let final_card = result
