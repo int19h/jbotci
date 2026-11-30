@@ -1642,6 +1642,75 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn trace_event_json_round_trips_with_flat_replay_fields() {
+        // #1168: `TraceEvent.replay` is flattened in JSON, so a replayed event
+        // carries top-level `rule` and `outcome` fields (no nested `replay`
+        // key), while a non-replay event omits all three keys.
+        let replayed = new!(TraceEvent {
+            phase: TracePhase::Syntax,
+            level: TraceLevel::Top,
+            depth: 2,
+            kind: TraceEventKind::ConstructReplayed,
+            label: "term".to_owned(),
+            byte_start: 0,
+            byte_end: 5,
+            detail: None,
+            replay: Some(new!(TraceReplay {
+                rule: "sumti_term".to_owned(),
+                outcome: TraceReplayOutcome::Success,
+            })),
+        });
+        let replayed_value = serde_json::to_value(&replayed).expect("serialize replayed event");
+        let replayed_obj = replayed_value
+            .as_object()
+            .expect("serialized replayed event is a JSON object");
+        assert!(!replayed_obj.contains_key("replay"));
+        assert_eq!(
+            replayed_obj.get("kind").and_then(serde_json::Value::as_str),
+            Some("construct-replayed")
+        );
+        assert_eq!(
+            replayed_obj.get("rule").and_then(serde_json::Value::as_str),
+            Some("sumti_term")
+        );
+        assert_eq!(
+            replayed_obj
+                .get("outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("success")
+        );
+        let replayed_json = serde_json::to_string(&replayed).expect("serialize replayed JSON");
+        let replayed_round_trip: TraceEvent =
+            serde_json::from_str(&replayed_json).expect("deserialize replayed JSON");
+        assert_eq!(replayed_round_trip, replayed);
+
+        let entered = new!(TraceEvent {
+            phase: TracePhase::Syntax,
+            level: TraceLevel::Top,
+            depth: 1,
+            kind: TraceEventKind::ConstructEnter,
+            label: "term".to_owned(),
+            byte_start: 0,
+            byte_end: 0,
+            detail: None,
+            replay: None,
+        });
+        let entered_value = serde_json::to_value(&entered).expect("serialize enter event");
+        let entered_obj = entered_value
+            .as_object()
+            .expect("serialized enter event is a JSON object");
+        assert!(!entered_obj.contains_key("replay"));
+        assert!(!entered_obj.contains_key("rule"));
+        assert!(!entered_obj.contains_key("outcome"));
+        let entered_json = serde_json::to_string(&entered).expect("serialize enter JSON");
+        let entered_round_trip: TraceEvent =
+            serde_json::from_str(&entered_json).expect("deserialize enter JSON");
+        assert_eq!(entered_round_trip, entered);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn disabled_trace_recorder_does_not_evaluate_detail() {
         let detail_called = Cell::new(false);
         let mut recorder = TraceRecorder::new(TraceOptions::disabled(), TracePhase::Syntax);
