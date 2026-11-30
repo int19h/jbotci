@@ -3909,11 +3909,8 @@ mod tests {
         // attribution, which an unordered slice cannot satisfy, while the
         // trace itself is well-defined for it.
         let tokens = grammar::syntax_tokens(&words);
-        let attempt = generated_model::parse_entry_attempt(
-            SyntaxParseEntry::Text,
-            &tokens,
-            &traced_options,
-        );
+        let attempt =
+            generated_model::parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &traced_options);
         let trace = attempt
             .trace
             .as_ref()
