@@ -118,12 +118,11 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     bridi(&word, state)
                 } =>
             {
-                // The full token span, exactly as the failure path below
-                // reports it through `span_since`: a terminal success and a
-                // terminal failure on the same token must agree, including
-                // a leading `ba'e` and a trailing indicator (#1176).
-                let span = input.span_since(&cursor);
-                let span = span.start.min(span.end)..span.start.max(span.end);
+                // The full token span, the same helper the failure paths
+                // below report: a terminal success and a terminal failure
+                // on the same token agree, including a leading `ba'e` and
+                // a trailing indicator (#1176).
+                let span = input.token_span_since(&cursor);
                 let state: &mut ParserState = input.state();
                 warn_experimental_cmavo(state, experimental_context, &word);
                 state.trace_event(
@@ -137,10 +136,10 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                 Ok(word)
             }
             Some(word) => {
-                let span = input.span_since(&cursor);
+                let span = input.token_span_since(&cursor);
                 input.rewind(checkpoint);
-                let byte_start = span.start.min(span.end);
-                let byte_end = span.start.max(span.end);
+                let byte_start = span.start;
+                let byte_end = span.end;
                 input.state().trace_event(
                     TraceLevel::Primitives,
                     TraceEventKind::TerminalFailure,
@@ -157,10 +156,10 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                 .at_position(position))
             }
             None => {
-                let span = input.span_since(&cursor);
+                let span = input.token_span_since(&cursor);
                 input.rewind(checkpoint);
-                let byte_start = span.start.min(span.end);
-                let byte_end = span.start.max(span.end);
+                let byte_start = span.start;
+                let byte_end = span.end;
                 input.state().trace_event(
                     TraceLevel::Primitives,
                     TraceEventKind::TerminalFailure,

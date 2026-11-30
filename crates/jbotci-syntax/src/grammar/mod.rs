@@ -3899,16 +3899,14 @@ impl<'tokens> ParserState<'tokens> {
 impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     #[requires(true)]
     #[ensures(true)]
-    fn on_token(&mut self, token: &Token) {
+    fn on_token(&mut self, token: &Token, span: SimpleSpan) {
         if !self.trace_should_record(TraceLevel::Primitives, "token") {
             return;
         }
-        let span = token
-            .source_spans()
-            .into_iter()
-            .next()
-            .map(|span| span.byte_start..span.byte_end)
-            .expect("syntax tokens have source byte ranges");
+        // The span that `next` read this token with: the full `SpannedToken`
+        // span, the same span the terminal events report, not the first
+        // source word of the token (#1176).
+        let span = span.start.min(span.end)..span.start.max(span.end);
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Token,
@@ -6533,6 +6531,7 @@ mod tests {
                 100,
             ));
             let mut spans = Vec::new();
+            let mut token_spans = Vec::new();
             for terminal in [matching, other] {
                 let mut state = ParserState::new(&words, &options);
                 let _ = cmavo(terminal)
@@ -6550,10 +6549,21 @@ mod tests {
                     })
                     .expect("the terminal parser traces its outcome");
                 spans.push(event.byte_start..event.byte_end);
+                let token_event = trace
+                    .events
+                    .iter()
+                    .find(|event| event.kind == TraceEventKind::Token)
+                    .expect("reading the token traces a Token event");
+                token_spans.push(token_event.byte_start..token_event.byte_end);
             }
             assert_eq!(spans[0], full, "{source}: terminal success span");
             assert_eq!(spans[1], full, "{source}: terminal failure span");
             assert_eq!(spans[0], spans[1], "{source}: success and failure agree");
+            assert_eq!(
+                token_spans,
+                vec![full.clone(), full],
+                "{source}: Token events report the full token span"
+            );
         }
     }
 

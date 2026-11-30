@@ -372,7 +372,7 @@ impl<'tokens, 'parse> Checkpoint<'tokens, 'parse> {
 pub(crate) trait Inspector<'tokens> {
     #[requires(true)]
     #[ensures(true)]
-    fn on_token(&mut self, token: &Token);
+    fn on_token(&mut self, token: &Token, span: SimpleSpan);
 
     #[requires(true)]
     #[ensures(true)]
@@ -460,7 +460,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
             index: self.cursor.index + 1,
             last_end: Some(token.span.end),
         });
-        self.state.on_token(&token.inner);
+        self.state.on_token(&token.inner, token.span);
         Some(token.into_inner())
     }
 
@@ -513,14 +513,24 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
 
     /// The full span start of the token at `location` (including emphasis
     /// and indicators attached to it), or the end of input past the last
-    /// token. For callers that need a boundary byte, not a span.
+    /// token. For callers that need a boundary byte, not a span. This is
+    /// delegated to the one source for a location's full start, the
+    /// parser state's location offset table, so the two cannot drift
+    /// apart (round-2 Low 2).
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == self.state.byte_offset_for_location(location))]
     pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
-        self.input
-            .tokens
-            .get(location)
-            .map_or(self.input.eoi.end, |token| token.span.start)
+        self.state.byte_offset_for_location(location)
+    }
+
+    /// The ordered full span of the tokens read since `before`, for the
+    /// trace events of one terminal attempt: the success and both failure
+    /// branches report this one span, so they agree by construction.
+    #[requires(before.inner.index <= self.cursor.index)]
+    #[ensures(ret.start <= ret.end)]
+    pub(crate) fn token_span_since(&self, before: &Cursor<'tokens, 'parse>) -> SimpleSpan {
+        let span = self.span_since(before);
+        SimpleSpan::from(span.start.min(span.end)..span.start.max(span.end))
     }
 
     #[requires(true)]
