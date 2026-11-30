@@ -681,7 +681,7 @@ fn redacted_readback_stderr(bytes: &[u8]) -> String {
 /// Bytes drained from the read-back stderr pipe.
 /// `error` is set when the pipe operation fails.
 /// The buffer stops at 4096 bytes.
-#[invariant(self.bytes.len() <= 4096)]
+#[invariant(bytes.len() <= 4096)]
 struct ReadbackDrain {
     bytes: Vec<u8>,
     error: Option<std::io::Error>,
@@ -1072,28 +1072,10 @@ mod tests {
         )
     }
 
-    /// Apply one socket option.
-    /// The stop flag is checked once.
-    /// `setsockopt` does not return an interrupt.
-    /// `Ok(false)` means the stop flag is true.
-    #[requires(true)]
-    #[ensures(true)]
-    fn stub_option_until_stop(
-        stop: &std::sync::atomic::AtomicBool,
-        mut operation: impl FnMut() -> std::io::Result<()>,
-    ) -> Result<bool, String> {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        operation()
-            .map(|()| true)
-            .map_err(|error| error.to_string())
-    }
-
     #[requires(true)]
     #[ensures(ret.starts_with("the stub server thread panicked"))]
     fn thread_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-        jbotci_interrupt::prefixed_panic_message(
+        xtask_common::stub_io::prefixed_panic_message(
             payload.as_ref(),
             "the stub server thread panicked",
         )
@@ -1189,48 +1171,6 @@ mod tests {
         );
     }
 
-    /// A reader that returns Interrupted before each byte.
-    /// The index is never past the end of the byte slice.
-    #[invariant(self.index <= self.bytes.len())]
-    #[derive(Clone)]
-    struct InterruptBeforeEachByte {
-        bytes: &'static [u8],
-        index: usize,
-        interrupt: bool,
-    }
-
-    impl std::io::Read for InterruptBeforeEachByte {
-        #[requires(true)]
-        #[ensures(
-            ret.as_ref()
-                .map(|count| *count <= 1)
-                .unwrap_or_else(|error| error.kind() == std::io::ErrorKind::Interrupted)
-        )]
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            if self.interrupt {
-                *self = self.clone().with_data(data! { interrupt: false });
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            if self.index >= self.bytes.len() {
-                return Ok(0);
-            }
-            let byte = self.bytes[self.index];
-            let index = self.index + 1;
-            *self = self.clone().with_data(data! {
-                index: index,
-                interrupt: true,
-            });
-            buf[0] = byte;
-            Ok(1)
-        }
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -1238,11 +1178,7 @@ mod tests {
         // One interrupt comes before each byte.
         // A read path that stops on Interrupted fails this test.
         let head = b"GET / HTTP/1.1\r\n\r\n";
-        let mut reader = new!(InterruptBeforeEachByte {
-            bytes: head,
-            index: 0,
-            interrupt: true,
-        });
+        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(head);
         let stop = std::sync::atomic::AtomicBool::new(false);
         let request = read_request_head(&mut reader, &stop)
             .expect("the head is complete")
@@ -1250,128 +1186,32 @@ mod tests {
         assert_eq!(request, head);
     }
 
-    /// A reader that sets the stop flag and then always returns Interrupted.
-    #[invariant(true)]
-    struct StopThenInterrupt {
-        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        calls: usize,
-    }
-
-    impl std::io::Read for StopThenInterrupt {
-        #[requires(true)]
-        #[ensures(ret.is_err())]
-        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-            self.calls += 1;
-            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "injected interrupt",
-            ))
-        }
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn read_request_head_returns_to_the_stop_flag_on_persistent_interrupts() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut reader = StopThenInterrupt {
-            stop: std::sync::Arc::clone(&stop),
-            calls: 0,
-        };
+        let mut reader =
+            xtask_common::stub_io::StopThenInterrupt::new(std::sync::Arc::clone(&stop));
         let head = read_request_head(&mut reader, &stop).expect("the read returns");
         assert!(head.is_none());
-        assert!(reader.calls < 5, "calls={}", reader.calls);
-    }
-
-    /// One scripted write result.
-    /// `Bytes` carries a positive count.
-    #[invariant(true)]
-    #[invariant(::Bytes(count) => *count > 0)]
-    enum WriteStep {
-        Interrupt,
-        Bytes(usize),
-    }
-
-    /// A writer that follows a script.
-    #[invariant(true)]
-    struct ScriptedWrite {
-        steps: Vec<WriteStep>,
-        cursor: usize,
-        written: Vec<u8>,
-    }
-
-    impl std::io::Write for ScriptedWrite {
-        #[requires(true)]
-        #[ensures(true)]
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let copied = match self.steps[self.cursor].as_data() {
-                data!(WriteStep::Interrupt) => None,
-                data!(WriteStep::Bytes(count)) => Some(*count),
-            };
-            self.cursor += 1;
-            let Some(count) = copied else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            };
-            let count = count.min(buf.len());
-            self.written.extend_from_slice(&buf[..count]);
-            Ok(count)
-        }
-
-        #[requires(true)]
-        #[ensures(true)]
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+        assert!(reader.calls() < 5, "calls={}", reader.calls());
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn write_stub_bytes_keeps_the_offset_across_interrupts() {
-        let mut writer = ScriptedWrite {
-            steps: vec![
-                new!(WriteStep::Interrupt),
-                new!(WriteStep::Bytes(1)),
-                new!(WriteStep::Interrupt),
-                new!(WriteStep::Bytes(3)),
-            ],
-            cursor: 0,
-            written: Vec::new(),
-        };
+        let mut writer = xtask_common::stub_io::ScriptedWrite::new(vec![
+            Err(std::io::ErrorKind::Interrupted),
+            Ok(1),
+            Err(std::io::ErrorKind::Interrupted),
+            Ok(3),
+        ]);
         let stop = std::sync::atomic::AtomicBool::new(false);
         let finished = write_stub_bytes(&mut writer, b"abcd", &stop).expect("the write finishes");
         assert!(finished);
-        assert_eq!(writer.written, b"abcd");
-    }
-
-    /// A writer that sets the stop flag and then always returns Interrupted.
-    #[invariant(true)]
-    struct StopThenInterruptWrite {
-        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        calls: usize,
-    }
-
-    impl std::io::Write for StopThenInterruptWrite {
-        #[requires(true)]
-        #[ensures(ret.is_err())]
-        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            self.calls += 1;
-            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "injected interrupt",
-            ))
-        }
-
-        #[requires(true)]
-        #[ensures(true)]
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+        assert_eq!(writer.written(), b"abcd");
     }
 
     #[test]
@@ -1379,13 +1219,11 @@ mod tests {
     #[ensures(true)]
     fn write_stub_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut writer = StopThenInterruptWrite {
-            stop: std::sync::Arc::clone(&stop),
-            calls: 0,
-        };
+        let mut writer =
+            xtask_common::stub_io::StopThenInterrupt::new(std::sync::Arc::clone(&stop));
         let finished = write_stub_bytes(&mut writer, b"abcd", &stop).expect("the write returns");
         assert!(!finished);
-        assert!(writer.calls < 5, "calls={}", writer.calls);
+        assert!(writer.calls() < 5, "calls={}", writer.calls());
     }
 
     #[test]
@@ -1393,7 +1231,7 @@ mod tests {
     #[ensures(true)]
     fn port_scan_reports_permission_denied_with_the_address() {
         let mut calls = 0_u32;
-        let error = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+        let error = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
             calls += 1;
             assert_eq!(port, 18800);
             Err::<(), _>(std::io::Error::new(
@@ -1412,7 +1250,7 @@ mod tests {
     #[ensures(true)]
     fn port_scan_retries_the_same_port_after_an_interrupt() {
         let mut calls = 0_u32;
-        let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
             calls += 1;
             assert_eq!(port, 18800);
             if calls == 1 {
@@ -1440,7 +1278,7 @@ mod tests {
         #[requires(true)]
         #[ensures(ret.worker.is_some())]
         fn start(stored: serde_json::Value, body: Vec<u8>, encoding: Option<&'static str>) -> Self {
-            let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+            let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
                 std::net::TcpListener::bind(("127.0.0.1", port))
             })
             .unwrap_or_else(|error| panic!("{error}"));
@@ -1476,16 +1314,15 @@ mod tests {
                     // Set this socket to blocking mode.
                     // The read and write polls are 100 milliseconds.
                     // Each poll returns to the stop flag.
-                    if !stub_option_until_stop(&worker_stop, || socket.set_nonblocking(false))
-                        .map_err(|error| {
-                            format!(
-                                "the stub server accepted socket did not become blocking: {error}"
-                            )
-                        })?
-                    {
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        socket.set_nonblocking(false)
+                    })
+                    .map_err(|error| {
+                        format!("the stub server accepted socket did not become blocking: {error}")
+                    })? {
                         break;
                     }
-                    if !stub_option_until_stop(&worker_stop, || {
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
                         socket.set_read_timeout(Some(STUB_SOCKET_POLL))
                     })
                     .map_err(|error| {
@@ -1493,7 +1330,7 @@ mod tests {
                     })? {
                         break;
                     }
-                    if !stub_option_until_stop(&worker_stop, || {
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
                         socket.set_write_timeout(Some(STUB_SOCKET_POLL))
                     })
                     .map_err(|error| {

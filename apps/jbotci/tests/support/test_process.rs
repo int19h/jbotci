@@ -22,15 +22,12 @@ use bityzba::{ensures, invariant, requires};
 /// Its process id does not change.
 #[invariant(true)]
 pub(crate) struct TestProcess {
-    child: Child,
+    child: xtask_common::stub_io::StopOnceChild,
     readers: Vec<JoinHandle<()>>,
     /// Set only after `join` returns for the readers owned at cleanup.
     joined: Arc<AtomicBool>,
     /// Set only after `wait` reaps the child.
     reaped: Arc<AtomicBool>,
-    /// Set after one stop or after a poll error that must not kill.
-    /// A second stop can hit a pid that the OS reused.
-    stop_started: bool,
 }
 
 impl TestProcess {
@@ -38,11 +35,10 @@ impl TestProcess {
     #[ensures(true)]
     pub(crate) fn new(child: Child) -> Self {
         Self {
-            child,
+            child: xtask_common::stub_io::StopOnceChild::new(child),
             readers: Vec::new(),
             joined: Arc::new(AtomicBool::new(false)),
             reaped: Arc::new(AtomicBool::new(false)),
-            stop_started: false,
         }
     }
 
@@ -73,41 +69,19 @@ impl TestProcess {
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        match self.child.try_wait() {
-            Ok(status) => {
-                if status.is_some() {
-                    self.reaped.store(true, Ordering::SeqCst);
-                }
-                Ok(status)
-            }
-            Err(error) => {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    // A non-interrupt poll error means the child may already be reaped.
-                    // Do not kill later, because a kill can hit a reused pid.
-                    self.stop_started = true;
-                }
-                Err(error)
-            }
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            self.reaped.store(true, Ordering::SeqCst);
         }
+        Ok(status)
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
-        match self.child.wait() {
-            Ok(status) => {
-                self.reaped.store(true, Ordering::SeqCst);
-                Ok(status)
-            }
-            Err(error) => {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    // A non-interrupt wait error means the child may already be reaped.
-                    // Do not kill later, because a kill can hit a reused pid.
-                    self.stop_started = true;
-                }
-                Err(error)
-            }
-        }
+        let status = self.child.wait()?;
+        self.reaped.store(true, Ordering::SeqCst);
+        Ok(status)
     }
 
     /// Stop the child once and report a stop error.
@@ -128,17 +102,9 @@ impl TestProcess {
     /// The text is a group-kill error, a process-kill error, or one poll error.
     /// The caller leaves an unreaped child unreaped.
     #[requires(true)]
-    #[ensures(self.stop_started || self.reaped.load(Ordering::SeqCst))]
+    #[ensures(true)]
     pub(crate) fn stop_once(&mut self) -> Option<String> {
-        if self.stop_started || self.reaped.load(Ordering::SeqCst) {
-            return None;
-        }
-        self.stop_started = true;
-        let reap = jbotci_interrupt::reap_after_kill(
-            &mut self.child,
-            std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-            false,
-        );
+        let reap = self.child.stop_once()?;
         if reap.is_reaped() {
             self.reaped.store(true, Ordering::SeqCst);
         }

@@ -310,8 +310,7 @@ pub fn poll_pause(now: Instant, deadline: Instant) -> Option<Duration> {
         return None;
     }
     let remaining = deadline.saturating_duration_since(now);
-    let pause = POLL_PAUSE.min(remaining);
-    if pause.is_zero() { None } else { Some(pause) }
+    Some(POLL_PAUSE.min(remaining))
 }
 
 /// Choose the next step for a bounded wait.

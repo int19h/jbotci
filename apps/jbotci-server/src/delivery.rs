@@ -569,6 +569,33 @@ mod tests {
         Instant::now() >= deadline
     }
 
+    /// Run one async probe I/O call within an absolute deadline.
+    /// A result first observed at the deadline or later is a timeout.
+    #[requires(!timeout_message.is_empty())]
+    #[ensures(true)]
+    async fn within_probe_deadline<T, Fut>(
+        deadline: Instant,
+        timeout_message: &'static str,
+        future: Fut,
+    ) -> io::Result<T>
+    where
+        Fut: Future<Output = io::Result<T>>,
+    {
+        if past_probe_deadline(deadline) {
+            return Err(probe_deadline_error(timeout_message));
+        }
+        match tokio::time::timeout_at(deadline, future).await {
+            Err(_) => Err(probe_deadline_error(timeout_message)),
+            Ok(result) => {
+                if past_probe_deadline(deadline) {
+                    Err(probe_deadline_error(timeout_message))
+                } else {
+                    result
+                }
+            }
+        }
+    }
+
     /// Write every byte.
     /// Each attempt uses the same absolute deadline.
     /// An interrupt leaves the byte offset unchanged.
@@ -584,27 +611,12 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let mut offset = 0;
         while offset < bytes.len() {
-            if past_probe_deadline(deadline) {
-                return Err(probe_deadline_error(
-                    "the socket write reached its time limit",
-                ));
-            }
-            let result =
-                match tokio::time::timeout_at(deadline, stream.write(&bytes[offset..])).await {
-                    Err(_) => {
-                        return Err(probe_deadline_error(
-                            "the socket write reached its time limit",
-                        ));
-                    }
-                    Ok(result) => {
-                        if past_probe_deadline(deadline) {
-                            return Err(probe_deadline_error(
-                                "the socket write reached its time limit",
-                            ));
-                        }
-                        result
-                    }
-                };
+            let result = within_probe_deadline(
+                deadline,
+                "the socket write reached its time limit",
+                stream.write(&bytes[offset..]),
+            )
+            .await;
             if let ControlFlow::Break(outcome) = xtask_common::stub_io::step_write_offset(
                 &mut offset,
                 bytes.len(),
@@ -639,26 +651,12 @@ mod tests {
         use tokio::io::AsyncReadExt;
         let mut buf = [0_u8; 1024];
         loop {
-            if past_probe_deadline(deadline) {
-                return Err(probe_deadline_error(
-                    "the socket read reached its time limit",
-                ));
-            }
-            let result = match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
-                Err(_) => {
-                    return Err(probe_deadline_error(
-                        "the socket read reached its time limit",
-                    ));
-                }
-                Ok(result) => {
-                    if past_probe_deadline(deadline) {
-                        return Err(probe_deadline_error(
-                            "the socket read reached its time limit",
-                        ));
-                    }
-                    result
-                }
-            };
+            let result = within_probe_deadline(
+                deadline,
+                "the socket read reached its time limit",
+                stream.read(&mut buf),
+            )
+            .await;
             if let ControlFlow::Break(outcome) = xtask_common::stub_io::step_read_bytes(
                 bytes,
                 &buf,
@@ -684,29 +682,16 @@ mod tests {
         Fut: Future<Output = io::Result<T>>,
     {
         loop {
-            if past_probe_deadline(deadline) {
-                return Err(probe_deadline_error(
-                    "the direct accept reached its time limit",
-                ));
-            }
-            match tokio::time::timeout_at(deadline, accept()).await {
-                Err(_) => {
-                    return Err(probe_deadline_error(
-                        "the direct accept reached its time limit",
-                    ));
-                }
-                Ok(result) => {
-                    if past_probe_deadline(deadline) {
-                        return Err(probe_deadline_error(
-                            "the direct accept reached its time limit",
-                        ));
-                    }
-                    match result {
-                        Ok(value) => return Ok(value),
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(error) => return Err(error),
-                    }
-                }
+            match within_probe_deadline(
+                deadline,
+                "the direct accept reached its time limit",
+                accept(),
+            )
+            .await
+            {
+                Ok(value) => return Ok(value),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
         }
     }

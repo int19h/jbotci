@@ -2144,35 +2144,6 @@ mod tests {
         patch_applied: tokio::sync::Notify,
     }
 
-    /// Bind one local port.
-    /// An interrupt retries the same port.
-    /// An address that is already in use advances to the next port.
-    /// Any other error names the address and the cause.
-    #[requires(start <= end)]
-    #[ensures(true)]
-    async fn select_local_port<T, F, Fut>(
-        start: u16,
-        end: u16,
-        mut bind_port: F,
-    ) -> Result<T, String>
-    where
-        F: FnMut(u16) -> Fut,
-        Fut: std::future::Future<Output = std::io::Result<T>>,
-    {
-        let mut port = start;
-        loop {
-            if port > end {
-                return Err(format!("no free port in {start}..={end}"));
-            }
-            match bind_port(port).await {
-                Ok(value) => return Ok(value),
-                Err(error) => {
-                    port = jbotci_interrupt::bind_scan_step(port, start, end, &error)?;
-                }
-            }
-        }
-    }
-
     /// A route that panics inside the handler.
     /// The catch-panic layer stores that panic.
     #[allow(unreachable_code)]
@@ -2210,7 +2181,7 @@ mod tests {
     #[ensures(true)]
     async fn discord_port_scan_reports_permission_denied() {
         let mut calls = 0_u32;
-        let error = select_local_port(18800, 18899, |port| {
+        let error = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
             calls += 1;
             async move {
                 assert_eq!(port, 18800);
@@ -2232,7 +2203,7 @@ mod tests {
     #[ensures(true)]
     async fn discord_port_scan_retries_the_same_port_after_an_interrupt() {
         let mut calls = 0_u32;
-        let port = select_local_port(18800, 18899, |port| {
+        let port = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
             calls += 1;
             async move {
                 if calls == 1 {
@@ -2401,7 +2372,7 @@ mod tests {
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
                 ));
-            let listener = select_local_port(18800, 18899, |port| {
+            let listener = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
                 tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             })
             .await

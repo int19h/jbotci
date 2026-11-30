@@ -12,7 +12,7 @@ publish = false
 [features]
 default = []
 expensive_contracts = []
-stub_io = []
+stub_io = ["dep:jbotci-interrupt"]
 fixtures = [
     "dep:jbotci-dialect",
     "dep:jbotci-diagnostics",
@@ -35,6 +35,7 @@ fixtures = [
 bityzba.workspace = true
 jbotci-dialect = { workspace = true, optional = true }
 jbotci-diagnostics = { workspace = true, optional = true }
+jbotci-interrupt = { workspace = true, optional = true }
 jbotci-jvozba = { workspace = true, optional = true }
 jbotci-morphology = { workspace = true, optional = true }
 jbotci-orthography = { workspace = true, optional = true }

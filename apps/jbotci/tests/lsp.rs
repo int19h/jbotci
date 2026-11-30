@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn lsp_watchdog_panic(payload: Box<dyn std::any::Any + Send>) -> String {
-    jbotci_interrupt::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
+    xtask_common::stub_io::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
 }
 
 /// Finish a shutdown watchdog.
@@ -1084,11 +1084,7 @@ fn lsp_watchdog_panic_wins_over_a_closed_channel() {
         finish_lsp_watchdog(join_result, send_result, "disarm");
     }));
     let payload = caught.expect_err("the watchdog panic reaches the test");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("");
+    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
     assert!(message.contains("lsp watchdog sentinel"), "{message}");
     assert!(!message.contains("disarm"), "{message}");
 }
@@ -1109,11 +1105,7 @@ fn lsp_watchdog_timeout_wins_over_a_closed_channel() {
         finish_lsp_watchdog(join_result, send_result, "disarm");
     }));
     let payload = caught.expect_err("the timeout message reaches the test");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("");
+    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
     assert!(message.contains("shutdown timed out"), "{message}");
     assert!(message.contains("stop sentinel"), "{message}");
     assert!(!message.contains("disarm"), "{message}");

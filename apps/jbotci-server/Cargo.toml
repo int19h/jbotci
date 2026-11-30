@@ -49,7 +49,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tower.workspace = true
-tower-http = { workspace = true, features = ["cors", "catch-panic"] }
+tower-http = { workspace = true, features = ["cors"] }
 ureq.workspace = true
 vec1.workspace = true
 
@@ -61,6 +61,7 @@ futures-channel.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 roxmltree.workspace = true
+tower-http = { workspace = true, features = ["catch-panic"] }
 xtask-common = { workspace = true, features = ["stub_io"] }
 
 [lints]

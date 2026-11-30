@@ -378,64 +378,6 @@ fn read_pack_file_chunk(
     }
 }
 
-/// Apply one socket call.
-/// The stop flag is checked once.
-/// `setsockopt` does not return an interrupt.
-/// `Ok(false)` means the stop flag is true.
-#[requires(true)]
-#[ensures(true)]
-fn call_until_stop(
-    stop: &AtomicBool,
-    mut operation: impl FnMut() -> std::io::Result<()>,
-) -> Result<bool, std::io::Error> {
-    if stop.load(AtomicOrdering::Acquire) {
-        return Ok(false);
-    }
-    operation().map(|()| true)
-}
-
-/// A reader that returns Interrupted before each byte.
-/// The index is never past the end of the byte slice.
-#[invariant(self.index <= self.bytes.len())]
-#[derive(Clone)]
-struct InterruptBeforeEachByte {
-    bytes: &'static [u8],
-    index: usize,
-    interrupt: bool,
-}
-
-impl std::io::Read for InterruptBeforeEachByte {
-    #[requires(true)]
-    #[ensures(
-        ret.as_ref()
-            .map(|count| *count <= 1)
-            .unwrap_or_else(|error| error.kind() == std::io::ErrorKind::Interrupted)
-    )]
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        if self.interrupt {
-            *self = self.clone().with_data(data! { interrupt: false });
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "injected interrupt",
-            ));
-        }
-        if self.index >= self.bytes.len() {
-            return Ok(0);
-        }
-        let byte = self.bytes[self.index];
-        let index = self.index + 1;
-        *self = self.clone().with_data(data! {
-            index: index,
-            interrupt: true,
-        });
-        buf[0] = byte;
-        Ok(1)
-    }
-}
-
 /// A reader that fails once with a reset.
 #[invariant(true)]
 struct ResetOnce {
@@ -454,40 +396,17 @@ impl std::io::Read for ResetOnce {
     }
 }
 
-/// A reader that sets the stop flag and then always returns Interrupted.
-#[invariant(true)]
-struct StopThenInterrupt {
-    stop: Arc<AtomicBool>,
-    calls: usize,
-}
-
-impl std::io::Read for StopThenInterrupt {
-    #[requires(true)]
-    #[ensures(ret.is_err())]
-    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-        self.calls += 1;
-        self.stop.store(true, AtomicOrdering::Release);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Interrupted,
-            "injected interrupt",
-        ))
-    }
-}
-
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn read_pack_line_returns_to_the_stop_flag_on_persistent_interrupts() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut reader = StopThenInterrupt {
-        stop: Arc::clone(&stop),
-        calls: 0,
-    };
+    let mut reader = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     match read_pack_line(&mut reader, &stop).into_data() {
         data!(PackRead::Stopped) => {}
         _ => panic!("the pack line returns to the stop flag"),
     }
-    assert!(reader.calls < 5, "calls={}", reader.calls);
+    assert!(reader.calls() < 5, "calls={}", reader.calls());
 }
 
 /// A reader that always returns Interrupted.
@@ -526,64 +445,16 @@ fn read_pack_response_header_reaches_a_100_ms_limit_on_persistent_interrupts() {
     assert!(reader.calls > 0);
 }
 
-/// One scripted write result.
-/// `Bytes` carries a positive count.
-#[invariant(true)]
-#[invariant(::Bytes(count) => *count > 0)]
-enum PackWriteStep {
-    Interrupt,
-    Bytes(usize),
-}
-
-/// A writer that follows a script.
-#[invariant(true)]
-struct ScriptedPackWrite {
-    steps: Vec<PackWriteStep>,
-    cursor: usize,
-    written: Vec<u8>,
-}
-
-impl std::io::Write for ScriptedPackWrite {
-    #[requires(true)]
-    #[ensures(true)]
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let copied = match self.steps[self.cursor].as_data() {
-            data!(PackWriteStep::Interrupt) => None,
-            data!(PackWriteStep::Bytes(count)) => Some(*count),
-        };
-        self.cursor += 1;
-        let Some(count) = copied else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "injected interrupt",
-            ));
-        };
-        let count = count.min(buf.len());
-        self.written.extend_from_slice(&buf[..count]);
-        Ok(count)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn write_pack_bytes_keeps_the_offset_across_interrupts() {
-    let mut writer = ScriptedPackWrite {
-        steps: vec![
-            new!(PackWriteStep::Interrupt),
-            new!(PackWriteStep::Bytes(1)),
-            new!(PackWriteStep::Interrupt),
-            new!(PackWriteStep::Bytes(3)),
-        ],
-        cursor: 0,
-        written: Vec::new(),
-    };
+    let mut writer = xtask_common::stub_io::ScriptedWrite::new(vec![
+        Err(std::io::ErrorKind::Interrupted),
+        Ok(1),
+        Err(std::io::ErrorKind::Interrupted),
+        Ok(3),
+    ]);
     let stop = AtomicBool::new(false);
     let progress = Mutex::new(fresh_pack_progress());
     let wake = Condvar::new();
@@ -591,7 +462,7 @@ fn write_pack_bytes_keeps_the_offset_across_interrupts() {
         data!(PackWrite::Done) => {}
         _ => panic!("the pack write finishes"),
     }
-    assert_eq!(writer.written, b"abcd");
+    assert_eq!(writer.written(), b"abcd");
 }
 
 #[test]
@@ -620,48 +491,19 @@ fn write_pack_bytes_rejects_a_write_after_the_deadline() {
     );
 }
 
-/// A writer that sets the stop flag and then always returns Interrupted.
-#[invariant(true)]
-struct StopThenInterruptWrite {
-    stop: Arc<AtomicBool>,
-    calls: usize,
-}
-
-impl std::io::Write for StopThenInterruptWrite {
-    #[requires(true)]
-    #[ensures(ret.is_err())]
-    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-        self.calls += 1;
-        self.stop.store(true, AtomicOrdering::Release);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Interrupted,
-            "injected interrupt",
-        ))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn write_pack_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut writer = StopThenInterruptWrite {
-        stop: Arc::clone(&stop),
-        calls: 0,
-    };
+    let mut writer = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     let progress = Mutex::new(fresh_pack_progress());
     let wake = Condvar::new();
     match write_pack_bytes(&mut writer, b"abcd", &stop, &progress, &wake).into_data() {
         data!(PackWrite::Stopped) => {}
         _ => panic!("the pack write returns to the stop flag"),
     }
-    assert!(writer.calls < 5, "calls={}", writer.calls);
+    assert!(writer.calls() < 5, "calls={}", writer.calls());
 }
 
 #[test]
@@ -669,15 +511,12 @@ fn write_pack_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
 #[ensures(true)]
 fn read_pack_file_chunk_returns_an_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut reader = StopThenInterrupt {
-        stop: Arc::clone(&stop),
-        calls: 0,
-    };
+    let mut reader = xtask_common::stub_io::StopThenInterrupt::new(Arc::clone(&stop));
     let mut buf = [0_u8; 8];
     let error = read_pack_file_chunk(&mut reader, &mut buf, &stop)
         .expect_err("one interrupt is the file read error");
     assert!(error.contains("injected interrupt"), "{error}");
-    assert_eq!(reader.calls, 1);
+    assert_eq!(reader.calls(), 1);
 }
 
 #[test]
@@ -686,7 +525,7 @@ fn read_pack_file_chunk_returns_an_interrupt() {
 fn call_until_stop_returns_one_interrupt() {
     let stop = Arc::new(AtomicBool::new(false));
     let mut calls = 0_u32;
-    let error = call_until_stop(&stop, || {
+    let error = xtask_common::stub_io::call_until_stop(&stop, || {
         calls += 1;
         stop.store(true, AtomicOrdering::Release);
         Err(std::io::Error::new(
@@ -704,7 +543,7 @@ fn call_until_stop_returns_one_interrupt() {
 #[ensures(true)]
 fn port_scan_reports_permission_denied_with_the_address() {
     let mut calls = 0_u32;
-    let error = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+    let error = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
         calls += 1;
         assert_eq!(port, 18800);
         Err::<(), _>(std::io::Error::new(
@@ -723,7 +562,7 @@ fn port_scan_reports_permission_denied_with_the_address() {
 #[ensures(true)]
 fn port_scan_retries_the_same_port_after_an_interrupt() {
     let mut calls = 0_u32;
-    let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+    let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
         calls += 1;
         assert_eq!(port, 18800);
         if calls == 1 {
@@ -797,11 +636,7 @@ fn read_pack_line_retries_an_interrupted_read() {
     // One interrupt comes before each byte.
     // A read path that stops on Interrupted fails this test.
     let head = b"GET /pack HTTP/1.1\r\n";
-    let mut reader = new!(InterruptBeforeEachByte {
-        bytes: head,
-        index: 0,
-        interrupt: true,
-    });
+    let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(head);
     let stop = AtomicBool::new(false);
     match read_pack_line(&mut reader, &stop).into_data() {
         data!(PackRead::Line(text)) => assert_eq!(text, "GET /pack HTTP/1.1\r\n"),
@@ -875,7 +710,7 @@ impl PackServer {
     #[requires(root.is_dir())]
     #[ensures(ret.worker.is_some())]
     fn start(root: PathBuf) -> Self {
-        let listener = jbotci_interrupt::scan_local_port(18800, 18899, |port| {
+        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         })
         .unwrap_or_else(|error| panic!("{error}"));
@@ -928,14 +763,17 @@ impl PackServer {
                         // Set this socket to blocking mode before the read.
                         // The socket timeout is 100 milliseconds.
                         // An interrupt returns to the stop flag.
-                        if !call_until_stop(&worker_stop, || stream.set_nonblocking(false)).map_err(
-                    |error| {
-                        format!("the pack server accepted socket did not become blocking: {error}")
-                    },
-                )? {
-                    break;
-                }
-                        if !call_until_stop(&worker_stop, || {
+                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                            stream.set_nonblocking(false)
+                        })
+                        .map_err(|error| {
+                            format!(
+                                "the pack server accepted socket did not become blocking: {error}"
+                            )
+                        })? {
+                            break;
+                        }
+                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
                             stream.set_read_timeout(Some(PACK_SOCKET_POLL))
                         })
                         .map_err(|error| {
@@ -943,7 +781,7 @@ impl PackServer {
                         })? {
                             break;
                         }
-                        if !call_until_stop(&worker_stop, || {
+                        if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
                             stream.set_write_timeout(Some(PACK_SOCKET_POLL))
                         })
                         .map_err(|error| {
@@ -1228,7 +1066,10 @@ fn wait_for_pack_milestone(
 #[requires(true)]
 #[ensures(ret.starts_with("the pack server thread panicked"))]
 fn pack_server_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    jbotci_interrupt::prefixed_panic_message(payload.as_ref(), "the pack server thread panicked")
+    xtask_common::stub_io::prefixed_panic_message(
+        payload.as_ref(),
+        "the pack server thread panicked",
+    )
 }
 
 #[test]

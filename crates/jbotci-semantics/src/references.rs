@@ -8377,67 +8377,6 @@ mod tests {
     use jbotci_morphology::segment_words_with_modifiers;
     use jbotci_syntax::{ParseOptions, parse_syntax_tree_generated_model_with_source_and_options};
 
-    /// The place-boundary probe process.
-    ///
-    /// `Drop` uses the same bounded stop when the wait loop does not.
-    /// A second stop does not run.
-    #[invariant(true)]
-    struct PlaceBoundaryProbe {
-        child: std::process::Child,
-        /// True after a poll reaps the child, after a non-interrupt poll error,
-        /// or after one stop.
-        settled: bool,
-    }
-
-    impl PlaceBoundaryProbe {
-        #[requires(true)]
-        #[ensures(true)]
-        fn poll(&mut self) -> jbotci_interrupt::ChildPoll<std::process::ExitStatus> {
-            let poll = jbotci_interrupt::poll_child(&mut self.child);
-            if matches!(
-                poll.as_data(),
-                jbotci_interrupt::ChildPollData::Exited(_)
-                    | jbotci_interrupt::ChildPollData::Failed(_)
-            ) {
-                // The child is already reaped, or `try_wait` failed with a
-                // non-interrupt error (so the child may already be reaped).
-                // A later stop must not kill that pid.
-                self.settled = true;
-            }
-            poll
-        }
-
-        /// One bounded stop.
-        /// `None` means the child is already settled.
-        /// There is no grandchild, so the stop signals this one process.
-        #[requires(true)]
-        #[ensures(self.settled)]
-        fn stop(&mut self) -> Option<jbotci_interrupt::ReapAfterKill<std::process::ExitStatus>> {
-            if self.settled {
-                return None;
-            }
-            self.settled = true;
-            Some(jbotci_interrupt::reap_after_kill(
-                &mut self.child,
-                std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
-                false,
-            ))
-        }
-    }
-
-    impl Drop for PlaceBoundaryProbe {
-        #[requires(true)]
-        #[ensures(true)]
-        fn drop(&mut self) {
-            // A panic in the test skips the wait loop.
-            // One bounded stop reaps the child.
-            // The text is ignored so unwind does not panic again.
-            if !self.settled {
-                let _ = self.stop();
-            }
-        }
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -8454,8 +8393,8 @@ mod tests {
         // The child runs both probes in this process and then exits.
         // There is no grandchild, so the stop signals this one process.
         // The test proves the probes finish within 30 seconds.
-        let mut probe = PlaceBoundaryProbe {
-            child: std::process::Command::new(std::env::current_exe().unwrap())
+        let mut probe = xtask_common::stub_io::StopOnceChild::new(
+            std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "references::tests::numbered_place_boundary_probes_finish_within_the_deadline",
@@ -8465,8 +8404,7 @@ mod tests {
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .expect("start the place-boundary probe"),
-            settled: false,
-        };
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         // A signal can interrupt try_wait.
         // The clock is read after that call returns.
@@ -8479,7 +8417,7 @@ mod tests {
                 jbotci_interrupt::WaitStepData::Finished(status) => break status,
                 jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
                 jbotci_interrupt::WaitStepData::TimedOut => {
-                    match probe.stop().and_then(|reap| reap.failure_text()) {
+                    match probe.stop_once().and_then(|reap| reap.failure_text()) {
                         Some(error) => panic!(
                             "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
                         ),

@@ -44,16 +44,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The reader returns a connection reset on every read. The call count accepts any usize and has no second field.",
     ),
     (
-        "crates/jbotci-embeddings/src/setup_tests.rs:ScriptedPackWrite",
-        "The write script, the step cursor, and the captured bytes are test controls. The test checks the captured bytes after the write.",
+        "xtask-common/src/stub_io.rs:StopThenInterrupt",
+        "The reader/writer sets the stop flag and returns an interrupt. The call count accepts any usize and has no relation to the flag.",
     ),
     (
-        "crates/jbotci-embeddings/src/setup_tests.rs:StopThenInterrupt",
-        "The reader sets the stop flag and then returns an interrupt. The call count accepts any usize and has no relation to the flag.",
-    ),
-    (
-        "crates/jbotci-embeddings/src/setup_tests.rs:StopThenInterruptWrite",
-        "The writer sets the stop flag and then returns an interrupt. The call count accepts any usize and has no relation to the flag.",
+        "xtask-common/src/stub_io.rs:StopOnceChild",
+        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
     ),
     (
         "crates/jbotci-embeddings/src/setup_tests.rs:LatePackBytes",
@@ -1626,10 +1622,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-semantics/src/references.rs:PlaceAnalysis",
         "place-analysis map consistency is produced by PlaceAnalysisBuilder and exposed through typed lookup APIs",
-    ),
-    (
-        "crates/jbotci-semantics/src/references.rs:PlaceBoundaryProbe",
-        "place-boundary probe reaps its child in Drop when the wait loop does not",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlaceCursor",

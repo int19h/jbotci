@@ -236,9 +236,7 @@ pub fn assert_exit_check<T: fmt::Debug, E: fmt::Debug>(
 }
 
 mod support;
-pub use support::{
-    bind_scan_step, panic_message, prefixed_panic_message, read_retrying_interrupt, scan_local_port,
-};
+pub use support::{panic_message, read_retrying_interrupt};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod process;

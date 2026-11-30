@@ -295,14 +295,23 @@ fn local_proof(path: &Path) -> Result<LocalProof> {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn local_proof_with(path: &Path, mut observe: impl FnMut(&[u8])) -> Result<LocalProof> {
+pub(super) fn local_proof_with(path: &Path, observe: impl FnMut(&[u8])) -> Result<LocalProof> {
     let mut file = fs::File::open(path)?;
+    local_proof_from_reader(&mut file, observe)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn local_proof_from_reader(
+    reader: &mut impl Read,
+    mut observe: impl FnMut(&[u8]),
+) -> Result<LocalProof> {
     let mut digest = Md5::new();
     let mut size = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         // A local file read does not retry an interrupt.
-        let count = file.read(&mut buffer)?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -538,51 +547,20 @@ mod tests {
 
     static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
 
-    /// A reader that returns Interrupted before each byte and before the end.
-    #[invariant(true)]
-    struct InterruptBeforeEachByte {
-        bytes: &'static [u8],
-        offset: usize,
-        interrupt: bool,
-    }
-
-    impl std::io::Read for InterruptBeforeEachByte {
-        #[requires(true)]
-        #[ensures(true)]
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            if self.interrupt {
-                self.interrupt = false;
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            self.interrupt = true;
-            if self.offset >= self.bytes.len() || buffer.is_empty() {
-                return Ok(0);
-            }
-            buffer[0] = self.bytes[self.offset];
-            self.offset += 1;
-            Ok(1)
-        }
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn an_interrupted_local_read_is_returned() {
         // A local file read does not retry.
-        // The first interrupt is the error.
-        let mut reader = InterruptBeforeEachByte {
-            bytes: b"abc",
-            offset: 0,
-            interrupt: true,
-        };
-        let mut buffer = [0_u8; 8];
+        // The first interrupt is returned from the local proof reader loop.
+        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(b"abc");
         let error =
-            std::io::Read::read(&mut reader, &mut buffer).expect_err("an interrupt is returned");
-        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
-        assert_eq!(reader.offset, 0);
+            local_proof_from_reader(&mut reader, |_| {}).expect_err("an interrupt is returned");
+        let io_error = error
+            .downcast_ref::<std::io::Error>()
+            .expect("the error keeps the io::Error cause");
+        assert_eq!(io_error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(reader.index(), 0);
     }
 
     #[invariant(true)]
