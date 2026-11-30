@@ -3351,11 +3351,42 @@ fn cmevla_lujvo_range_candidates(
         candidates.push(ranges);
     }
 
+    // A fu'ivla stem, or a whole fu'ivla, before its hyphen: the same
+    // fu'ivla decomposition the lujvo reader gives, decided by the
+    // same head and stem predicates its source classification uses,
+    // so a name built from fu'ivla parts reads back into those parts
+    // with their sources. The hyphen may be spelled `y` or `'y`, and
+    // each spelling has its own predicate.
+    for base_end in (index + 1)..chars.len() {
+        if let Some(hyphen_end) = fuhivla_stem_hyphen_end(chars, base_end) {
+            let stem: String = chars[index..base_end].iter().collect();
+            let hyphen: String = chars[base_end..hyphen_end].iter().collect();
+            let is_stem = if hyphen.starts_with('\'') {
+                is_fuhivla_rafsi_head_before_apostrophe_y(&stem)
+            } else {
+                is_fuhivla_rafsi_stem(&stem)
+            };
+            if is_stem {
+                candidates.push(vec![
+                    LujvoPartRange::rafsi(index, base_end),
+                    LujvoPartRange::hyphen(base_end, hyphen_end),
+                ]);
+            }
+        }
+    }
+
     if let Some(range) = cmevla_lujvo_final_long_vowel_range(chars, index) {
         candidates.push(vec![range]);
     }
     if let Some(range) = cmevla_lujvo_final_long_consonant_range(chars, index) {
         candidates.push(vec![range]);
+    }
+    // A whole fu'ivla, or its stem, as the final part.
+    if index > 0
+        && (is_fuhivla_shape_slice(chars, index, chars.len())
+            || is_fuhivla_rafsi_stem(&chars[index..].iter().collect::<String>()))
+    {
+        candidates.push(vec![LujvoPartRange::rafsi(index, chars.len())]);
     }
 
     if let Some(end) = cvc_rafsi_end(chars, index) {
@@ -3426,7 +3457,26 @@ fn cmevla_lujvo_ranges_match_bonded(chars: &[char], ranges: &[LujvoPartRange]) -
     if rafsi_texts.len() < 2 {
         return false;
     }
-    let Some(bonded) = crate::bond_rafsis(&rafsi_texts) else {
+    // Bond through the build parts, so a fu'ivla-shaped rafsi before
+    // its hyphen bonds as a fu'ivla stem, with the stem's hyphen rule,
+    // exactly as the builder bonded it.
+    let parts = ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, range)| range.kind == LujvoPartRangeKind::Rafsi)
+        .map(|(index, range)| {
+            let text: String = chars[range.start..range.end].iter().collect();
+            let next_is_hyphen = ranges
+                .get(index + 1)
+                .is_some_and(|next| next.kind == LujvoPartRangeKind::Hyphen);
+            if next_is_hyphen && crate::is_fuhivla_rafsi_form(&text) {
+                new!(crate::LujvoBuildPart::FuhivlaStem(text))
+            } else {
+                new!(crate::LujvoBuildPart::Rafsi(text))
+            }
+        })
+        .collect::<Vec<_>>();
+    let Some(bonded) = crate::lujvo::bond_lujvo_build_parts(&parts) else {
         return false;
     };
     cmevla_lujvo_raw_ranges_match_bonded(chars, ranges, &bonded)
@@ -5562,6 +5612,18 @@ fn rafsi_hyphen_end(chars: &[char], index: usize) -> Option<usize> {
         Some(optional_rafsi_h_end(chars, index + 1, chars.len()))
     } else {
         None
+    }
+}
+
+/// The end of a fu'ivla stem hyphen starting at `index`: `y` or `'y`,
+/// each with its optional written apostrophe.
+#[requires(index <= chars.len())]
+#[ensures(ret.is_none_or(|end| end > index && end <= chars.len()))]
+fn fuhivla_stem_hyphen_end(chars: &[char], index: usize) -> Option<usize> {
+    if chars.get(index) == Some(&'\'') && chars.get(index + 1).is_some_and(|value| is_y(*value)) {
+        Some(optional_rafsi_h_end(chars, index + 2, chars.len()))
+    } else {
+        rafsi_hyphen_end(chars, index)
     }
 }
 

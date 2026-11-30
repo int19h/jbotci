@@ -262,9 +262,10 @@ pub fn choose_best_lujvo_candidate_from_parts(
     choose_best_lujvo_candidate_from_parts_with_filter(mode, choices, cancellation, |_| true)
 }
 
-/// Filter parsed lujvo after their parts match the joined candidate.
-/// In cmevla mode the filter does not apply: each candidate is checked
-/// against the segmenter as one cmevla instead.
+/// Filter parsed parts after they match the joined candidate. In
+/// cmevla mode the parts are the name reader's decomposition of the
+/// candidate, so a name the builder returns always decomposes back
+/// into the parts that built it.
 #[requires(true)]
 #[ensures(true)]
 pub fn choose_best_lujvo_candidate_from_parts_with_filter(
@@ -305,7 +306,7 @@ fn choose_best_candidate_from_parts<'a>(
         });
         let is_valid = match mode {
             LujvoBuildMode::Lujvo => is_valid_lujvo_candidate(&candidate, cancellation, accept)?,
-            LujvoBuildMode::Cmevla => is_valid_cmevla_candidate(&candidate, cancellation)?,
+            LujvoBuildMode::Cmevla => is_valid_cmevla_candidate(&candidate, cancellation, accept)?,
         };
         if !is_valid {
             return Ok(best);
@@ -378,7 +379,7 @@ pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= 2))]
-fn bond_lujvo_build_parts(parts: &[LujvoBuildPart]) -> Option<Vec<String>> {
+pub(crate) fn bond_lujvo_build_parts(parts: &[LujvoBuildPart]) -> Option<Vec<String>> {
     let part_refs = parts.iter().collect::<Vec<_>>();
     bond_lujvo_build_part_refs(&part_refs)
 }
@@ -488,17 +489,30 @@ fn is_valid_lujvo_candidate(
 }
 
 /// Whether a candidate is exactly one bare cmevla, as the segmenter
-/// decides. The checked spelling is the word the builder returns, so it
-/// includes the `s` that `ensure_cmevla_word` adds to a vowel-final base.
+/// decides, and its base decomposes through the cmevla reader into
+/// exactly the parts that built it, accepted by the caller's filter.
+/// The segmenter check uses the word the builder returns, so it
+/// includes the `s` that `ensure_cmevla_word` adds to a vowel-final
+/// base; the decomposition check uses the base itself, since an
+/// added-`s` name is the one name that need not decompose.
 #[requires(true)]
 #[ensures(true)]
 fn is_valid_cmevla_candidate(
     candidate: &LujvoCandidate,
     cancellation: &CancellationToken,
+    accept: &mut impl FnMut(&[crate::LujvoPart]) -> bool,
 ) -> Result<bool, crate::MorphologyError> {
     let word_text = ensure_cmevla_word(&candidate.word);
-    Ok(single_bare_word(&word_text, cancellation)?
-        .is_some_and(|word| word.kind() == crate::WordKind::Cmevla))
+    if !single_bare_word(&word_text, cancellation)?
+        .is_some_and(|word| word.kind() == crate::WordKind::Cmevla)
+    {
+        return Ok(false);
+    }
+    Ok(
+        crate::parse_cmevla_lujvo_word_part_candidates(&candidate.word)
+            .iter()
+            .any(|parts| lujvo_parts_match(parts, &candidate.parts) && accept(parts)),
+    )
 }
 
 #[requires(true)]
