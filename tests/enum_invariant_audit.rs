@@ -72,6 +72,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The kind is a closed selector for a kept final part.",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::GismuStem",
+        "The kind is a closed selector for a kept final part.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameRafsi",
         "The kind is a closed selector for a final part.",
     ),
