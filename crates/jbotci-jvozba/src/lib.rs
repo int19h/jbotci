@@ -628,12 +628,18 @@ pub struct LujvoSegmentInfo<'a> {
 /// is one rafsi in both positions.
 #[invariant(true)]
 #[invariant(::Gismu => true)]
+#[invariant(::GismuStem => true)]
 #[invariant(::FullBrivla => true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::NameRafsi => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinalPartKind {
     Gismu,
+    /// The long stem of an unlisted gismu, as the final piece of a
+    /// name (`frak` in `kladotfrak`). The gismu's final vowel is
+    /// unknown, so the stem is its own source: it is the name form
+    /// finally, and its long form (`fraky`) non-finally.
+    GismuStem,
     FullBrivla,
     Rafsi,
     /// The consonant-final rafsi that ends a cmevla name (`bang` in
@@ -921,6 +927,23 @@ fn decomposition_pieces(
             let kind = final_part_kind(&form, entry, cancellation)?;
             if decomposition.origin == LujvoDecompositionOrigin::Cmevla
                 && kind == FinalPartKind::Rafsi
+                && segment.sources.is_empty()
+                && is_long_gismu_stem(&form)
+            {
+                // The last piece of a name can be the long stem of an
+                // unlisted gismu (`frak` in `kladotfrak`, owner ruling
+                // 2026-11-29): it names no dictionary word, exactly as
+                // a non-final `fraky` names none, so it is accepted as
+                // a piece with no source.
+                pieces.push(ExpandedInput::FinalPart(new!(FinalPart {
+                    form,
+                    kind: FinalPartKind::GismuStem,
+                    source: None,
+                })));
+                continue;
+            }
+            if decomposition.origin == LujvoDecompositionOrigin::Cmevla
+                && kind == FinalPartKind::Rafsi
             {
                 // The last rafsi of a name is a name rafsi: kept in every
                 // non-final position, with a dictionary source required.
@@ -1117,6 +1140,22 @@ fn final_part_candidates(
             vec![new!(LujvoBuildPart::Rafsi(long_gismu_stem(form)))]
         }
         (FinalPartKind::Gismu, true, JvozbaMode::Lujvo) => {
+            vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
+        }
+        // A gismu stem is already the name form finally in cmevla
+        // mode. Non-finally it takes its long form: the stem plus its
+        // `y` hyphen, since the final vowel is unknown and must not
+        // be guessed.
+        (FinalPartKind::GismuStem, true, JvozbaMode::Cmevla) => {
+            vec![new!(LujvoBuildPart::Rafsi(form.to_owned()))]
+        }
+        (FinalPartKind::GismuStem, false, _) => {
+            vec![new!(LujvoBuildPart::RafsiWithHyphen {
+                text: form.to_owned(),
+                hyphen: "y".to_owned(),
+            })]
+        }
+        (FinalPartKind::GismuStem, true, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
         }
         (FinalPartKind::FullBrivla, false, _) => stem
@@ -3519,10 +3558,20 @@ mod tests {
         );
         // The spelling Carbon's probe printed on the old head,
         // `kerlyu'ukerl`, is not a word (a `y` cannot be followed by a
-        // vowel nucleus); the apostrophe spelling is the valid one.
+        // vowel nucleus); the apostrophe spelling is the valid one as
+        // a spelling. But no reader decomposes `kerly'u'uker` into
+        // its pinned pieces (`u'u` is no rafsi the reader segments),
+        // so under the round-11 contract a name that does not
+        // decompose is refused in cmevla mode too, as it already is
+        // in lujvo mode.
         assert_eq!(
-            built(&[rafsi("kerl"), rafsi("u'u"), word("kerlo")]),
-            "kerly'u'uker"
+            build_best_jvozba_detailed(
+                JvozbaMode::Cmevla,
+                dictionary,
+                &[rafsi("kerl"), rafsi("u'u"), word("kerlo")],
+                &token,
+            ),
+            Err(JvozbaError::CouldNotBuildCompound)
         );
         // With no valid cmevla candidate, the error is the cmevla one.
         for inputs in [
@@ -3745,6 +3794,125 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn cmevla_fuivla_and_name_stem_round_trips() {
+        // A dictionary fu'ivla in a non-final position, bare or kept
+        // inside an input lujvo, builds a name that decomposes back
+        // into the fu'ivla with its source, in first and later
+        // positions. A final unlisted gismu in name form
+        // (`kladotfrak`, `kladrejimn`) decomposes with its stem
+        // naming no source, and the stem returns to its long form
+        // (`fraky`) when the name is used again non-finally.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let check = |inputs: &[JvozbaInput], expected_word: &str, expected_rafsi: &[&str]| {
+            let result = build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, inputs, &token)
+                .unwrap_or_else(|error| panic!("{inputs:?} does not build: {error}"));
+            assert_eq!(result.word, expected_word, "build of {inputs:?}");
+            assert!(
+                is_cmevla_word(&result.word, &token).expect("segmenting is not interrupted"),
+                "{} is not one cmevla word",
+                result.word
+            );
+            let decomposition = decompose_lujvo_like(dictionary, &result.word, &token)
+                .expect("decomposition is not interrupted")
+                .unwrap_or_else(|| panic!("{} does not decompose", result.word));
+            let surfaces = decomposition
+                .segments
+                .iter()
+                .filter(|segment| segment.kind.is_rafsi())
+                .map(|segment| canonicalize_text(segment.segment.phonemes().as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(surfaces, expected_rafsi, "rafsi of {}", result.word);
+            let mut expanded = Vec::new();
+            for input in inputs {
+                plan_expansion(dictionary, input, &token)
+                    .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
+                    .append_to(&mut expanded);
+            }
+            let parsed = decomposition
+                .segments
+                .iter()
+                .map(|segment| segment.segment.clone())
+                .collect::<Vec<_>>();
+            assert!(
+                sources_match(dictionary, &expanded, &parsed),
+                "the parts of {} name the sources that built it",
+                result.word
+            );
+            for reuse in [
+                vec![word(&result.word), word("klama")],
+                vec![word("klama"), word(&result.word)],
+            ] {
+                assert!(
+                    build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &reuse, &token)
+                        .is_ok(),
+                    "{} does not work again as an input in {reuse:?}",
+                    result.word
+                );
+            }
+        };
+        // A bare dictionary fu'ivla, first and (inside an input
+        // lujvo) later.
+        check(
+            &[word("abniiena"), word("klama")],
+            "abniienyklam",
+            &["abniien", "klam"],
+        );
+        check(
+            &[word("klama"), word("abniienybau")],
+            "klamy'abniienyban",
+            &["klam", "abniien", "ban"],
+        );
+        // A kept fu'ivla rafsi inside an input lujvo, in both
+        // positions.
+        check(
+            &[word("actce'ybau"), word("klama")],
+            "actce'ybauklam",
+            &["actce", "bau", "klam"],
+        );
+        check(
+            &[word("klama"), word("actce'ybau")],
+            "klamy'actce'yban",
+            &["klam", "actce", "ban"],
+        );
+        // A final unlisted gismu in name form, with no source.
+        check(
+            &[word("klama"), word("dotfraki")],
+            "kladotfrak",
+            &["kla", "dot", "frak"],
+        );
+        check(
+            &[word("klama"), word("drejimna")],
+            "kladrejimn",
+            &["kla", "dre", "jimn"],
+        );
+        // A bare dictionary fu'ivla in the final position takes the
+        // added `s`: the name is the build without the `s` plus one
+        // `s`, and the base is no cmevla and ends in a vowel.
+        let result = build_best_jvozba_detailed(
+            JvozbaMode::Cmevla,
+            dictionary,
+            &[word("klama"), word("abniiena")],
+            &token,
+        )
+        .expect("a final fu'ivla builds a name");
+        assert_eq!(result.word, "klamy'abniienas");
+        assert!(
+            result
+                .segments
+                .last()
+                .is_some_and(|segment| segment.text == "s"),
+            "the added `s` is its own segment in {result:?}"
+        );
+        let base = result.word.strip_suffix('s').expect("the name ends in s");
+        assert!(!ends_with_consonant(base));
+        assert!(!is_cmevla_word(base, &token).expect("segmenting is not interrupted"));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn an_unlisted_gismu_whose_long_rafsi_is_claimed_is_refused() {
         // `rimne` and `rimno` are unlisted gismu whose long rafsi
         // `rimn` is `rimni`'s own long rafsi, so a built word would
@@ -3839,7 +4007,13 @@ mod tests {
         // The cmevla counterpart of the round-trip sweep: every word
         // the cmevla mode builds from a dictionary lujvo or fu'ivla, in
         // both positions, is exactly one cmevla as the segmenter
-        // decides.
+        // decides, decomposes back into the parts and sources that
+        // built it, and works again as an input. The one exception is
+        // a name with an added `s`: the name is the build without the
+        // `s` plus one `s`, the build without the `s` is not a cmevla,
+        // and no consonant-final form exists (the selector prefers a
+        // consonant-final candidate, so a vowel-final winner proves
+        // none was available).
         let dictionary = jbotci_dictionary_data::english();
         let token = CancellationToken::never();
         let word = |text: &str| JvozbaInput::Word(text.to_owned());
@@ -3867,188 +4041,113 @@ mod tests {
                     "{} is not one cmevla word",
                     result.word
                 );
-                // A built cmevla either decomposes back (the cmevla
-                // round-trip) or is a name with the added `s`: its
-                // spelling without the `s` is one word that is not a
-                // cmevla, which is why the `s` was added.
-                match decompose_lujvo_like(dictionary, &result.word, &token)
-                    .expect("a built word decomposes without interruption")
-                {
-                    Some(decomposition) => {
-                        // The joined spelling round-trips. Segment
-                        // granularity may differ: a built segment can be
-                        // a whole fu'ivla that itself decomposes into
-                        // rafsi. A named part error is a listed reason,
-                        // not a round-trip.
-                        match decomposition_pieces(dictionary, &result.word, &decomposition, &token)
-                        {
-                            Ok(_) => {
-                                let surfaces = decomposition
-                                    .segments
-                                    .iter()
-                                    .map(|segment| {
-                                        canonicalize_text(segment.segment.phonemes().as_str())
-                                    })
-                                    .collect::<String>();
-                                let expected = result
-                                    .segments
-                                    .iter()
-                                    .map(|segment| segment.text.clone())
-                                    .collect::<String>();
-                                assert_eq!(surfaces, expected, "decomposition of {}", result.word);
-                            }
-                            Err(JvozbaError::LujvoPartWithoutSource { .. })
-                            | Err(JvozbaError::AmbiguousFuivlaRafsi { .. }) => {}
-                            Err(error) => {
-                                panic!("decomposition of {} failed: {error}", result.word)
-                            }
+                // An added-`s` name carries the appended `s` as its own
+                // final segment in the build result. That build fact,
+                // not a parse of the finished spelling, decides the
+                // exception: the `s` form can also parse by accident.
+                let added_s = result
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.text == "s");
+                if !added_s {
+                    // The name reader can give several valid splits of
+                    // one spelling (a whole fu'ivla also splits into
+                    // its own parts). The round trip is the split the
+                    // build used: one whose pieces name the sources
+                    // that built the name, which is exactly what
+                    // candidate acceptance required.
+                    let mut decompositions = Vec::new();
+                    if let Some(decomposition) =
+                        decompose_lujvo_like(dictionary, &result.word, &token)
+                            .expect("a built word decomposes without interruption")
+                    {
+                        decompositions.push(decomposition);
+                    }
+                    for parts in fallback_lujvo_part_candidates(&result.word) {
+                        if let Some(decomposition) = decomposition_from_parts(
+                            dictionary,
+                            parts,
+                            LujvoDecompositionOrigin::Cmevla,
+                        ) {
+                            decompositions.push(decomposition);
                         }
                     }
-                    None => {
-                        // Two named reasons remain: the word is a name
-                        // with the added `s`, or its own decomposition
-                        // names a part with no source (or an ambiguous
-                        // fu'ivla rafsi).
-                        // A final consonant is name-forming when the
-                        // stem without it is not itself a cmevla: the
-                        // consonant was added, or a name rafsi supplies
-                        // it, and the stem has no name reading of its own.
-                        let added_s = result
-                            .word
-                            .char_indices()
-                            .next_back()
-                            .filter(|(_, last)| !"aeiou".contains(*last))
-                            .is_some_and(|(index, _)| {
-                                match single_bare_word(&result.word[..index], &token) {
-                                    Ok(Some(base)) => base.kind() != WordKind::Cmevla,
-                                    Ok(None) => true,
-                                    Err(_) => false,
-                                }
-                            });
-                        let has_named_part_error = |text: &str| {
-                            fallback_lujvo_part_candidates(text)
-                                .into_iter()
-                                .filter_map(|parts| {
-                                    decomposition_from_parts(
-                                        dictionary,
-                                        parts,
-                                        LujvoDecompositionOrigin::Cmevla,
-                                    )
-                                })
-                                .any(|decomposition| {
-                                    matches!(
-                                        decomposition_pieces(
-                                            dictionary,
-                                            text,
-                                            &decomposition,
-                                            &token
-                                        ),
-                                        Err(JvozbaError::LujvoPartWithoutSource { .. })
-                                            | Err(JvozbaError::AmbiguousFuivlaRafsi { .. })
-                                    )
-                                })
-                        };
-                        // The same check on the word without its final
-                        // consonant covers a name built by adding that
-                        // consonant to a lujvo-shaped stem.
-                        let stemmed = result
-                            .word
-                            .char_indices()
-                            .next_back()
-                            .filter(|(_, last)| !"aeiou".contains(*last))
-                            .map(|(index, _)| &result.word[..index]);
-                        let named_part_error = has_named_part_error(&result.word)
-                            || stemmed.is_some_and(|stem| has_named_part_error(stem))
-                            || stemmed.is_some_and(|stem| {
-                                decompose_lujvo_like(dictionary, stem, &token)
-                                    .is_ok_and(|parts| parts.is_some())
-                                    || fallback_lujvo_part_candidates(stem).into_iter().any(
-                                        |parts| {
-                                            decomposition_from_parts(
-                                                dictionary,
-                                                parts,
-                                                LujvoDecompositionOrigin::Cmevla,
-                                            )
-                                            .is_some()
-                                        },
-                                    )
-                            });
-                        // A name-final form is also a named reason: the
-                        // last segment is the final source word without
-                        // its final vowel (`klam` for `klama`), which is
-                        // a cmevla form, not a lujvo rafsi.
-                        let final_word = match &inputs[1] {
-                            JvozbaInput::Word(text) => text.trim_start_matches('.'),
-                            _ => "",
-                        };
-                        // Or the word is the lujvo build of the same
-                        // inputs with its final part in name form: the
-                        // final vowel dropped, or a consonant added
-                        // after it (`bau` -> `ban`, `spe` -> `spen`).
-                        let lujvo_counterpart = build_best_jvozba_detailed(
-                            JvozbaMode::Lujvo,
-                            dictionary,
-                            &inputs,
-                            &token,
-                        )
-                        .ok();
-                        let name_final = !final_word.is_empty()
-                            && (result.word.ends_with(final_word)
-                                || final_word
-                                    .strip_suffix(['a', 'e', 'i', 'o', 'u'])
-                                    .is_some_and(|stem| {
-                                        !stem.is_empty() && result.word.ends_with(stem)
-                                    }))
-                            || lujvo_counterpart.is_some_and(|counterpart| {
-                                // The two builds agree everywhere except
-                                // the final rafsi (at most five letters
-                                // with its hyphen), which the cmevla
-                                // carries in name form.
-                                let common = counterpart
-                                    .word
-                                    .bytes()
-                                    .zip(result.word.bytes())
-                                    .take_while(|(left, right)| left == right)
-                                    .count();
-                                common >= counterpart.word.len().saturating_sub(7)
-                                    && result.word.len() <= counterpart.word.len() + 1
-                            });
-                        // Or the final part is in name form: the word
-                        // ends in a consonant-final rafsi of the final
-                        // source entry (`gug` for `gu'e`), which a lujvo
-                        // decomposition does not read back as that entry.
-                        let name_rafsi_final = plan_expansion(dictionary, &inputs[1], &token)
-                            .ok()
-                            .and_then(|plan| {
-                                let mut expanded = Vec::new();
-                                plan.append_to(&mut expanded);
-                                expanded.last().cloned()
-                            })
-                            .and_then(|last_piece| {
-                                candidate_list_for_input(
+                    let mut expanded = Vec::new();
+                    for input in &inputs {
+                        plan_expansion(dictionary, input, &token)
+                            .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
+                            .append_to(&mut expanded);
+                    }
+                    let round_trips = decompositions.iter().any(|decomposition| {
+                        if decomposition_pieces(dictionary, &result.word, decomposition, &token)
+                            .is_err()
+                        {
+                            return false;
+                        }
+                        let surfaces = decomposition
+                            .segments
+                            .iter()
+                            .map(|segment| canonicalize_text(segment.segment.phonemes().as_str()))
+                            .collect::<String>();
+                        if surfaces != result.word {
+                            return false;
+                        }
+                        let parsed = decomposition
+                            .segments
+                            .iter()
+                            .map(|segment| segment.segment.clone())
+                            .collect::<Vec<_>>();
+                        sources_match(dictionary, &expanded, &parsed)
+                    });
+                    assert!(
+                        round_trips,
+                        "{} does not decompose into the parts and sources that built it",
+                        result.word
+                    );
+                    {
+                        for reuse in [
+                            vec![word(&result.word), word("klama")],
+                            vec![word("klama"), word(&result.word)],
+                        ] {
+                            assert!(
+                                build_best_jvozba_detailed(
                                     JvozbaMode::Cmevla,
                                     dictionary,
-                                    true,
-                                    last_piece,
+                                    &reuse,
                                     &token,
-                                    false,
                                 )
-                                .ok()
-                            })
-                            .is_some_and(|candidates| {
-                                candidates.iter().any(|candidate| {
-                                    let text = candidate.as_text();
-                                    ends_with_consonant(text)
-                                        && (result.word.ends_with(text)
-                                            || result.word.ends_with(&format!("{text}s")))
-                                })
-                            });
-                        assert!(
-                            added_s || named_part_error || name_final || name_rafsi_final,
-                            "cmevla {} neither decomposes nor has a named reason",
-                            result.word
-                        );
+                                .is_ok(),
+                                "{} does not work again as an input in {reuse:?}",
+                                result.word
+                            );
+                        }
                     }
+                } else {
+                    // The added-`s` exception, tested exactly: the
+                    // name is the build without the `s` plus one
+                    // `s`, the build without the `s` is not a
+                    // cmevla, and it ends in a vowel, so no
+                    // consonant-final form exists.
+                    let base = result.word.strip_suffix('s').unwrap_or_else(|| {
+                        panic!("{} neither decomposes nor is an added-s name", result.word)
+                    });
+                    assert!(
+                        !ends_with_consonant(base),
+                        "{} is not an added-s name: its base ends in a consonant",
+                        result.word
+                    );
+                    assert!(
+                        !is_cmevla_word(base, &token).expect("segmenting is not interrupted"),
+                        "{} is not an added-s name: {} is already a cmevla",
+                        result.word,
+                        base
+                    );
+                    let joined = result
+                        .segments
+                        .iter()
+                        .map(|segment| segment.text.clone())
+                        .collect::<String>();
+                    assert_eq!(joined, result.word, "segments of {}", result.word);
                 }
             }
         }
