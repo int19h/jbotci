@@ -11,7 +11,7 @@ use std::{
 
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
-    BoxedParser, ParserInput, RecoveryCheckpointKind, Span, SyntaxFound, SyntaxFoundData,
+    BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
     SyntaxMemoContext, SyntaxParseError,
     parser_core::{
         Checkpoint, InputRef, LabelError, MapExtra, Parser, ProbeFailure, custom,
@@ -244,10 +244,10 @@ fn trace_rule_enter_replay<'tokens>(
     if input.state().replay_event_suppressed(name) {
         return;
     }
-    let (byte_start, byte_end) = input.byte_span_for_locations(start_location, end_location);
+    let span = input.byte_span_for_locations(start_location, end_location);
     input
         .state()
-        .trace_replayed_construct(label, name, outcome, byte_start, byte_end);
+        .trace_replayed_construct(label, name, outcome, span.start, span.end);
 }
 
 /// Count one `rule_enter` early return for the exactness test (#1168). This
@@ -275,7 +275,8 @@ fn record_rule_enter_branch<'tokens>(
     let Some(label) = context else {
         return;
     };
-    let (byte_start, byte_end) = input.byte_span_for_locations(start_location, end_location);
+    let span = input.byte_span_for_locations(start_location, end_location);
+    let (byte_start, byte_end) = (span.start, span.end);
     input
         .state()
         .record_rule_enter_return(new!(super::RuleEnterReturnRecord {
@@ -353,7 +354,7 @@ fn rule_enter<'tokens, 'parse>(
             context,
             TraceReplayOutcome::Failure,
             start_location,
-            failure.end_location,
+            failure.exit_location,
         );
         trace_rule_enter_replay(
             input,
@@ -361,7 +362,7 @@ fn rule_enter<'tokens, 'parse>(
             context,
             TraceReplayOutcome::Failure,
             start_location,
-            failure.end_location,
+            failure.exit_location,
         );
         input.rewind(checkpoint);
         input.state().replay_syntax_diagnostic_observations(
@@ -448,12 +449,12 @@ fn rule_exit_success<'tokens, 'parse>(
     run: &RuleRun<'tokens, 'parse>,
     memo_value: Rc<dyn Any>,
 ) {
+    let end_location = ParserInput::cursor_location(input.cursor().inner());
     if let Some(construct) = context {
-        let span = input.span_since(run.checkpoint.cursor());
+        let span = input.byte_span_for_locations(run.start_location, end_location);
         trace_rule_exit(input, construct, TraceEventKind::ConstructSuccess, span);
         input.state().pop_syntax_context();
     }
-    let end_location = ParserInput::cursor_location(input.cursor().inner());
     let warnings = input.state().warnings_since(run.warning_start);
     input.state().store_syntax_memo_success(
         name,
@@ -489,7 +490,7 @@ fn rule_exit_failure<'tokens, 'parse>(
 ) -> SyntaxParseError<'tokens> {
     let failure_location = ParserInput::cursor_location(input.cursor().inner());
     let error = if let Some(construct) = context {
-        let span = input.span_since(run.checkpoint.cursor());
+        let span = input.byte_span_for_locations(run.start_location, failure_location);
         trace_rule_exit(input, construct, TraceEventKind::ConstructFailure, span);
         let error = error.with_rule_context_from_progress(
             construct,
@@ -516,6 +517,7 @@ fn rule_exit_failure<'tokens, 'parse>(
         run.start_location,
         run.memo_context.clone(),
         error.clone(),
+        failure_location,
     );
     input
         .state()
@@ -563,21 +565,21 @@ where
 }
 
 #[requires(!construct.is_empty())]
+#[requires(kind != TraceEventKind::ConstructReplayed)]
+#[requires(span.start <= span.end)]
 #[ensures(true)]
 fn trace_rule_exit<'tokens>(
     input: &mut InputRef<'tokens, '_>,
     construct: &'static str,
     kind: TraceEventKind,
-    span: Span,
+    span: std::ops::Range<usize>,
 ) {
-    let byte_start = span.start.min(span.end);
-    let byte_end = span.start.max(span.end);
     input.state().trace_exit_construct(
         TraceLevel::Top,
         kind,
         construct,
-        byte_start,
-        byte_end,
+        span.start,
+        span.end,
         || None,
     );
 }
@@ -2357,9 +2359,7 @@ where
         // Compared against error spans, which are built from full token
         // spans, so the boundary byte is the token's full span start, not
         // its core-word start (#1168).
-        let start_byte = input
-            .byte_span_for_locations(start_location, start_location)
-            .0;
+        let start_byte = input.byte_start_for_location(start_location);
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&inner) {
             Ok(value) => {
@@ -2940,8 +2940,12 @@ mod tests {
         let event = &trace.events[0];
         assert_eq!(event.kind, TraceEventKind::ConstructReplayed);
         assert_eq!(event.label, "example_construct");
-        assert_eq!(event.rule.as_deref(), Some("example_rule"));
-        assert_eq!(event.outcome, Some(TraceReplayOutcome::InProgress));
+        let event_replay = event
+            .replay
+            .as_ref()
+            .expect("a replayed event carries its replay");
+        assert_eq!(event_replay.rule, "example_rule");
+        assert_eq!(event_replay.outcome, TraceReplayOutcome::InProgress);
         assert_eq!(event.byte_start, expected_byte);
         assert_eq!(event.byte_end, expected_byte);
     }

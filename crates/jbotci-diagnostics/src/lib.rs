@@ -234,12 +234,19 @@ define_string_enum! {
     }
 }
 
+/// What a `ConstructReplayed` event stands for: the grammar rule whose
+/// result was replayed instead of run, and how that rule instance ended.
+#[invariant(!rule.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceReplay {
+    pub rule: String,
+    pub outcome: TraceReplayOutcome,
+}
+
 #[invariant(*phase != TracePhase::All)]
 #[invariant(!label.is_empty())]
 #[invariant(*byte_start <= *byte_end)]
-#[invariant(rule.is_some() == outcome.is_some(), "replay rule and outcome are present together")]
-#[invariant((*kind == TraceEventKind::ConstructReplayed) == rule.is_some(), "only replayed constructs carry a replay rule and outcome")]
-#[invariant(rule.as_deref().is_none_or(|rule| !rule.is_empty()), "a replay rule is never empty")]
+#[invariant((*kind == TraceEventKind::ConstructReplayed) == replay.is_some(), "only replayed constructs carry a replay")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceEvent {
     pub phase: TracePhase,
@@ -250,14 +257,11 @@ pub struct TraceEvent {
     pub byte_start: usize,
     pub byte_end: usize,
     pub detail: Option<String>,
-    /// Grammar rule whose memoized result was replayed; set only on
-    /// `ConstructReplayed` events.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rule: Option<String>,
-    /// How the replayed rule instance ended; set only on
-    /// `ConstructReplayed` events.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<TraceReplayOutcome>,
+    /// The replay this event stands for; set only on `ConstructReplayed`
+    /// events. Flattened, so the JSON form stays `{"rule": ..., "outcome":
+    /// ...}` at the event level.
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<TraceReplay>,
 }
 
 #[invariant(!construct.is_empty())]
@@ -516,7 +520,6 @@ impl TraceRecorderState {
             depth,
             detail,
             None,
-            None,
         );
     }
 
@@ -548,8 +551,10 @@ impl TraceRecorderState {
             byte_start..byte_end,
             depth,
             None,
-            Some(rule.to_owned()),
-            Some(outcome),
+            Some(new!(TraceReplay {
+                rule: rule.to_owned(),
+                outcome,
+            })),
         );
     }
 
@@ -584,7 +589,6 @@ impl TraceRecorderState {
             self.depth,
             None,
             None,
-            None,
         );
         self.depth += 1;
     }
@@ -615,7 +619,6 @@ impl TraceRecorderState {
             depth,
             detail,
             None,
-            None,
         );
         if self.trigger_depth == Some(depth)
             && self
@@ -630,9 +633,7 @@ impl TraceRecorderState {
 
     #[requires(!label.is_empty())]
     #[requires(span.start <= span.end)]
-    #[requires((kind == TraceEventKind::ConstructReplayed) == rule.is_some())]
-    #[requires(rule.is_some() == outcome.is_some())]
-    #[requires(rule.as_deref().is_none_or(|rule| !rule.is_empty()))]
+    #[requires((kind == TraceEventKind::ConstructReplayed) == replay.is_some())]
     #[ensures(true)]
     fn push_event(
         &mut self,
@@ -642,8 +643,7 @@ impl TraceRecorderState {
         span: Range<usize>,
         depth: usize,
         detail: Option<String>,
-        rule: Option<String>,
-        outcome: Option<TraceReplayOutcome>,
+        replay: Option<TraceReplay>,
     ) {
         if self.events.len() >= self.options.limit {
             self.truncated = true;
@@ -658,8 +658,7 @@ impl TraceRecorderState {
             byte_start: span.start,
             byte_end: span.end,
             detail,
-            rule,
-            outcome,
+            replay,
         }));
     }
 
@@ -1626,12 +1625,18 @@ mod tests {
             ]
         );
         let first = &report.events[0];
-        assert_eq!(first.rule.as_deref(), Some("sumti_term"));
-        assert_eq!(first.outcome, Some(TraceReplayOutcome::Success));
+        let replay = first
+            .replay
+            .as_ref()
+            .expect("a replayed event carries its replay");
+        assert_eq!(replay.rule, "sumti_term");
+        assert_eq!(replay.outcome, TraceReplayOutcome::Success);
         let inner = &report.events[2];
-        assert_eq!(inner.outcome, Some(TraceReplayOutcome::InProgress));
-        assert!(report.events[1].rule.is_none());
-        assert!(report.events[1].outcome.is_none());
+        assert_eq!(
+            inner.replay.as_ref().map(|replay| replay.outcome),
+            Some(TraceReplayOutcome::InProgress)
+        );
+        assert!(report.events[1].replay.is_none());
     }
 
     #[test]

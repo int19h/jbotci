@@ -68,21 +68,27 @@ fn push_trace_event(output: &mut String, event: &TraceEvent, color: bool) {
     if event.kind == TraceEventKind::ConstructReplayed {
         output.push_str(&style_punctuation(": ", color));
         // A recursion-guard return replays nothing; only a memoized success
-        // or failure is a replay from the memo (#1168).
-        let in_progress = event.outcome == Some(TraceReplayOutcome::InProgress);
-        if in_progress {
-            output.push_str("rule already in progress");
-        } else {
-            output.push_str("replayed from memo");
-        }
-        if let Some(rule) = &event.rule {
-            output.push_str(&style_punctuation(" (rule ", color));
-            output.push_str(rule);
-            if !in_progress && let Some(outcome) = &event.outcome {
-                output.push_str(&style_punctuation(", ", color));
-                output.push_str(outcome.name());
+        // or failure is a replay from the memo (#1168). The replay payload
+        // is present on every replayed event by the `TraceEvent` invariant;
+        // the `None` arm keeps that text if a future caller breaks it.
+        match &event.replay {
+            Some(replay) if replay.outcome == TraceReplayOutcome::InProgress => {
+                output.push_str("rule already in progress");
+                output.push_str(&style_punctuation(" (rule ", color));
+                output.push_str(&replay.rule);
+                output.push_str(&style_punctuation(")", color));
             }
-            output.push_str(&style_punctuation(")", color));
+            Some(replay) => {
+                output.push_str("replayed from memo");
+                output.push_str(&style_punctuation(" (rule ", color));
+                output.push_str(&replay.rule);
+                output.push_str(&style_punctuation(", ", color));
+                output.push_str(replay.outcome.name());
+                output.push_str(&style_punctuation(")", color));
+            }
+            None => {
+                output.push_str("replayed from memo");
+            }
         }
     }
     output.push('\n');

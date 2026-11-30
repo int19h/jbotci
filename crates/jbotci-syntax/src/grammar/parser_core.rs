@@ -493,26 +493,34 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     /// replayed construct and a run construct report one span (#1168).
     #[requires(start_location <= end_location)]
     #[requires(end_location <= self.input.tokens.len())]
-    #[ensures(ret.0 <= ret.1)]
+    #[ensures(ret.start <= ret.end)]
     pub(crate) fn byte_span_for_locations(
         &self,
         start_location: usize,
         end_location: usize,
-    ) -> (usize, usize) {
+    ) -> Range<usize> {
         let (start, end) = if start_location < end_location {
             (
                 self.input.tokens[start_location].span.start,
                 self.input.tokens[end_location - 1].span.end,
             )
         } else {
-            let at = self
-                .input
-                .tokens
-                .get(start_location)
-                .map_or(self.input.eoi.end, |token| token.span.start);
+            let at = self.byte_start_for_location(start_location);
             (at, at)
         };
-        (start.min(end), start.max(end))
+        start.min(end)..start.max(end)
+    }
+
+    /// The full span start of the token at `location` (including emphasis
+    /// and indicators attached to it), or the end of input past the last
+    /// token. For callers that need a boundary byte, not a span.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
+        self.input
+            .tokens
+            .get(location)
+            .map_or(self.input.eoi.end, |token| token.span.start)
     }
 
     #[requires(true)]

@@ -3385,10 +3385,14 @@ mod tests {
             .events
             .iter()
             .map(|event| {
-                format!(
+                let line = format!(
                     "{:?} {} {} {} {}",
                     event.kind, event.depth, event.byte_start, event.byte_end, event.label
-                )
+                );
+                match &event.replay {
+                    Some(replay) => format!("{} {}", line, replay.outcome.name()),
+                    None => line,
+                }
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -3550,10 +3554,16 @@ mod tests {
                 (
                     event.label.clone(),
                     event
+                        .replay
+                        .as_ref()
+                        .expect("a replayed event carries its replay")
                         .rule
-                        .clone()
-                        .expect("a replayed event carries its rule"),
-                    event.outcome.expect("a replayed event carries its outcome"),
+                        .clone(),
+                    event
+                        .replay
+                        .as_ref()
+                        .expect("a replayed event carries its replay")
+                        .outcome,
                     event.byte_start,
                     event.byte_end,
                 )
@@ -3774,7 +3784,8 @@ mod tests {
         assert!(
             !trace.events.iter().any(|event| {
                 event.kind == TraceEventKind::ConstructReplayed
-                    && event.outcome == Some(TraceReplayOutcome::InProgress)
+                    && event.replay.as_ref().map(|replay| replay.outcome)
+                        == Some(TraceReplayOutcome::InProgress)
             }),
             "a stopped entry is not an in-progress replay"
         );
@@ -3786,14 +3797,25 @@ mod tests {
         source: &str,
         events: &[jbotci_diagnostics::TraceEvent],
     ) -> Result<usize, String> {
-        let mut exit_ends: std::collections::HashMap<(&str, usize), Vec<usize>> =
-            std::collections::HashMap::new();
+        // One rule instance, one span: every replay must match a live exit
+        // with the same label, start, end, and outcome (#1168). There are
+        // no exemptions: a success replay matches a ConstructSuccess, a
+        // failure replay matches a ConstructFailure, empty exits included.
+        let mut exits: std::collections::HashSet<(TraceReplayOutcome, &str, usize, usize)> =
+            std::collections::HashSet::new();
         for event in events {
-            if event.kind == TraceEventKind::ConstructSuccess {
-                exit_ends
-                    .entry((event.label.as_str(), event.byte_start))
-                    .or_default()
-                    .push(event.byte_end);
+            let outcome = match event.kind {
+                TraceEventKind::ConstructSuccess => Some(TraceReplayOutcome::Success),
+                TraceEventKind::ConstructFailure => Some(TraceReplayOutcome::Failure),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                exits.insert((
+                    outcome,
+                    event.label.as_str(),
+                    event.byte_start,
+                    event.byte_end,
+                ));
             }
         }
         let mut matched = 0usize;
@@ -3804,32 +3826,26 @@ mod tests {
             if event.byte_start > event.byte_end {
                 return Err(format!("{source}: inverted replay span {event:?}"));
             }
-            // Only success replays must agree with a live exit: the memo
-            // stores the exact end location the live rule reached. A
-            // failure entry instead records the error's end location,
-            // so its span covers the tokens up to the error, not every
-            // token the failed body consumed before rewinding.
-            // Empty successes are exempt: a live zero-consumption exit
-            // reports the whole remaining input span (a `span_between`
-            // quirk), while the replay reports the empty span at the
-            // token start, which is the span the entry actually has.
-            if event.outcome == Some(TraceReplayOutcome::Success)
-                && event.byte_start < event.byte_end
-            {
-                let Some(ends) = exit_ends.get(&(event.label.as_str(), event.byte_start)) else {
-                    return Err(format!(
-                        "{source}: replay of {} at {}..{} has no matching live ConstructSuccess at byte_start {}",
-                        event.label, event.byte_start, event.byte_end, event.byte_start,
-                    ));
-                };
-                matched += 1;
-                if !ends.contains(&event.byte_end) {
-                    return Err(format!(
-                        "{source}: replay of {} at {}..{} disagrees with live exits {ends:?}",
-                        event.label, event.byte_start, event.byte_end,
-                    ));
-                }
+            let outcome = event
+                .replay
+                .as_ref()
+                .map(|replay| replay.outcome)
+                .expect("a replayed event carries its replay");
+            if !exits.contains(&(
+                outcome,
+                event.label.as_str(),
+                event.byte_start,
+                event.byte_end,
+            )) {
+                return Err(format!(
+                    "{source}: replay of {} at {}..{} ({}) has no matching live exit",
+                    event.label,
+                    event.byte_start,
+                    event.byte_end,
+                    outcome.name(),
+                ));
             }
+            matched += 1;
         }
         if matched == 0 {
             return Err(format!("{source}: no replay matched a live exit"));
@@ -3901,7 +3917,8 @@ mod tests {
         let mut shifted = 0usize;
         for event in &mut events {
             if event.kind == TraceEventKind::ConstructReplayed
-                && event.outcome == Some(TraceReplayOutcome::Success)
+                && event.replay.as_ref().map(|replay| replay.outcome)
+                    == Some(TraceReplayOutcome::Success)
                 && event.byte_start == 0
                 && event.byte_end > 5
             {
@@ -3916,8 +3933,108 @@ mod tests {
         let err = verify_replay_spans_agree_with_live_exit_spans(source, &events)
             .expect_err("a wrong replay byte_start must fail the agreement check");
         assert!(
-            err.contains("no matching live ConstructSuccess at byte_start 5"),
+            err.contains("has no matching live exit"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn too_wide_failure_replay_fails_live_exit_agreement() {
+        // Negative control for `traced_replay_spans_agree_with_live_exit_spans`
+        // (#1168): widening one failure replay by a token (`klama`, 3..8)
+        // must fail the agreement check, because the live failure of that
+        // instance stopped at the token it consumed.
+        let source = "mi klama";
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some(source),
+            &traced_options,
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let mut events = trace.events.clone();
+        assert!(
+            verify_replay_spans_agree_with_live_exit_spans(source, &events).is_ok(),
+            "unmodified trace events pass the agreement check"
+        );
+        let mut widened = 0usize;
+        for event in &mut events {
+            if event.kind == TraceEventKind::ConstructReplayed
+                && event.replay.as_ref().map(|replay| replay.outcome)
+                    == Some(TraceReplayOutcome::Failure)
+                && event.byte_start == 0
+                && event.byte_end == 2
+            {
+                *event = event.clone().with_data(data! { byte_end: 8 });
+                widened += 1;
+                break;
+            }
+        }
+        assert_eq!(widened, 1, "{source}: a 0..2 failure replay exists");
+        let err = verify_replay_spans_agree_with_live_exit_spans(source, &events)
+            .expect_err("a too-wide failure replay must fail the agreement check");
+        assert!(
+            err.contains("has no matching live exit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bahe_moi_recovers_like_moi_with_bahe_kept() {
+        // #1168 (Low 1): `complete_before_boundary` now takes the boundary
+        // byte from the token's full span start, so an emphasized boundary
+        // token no longer changes recovery: `mi ba'e moi` must recover
+        // exactly like `mi moi`, with the `ba'e` kept in the tree.
+        let plain = parse_syntax_tree_recovered_with_source_and_options(
+            &jbotci_morphology::segment_words_with_modifiers("mi moi").expect("valid words"),
+            "mi moi",
+            &ParseOptions::default(),
+        )
+        .expect("recovered parse");
+        let emphasized = parse_syntax_tree_recovered_with_source_and_options(
+            &jbotci_morphology::segment_words_with_modifiers("mi ba'e moi").expect("valid words"),
+            "mi ba'e moi",
+            &ParseOptions::default(),
+        )
+        .expect("recovered parse");
+        assert_eq!(emphasized.errors.len(), plain.errors.len());
+        let warning_kinds = |parse: &RecoveredSyntaxParse| {
+            parse
+                .warnings
+                .iter()
+                .map(|warning| warning.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(warning_kinds(&emphasized), warning_kinds(&plain));
+        assert!(
+            !warning_kinds(&plain).is_empty(),
+            "the moi recovery produces its experimental warning"
+        );
+        // Same recovered shape: the same valid tokens in order and the
+        // same recovery slots; the emphasis rides on the `moi` token.
+        let plain_probe = recovered_syntax_probe("mi moi");
+        let emphasized_probe = recovered_syntax_probe("mi ba'e moi");
+        assert_eq!(emphasized_probe.missing_count, plain_probe.missing_count);
+        assert_eq!(
+            emphasized_probe.valid_tokens, plain_probe.valid_tokens,
+            "same valid tokens in order"
+        );
+        assert!(
+            format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
+            "the ba'e is kept in the recovered tree"
         );
     }
 

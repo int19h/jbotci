@@ -879,10 +879,16 @@ pub(super) struct SyntaxMemoSuccess<'tokens> {
 }
 
 #[invariant(start_location <= end_location)]
+#[invariant(start_location <= exit_location)]
 #[derive(Debug, Clone)]
 struct SyntaxMemoFailure<'tokens> {
     start_location: usize,
     end_location: usize,
+    /// The cursor location the live rule had reached when it failed: the
+    /// end of the span its live failure exit reported. `end_location`
+    /// stays the (wider) extent the failure looked at, which
+    /// `memo_range_is_reusable` needs (#1168).
+    exit_location: usize,
     /// The rule stack of the caller that evaluated the rule. The rule stack of the error and
     /// of the diagnostic observations extend it.
     caller_rules: SharedStack<SyntaxRuleFrame>,
@@ -2661,6 +2667,7 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!rule_name.is_empty())]
+    #[requires(start_location <= exit_location)]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[requires(self.syntax_location_byte_offsets.is_empty() || start_location < self.syntax_location_byte_offsets.len())]
     // Same as the success store: the bool is the stop decision, so this
@@ -2675,6 +2682,7 @@ impl<'tokens> ParserState<'tokens> {
         start_location: usize,
         context: SyntaxMemoContext,
         error: SyntaxParseError<'tokens>,
+        exit_location: usize,
     ) -> bool {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
@@ -2696,6 +2704,7 @@ impl<'tokens> ParserState<'tokens> {
             let failure = new!(SyntaxMemoFailure {
                 start_location,
                 end_location,
+                exit_location,
                 caller_rules: self.current_memo_rule_caller_rules(),
                 error,
                 recovery_checkpoint_observations,
@@ -2725,6 +2734,7 @@ impl<'tokens> ParserState<'tokens> {
             new!(SyntaxMemoFailure {
                 start_location,
                 end_location,
+                exit_location,
                 caller_rules: self.current_memo_rule_caller_rules(),
                 error,
                 recovery_checkpoint_observations: None,
@@ -6674,7 +6684,8 @@ mod tests {
         assert!(
             !trace.events.iter().any(|event| {
                 event.kind == TraceEventKind::ConstructReplayed
-                    && event.outcome == Some(TraceReplayOutcome::InProgress)
+                    && event.replay.as_ref().map(|replay| replay.outcome)
+                        == Some(TraceReplayOutcome::InProgress)
             }),
             "a deadline stop is not an in-progress replay"
         );
@@ -6837,7 +6848,7 @@ mod tests {
             let shallow = SyntaxParseError::custom((8..8).into(), "shallow".to_owned());
             state.record_diagnostic_candidate(shallow.clone());
             state.pop_syntax_rule();
-            state.store_syntax_memo_failure("shared", 0, context, shallow);
+            state.store_syntax_memo_failure("shared", 0, context, shallow, 0);
         }
         state.finish_syntax_memo_rule_frame();
         for _ in caller {
@@ -7001,7 +7012,7 @@ mod tests {
                 let error = SyntaxParseError::custom((0..0).into(), "child diagnostic".to_owned());
                 state.record_diagnostic_candidate(error.clone());
                 if failure {
-                    state.store_syntax_memo_failure("child", 0, context, error);
+                    state.store_syntax_memo_failure("child", 0, context, error, 0);
                 } else {
                     state.store_syntax_memo_success(
                         "child",
@@ -7910,6 +7921,7 @@ mod tests {
                 0,
                 context,
                 SyntaxParseError::custom((0..0).into(), "existing memo".to_owned()),
+                0,
             );
             state.finish_syntax_memo_rule_frame();
             let inner = cmavo(Cmavo::Mi)
