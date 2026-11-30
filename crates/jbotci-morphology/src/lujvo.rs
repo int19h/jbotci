@@ -554,6 +554,12 @@ pub fn is_bonding_hyphen(part: &str) -> bool {
 }
 
 #[requires(true)]
+#[ensures(ret == matches!(part, "y" | "y'" | "'y" | "'y'"))]
+pub(crate) fn is_y_bonding_hyphen(part: &str) -> bool {
+    matches!(part, "y" | "y'" | "'y" | "'y'")
+}
+
+#[requires(true)]
 #[ensures(true)]
 pub fn syllables_pattern(text: &str) -> Option<String> {
     text.chars().map(classify_syllable_char).collect()

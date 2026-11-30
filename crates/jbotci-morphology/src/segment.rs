@@ -3351,6 +3351,19 @@ fn cmevla_lujvo_range_candidates(
         candidates.push(ranges);
     }
 
+    // The lujvo reader's rule at a joint from a rafsi to a fu'ivla:
+    // the two divide only at a `y`-family hyphen or at the start of
+    // the word, because an ordinary rafsi written directly before a
+    // fu'ivla reads as one fu'ivla with it (CLL 4.16 rule 1). The
+    // fu'ivla ranges below therefore only follow a `y`-family hyphen
+    // or begin the word.
+    let after_y_hyphen = acc.is_empty()
+        || acc.last().is_some_and(|range| {
+            range.kind == LujvoPartRangeKind::Hyphen
+                && crate::lujvo::is_y_bonding_hyphen(
+                    &chars[range.start..range.end].iter().collect::<String>(),
+                )
+        });
     // A fu'ivla stem, or a whole fu'ivla, before its hyphen: the same
     // fu'ivla decomposition the lujvo reader gives, decided by the
     // same head and stem predicates its source classification uses,
@@ -3358,6 +3371,9 @@ fn cmevla_lujvo_range_candidates(
     // with their sources. The hyphen may be spelled `y` or `'y`, and
     // each spelling has its own predicate.
     for base_end in (index + 1)..chars.len() {
+        if !after_y_hyphen {
+            continue;
+        }
         if let Some(hyphen_end) = fuhivla_stem_hyphen_end(chars, base_end) {
             let stem: String = chars[index..base_end].iter().collect();
             let hyphen: String = chars[base_end..hyphen_end].iter().collect();
@@ -3381,8 +3397,11 @@ fn cmevla_lujvo_range_candidates(
     if let Some(range) = cmevla_lujvo_final_long_consonant_range(chars, index) {
         candidates.push(vec![range]);
     }
-    // A whole fu'ivla, or its stem, as the final part.
-    if index > 0
+    // A whole fu'ivla, or its stem, as the final part, under the
+    // same joint rule: a final fu'ivla after an ordinary rafsi also
+    // divides only at a `y`-family hyphen.
+    if after_y_hyphen
+        && index > 0
         && (is_fuhivla_shape_slice(chars, index, chars.len())
             || is_fuhivla_rafsi_stem(&chars[index..].iter().collect::<String>()))
     {

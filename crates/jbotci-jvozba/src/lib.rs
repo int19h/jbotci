@@ -10,8 +10,8 @@ use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoBuildPartData, LujvoPart, Phonemes, WordKind,
     canonicalize_text, choose_best_lujvo_candidate_from_parts_with_filter, ends_with_consonant,
-    ensure_cmevla_word, is_bonding_hyphen, is_fuhivla_rafsi_form, normalize_lojban_input_text,
-    parse_cmevla_lujvo_word_part_candidates, single_bare_word,
+    ends_with_vowel, ensure_cmevla_word, is_bonding_hyphen, is_fuhivla_rafsi_form,
+    normalize_lojban_input_text, parse_cmevla_lujvo_word_part_candidates, single_bare_word,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -91,6 +91,7 @@ pub enum JvozbaSegmentKind {
 #[invariant(::TooMuchWork { .. } => true)]
 #[invariant(::CouldNotBuildLujvo => true)]
 #[invariant(::CouldNotBuildCompound => true)]
+#[invariant(::NameStemAtLujvoEnd { .. } => true)]
 #[invariant(::Interrupted => true)]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum JvozbaError {
@@ -135,6 +136,10 @@ pub enum JvozbaError {
     CouldNotBuildLujvo,
     #[error("Could not build a valid compound from the supplied inputs.")]
     CouldNotBuildCompound,
+    /// A name ending in a bare gismu stem cannot end a lujvo: the stem
+    /// has no final vowel, and guessing one would name a different word.
+    #[error("The name stem `{part}` cannot end a lujvo, because its final vowel is unknown.")]
+    NameStemAtLujvoEnd { part: String },
     /// The cancellation flag stopped morphology for one input piece.
     #[error("computation interrupted")]
     Interrupted,
@@ -351,8 +356,13 @@ fn build_best_jvozba_with_evaluator(
     for plan in plans {
         plan.append_to(&mut expanded_inputs);
     }
-    let candidate_lists =
-        build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation, false)?;
+    let candidate_lists = build_candidate_lists(
+        mode,
+        dictionary,
+        &expanded_inputs,
+        cancellation,
+        &std::collections::BTreeSet::new(),
+    )?;
     // A short choice list can still carry long pieces, and every spelling is
     // assembled and scored in full, so the spelling's own size is bounded
     // apart from how many spellings there are.
@@ -387,7 +397,9 @@ fn build_best_jvozba_with_evaluator(
     // A kept vowel-final rafsi cannot join a vowel-initial next piece, so
     // at that one joint the build switches to another rafsi of the same
     // source word. The strict lists are tried first, so the switch
-    // happens only when the kept form has no spelling at all.
+    // happens only when the kept form has no spelling at all, and only
+    // at the joints that have no spelling: every other kept piece
+    // still offers only its kept form on the retry.
     let candidate = match candidate {
         Some(candidate) => Some(candidate),
         None => {
@@ -396,9 +408,15 @@ fn build_best_jvozba_with_evaluator(
             // `n` before `rai`), so at that one joint the builder chooses
             // the hyphen for the switched rafsi (`li'ertraj`, not the
             // unparseable `li'entraj`). Every kept rafsi itself stays.
-            let fallback_inputs = fallback_expanded_inputs(&expanded_inputs);
-            let fallback_lists =
-                build_candidate_lists(mode, dictionary, &fallback_inputs, cancellation, true)?;
+            let fallback_pieces = failing_joint_indexes(&expanded_inputs, &candidate_lists);
+            let fallback_inputs = fallback_expanded_inputs(&expanded_inputs, &fallback_pieces);
+            let fallback_lists = build_candidate_lists(
+                mode,
+                dictionary,
+                &fallback_inputs,
+                cancellation,
+                &fallback_pieces,
+            )?;
             if fallback_lists == candidate_lists {
                 None
             } else {
@@ -662,6 +680,7 @@ enum FinalPartKind {
 #[invariant(!form.is_empty())]
 #[invariant(hyphen_after.as_deref().is_none_or(is_bonding_hyphen), "a kept joint is a bonding hyphen")]
 #[invariant(source.is_some() || (matches!(hyphen_after.as_deref(), Some("y" | "y'")) && GismuShape::classify(&format!("{form}a")).is_some()), "a sourceless kept rafsi is a pinned long gismu rafsi before its y hyphen")]
+#[invariant(source.is_none() || !is_fuhivla_rafsi_form(form) || hyphen_after.as_deref().is_some_and(|hyphen| is_y_bonding_hyphen(hyphen)), "a sourced kept fu'ivla piece keeps its y-family hyphen")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KeptRafsi {
     form: String,
@@ -1143,16 +1162,15 @@ fn final_part_candidates(
         (FinalPartKind::Gismu, true, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
         }
-        // A gismu stem is already the name form in cmevla mode, and
-        // it is the plain stem in every non-final position: bonding
-        // computes the joint's `y`-family hyphen from the pair, since
-        // the stem's final vowel is unknown and must not be guessed.
-        (FinalPartKind::GismuStem, _, JvozbaMode::Cmevla)
-        | (FinalPartKind::GismuStem, false, JvozbaMode::Lujvo) => {
+        // A gismu stem is the plain stem in every position this
+        // function serves: bonding computes the joint's `y`-family
+        // hyphen from the pair, since the stem's final vowel is
+        // unknown and must not be guessed. The lujvo-final case is
+        // refused by name in `candidate_list_for_input` before this
+        // is reached, so no candidate here needs to parse as a
+        // lujvo ending.
+        (FinalPartKind::GismuStem, _, _) => {
             vec![new!(LujvoBuildPart::Rafsi(form.to_owned()))]
-        }
-        (FinalPartKind::GismuStem, true, JvozbaMode::Lujvo) => {
-            vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
         }
         (FinalPartKind::FullBrivla, false, _) => stem
             .map(|stem| new!(LujvoBuildPart::FuhivlaStem(stem)))
@@ -1193,21 +1211,67 @@ fn is_y_bonding_hyphen(hyphen: &str) -> bool {
     matches!(hyphen, "y" | "y'" | "'y" | "'y'")
 }
 
-/// The expanded inputs for the fallback attempt: before every non-final
-/// final part that may switch to another rafsi of its source, the kept
-/// piece's written `r` or `n` hyphen is dropped, because that hyphen was
-/// chosen for the kept rafsi and the builder chooses the hyphen for the
-/// switched one. A `y` hyphen stays: the left piece chooses it (a
-/// fu'ivla rafsi, a CVC rafsi), whatever follows.
+/// The piece indexes whose own right joint has no spelling. Two pair
+/// shapes have none: a kept vowel-final final rafsi before a piece
+/// whose candidates all start with a vowel, and a kept vowel-final
+/// final rafsi before a fu'ivla piece, which reads back only after a
+/// `y`-family hyphen that bonding never writes after a vowel-final
+/// rafsi. Only those pieces offer their source's other forms on the
+/// fallback attempt, and only the hyphen before one of them is
+/// re-chosen.
+#[requires(candidate_lists.len() == expanded.len())]
+#[ensures(ret.iter().all(|index| *index + 1 < expanded.len()))]
+fn failing_joint_indexes(
+    expanded: &[ExpandedInput<'_>],
+    candidate_lists: &[Vec<LujvoBuildPart>],
+) -> std::collections::BTreeSet<usize> {
+    (0..expanded.len().saturating_sub(1))
+        .filter(|index| {
+            let ExpandedInput::FinalPart(part) = &expanded[*index] else {
+                return false;
+            };
+            if part.kind != FinalPartKind::Rafsi || !ends_with_vowel(&part.form) {
+                return false;
+            }
+            let next = &candidate_lists[*index + 1];
+            next.iter()
+                .all(|candidate| starts_with_vowel(candidate.as_text()))
+                || next.iter().any(|candidate| {
+                    matches!(
+                        candidate.as_data(),
+                        data!(LujvoBuildPart::FuhivlaStem(_))
+                            | data!(LujvoBuildPart::BrivlaCore(_))
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Whether a candidate text starts with a vowel letter.
+#[requires(true)]
+#[ensures(ret == text.chars().next().is_some_and(|letter| "aeiou".contains(letter)))]
+fn starts_with_vowel(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|letter| "aeiou".contains(letter))
+}
+
+/// The expanded inputs for the fallback attempt: before each piece
+/// whose right joint has no spelling, the kept piece's written `r` or
+/// `n` hyphen is dropped, because that hyphen was chosen for the kept
+/// rafsi and the builder chooses the hyphen for the switched one. A
+/// `y` hyphen stays: the left piece chooses it (a fu'ivla rafsi, a
+/// CVC rafsi), whatever follows. Before every other piece the written
+/// hyphen stays, exactly as on the strict attempt.
 #[requires(true)]
 #[ensures(ret.len() == expanded.len())]
-fn fallback_expanded_inputs<'a>(expanded: &[ExpandedInput<'a>]) -> Vec<ExpandedInput<'a>> {
+fn fallback_expanded_inputs<'a>(
+    expanded: &[ExpandedInput<'a>],
+    fallback_pieces: &std::collections::BTreeSet<usize>,
+) -> Vec<ExpandedInput<'a>> {
     let mut fallback = expanded.to_vec();
     for index in 1..expanded.len() {
-        let ExpandedInput::FinalPart(part) = &expanded[index] else {
-            continue;
-        };
-        if part.kind != FinalPartKind::Rafsi || index + 1 == expanded.len() {
+        if !fallback_pieces.contains(&index) {
             continue;
         }
         if let ExpandedInput::KeptRafsi(kept) = &fallback[index - 1]
@@ -1232,7 +1296,7 @@ fn build_candidate_lists(
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
     cancellation: &CancellationToken,
-    allow_final_rafsi_fallback: bool,
+    fallback_pieces: &std::collections::BTreeSet<usize>,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
     let total_count = inputs.len();
     inputs
@@ -1245,7 +1309,7 @@ fn build_candidate_lists(
                 index + 1 == total_count,
                 input.clone(),
                 cancellation,
-                allow_final_rafsi_fallback,
+                fallback_pieces.contains(&index),
             )
         })
         .collect()
@@ -1259,7 +1323,7 @@ fn candidate_list_for_input(
     is_last_input: bool,
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
-    allow_final_rafsi_fallback: bool,
+    offer_alternatives: bool,
 ) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
     match input {
         ExpandedInput::FixedRafsi(typed) => {
@@ -1340,40 +1404,25 @@ fn candidate_list_for_input(
                 }
                 _ => hyphen_after,
             };
-            // In lujvo mode a whole fu'ivla piece after another rafsi
-            // does not read back: the lujvo reader merges the two into
-            // one extended rafsi. The piece therefore also offers its
-            // stem, the fu'ivla's other positional form (CLL 4.16),
-            // when the stem still names the same source, exactly as a
-            // dictionary fu'ivla input does. The kept form stays
-            // first, so a joint that reads back keeps it.
-            let stem_candidate = if mode == JvozbaMode::Lujvo
-                && hyphen_after.is_some()
-                && is_fuhivla_rafsi_form(&form)
-            {
-                source
-                    .and_then(|source| kept_fuivla_stem(dictionary, &form, source))
-                    .filter(|stem| stem != &form)
-                    .map(|stem| new!(LujvoBuildPart::FuhivlaStem(stem)))
-            } else {
-                None
-            };
-            let mut candidates = vec![match hyphen_after {
+            // A kept fu'ivla piece always carries its `y`-family
+            // hyphen (the `KeptRafsi` invariant), so the no-hyphen
+            // case below is an ordinary rafsi whose joint the builder
+            // chooses; no fu'ivla stem part is ever needed here.
+            let candidates = vec![match hyphen_after {
                 Some(hyphen) => new!(LujvoBuildPart::RafsiWithHyphen { text: form, hyphen }),
-                // A fu'ivla piece whose joint the builder chooses is a
-                // fu'ivla stem part, so bonding computes the joint's
-                // `y`-family spelling from the pair (a vowel-initial
-                // right part takes the apostrophe), never a plain
-                // rafsi whose pair rule would choose another hyphen.
-                None if mode == JvozbaMode::Cmevla && is_fuhivla_rafsi_form(&form) => {
-                    new!(LujvoBuildPart::FuhivlaStem(form))
-                }
                 None => new!(LujvoBuildPart::Rafsi(form)),
             }];
-            candidates.extend(stem_candidate);
             Ok(candidates)
         }
         ExpandedInput::FinalPart(part) => {
+            // A name ending in a bare gismu stem cannot end a lujvo:
+            // the stem has no final vowel, and guessing one would name
+            // a different word, so the refusal names the stem.
+            if part.kind == FinalPartKind::GismuStem && is_last_input && mode == JvozbaMode::Lujvo {
+                return Err(JvozbaError::NameStemAtLujvoEnd {
+                    part: part.form.clone(),
+                });
+            }
             // An unlisted fu'ivla is accepted only as the final part, as
             // the word itself. In a non-final position it is refused as a
             // word with no dictionary entry.
@@ -1410,13 +1459,16 @@ fn candidate_list_for_input(
                 _ => None,
             };
             let mut candidates = final_part_candidates(&part, is_last_input, stem, mode);
-            // In cmevla mode a kept rafsi also offers its source word's
-            // forms, so the consonant-final preference has them to pick.
-            // In lujvo mode they are offered only on the fallback attempt,
-            // when the kept form could not join the next input.
+            // A kept piece offers only its kept form. The exceptions
+            // are the last input in cmevla mode, whose source's forms
+            // the consonant-final preference picks among (the F2
+            // ruling), and a piece on the fallback attempt whose own
+            // right joint has no spelling, which offers its source's
+            // forms at that one joint. Everywhere else the scorer
+            // must not be able to replace a kept form.
             if part.kind == FinalPartKind::Rafsi
                 && part.source.is_some()
-                && (mode == JvozbaMode::Cmevla || (allow_final_rafsi_fallback && !is_last_input))
+                && ((mode == JvozbaMode::Cmevla && is_last_input) || offer_alternatives)
             {
                 let source = part.source.expect("a kept rafsi names a source");
                 let entry = dictionary
@@ -1989,9 +2041,9 @@ fn sources_match(
             }
             Some(ExpandedInput::KeptRafsi(kept)) => {
                 // A sourced kept rafsi is checked by its source: the
-                // parsed surface already equals the candidate form
-                // (`lujvo_parts_match` ran first), so the entry test is
-                // the whole check. A sourceless one is a pinned long
+                // entry test is the whole check, because a kept piece
+                // can only win with its kept form, so the parsed
+                // surface is that form. A sourceless one is a pinned long
                 // gismu rafsi, whose surface test is the whole check.
                 let pinned = match kept.source {
                     Some(source) => names_entry(source),
@@ -3675,6 +3727,40 @@ mod tests {
             built(&[word("actce'ybau"), word("iismu")]),
             "actce'ybanyiismu"
         );
+        // The switch happens at the one joint that has no spelling,
+        // also with a kept CV'V rafsi before it: only `bau` switches
+        // before `onji`, and only `rai` switches in the second build,
+        // while `si'o` and `li'e` stay kept in both.
+        assert_eq!(
+            built(&[word("klasi'o"), word("jbobau"), word("onji")]),
+            "klasi'ojbobany'onji"
+        );
+        assert_eq!(
+            built(&[word("klasi'o"), word("li'enrai"), word("onji")]),
+            "klasi'oli'etrajy'onji"
+        );
+        // A kept fu'ivla piece offers only its kept form: the stem
+        // that bonding could choose instead is not a candidate, so
+        // the input's own spelling survives in both modes.
+        assert_eq!(
+            built(&[word("olju'ytaifu'i"), word("klama")]),
+            "olju'ytaifu'ikla"
+        );
+        let cmevla = |inputs: &[JvozbaInput]| {
+            build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, inputs, &token)
+                .expect("the name builds")
+                .word
+                .clone()
+        };
+        assert_eq!(
+            cmevla(&[word("olju'ytaifu'i"), word("klama")]),
+            "olju'ytaifu'iklam"
+        );
+        // In cmevla mode a non-final kept rafsi also offers only its
+        // kept form (the source's forms belong to the last input
+        // alone, for the consonant-final preference).
+        assert_eq!(cmevla(&[word("klasi'o"), word("mlatu")]), "klasi'olat");
+        assert_eq!(cmevla(&[word("klasi'o"), word("jbobau")]), "klasi'ojboban");
     }
 
     #[test]
@@ -3802,14 +3888,14 @@ mod tests {
             "klabisladr",
             &["kla", "bis", "ladr"],
         );
-        // After the first rafsi the written hyphen stays only when
-        // the pair is unchanged: when the final part after it takes
-        // another form (a switched rafsi, a long stem), the builder
-        // chooses that joint too, wherever the pair sits.
+        // A kept final rafsi whose joint has a spelling keeps its
+        // form in every position: `cu'e` joins `klam` as written, so
+        // no switch happens here (the last input below may still
+        // take a source form, by the cmevla last-input rule).
         check(
             &[word("bacycu'e"), word("klama")],
-            "backulklam",
-            &["bac", "kul", "klam"],
+            "bacycu'eklam",
+            &["bac", "cu'e", "klam"],
         );
         check(
             &[word("bisyladru"), word("klama")],
@@ -3941,6 +4027,33 @@ mod tests {
             &[word("actce'o"), word("onji"), word("klama")],
             "actce'y'onjyklam",
             &["actce", "onj", "klam"],
+        );
+        // A dictionary fu'ivla after an ordinary rafsi takes the
+        // `y` joint the lujvo builder writes, in a name too, so the
+        // name reads back in both modes (never `klaspageti'yklam`,
+        // which the lujvo reader reads as one fu'ivla).
+        check(
+            &[word("klama"), word("spageti"), word("klama")],
+            "klamyspageti'yklam",
+            &["klam", "spageti", "klam"],
+        );
+        check(
+            &[word("klama"), word("splurtakni'yxau")],
+            "klamysplurtakni'yxag",
+            &["klam", "splurtakni", "xag"],
+        );
+        // A name ending in a bare gismu stem cannot end a lujvo, and
+        // the refusal names the stem instead of failing generically.
+        assert_eq!(
+            build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[word("bajra"), word("kladotfrak")],
+                &token,
+            ),
+            Err(JvozbaError::NameStemAtLujvoEnd {
+                part: "frak".to_owned(),
+            })
         );
         // In lujvo mode a gismu stem name also works again before a
         // vowel-initial input: its stem takes `y'` there, and `y`
@@ -4179,17 +4292,16 @@ mod tests {
                         // vowel-initial input, in first and later
                         // positions, in both modes: a `y`-family
                         // joint is chosen by bonding for the new pair.
-                        // Two lujvo positions cannot build, by the
-                        // lujvo reader's own grammar: a name ending
-                        // in a bare gismu stem cannot end a lujvo
-                        // (the rule that refuses `bajra kladotfrak`),
-                        // and a fu'ivla piece after an unhyphenated
-                        // joint cannot sit in a lujvo, where the
-                        // reader would merge it with the rafsi before
-                        // it into one extended rafsi. Every lujvo
-                        // reuse failure must be explained by one of
-                        // those two classes; anything else is a
-                        // defect.
+                        // One lujvo position cannot build, by the
+                        // owner's `kladotfrak` ruling: a name ending
+                        // in a bare gismu stem cannot end a lujvo.
+                        // That refusal is asserted, not skipped.
+                        // Every other built name works again as an
+                        // input in both modes: the cmevla reader
+                        // divides a rafsi from a fu'ivla only at a
+                        // `y`-family hyphen, so a built name's
+                        // internal joints already read back in a
+                        // lujvo.
                         // The pieces a reuse build actually plans
                         // with, which decide what can join in a lujvo.
                         let reuse_input = word(&result.word);
@@ -4202,16 +4314,6 @@ mod tests {
                             Some(ExpandedInput::FinalPart(part))
                                 if part.kind == FinalPartKind::GismuStem
                         );
-                        let fuivla_piece_blocks_lujvo = |first_position: bool| {
-                            reuse_pieces.iter().enumerate().any(|(index, piece)| {
-                                let ExpandedInput::KeptRafsi(kept) = piece else {
-                                    return false;
-                                };
-                                kept.source.is_some()
-                                    && is_fuhivla_rafsi_form(&kept.form)
-                                    && (index > 0 || !first_position)
-                            })
-                        };
                         for reuse in [
                             vec![word(&result.word), word("klama")],
                             vec![word("klama"), word(&result.word)],
@@ -4248,9 +4350,7 @@ mod tests {
                                 &token,
                             );
                             assert!(
-                                built.is_ok()
-                                    || fuivla_piece_blocks_lujvo(first_position)
-                                    || (!first_position && stem_final),
+                                built.is_ok() || (!first_position && stem_final),
                                 "{} does not work again as a lujvo input in {reuse:?}",
                                 result.word
                             );

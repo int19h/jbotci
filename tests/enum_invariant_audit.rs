@@ -1828,6 +1828,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the error reports the input word and a rafsi from its decomposition that has no source entry",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NameStemAtLujvoEnd",
+        "the error reports the bare gismu stem that cannot end a lujvo",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoDictionaryEntry",
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
