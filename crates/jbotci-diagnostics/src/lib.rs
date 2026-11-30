@@ -212,6 +212,7 @@ define_string_enum! {
         ConstructEnter => "construct-enter",
         ConstructSuccess => "construct-success",
         ConstructFailure => "construct-failure",
+        ConstructReplayed => "construct-replayed",
         TerminalAttempt => "terminal-attempt",
         TerminalSuccess => "terminal-success",
         TerminalFailure => "terminal-failure",
@@ -223,9 +224,29 @@ define_string_enum! {
     }
 }
 
+define_string_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum TraceReplayOutcome {
+        Success => "success",
+        Failure => "failure",
+        InProgress => "in-progress",
+    }
+}
+
+/// What a `ConstructReplayed` event stands for: the grammar rule whose
+/// result was replayed instead of run, and how that rule instance ended.
+#[invariant(!rule.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceReplay {
+    pub rule: String,
+    pub outcome: TraceReplayOutcome,
+}
+
 #[invariant(*phase != TracePhase::All)]
 #[invariant(!label.is_empty())]
 #[invariant(*byte_start <= *byte_end)]
+#[invariant((*kind == TraceEventKind::ConstructReplayed) == replay.is_some(), "only replayed constructs carry a replay")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceEvent {
     pub phase: TracePhase,
@@ -236,6 +257,11 @@ pub struct TraceEvent {
     pub byte_start: usize,
     pub byte_end: usize,
     pub detail: Option<String>,
+    /// The replay this event stands for; set only on `ConstructReplayed`
+    /// events. Flattened, so the JSON form stays `{"rule": ..., "outcome":
+    /// ...}` at the event level.
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<TraceReplay>,
 }
 
 #[invariant(!construct.is_empty())]
@@ -278,6 +304,14 @@ pub struct TraceFailureSummary {
     pub current_context: Option<TraceContext>,
 }
 
+/// The trace of a single parse attempt. When parsing runs several attempts
+/// (a strict parse, a tracked re-parse, recovery trials), each attempt has
+/// its own recorder and the reported trace is one attempt's, not a merge of
+/// all of them. An inline isolated syntax warning probe is not traced: it
+/// runs on a private state to decide a warning, so its rule visits are not
+/// parse visits. Non-isolated lookahead probes (statement-level `warn_if`
+/// probes and grammar assertions) run on the live parser state and do
+/// record their rule visits before rewinding.
 #[invariant(*phase != TracePhase::All)]
 #[expensive_invariant(events.iter().all(|event| event.phase == *phase), "trace report events must belong to the report phase")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +364,7 @@ impl TraceRecorder {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub fn record_with_detail(
@@ -343,6 +378,27 @@ impl TraceRecorder {
     ) {
         if let Self::Active(state) = self {
             state.record_with_detail(level, kind, label, byte_start, byte_end, detail);
+        }
+    }
+
+    /// Record a construct whose result was replayed instead of run (a memo
+    /// hit or a rule already in progress). The event is a leaf at the
+    /// recorder's current depth; it neither opens nor closes a construct.
+    #[requires(!label.is_empty())]
+    #[requires(!rule.is_empty())]
+    #[requires(byte_start <= byte_end)]
+    #[ensures(true)]
+    pub fn record_replayed(
+        &mut self,
+        level: TraceLevel,
+        label: &str,
+        rule: &str,
+        outcome: TraceReplayOutcome,
+        byte_start: usize,
+        byte_end: usize,
+    ) {
+        if let Self::Active(state) = self {
+            state.record_replayed(level, label, rule, outcome, byte_start, byte_end);
         }
     }
 
@@ -360,6 +416,7 @@ impl TraceRecorder {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub fn exit_construct(
@@ -438,6 +495,7 @@ impl TraceRecorderState {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     fn record_with_detail(
@@ -454,7 +512,50 @@ impl TraceRecorderState {
         }
         let depth = self.depth;
         let detail = detail();
-        self.push_event(level, kind, label, byte_start..byte_end, depth, detail);
+        self.push_event(
+            level,
+            kind,
+            label,
+            byte_start..byte_end,
+            depth,
+            detail,
+            None,
+        );
+    }
+
+    #[requires(!label.is_empty())]
+    #[requires(!rule.is_empty())]
+    #[requires(byte_start <= byte_end)]
+    #[ensures(true)]
+    fn record_replayed(
+        &mut self,
+        level: TraceLevel,
+        label: &str,
+        rule: &str,
+        outcome: TraceReplayOutcome,
+        byte_start: usize,
+        byte_end: usize,
+    ) {
+        // A replay passes the same recording gate as any other single event:
+        // under a trace filter it is recorded when its label matches the
+        // filter or while the filter's construct is open, exactly as an
+        // enter or exit of that construct would be.
+        if !self.should_record(level, label) {
+            return;
+        }
+        let depth = self.depth;
+        self.push_event(
+            level,
+            TraceEventKind::ConstructReplayed,
+            label,
+            byte_start..byte_end,
+            depth,
+            None,
+            Some(new!(TraceReplay {
+                rule: rule.to_owned(),
+                outcome,
+            })),
+        );
     }
 
     #[requires(byte_start <= byte_end)]
@@ -487,10 +588,12 @@ impl TraceRecorderState {
             byte_start..byte_end,
             self.depth,
             None,
+            None,
         );
         self.depth += 1;
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     fn exit_construct(
@@ -508,7 +611,15 @@ impl TraceRecorderState {
         self.depth = self.depth.saturating_sub(1);
         let depth = self.depth;
         let detail = detail();
-        self.push_event(level, kind, label, byte_start..byte_end, depth, detail);
+        self.push_event(
+            level,
+            kind,
+            label,
+            byte_start..byte_end,
+            depth,
+            detail,
+            None,
+        );
         if self.trigger_depth == Some(depth)
             && self
                 .options
@@ -522,6 +633,7 @@ impl TraceRecorderState {
 
     #[requires(!label.is_empty())]
     #[requires(span.start <= span.end)]
+    #[requires((kind == TraceEventKind::ConstructReplayed) == replay.is_some())]
     #[ensures(true)]
     fn push_event(
         &mut self,
@@ -531,6 +643,7 @@ impl TraceRecorderState {
         span: Range<usize>,
         depth: usize,
         detail: Option<String>,
+        replay: Option<TraceReplay>,
     ) {
         if self.events.len() >= self.options.limit {
             self.truncated = true;
@@ -545,6 +658,7 @@ impl TraceRecorderState {
             byte_start: span.start,
             byte_end: span.end,
             detail,
+            replay,
         }));
     }
 
@@ -1437,6 +1551,161 @@ mod tests {
             error,
             DiagnosticSpanError::ByteOffsetNotCharBoundary { offset: 1 }
         ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn replayed_events_carry_typed_fields_and_follow_the_filter() {
+        // #1168: a replay event is recorded under a trace filter when its
+        // label matches the filter or while the filtered construct is open,
+        // exactly like any other single trace event, and it carries its rule
+        // and outcome as typed fields.
+        let options = TraceOptions::enabled(
+            TraceLevel::Top,
+            Some(TraceFilter::new("term".to_owned())),
+            TracePhase::Syntax,
+            100,
+        );
+        let mut recorder = TraceRecorder::new(options, TracePhase::Syntax);
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "term",
+            "sumti_term",
+            TraceReplayOutcome::Success,
+            0,
+            8,
+        );
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "sumti",
+            "bare_sumti",
+            TraceReplayOutcome::Failure,
+            0,
+            8,
+        );
+        recorder.enter_construct(TraceLevel::Top, "term", 0, 0);
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "sumti",
+            "bare_sumti",
+            TraceReplayOutcome::InProgress,
+            0,
+            8,
+        );
+        recorder.exit_construct(
+            TraceLevel::Top,
+            TraceEventKind::ConstructSuccess,
+            "term",
+            0,
+            8,
+            || None,
+        );
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "sumti",
+            "bare_sumti",
+            TraceReplayOutcome::Failure,
+            0,
+            8,
+        );
+        let report = recorder.finish().expect("active recorder reports");
+        let kinds: Vec<(TraceEventKind, &str)> = report
+            .events
+            .iter()
+            .map(|event| (event.kind, event.label.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (TraceEventKind::ConstructReplayed, "term"),
+                (TraceEventKind::ConstructEnter, "term"),
+                (TraceEventKind::ConstructReplayed, "sumti"),
+                (TraceEventKind::ConstructSuccess, "term"),
+            ]
+        );
+        let first = &report.events[0];
+        let replay = first
+            .replay
+            .as_ref()
+            .expect("a replayed event carries its replay");
+        assert_eq!(replay.rule, "sumti_term");
+        assert_eq!(replay.outcome, TraceReplayOutcome::Success);
+        let inner = &report.events[2];
+        assert_eq!(
+            inner.replay.as_ref().map(|replay| replay.outcome),
+            Some(TraceReplayOutcome::InProgress)
+        );
+        assert!(report.events[1].replay.is_none());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn trace_event_json_round_trips_with_flat_replay_fields() {
+        // #1168: `TraceEvent.replay` is flattened in JSON, so a replayed event
+        // carries top-level `rule` and `outcome` fields (no nested `replay`
+        // key), while a non-replay event omits all three keys.
+        let replayed = new!(TraceEvent {
+            phase: TracePhase::Syntax,
+            level: TraceLevel::Top,
+            depth: 2,
+            kind: TraceEventKind::ConstructReplayed,
+            label: "term".to_owned(),
+            byte_start: 0,
+            byte_end: 5,
+            detail: None,
+            replay: Some(new!(TraceReplay {
+                rule: "sumti_term".to_owned(),
+                outcome: TraceReplayOutcome::Success,
+            })),
+        });
+        let replayed_value = serde_json::to_value(&replayed).expect("serialize replayed event");
+        let replayed_obj = replayed_value
+            .as_object()
+            .expect("serialized replayed event is a JSON object");
+        assert!(!replayed_obj.contains_key("replay"));
+        assert_eq!(
+            replayed_obj.get("kind").and_then(serde_json::Value::as_str),
+            Some("construct-replayed")
+        );
+        assert_eq!(
+            replayed_obj.get("rule").and_then(serde_json::Value::as_str),
+            Some("sumti_term")
+        );
+        assert_eq!(
+            replayed_obj
+                .get("outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("success")
+        );
+        let replayed_json = serde_json::to_string(&replayed).expect("serialize replayed JSON");
+        let replayed_round_trip: TraceEvent =
+            serde_json::from_str(&replayed_json).expect("deserialize replayed JSON");
+        assert_eq!(replayed_round_trip, replayed);
+
+        let entered = new!(TraceEvent {
+            phase: TracePhase::Syntax,
+            level: TraceLevel::Top,
+            depth: 1,
+            kind: TraceEventKind::ConstructEnter,
+            label: "term".to_owned(),
+            byte_start: 0,
+            byte_end: 0,
+            detail: None,
+            replay: None,
+        });
+        let entered_value = serde_json::to_value(&entered).expect("serialize enter event");
+        let entered_obj = entered_value
+            .as_object()
+            .expect("serialized enter event is a JSON object");
+        assert!(!entered_obj.contains_key("replay"));
+        assert!(!entered_obj.contains_key("rule"));
+        assert!(!entered_obj.contains_key("outcome"));
+        let entered_json = serde_json::to_string(&entered).expect("serialize enter JSON");
+        let entered_round_trip: TraceEvent =
+            serde_json::from_str(&entered_json).expect("deserialize enter JSON");
+        assert_eq!(entered_round_trip, entered);
     }
 
     #[test]

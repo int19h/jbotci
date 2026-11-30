@@ -1,6 +1,7 @@
 use bityzba::{invariant, requires};
 use jbotci_diagnostics::{
-    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase, TraceReport,
+    TraceEvent, TraceEventKind, TraceFailureBranch, TraceFailureSummary, TracePhase,
+    TraceReplayOutcome, TraceReport,
 };
 use owo_colors::OwoColorize;
 
@@ -64,6 +65,31 @@ fn push_trace_event(output: &mut String, event: &TraceEvent, color: bool) {
         output.push_str(&style_punctuation(": ", color));
         output.push_str(detail);
     }
+    if event.kind == TraceEventKind::ConstructReplayed {
+        output.push_str(&style_punctuation(": ", color));
+        // A recursion-guard return replays nothing; only a memoized success
+        // or failure is a replay from the memo (#1168).
+        let replay = event
+            .replay
+            .as_ref()
+            .expect("TraceEvent invariant: ConstructReplayed carries a replay payload");
+        match replay.outcome {
+            TraceReplayOutcome::InProgress => {
+                output.push_str("rule already in progress");
+                output.push_str(&style_punctuation(" (rule ", color));
+                output.push_str(&replay.rule);
+                output.push_str(&style_punctuation(")", color));
+            }
+            TraceReplayOutcome::Success | TraceReplayOutcome::Failure => {
+                output.push_str("replayed from memo");
+                output.push_str(&style_punctuation(" (rule ", color));
+                output.push_str(&replay.rule);
+                output.push_str(&style_punctuation(", ", color));
+                output.push_str(replay.outcome.name());
+                output.push_str(&style_punctuation(")", color));
+            }
+        }
+    }
     output.push('\n');
 }
 
@@ -72,6 +98,7 @@ fn push_trace_event(output: &mut String, event: &TraceEvent, color: bool) {
 fn trace_event_marker(kind: TraceEventKind) -> &'static str {
     match kind {
         TraceEventKind::ConstructEnter => "->",
+        TraceEventKind::ConstructReplayed => "memo",
         TraceEventKind::ConstructSuccess | TraceEventKind::TerminalSuccess => "ok",
         TraceEventKind::ConstructFailure
         | TraceEventKind::TerminalFailure
@@ -194,6 +221,57 @@ fn style_punctuation(text: &str, color: bool) -> String {
         text.bright_black().to_string()
     } else {
         text.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bityzba::requires;
+    use jbotci_diagnostics::{
+        TraceLevel, TraceOptions, TracePhase, TraceRecorder, TraceReplayOutcome,
+    };
+
+    use super::{TraceRenderOptions, render_trace_report};
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn replayed_and_in_progress_events_render_differently() {
+        // #1168: only a memoized success or failure is "replayed from
+        // memo"; a recursion-guard return replays nothing and must say so.
+        let options = TraceOptions::enabled(TraceLevel::Top, None, TracePhase::Syntax, 100);
+        let mut recorder = TraceRecorder::new(options, TracePhase::Syntax);
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "term",
+            "sumti_term",
+            TraceReplayOutcome::Success,
+            0,
+            3,
+        );
+        recorder.record_replayed(
+            TraceLevel::Top,
+            "term",
+            "sumti_term",
+            TraceReplayOutcome::InProgress,
+            0,
+            0,
+        );
+        let report = recorder.finish().expect("active recorder reports");
+        let rendered = render_trace_report(&report, TraceRenderOptions { color: false });
+        assert!(
+            rendered.contains("memo term @ 0..3: replayed from memo (rule sumti_term, success)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("memo term @ 0..0: rule already in progress (rule sumti_term)"),
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered.matches("replayed from memo").count(),
+            1,
+            "{rendered}"
+        );
     }
 }
 
