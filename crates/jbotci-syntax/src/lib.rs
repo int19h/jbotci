@@ -3904,8 +3904,16 @@ mod tests {
         let mut words =
             jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
         words.extend(jbotci_morphology::segment_words_with_modifiers("do").expect("valid words"));
-        let attempt =
-            parse_syntax_tree_with_source_and_options_attempt_inner(&words, None, &traced_options);
+        // Drive the generated attempt directly: the public `SyntaxParse`
+        // wrapper's expensive invariant requires ordered source
+        // attribution, which an unordered slice cannot satisfy, while the
+        // trace itself is well-defined for it.
+        let tokens = grammar::syntax_tokens(&words);
+        let attempt = generated_model::parse_entry_attempt(
+            SyntaxParseEntry::Text,
+            &tokens,
+            &traced_options,
+        );
         let trace = attempt
             .trace
             .as_ref()
