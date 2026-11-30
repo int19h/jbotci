@@ -682,6 +682,7 @@ struct KeptRafsi {
 #[invariant(*kind != FinalPartKind::Gismu || GismuShape::classify(form).is_some(), "a gismu final part is a gismu form")]
 #[invariant(source.is_some() || (*kind != FinalPartKind::Rafsi && *kind != FinalPartKind::NameRafsi), "a self-sourced final part is a full word form")]
 #[invariant(*kind != FinalPartKind::NameRafsi || source.is_some(), "a name rafsi names a dictionary word")]
+#[invariant(*kind != FinalPartKind::GismuStem || (source.is_none() && is_long_gismu_stem(form)), "a gismu stem final part is a sourceless long stem")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FinalPart {
     form: String,
@@ -1142,18 +1143,13 @@ fn final_part_candidates(
         (FinalPartKind::Gismu, true, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
         }
-        // A gismu stem is already the name form finally in cmevla
-        // mode. Non-finally it takes its long form: the stem plus its
-        // `y` hyphen, since the final vowel is unknown and must not
-        // be guessed.
-        (FinalPartKind::GismuStem, true, JvozbaMode::Cmevla) => {
+        // A gismu stem is already the name form in cmevla mode, and
+        // it is the plain stem in every non-final position: bonding
+        // computes the joint's `y`-family hyphen from the pair, since
+        // the stem's final vowel is unknown and must not be guessed.
+        (FinalPartKind::GismuStem, _, JvozbaMode::Cmevla)
+        | (FinalPartKind::GismuStem, false, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::Rafsi(form.to_owned()))]
-        }
-        (FinalPartKind::GismuStem, false, _) => {
-            vec![new!(LujvoBuildPart::RafsiWithHyphen {
-                text: form.to_owned(),
-                hyphen: "y".to_owned(),
-            })]
         }
         (FinalPartKind::GismuStem, true, JvozbaMode::Lujvo) => {
             vec![new!(LujvoBuildPart::BrivlaCore(form.to_owned()))]
@@ -1187,6 +1183,16 @@ fn kept_fuivla_stem(dictionary: &Dictionary<'_>, form: &str, source: EntryIndex)
     fuivla_rafsi_names_entry(dictionary, &stem, source).then_some(stem)
 }
 
+/// Whether a written hyphen is in the `y` family (`y`, `y'`, `'y`,
+/// `'y'`), whose one spelling for a pair bonding computes from the
+/// pair itself: the left part's shape and whether a vowel starts the
+/// right part. Only the bonding function may choose among the four.
+#[requires(true)]
+#[ensures(ret == matches!(hyphen, "y" | "y'" | "'y" | "'y'"))]
+fn is_y_bonding_hyphen(hyphen: &str) -> bool {
+    matches!(hyphen, "y" | "y'" | "'y" | "'y'")
+}
+
 /// The expanded inputs for the fallback attempt: before every non-final
 /// final part that may switch to another rafsi of its source, the kept
 /// piece's written `r` or `n` hyphen is dropped, because that hyphen was
@@ -1208,7 +1214,7 @@ fn fallback_expanded_inputs<'a>(expanded: &[ExpandedInput<'a>]) -> Vec<ExpandedI
             && kept
                 .hyphen_after
                 .as_deref()
-                .is_some_and(|hyphen| !matches!(hyphen, "y" | "'y" | "y'"))
+                .is_some_and(|hyphen| !is_y_bonding_hyphen(hyphen))
         {
             let kept = kept.clone().with_data(data! {
                 hyphen_after: None,
@@ -1327,17 +1333,45 @@ fn candidate_list_for_input(
             // whose written form is the stem plus that hyphen.
             let hyphen_after = match (&hyphen_after, mode) {
                 (Some(hyphen), JvozbaMode::Cmevla)
-                    if !(matches!(hyphen.as_str(), "y" | "'y" | "y'")
+                    if !(is_y_bonding_hyphen(hyphen)
                         && (source.is_none() || is_fuhivla_rafsi_form(&form))) =>
                 {
                     None
                 }
                 _ => hyphen_after,
             };
-            Ok(vec![match hyphen_after {
+            // In lujvo mode a whole fu'ivla piece after another rafsi
+            // does not read back: the lujvo reader merges the two into
+            // one extended rafsi. The piece therefore also offers its
+            // stem, the fu'ivla's other positional form (CLL 4.16),
+            // when the stem still names the same source, exactly as a
+            // dictionary fu'ivla input does. The kept form stays
+            // first, so a joint that reads back keeps it.
+            let stem_candidate = if mode == JvozbaMode::Lujvo
+                && hyphen_after.is_some()
+                && is_fuhivla_rafsi_form(&form)
+            {
+                source
+                    .and_then(|source| kept_fuivla_stem(dictionary, &form, source))
+                    .filter(|stem| stem != &form)
+                    .map(|stem| new!(LujvoBuildPart::FuhivlaStem(stem)))
+            } else {
+                None
+            };
+            let mut candidates = vec![match hyphen_after {
                 Some(hyphen) => new!(LujvoBuildPart::RafsiWithHyphen { text: form, hyphen }),
+                // A fu'ivla piece whose joint the builder chooses is a
+                // fu'ivla stem part, so bonding computes the joint's
+                // `y`-family spelling from the pair (a vowel-initial
+                // right part takes the apostrophe), never a plain
+                // rafsi whose pair rule would choose another hyphen.
+                None if mode == JvozbaMode::Cmevla && is_fuhivla_rafsi_form(&form) => {
+                    new!(LujvoBuildPart::FuhivlaStem(form))
+                }
                 None => new!(LujvoBuildPart::Rafsi(form)),
-            }])
+            }];
+            candidates.extend(stem_candidate);
+            Ok(candidates)
         }
         ExpandedInput::FinalPart(part) => {
             // An unlisted fu'ivla is accepted only as the final part, as
@@ -3697,6 +3731,8 @@ mod tests {
             for reuse in [
                 vec![word(&result.word), word("klama")],
                 vec![word("klama"), word(&result.word)],
+                vec![word(&result.word), word("onji")],
+                vec![word("onji"), word(&result.word)],
             ] {
                 assert!(
                     build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &reuse, &token)
@@ -3840,9 +3876,15 @@ mod tests {
                 "the parts of {} name the sources that built it",
                 result.word
             );
+            // Reuse before a consonant-initial and a vowel-initial
+            // input, in first and later positions: a `y`-family joint
+            // is chosen by bonding for the new pair, never carried
+            // over from the pair it was written for.
             for reuse in [
                 vec![word(&result.word), word("klama")],
                 vec![word("klama"), word(&result.word)],
+                vec![word(&result.word), word("onji")],
+                vec![word("onji"), word(&result.word)],
             ] {
                 assert!(
                     build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &reuse, &token)
@@ -3886,6 +3928,36 @@ mod tests {
             &[word("klama"), word("drejimna")],
             "kladrejimn",
             &["kla", "dre", "jimn"],
+        );
+        // Names whose stem joint is spelled `'y'` before a
+        // vowel-initial part build and work again as inputs: bonding
+        // chooses that spelling for the new pair.
+        check(
+            &[word("spageti"), word("onji"), word("klama")],
+            "spageti'y'onjyklam",
+            &["spageti", "onj", "klam"],
+        );
+        check(
+            &[word("actce'o"), word("onji"), word("klama")],
+            "actce'y'onjyklam",
+            &["actce", "onj", "klam"],
+        );
+        // In lujvo mode a gismu stem name also works again before a
+        // vowel-initial input: its stem takes `y'` there, and `y`
+        // before a consonant-initial one.
+        let lujvo = |inputs: &[JvozbaInput]| {
+            build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, inputs, &token)
+                .expect("a stem name works again in lujvo mode")
+                .word
+                .clone()
+        };
+        assert_eq!(
+            lujvo(&[word("kladotfrak"), word("onji")]),
+            "kladotfraky'onji"
+        );
+        assert_eq!(
+            lujvo(&[word("kladotfrak"), word("bajra")]),
+            "kladotfrakybajra"
         );
         // A bare dictionary fu'ivla in the final position takes the
         // added `s`: the name is the build without the `s` plus one
@@ -4078,36 +4150,73 @@ mod tests {
                             .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                             .append_to(&mut expanded);
                     }
-                    let round_trips = decompositions.iter().any(|decomposition| {
-                        if decomposition_pieces(dictionary, &result.word, decomposition, &token)
-                            .is_err()
-                        {
-                            return false;
-                        }
+                    let matching_pieces = decompositions.iter().find_map(|decomposition| {
+                        let pieces =
+                            decomposition_pieces(dictionary, &result.word, decomposition, &token)
+                                .ok()?;
                         let surfaces = decomposition
                             .segments
                             .iter()
                             .map(|segment| canonicalize_text(segment.segment.phonemes().as_str()))
                             .collect::<String>();
                         if surfaces != result.word {
-                            return false;
+                            return None;
                         }
                         let parsed = decomposition
                             .segments
                             .iter()
                             .map(|segment| segment.segment.clone())
                             .collect::<Vec<_>>();
-                        sources_match(dictionary, &expanded, &parsed)
+                        sources_match(dictionary, &expanded, &parsed).then_some(pieces)
                     });
-                    assert!(
-                        round_trips,
-                        "{} does not decompose into the parts and sources that built it",
-                        result.word
-                    );
+                    let matching_pieces = matching_pieces.unwrap_or_else(|| {
+                        panic!(
+                            "{} does not decompose into the parts and sources that built it",
+                            result.word
+                        )
+                    });
                     {
+                        // Reuse before a consonant-initial and a
+                        // vowel-initial input, in first and later
+                        // positions, in both modes: a `y`-family
+                        // joint is chosen by bonding for the new pair.
+                        // Two lujvo positions cannot build, by the
+                        // lujvo reader's own grammar: a name ending
+                        // in a bare gismu stem cannot end a lujvo
+                        // (the rule that refuses `bajra kladotfrak`),
+                        // and a fu'ivla piece after an unhyphenated
+                        // joint cannot sit in a lujvo, where the
+                        // reader would merge it with the rafsi before
+                        // it into one extended rafsi. Every lujvo
+                        // reuse failure must be explained by one of
+                        // those two classes; anything else is a
+                        // defect.
+                        // The pieces a reuse build actually plans
+                        // with, which decide what can join in a lujvo.
+                        let mut reuse_pieces = Vec::new();
+                        if let Ok(plan) = plan_expansion(dictionary, &word(&result.word), &token) {
+                            plan.append_to(&mut reuse_pieces);
+                        }
+                        let stem_final = matches!(
+                            reuse_pieces.last(),
+                            Some(ExpandedInput::FinalPart(part))
+                                if part.kind == FinalPartKind::GismuStem
+                        );
+                        let fuivla_piece_blocks_lujvo = |first_position: bool| {
+                            reuse_pieces.iter().enumerate().any(|(index, piece)| {
+                                let ExpandedInput::KeptRafsi(kept) = piece else {
+                                    return false;
+                                };
+                                kept.source.is_some()
+                                    && is_fuhivla_rafsi_form(&kept.form)
+                                    && (index > 0 || !first_position)
+                            })
+                        };
                         for reuse in [
                             vec![word(&result.word), word("klama")],
                             vec![word("klama"), word(&result.word)],
+                            vec![word(&result.word), word("onji")],
+                            vec![word("onji"), word(&result.word)],
                         ] {
                             assert!(
                                 build_best_jvozba_detailed(
@@ -4118,6 +4227,31 @@ mod tests {
                                 )
                                 .is_ok(),
                                 "{} does not work again as an input in {reuse:?}",
+                                result.word
+                            );
+                        }
+                        for (partner, first_position) in [
+                            ("klama", true),
+                            ("onji", true),
+                            ("klama", false),
+                            ("onji", false),
+                        ] {
+                            let reuse = if first_position {
+                                vec![word(&result.word), word(partner)]
+                            } else {
+                                vec![word(partner), word(&result.word)]
+                            };
+                            let built = build_best_jvozba_detailed(
+                                JvozbaMode::Lujvo,
+                                dictionary,
+                                &reuse,
+                                &token,
+                            );
+                            assert!(
+                                built.is_ok()
+                                    || fuivla_piece_blocks_lujvo(first_position)
+                                    || (!first_position && stem_final),
+                                "{} does not work again as a lujvo input in {reuse:?}",
                                 result.word
                             );
                         }
