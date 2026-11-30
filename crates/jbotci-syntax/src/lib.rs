@@ -4023,7 +4023,7 @@ mod tests {
             let label = diagnostic
                 .labels
                 .iter()
-                .find(|label| label.text == "while parsing description")
+                .find(|label| label.message == "while parsing description")
                 .expect("description diagnostic label");
             assert_eq!(label.span.byte_start, bahe_start, "{source}");
         }
