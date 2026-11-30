@@ -1,10 +1,10 @@
-use alloc::borrow::Cow;
+use alloc::borrow::{Cow, ToOwned};
 use alloc::string::String;
 use alloc::{vec, vec::Vec};
 use core::cmp::{max, min};
 use core::ops::Range;
 
-use crate::renderer::{char_width, num_overlap, LineAnnotation, LineAnnotationType};
+use crate::renderer::{LineAnnotation, LineAnnotationType, char_width, num_overlap};
 use crate::{Annotation, AnnotationKind, Patch};
 
 #[derive(Debug)]
@@ -429,6 +429,7 @@ impl<'a> SourceMap<'a> {
         };
 
         let lines = self.span_to_lines(lo..hi);
+        let (bounding_lo, bounding_hi) = self.span_to_locations(lo..hi);
 
         let mut highlights = vec![];
         // To build up the result, we do this for each span:
@@ -440,7 +441,7 @@ impl<'a> SourceMap<'a> {
         // - splice in the span substitution
         //
         // Finally push the trailing line segment of the last span
-        let (mut prev_hi, _) = self.span_to_locations(lo..hi);
+        let mut prev_hi = bounding_lo;
         prev_hi.char = 0;
         let mut prev_line = lines.first().map(|line| line.line);
         let mut buf = String::new();
@@ -450,7 +451,7 @@ impl<'a> SourceMap<'a> {
             // If this is a replacement of, e.g. `"a"` into `"ab"`, adjust the
             // suggestion and snippet to look as if we just suggested to add
             // `"b"`, which is typically much easier for the user to understand.
-            .map(|part| part.trim_trivial_replacements(self.source))
+            .map(|part| TrimmedPatch::new(part, self.source))
             .collect::<Vec<_>>();
         let mut line_highlight = vec![];
         // We need to keep track of the difference between the existing code and the added
@@ -493,15 +494,15 @@ impl<'a> SourceMap<'a> {
                 })
                 .sum();
             line_highlight.push(SubstitutionHighlight {
-                start: (cur_lo.char as isize + acc) as usize,
-                end: (cur_lo.char as isize + acc + len) as usize,
+                start: (cur_lo.char.cast_signed() + acc).cast_unsigned(),
+                end: (cur_lo.char.cast_signed() + acc + len).cast_unsigned(),
             });
             buf.push_str(&part.replacement);
             // Account for the difference between the width of the current code and the
             // snippet being suggested, so that the *later* suggestions are correctly
             // aligned on the screen. Note that cur_hi and cur_lo can be on different
             // lines, so cur_hi.col can be smaller than cur_lo.col
-            acc += len - (cur_hi.char as isize - cur_lo.char as isize);
+            acc += len - (cur_hi.char.cast_signed() - cur_lo.char.cast_signed());
             prev_hi = cur_hi;
             prev_line = self.get_line(prev_hi.line);
             for line in part.replacement.split('\n').skip(1) {
@@ -537,7 +538,6 @@ impl<'a> SourceMap<'a> {
             buf.pop();
         }
 
-        let (bounding_lo, bounding_hi) = self.span_to_locations(lo..hi);
         let line_count = bounding_hi.line.saturating_sub(bounding_lo.line) + 1;
         let mut replaced_highlights: Vec<Vec<SubstitutionHighlight>> = vec![Vec::new(); line_count];
         for part in &trimmed_patches {
@@ -557,7 +557,12 @@ impl<'a> SourceMap<'a> {
         if highlights.iter().all(|parts| parts.is_empty()) {
             None
         } else {
-            Some((buf, trimmed_patches, highlights, replaced_highlights))
+            Some(SplicedLines {
+                complete: buf,
+                patches: trimmed_patches,
+                highlights,
+                replaced_highlights,
+            })
         }
     }
 }
@@ -676,9 +681,9 @@ impl EndLine {
     /// The number of characters this line ending occupies in bytes.
     pub(crate) fn len(self) -> usize {
         match self {
-            EndLine::Eof => 0,
-            EndLine::Lf => 1,
-            EndLine::Crlf => 2,
+            Self::Eof => 0,
+            Self::Lf => 1,
+            Self::Crlf => 2,
         }
     }
 }
@@ -714,15 +719,15 @@ impl<'a> Iterator for CursorLines<'a> {
     }
 }
 
-pub(crate) type SplicedLines<'a> = (
-    String,
-    Vec<TrimmedPatch<'a>>,
+pub(crate) struct SplicedLines<'a> {
+    pub(crate) complete: String,
+    pub(crate) patches: Vec<TrimmedPatch<'a>>,
     // Char spans to highlight per line of the post-substitution output.
-    Vec<Vec<SubstitutionHighlight>>,
+    pub(crate) highlights: Vec<Vec<SubstitutionHighlight>>,
     // Char spans of the replaced (original) code, per original line in the
     // bounding range covered by the splice.
-    Vec<Vec<SubstitutionHighlight>>,
-);
+    pub(crate) replaced_highlights: Vec<Vec<SubstitutionHighlight>>,
+}
 
 /// Used to translate between `Span`s and byte positions within a single output line in highlighted
 /// code of structured suggestions.
@@ -734,22 +739,65 @@ pub(crate) struct SubstitutionHighlight {
 
 #[derive(Clone, Debug)]
 pub(crate) struct TrimmedPatch<'a> {
-    pub(crate) original_span: Range<usize>,
-    pub(crate) span: Range<usize>,
-    pub(crate) replacement: Cow<'a, str>,
+    original_span: Range<usize>,
+    span: Range<usize>,
+    replacement: Cow<'a, str>,
+    kind: Option<PatchKind>,
 }
 
 impl<'a> TrimmedPatch<'a> {
-    pub(crate) fn is_addition(&self, sm: &SourceMap<'_>) -> bool {
-        !self.replacement.is_empty() && !self.replaces_meaningful_content(sm)
+    /// Try to turn a replacement into an addition when the span that is being
+    /// overwritten matches either the prefix or suffix of the replacement.
+    fn new(patch: Patch<'a>, source: &str) -> Self {
+        let Patch {
+            mut span,
+            mut replacement,
+        } = patch;
+        let original_span = span.clone();
+
+        if !replacement.is_empty()
+            && let Some(snippet) = source.get(span.clone())
+            && let Some((prefix, substr, suffix)) = as_substr(snippet, &replacement)
+        {
+            span = span.start + prefix..span.end.saturating_sub(suffix);
+            replacement = Cow::Owned(substr.to_owned());
+        }
+
+        let replaces_meaningful_content = source
+            .get(span.clone())
+            .map_or_else(|| !span.is_empty(), |snippet| !snippet.trim().is_empty());
+        let kind = if !replacement.is_empty() && !replaces_meaningful_content {
+            Some(PatchKind::Insertion)
+        } else if replacement.trim().is_empty() && replaces_meaningful_content {
+            Some(PatchKind::Deletion)
+        } else if !replacement.is_empty() && replaces_meaningful_content {
+            Some(PatchKind::Replacement)
+        } else {
+            None
+        };
+
+        Self {
+            original_span,
+            span,
+            replacement,
+            kind,
+        }
     }
 
-    pub(crate) fn is_deletion(&self, sm: &SourceMap<'_>) -> bool {
-        self.replacement.trim().is_empty() && self.replaces_meaningful_content(sm)
+    pub(crate) fn original_span(&self) -> Range<usize> {
+        self.original_span.clone()
     }
 
-    pub(crate) fn is_replacement(&self, sm: &SourceMap<'_>) -> bool {
-        !self.replacement.is_empty() && self.replaces_meaningful_content(sm)
+    pub(crate) fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
+    pub(crate) fn replacement(&self) -> &str {
+        &self.replacement
+    }
+
+    pub(crate) fn kind(&self) -> Option<PatchKind> {
+        self.kind
     }
 
     /// Whether this is a replacement that overwrites source with a snippet
@@ -757,26 +805,25 @@ impl<'a> TrimmedPatch<'a> {
     /// replacing "abc" with "abcde" is not destructive, but replacing it
     /// it with "abx" is, since the "c" character is lost.
     pub(crate) fn is_destructive_replacement(&self, sm: &SourceMap<'_>) -> bool {
-        self.is_replacement(sm)
+        matches!(self.kind(), Some(PatchKind::Replacement))
             && sm
                 .span_to_snippet(self.span.clone())
                 .is_none_or(|s| as_substr(s.trim(), self.replacement.trim()).is_none())
     }
+}
 
-    fn replaces_meaningful_content(&self, sm: &SourceMap<'_>) -> bool {
-        sm.span_to_snippet(self.span.clone())
-            .map_or(!self.span.is_empty(), |snippet| !snippet.trim().is_empty())
-    }
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum PatchKind {
+    Insertion,
+    Deletion,
+    Replacement,
 }
 
 /// Given an original string like `AACC`, and a suggestion like `AABBCC`, try to detect
 /// the case where a substring of the suggestion is "sandwiched" in the original, like
 /// `BB` is. Return the length of the prefix, the "trimmed" suggestion, and the length
 /// of the suffix.
-pub(crate) fn as_substr<'a>(
-    original: &'a str,
-    suggestion: &'a str,
-) -> Option<(usize, &'a str, usize)> {
+fn as_substr<'a>(original: &'a str, suggestion: &'a str) -> Option<(usize, &'a str, usize)> {
     if let Some(stripped) = suggestion.strip_prefix(original) {
         Some((original.len(), stripped, 0))
     } else if let Some(stripped) = suggestion.strip_suffix(original) {
