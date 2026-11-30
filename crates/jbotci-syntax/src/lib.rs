@@ -3993,6 +3993,127 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn rule_context_label_starts_at_full_token_span_with_bahe() {
+        // #1174: the "while parsing description" context must start at the
+        // full span of the rule's first token (`ba'e le`), not at the core
+        // word (`le`).
+        for source in ["mi viska ba'e le ku", "mi viska ba'e le ui ku"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let error =
+                parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                    .expect_err("source should have a syntax error");
+            let SyntaxError::Parse {
+                byte_end, contexts, ..
+            } = &error
+            else {
+                panic!("expected syntax parse error");
+            };
+            let bahe_start = source.find("ba'e").expect("source has ba'e");
+            let description = contexts
+                .iter()
+                .find(|context| context.construct == "description")
+                .unwrap_or_else(|| panic!("{source}: description context missing: {contexts:?}"));
+            assert_eq!(
+                description.byte_start, bahe_start,
+                "{source}: description context must start at the full token span"
+            );
+            assert_eq!(description.byte_end, *byte_end, "{source}");
+            let diagnostic = error.to_diagnostic(None, source);
+            let label = diagnostic
+                .labels
+                .iter()
+                .find(|label| label.text == "while parsing description")
+                .expect("description diagnostic label");
+            assert_eq!(label.span.byte_start, bahe_start, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rule_context_stays_a_context_when_first_token_is_emphasized() {
+        // #1174: when a rule fails and its first token carries `ba'e`, the
+        // full error start precedes the core-word start. The rule must still
+        // report a span context ("while parsing description"), not drop to a
+        // plain start label.
+        let source = "mi klama ba'e le ku";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let error =
+            parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                .expect_err("source should have a syntax error");
+        let SyntaxError::Parse { contexts, .. } = &error else {
+            panic!("expected syntax parse error");
+        };
+        let bahe_start = source.find("ba'e").expect("source has ba'e");
+        let description = contexts
+            .iter()
+            .find(|context| context.construct == "description")
+            .unwrap_or_else(|| panic!("{source}: description context missing: {contexts:?}"));
+        assert_eq!(description.byte_start, bahe_start, "{source}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_trace_spans_use_full_token_span() {
+        // #1176: a terminal success and a terminal failure on the same token
+        // must report the same (full) span, including a leading `ba'e` and a
+        // trailing indicator.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        // (source, full span of the emphasized/indicated token)
+        for (source, full_start, full_end) in
+            [("ba'e mi klama", 0usize, 7usize), ("mi klama ui", 3, 11)]
+        {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+                &words,
+                Some(source),
+                &traced_options,
+            );
+            let trace = attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events");
+            let successes: Vec<_> = trace
+                .events
+                .iter()
+                .filter(|event| event.kind == TraceEventKind::TerminalSuccess)
+                .collect();
+            assert!(
+                successes
+                    .iter()
+                    .any(|event| { event.byte_start == full_start && event.byte_end == full_end }),
+                "{source}: no terminal success reports the full token span \
+                 {full_start}..{full_end}: {successes:?}"
+            );
+            // A success and a failure on the same token report the same span.
+            let agreed = successes.iter().any(|success| {
+                trace.events.iter().any(|failure| {
+                    failure.kind == TraceEventKind::TerminalFailure
+                        && failure.label == success.label
+                        && failure.byte_start == success.byte_start
+                        && failure.byte_end == success.byte_end
+                        && success.byte_start == full_start
+                        && success.byte_end == full_end
+                })
+            });
+            assert!(
+                agreed,
+                "{source}: no terminal failure agrees with the full-span success"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn bahe_moi_recovers_like_moi_with_bahe_kept() {
         // #1168 (Low 1): `complete_before_boundary` now takes the boundary
         // byte from the token's full span start, so an emphasized boundary

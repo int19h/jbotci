@@ -118,10 +118,12 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     bridi(&word, state)
                 } =>
             {
-                let span = word
-                    .core_word()
-                    .byte_range()
-                    .expect("syntax tokens have source byte ranges");
+                // The full token span, exactly as the failure path below
+                // reports it through `span_since`: a terminal success and a
+                // terminal failure on the same token must agree, including
+                // a leading `ba'e` and a trailing indicator (#1176).
+                let span = input.span_since(&cursor);
+                let span = span.start.min(span.end)..span.start.max(span.end);
                 let state: &mut ParserState = input.state();
                 warn_experimental_cmavo(state, experimental_context, &word);
                 state.trace_event(
