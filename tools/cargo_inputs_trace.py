@@ -101,7 +101,6 @@ class CloneCall:
 class Generation:
     """State for one lifetime of a numeric pid."""
 
-    first: int
     exit: int | None = None
     eligible: set[int] = field(default_factory=set)
     blocked: bool = False
@@ -879,7 +878,7 @@ class Parser:
                     or (call.phase == CloneState.RETURNED and not call.resolved and call.child == pid)
                 )
             }
-            info = Generation(first=self.line_no, eligible=eligible)
+            info = Generation(eligible=eligible)
             self.generation_info[key] = info
         return info
 
@@ -907,13 +906,6 @@ class Parser:
             call = CloneCall(id=clone_id, parent=parent, entry=self.line_no,
                              saved=state, phase=CloneState.IN_FLIGHT, slot=parent_info)
             self.clone_calls[clone_id] = call
-            # A buffered parent records this call before replay. Bind generations
-            # that already started after this entry.
-            for info in self.generation_info.values():
-                if info.owned or info.blocked:
-                    continue
-                if call.entry < info.first and (info.exit is None or call.entry <= info.exit):
-                    info.eligible.add(clone_id)
         else:
             if call.saved is None and state is not None:
                 call.saved = state
@@ -1054,9 +1046,8 @@ class Parser:
         key = (child, generation)
         info = self.generation_info.get(key)
         if info is None:
-            info = Generation(first=self.line_no)
+            info = Generation()
             self.generation_info[key] = info
-        info.first = self.line_no
         info.exit = None
         info.eligible = {call.id}
         info.blocked = False
@@ -1233,11 +1224,11 @@ class Parser:
         info = self._current_info(pid)
         if info is None and pid in self.processes:
             # A preset process is owned before its first line. A clone cannot take it.
-            info = Generation(first=self.line_no, owned=True, process=self.processes[pid])
+            info = Generation(owned=True, process=self.processes[pid])
             self.generation_info[(pid, self.generation_of[pid])] = info
         if info is None and self.root_pid is None and not self.processes:
             process = Process(str(self.workspace))
-            info = Generation(first=self.line_no, owned=True, process=process)
+            info = Generation(owned=True, process=process)
             self.generation_info[(pid, self.generation_of[pid])] = info
             self.processes[pid] = process
             self.root_pid = pid
