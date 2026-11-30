@@ -52,7 +52,7 @@ mod cancellation_tests;
 
 use std::{cell::OnceCell, fmt, num::NonZeroUsize, sync::Arc};
 
-use bityzba::{contract_trait, data, invariant, new, requires, try_new};
+use bityzba::{contract_trait, data, expensive_invariant, invariant, new, requires, try_new};
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
     DiagnosticSpanError, DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment,
@@ -2975,6 +2975,33 @@ pub fn segment_words_with_modifiers_with_options_and_source_id(
         .result
 }
 
+#[expensive_invariant(faho_terminator.as_ref().is_none_or(|span| source_spans.contains(span)))]
+#[expensive_invariant(source_spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start), "source spans are sorted and unique")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModifierSegmentation {
+    pub words: Vec<WordLike>,
+    pub source_spans: Vec<SourceSpan>,
+    pub faho_terminator: Option<SourceSpan>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn segment_words_with_modifiers_and_coverage_with_options_and_source_id(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> Result<ModifierSegmentation, MorphologyError> {
+    let segmentation =
+        grammar::segment_words_with_modifiers_and_coverage(input, options, source_id)?;
+    let data = segmentation.into_data();
+    let words = apply_compiled_dialect_entries(data.words, &options.compiled_dialect, input)?;
+    Ok(new!(ModifierSegmentation {
+        words,
+        source_spans: data.source_spans,
+        faho_terminator: data.faho_terminator,
+    }))
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_with_modifiers_with_options_and_source_id_attempt(
@@ -3531,6 +3558,26 @@ fn normalized_lojban_input_separator(value: char) -> char {
     } else {
         value
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn is_separator_character(value: char) -> bool {
+    segment::is_separator(value)
+}
+
+/// Whether a character can follow a `fa'o` end marker as orthographic noise.
+#[requires(true)]
+#[ensures(ret == (is_separator_character(value) || value == ','))]
+pub fn is_faho_tail_orthography_character(value: char) -> bool {
+    is_separator_character(value) || value == ','
+}
+
+/// Whether a character can sit between morphology spans in a stored headword.
+#[requires(true)]
+#[ensures(ret == (value.is_whitespace() || value == ',' || is_period_character(value)))]
+pub fn is_headword_gap_orthography_character(value: char) -> bool {
+    value.is_whitespace() || value == ',' || is_period_character(value)
 }
 
 #[requires(true)]

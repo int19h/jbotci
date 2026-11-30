@@ -504,10 +504,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "setup CLI input delegates model and directory validation to setup command execution",
     ),
     (
-        "apps/jbotci/src/lib.rs:VlackuInput",
-        "custom clap parser preserves ordered request flags and command validation checks mode combinations",
-    ),
-    (
         "apps/jbotci/src/lib.rs:VlaseiInput",
         "CLI input selector permits stdin, file, and literal text shapes",
     ),
@@ -2634,10 +2630,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:VlackuSemanticSearchHit",
         "web semantic hit DTOs are parsed from browser worker vector-search output before rendering",
-    ),
-    (
-        "crates/jbotci-web-core/src/lib.rs:VlackuWebCard",
-        "vlacku cards are renderer transport data derived from dictionary/search result cards",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:VlackuWebState",

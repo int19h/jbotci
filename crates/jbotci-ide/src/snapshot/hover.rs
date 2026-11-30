@@ -369,7 +369,7 @@ fn dictionary_cards_for_word_like_component(word_like: &WordLike) -> Vec<VlackuC
     };
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi(lookup_text.clone())],
+        &[VlackuRequest::valsi(lookup_text.as_str())],
         &hover_vlacku_options(false),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -403,7 +403,7 @@ fn lujvo_hover_markdown(word: &Word) -> String {
     let lookup_text = word.canonical_phonemes();
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::lujvo(lookup_text.clone())],
+        &[VlackuRequest::lujvo(lookup_text.as_str())],
         &hover_vlacku_options(true),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -454,8 +454,14 @@ fn lujvo_hover_markdown(word: &Word) -> String {
 }
 
 #[requires(true)]
-#[ensures(ret.decomposition.len() == old(decomposition.len()))]
+#[ensures(ret.invalid_lojban_word -> ret.decomposition.is_empty())]
+#[ensures(!ret.invalid_lojban_word -> ret.decomposition.len() == old(decomposition.len()))]
 fn with_decomposition(card: VlackuCard, decomposition: Vec<VlackuCompositionPiece>) -> VlackuCard {
+    let decomposition = if card.invalid_lojban_word {
+        Vec::new()
+    } else {
+        decomposition
+    };
     card.with_data(data! {
         decomposition: decomposition,
     })
@@ -526,7 +532,7 @@ fn word_classification_markdown(word: &Word) -> String {
 fn dictionary_cards_for_word(word: &Word) -> Vec<VlackuCard> {
     let output = run_vlacku_requests(
         jbotci_dictionary_data::english(),
-        &[VlackuRequest::valsi(word.canonical_phonemes())],
+        &[VlackuRequest::valsi(word.canonical_phonemes().as_str())],
         &hover_vlacku_options(false),
     )
     .expect("a caller with no deadline holds a token that stays clear");
@@ -557,6 +563,8 @@ fn hover_vlacku_options(decompose_lujvo: bool) -> VlackuSearchOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jbotci_dictionary::EntryIndex;
+    use jbotci_search::vlacku::VlackuCompositionSource;
 
     #[test]
     #[requires(true)]
@@ -616,6 +624,52 @@ mod tests {
             .clone();
         assert!(markdown.contains("`ierx` (fu'ivla rafsi)"), "{markdown}");
         assert!(markdown.contains("hierarchy"), "{markdown}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn magic_word_hover_does_not_show_a_false_morphology_warning() {
+        let markdown = DocumentSnapshot::new("zo klama".to_owned(), 1)
+            .hover(0)
+            .expect("magic word hover")
+            .markdown
+            .clone();
+        assert!(markdown.contains("zo"), "{markdown}");
+        assert!(
+            !markdown.contains(jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_cards_do_not_gain_hover_decomposition() {
+        let output = run_vlacku_requests(
+            jbotci_dictionary_data::english(),
+            &[VlackuRequest::valsi("fa'onai")],
+            &hover_vlacku_options(true),
+        )
+        .expect("clear cancellation");
+        let card = output
+            .cards
+            .into_iter()
+            .find(|card| card.word == "fa'onai")
+            .expect("invalid dictionary card");
+        let card = with_decomposition(
+            card,
+            vec![VlackuCompositionPiece {
+                kind: VlackuCompositionKind::Rafsi,
+                surface: "fa".to_owned(),
+                sources: vec![new!(VlackuCompositionSource {
+                    entry_index: EntryIndex(0),
+                    word: "facki".to_owned(),
+                })],
+            }],
+        );
+        assert!(card.invalid_lojban_word);
+        assert!(card.decomposition.is_empty());
     }
 
     #[test]

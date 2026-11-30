@@ -228,11 +228,11 @@ use jbotci_output::{
 };
 use jbotci_phonetic::{AlineFeature, AlineNormalizer, AlineParameters, AlineSaliences};
 use jbotci_search::vlacku::{
-    DEFAULT_VLACKU_RESULT_COUNT, VlackuCard, VlackuCompositionKind, VlackuCompositionPiece,
-    VlackuOutcome, VlackuRequest, VlackuRequestData, VlackuSearchOptions, VlackuSearchOutput,
-    WordTypeFilter, dictionary_entry_card, dictionary_entry_passes_vlacku_entry_filters,
-    dictionary_entry_passes_vlacku_filters, format_vote_display, normalize_word_type_filter,
-    parse_word_type_filter, run_vlacku_requests,
+    DEFAULT_VLACKU_RESULT_COUNT, INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard,
+    VlackuCompositionKind, VlackuCompositionPiece, VlackuOutcome, VlackuRequest, VlackuRequestData,
+    VlackuSearchOptions, VlackuSearchOutput, WordTypeFilter, dictionary_entry_card,
+    dictionary_entry_passes_vlacku_entry_filters, dictionary_entry_passes_vlacku_filters,
+    format_vote_display, normalize_word_type_filter, parse_word_type_filter, run_vlacku_requests,
 };
 use jbotci_source::SourceId;
 use jbotci_syntax::{
@@ -949,7 +949,7 @@ impl CliSumtiPlaces {
     }
 }
 
-#[invariant(true)]
+#[invariant(requests.is_empty() -> query.iter().all(|text| text.trim().is_empty()))]
 #[derive(Debug, Clone)]
 pub struct VlackuInput {
     pub count: Option<usize>,
@@ -962,6 +962,7 @@ pub struct VlackuInput {
     pub show_etymology: bool,
     pub requests: Vec<VlackuRequest>,
     pub query: Vec<String>,
+    pub has_blank_request: bool,
 }
 
 #[invariant(true)]
@@ -1129,29 +1130,34 @@ fn augment_vlacku_args(command: ClapCommand) -> ClapCommand {
 #[ensures(true)]
 fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     let mut ordered_requests = Vec::new();
+    let mut has_blank_request = false;
     collect_ordered_vlacku_requests(
         matches,
         "valsi",
         VlackuRequest::valsi,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "rafsi",
         VlackuRequest::rafsi,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "lujvo",
         VlackuRequest::lujvo,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     collect_ordered_vlacku_requests(
         matches,
         "sound",
         VlackuRequest::sound,
         &mut ordered_requests,
+        &mut has_blank_request,
     );
     ordered_requests.sort_by_key(|(index, _)| *index);
     let query = matches
@@ -1161,11 +1167,13 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
     let positional_meaning_request = ordered_requests
         .is_empty()
         .then(|| joined_query_text(&query))
-        .filter(|query| !query.is_empty())
-        .map(VlackuRequest::meaning);
+        .and_then(|query| {
+            let query = query.trim();
+            (!query.is_empty()).then(|| VlackuRequest::meaning(query))
+        });
     let has_positional_meaning_request = positional_meaning_request.is_some();
 
-    VlackuInput {
+    new!(VlackuInput {
         count: matches.get_one::<usize>("count").copied(),
         ascii: matches.get_flag("ascii"),
         word_types: matches
@@ -1189,7 +1197,8 @@ fn parse_vlacku_matches(matches: &ArgMatches) -> VlackuInput {
         } else {
             query
         },
-    }
+        has_blank_request,
+    })
 }
 
 #[requires(true)]
@@ -1199,8 +1208,9 @@ fn collect_ordered_vlacku_requests<F>(
     id: &'static str,
     make_request: F,
     output: &mut Vec<(usize, VlackuRequest)>,
+    has_blank_request: &mut bool,
 ) where
-    F: Fn(String) -> VlackuRequest,
+    F: Fn(&str) -> VlackuRequest,
 {
     let values = matches
         .get_many::<String>(id)
@@ -1211,7 +1221,12 @@ fn collect_ordered_vlacku_requests<F>(
         .map(|indices| indices.collect::<Vec<_>>())
         .unwrap_or_default();
     for (index, value) in indices.into_iter().zip(values) {
-        output.push((index, make_request(value)));
+        let value = value.trim();
+        if value.is_empty() {
+            *has_blank_request = true;
+        } else {
+            output.push((index, make_request(value)));
+        }
     }
 }
 
