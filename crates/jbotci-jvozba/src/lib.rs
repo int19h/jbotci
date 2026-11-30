@@ -4169,12 +4169,11 @@ mod tests {
                             .collect::<Vec<_>>();
                         sources_match(dictionary, &expanded, &parsed).then_some(pieces)
                     });
-                    let matching_pieces = matching_pieces.unwrap_or_else(|| {
-                        panic!(
-                            "{} does not decompose into the parts and sources that built it",
-                            result.word
-                        )
-                    });
+                    assert!(
+                        matching_pieces.is_some(),
+                        "{} does not decompose into the parts and sources that built it",
+                        result.word
+                    );
                     {
                         // Reuse before a consonant-initial and a
                         // vowel-initial input, in first and later

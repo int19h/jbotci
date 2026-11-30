@@ -6205,7 +6205,7 @@ mod tests {
         ] {
             let result = search(
                 dictionary,
-                &[VlackuRequest::valsi(lujvo.to_owned())],
+                &[VlackuRequest::valsi(lujvo)],
                 &options,
             );
             let card_words = words(&result.cards);
