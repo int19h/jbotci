@@ -239,6 +239,7 @@ define_string_enum! {
 #[invariant(*byte_start <= *byte_end)]
 #[invariant(rule.is_some() == outcome.is_some(), "replay rule and outcome are present together")]
 #[invariant((*kind == TraceEventKind::ConstructReplayed) == rule.is_some(), "only replayed constructs carry a replay rule and outcome")]
+#[invariant(rule.as_deref().is_none_or(|rule| !rule.is_empty()), "a replay rule is never empty")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceEvent {
     pub phase: TracePhase,
@@ -302,8 +303,11 @@ pub struct TraceFailureSummary {
 /// The trace of a single parse attempt. When parsing runs several attempts
 /// (a strict parse, a tracked re-parse, recovery trials), each attempt has
 /// its own recorder and the reported trace is one attempt's, not a merge of
-/// all of them. A syntax warning probe is not traced: it runs isolated from
-/// the parse to decide a warning, so its rule visits are not parse visits.
+/// all of them. An inline isolated syntax warning probe is not traced: it
+/// runs on a private state to decide a warning, so its rule visits are not
+/// parse visits. Non-isolated lookahead probes (statement-level `warn_if`
+/// probes and grammar assertions) run on the live parser state and do
+/// record their rule visits before rewinding.
 #[invariant(*phase != TracePhase::All)]
 #[expensive_invariant(events.iter().all(|event| event.phase == *phase), "trace report events must belong to the report phase")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,6 +360,7 @@ impl TraceRecorder {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub fn record_with_detail(
@@ -407,6 +412,7 @@ impl TraceRecorder {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub fn exit_construct(
@@ -485,6 +491,7 @@ impl TraceRecorderState {
         }
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     fn record_with_detail(
@@ -582,6 +589,7 @@ impl TraceRecorderState {
         self.depth += 1;
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     fn exit_construct(
@@ -622,6 +630,9 @@ impl TraceRecorderState {
 
     #[requires(!label.is_empty())]
     #[requires(span.start <= span.end)]
+    #[requires((kind == TraceEventKind::ConstructReplayed) == rule.is_some())]
+    #[requires(rule.is_some() == outcome.is_some())]
+    #[requires(rule.as_deref().is_none_or(|rule| !rule.is_empty()))]
     #[ensures(true)]
     fn push_event(
         &mut self,

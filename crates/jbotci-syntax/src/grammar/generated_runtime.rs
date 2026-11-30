@@ -214,10 +214,10 @@ enum RuleEntry<'tokens, 'parse> {
 
 /// Mark a rule instance that returns without running (#1168): its result
 /// came from a memo entry, or the rule is already in progress at this
-/// location. The trace gets one replay event carrying the construct label
-/// (the rule name for rules without a construct label), the rule, the real
-/// span from the memo entry, and the outcome, so a traced parse still
-/// accounts for every construct it visits.
+/// location. The trace gets one replay event carrying the construct label,
+/// the rule, the span of the entry's tokens, and the outcome, so a traced
+/// parse still accounts for every construct it visits. A rule without a
+/// construct label emits nothing, exactly as when it runs.
 #[requires(!name.is_empty())]
 #[requires(context.is_none_or(|construct| !construct.is_empty()))]
 #[requires(start_location <= end_location)]
@@ -235,13 +235,16 @@ fn trace_rule_enter_replay<'tokens>(
     if !input.state().trace_enabled() {
         return;
     }
+    // A rule without a construct label emits no construct events when it
+    // runs, so it emits no replay event either (#1168).
+    let Some(label) = context else {
+        return;
+    };
     #[cfg(test)]
     if input.state().replay_event_suppressed(name) {
         return;
     }
-    let label = context.unwrap_or(name);
-    let byte_start = input.state().byte_offset_for_location(start_location);
-    let byte_end = input.state().byte_offset_for_location(end_location);
+    let (byte_start, byte_end) = input.byte_span_for_locations(start_location, end_location);
     input
         .state()
         .trace_replayed_construct(label, name, outcome, byte_start, byte_end);
@@ -267,17 +270,15 @@ fn record_rule_enter_branch<'tokens>(
     if !input.state().trace_enabled() {
         return;
     }
-    let label = context.unwrap_or(name);
-    let byte_start = input.state().byte_offset_for_location(start_location);
-    let byte_end = input.state().byte_offset_for_location(end_location);
+    // No replay event, no return record: a construct-less rule is invisible
+    // to the trace on both paths (#1168).
+    let Some(label) = context else {
+        return;
+    };
+    let (byte_start, byte_end) = input.byte_span_for_locations(start_location, end_location);
     input
         .state()
         .record_rule_enter_return(new!(super::RuleEnterReturnRecord {
-            branch: match outcome {
-                TraceReplayOutcome::Success => super::RuleEnterReturnBranch::MemoSuccess,
-                TraceReplayOutcome::Failure => super::RuleEnterReturnBranch::MemoFailure,
-                TraceReplayOutcome::InProgress => super::RuleEnterReturnBranch::InProgress,
-            },
             rule: name.to_owned(),
             label: label.to_owned(),
             byte_start,
@@ -2353,7 +2354,12 @@ where
     custom::<_, _>(move |input| {
         let before = input.save();
         let start_location = ParserInput::cursor_location(before.cursor().inner());
-        let start_byte = input.state().byte_offset_for_location(start_location);
+        // Compared against error spans, which are built from full token
+        // spans, so the boundary byte is the token's full span start, not
+        // its core-word start (#1168).
+        let start_byte = input
+            .byte_span_for_locations(start_location, start_location)
+            .0;
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&inner) {
             Ok(value) => {
@@ -2840,12 +2846,12 @@ mod tests {
 
     use super::{
         super::{
-            ParserInput, ParserState, RuleEnterReturnBranch, SyntaxMemoRuleEntry,
-            parser_core::{Input, Parser, SimpleSpan, custom},
+            ParserInput, ParserState, SyntaxMemoRuleEntry,
+            parser_core::{Input, Parser, SimpleSpan, custom, empty as parser_empty},
             reset_rule_enter_returns, syntax_tokens, take_rule_enter_returns,
             tokens::spanned_tokens,
         },
-        RuleEntry, rule_enter,
+        RuleEntry, rule_enter, rule_wrapper,
     };
     use crate::ParseOptions;
 
@@ -2916,7 +2922,6 @@ mod tests {
 
         let records = take_rule_enter_returns();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].branch, RuleEnterReturnBranch::InProgress);
         assert_eq!(records[0].rule, "example_rule");
         assert_eq!(records[0].label, "example_construct");
         assert_eq!(records[0].byte_start, expected_byte);
@@ -2939,5 +2944,49 @@ mod tests {
         assert_eq!(event.outcome, Some(TraceReplayOutcome::InProgress));
         assert_eq!(event.byte_start, expected_byte);
         assert_eq!(event.byte_end, expected_byte);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn contextless_rule_emits_no_construct_or_replay_events() {
+        // #1168: a rule with no construct label emits no construct events
+        // when it runs, so a memo replay of it must emit none either. The
+        // wrapper is invoked twice at one location; the second call replays
+        // the first call's memoized success.
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut state = ParserState::new(&tokens, &traced_options);
+        reset_rule_enter_returns();
+        let driver = custom::<_, _>(|input| {
+            let first = rule_wrapper("contextless_example", None, parser_empty());
+            let second = rule_wrapper("contextless_example", None, parser_empty());
+            assert!(input.parse(&first).is_ok(), "first call runs the body");
+            assert!(input.parse(&second).is_ok(), "second call replays it");
+            Ok(())
+        });
+        let _ = driver.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+        assert!(
+            take_rule_enter_returns().is_empty(),
+            "no early return is recorded for a construct-less rule"
+        );
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced state reports its events");
+        assert!(
+            trace.events.is_empty(),
+            "no construct or replay events for a construct-less rule: {:?}",
+            trace.events
+        );
     }
 }

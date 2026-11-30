@@ -137,26 +137,14 @@ fn without_syntax_memo_lookups<T>(operation: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Which `rule_enter` early return a test-only replay record came from
-/// (#1168): a memoized success, a memoized failure, or the in-progress
-/// recursion guard. The exact-trace test counts returns per branch and
-/// matches each one against the `ConstructReplayed` event it must produce.
-#[cfg(test)]
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RuleEnterReturnBranch {
-    MemoSuccess,
-    MemoFailure,
-    InProgress,
-}
-
 /// One `rule_enter` early return, recorded test-only so a test can assert
-/// that the trace holds exactly one matching replay event per return.
+/// that the trace holds exactly one matching replay event per return. The
+/// `outcome` is the branch: a memoized success, a memoized failure, or the
+/// in-progress recursion guard (#1168).
 #[cfg(test)]
 #[invariant(!rule.is_empty() && !label.is_empty() && byte_start <= byte_end)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuleEnterReturnRecord {
-    pub branch: RuleEnterReturnBranch,
     pub rule: String,
     pub label: String,
     pub byte_start: usize,
@@ -3789,6 +3777,7 @@ impl<'tokens> ParserState<'tokens> {
         self.trace.should_record(level, label)
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub(super) fn trace_event(
@@ -3862,6 +3851,7 @@ impl<'tokens> ParserState<'tokens> {
             .record_replayed(TraceLevel::Top, label, rule, outcome, byte_start, byte_end);
     }
 
+    #[requires(kind != TraceEventKind::ConstructReplayed)]
     #[requires(byte_start <= byte_end)]
     #[ensures(true)]
     pub(super) fn trace_exit_construct(
