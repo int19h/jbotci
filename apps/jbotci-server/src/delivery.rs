@@ -580,6 +580,7 @@ mod tests {
         bytes: &[u8],
         deadline: Instant,
     ) -> io::Result<()> {
+        use std::ops::ControlFlow;
         use tokio::io::AsyncWriteExt;
         let mut offset = 0;
         while offset < bytes.len() {
@@ -588,30 +589,36 @@ mod tests {
                     "the socket write reached its time limit",
                 ));
             }
-            match tokio::time::timeout_at(deadline, stream.write(&bytes[offset..])).await {
-                Err(_) => {
-                    return Err(probe_deadline_error(
-                        "the socket write reached its time limit",
-                    ));
-                }
-                Ok(result) => {
-                    if past_probe_deadline(deadline) {
+            let result =
+                match tokio::time::timeout_at(deadline, stream.write(&bytes[offset..])).await {
+                    Err(_) => {
                         return Err(probe_deadline_error(
                             "the socket write reached its time limit",
                         ));
                     }
-                    match result {
-                        Ok(0) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "the socket write returned no bytes",
+                    Ok(result) => {
+                        if past_probe_deadline(deadline) {
+                            return Err(probe_deadline_error(
+                                "the socket write reached its time limit",
                             ));
                         }
-                        Ok(count) => offset += count,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(error) => return Err(error),
+                        result
                     }
-                }
+                };
+            if let ControlFlow::Break(outcome) = xtask_common::stub_io::step_write_offset(
+                &mut offset,
+                bytes.len(),
+                result,
+                |_| ControlFlow::Continue(()),
+                || {
+                    Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "the socket write returned no bytes",
+                    ))
+                },
+                |error| ControlFlow::Break(Err(error)),
+            ) {
+                return outcome;
             }
         }
         Ok(())
@@ -628,6 +635,7 @@ mod tests {
         bytes: &mut Vec<u8>,
         deadline: Instant,
     ) -> io::Result<()> {
+        use std::ops::ControlFlow;
         use tokio::io::AsyncReadExt;
         let mut buf = [0_u8; 1024];
         loop {
@@ -636,7 +644,7 @@ mod tests {
                     "the socket read reached its time limit",
                 ));
             }
-            match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
+            let result = match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
                 Err(_) => {
                     return Err(probe_deadline_error(
                         "the socket read reached its time limit",
@@ -648,13 +656,18 @@ mod tests {
                             "the socket read reached its time limit",
                         ));
                     }
-                    match result {
-                        Ok(0) => return Ok(()),
-                        Ok(count) => bytes.extend_from_slice(&buf[..count]),
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(error) => return Err(error),
-                    }
+                    result
                 }
+            };
+            if let ControlFlow::Break(outcome) = xtask_common::stub_io::step_read_bytes(
+                bytes,
+                &buf,
+                result,
+                |_| ControlFlow::Continue(()),
+                |_| Ok(()),
+                |error| ControlFlow::Break(Err(error)),
+            ) {
+                return outcome;
             }
         }
     }
