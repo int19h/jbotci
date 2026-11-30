@@ -1010,6 +1010,22 @@ fn lexical_word_for_source_expansion(
     }
 }
 
+/// A stored headword must be one word without silent separator punctuation.
+#[requires(true)]
+#[ensures(true)]
+fn valid_single_word_headword(
+    headword: &str,
+    cancellation: &CancellationToken,
+) -> Result<Option<Word>, jbotci_interrupt::Interrupted> {
+    let Some(word) = lexical_word_for_source_expansion(headword, cancellation)? else {
+        return Ok(None);
+    };
+    if !headword_gaps_are_lojban_orthography(headword, std::slice::from_ref(word.span())) {
+        return Ok(None);
+    }
+    Ok(Some(word))
+}
+
 #[requires(true)]
 #[ensures(ret.kind == word.kind())]
 fn word_identity(word: &Word) -> WordKey {
@@ -1037,10 +1053,7 @@ fn headword_matches_key_word(
     key_word: &WordKey,
     cancellation: &CancellationToken,
 ) -> Result<bool, jbotci_interrupt::Interrupted> {
-    if !vlacku_headword_has_morphology(headword) {
-        return Ok(false);
-    }
-    let Some(headword) = lexical_word_for_source_expansion(headword, cancellation)? else {
+    let Some(headword) = valid_single_word_headword(headword, cancellation)? else {
         return Ok(false);
     };
     Ok(&word_identity(&headword) == key_word)
@@ -1944,7 +1957,7 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
         for candidate in &candidates {
             let morphology_allows_sources = match candidate.as_data() {
                 data!(VlackuCandidate::Entry { entry, .. }) => {
-                    lexical_word_for_source_expansion(entry.word, &options.cancellation)?.is_some()
+                    valid_single_word_headword(entry.word, &options.cancellation)?.is_some()
                 }
                 data!(VlackuCandidate::Missing { .. }) => admission == SourceAdmission::Always,
             };
@@ -3210,6 +3223,27 @@ mod tests {
         let missing = search(dictionary, &[VlackuRequest::valsi("klabajra")], &gismu_only);
         assert_eq!(words(&missing.cards), vec!["klama", "bajra"]);
         assert_eq!(missing.outcome, VlackuOutcome::ValidMissing);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_invalid_stored_lujvo_does_not_expand_sources() {
+        let dictionary = synthetic_dictionary(leak_slice(vec![
+            synthetic_entry("klabajra!", WordType::Lujvo),
+            synthetic_entry("klama", WordType::Gismu),
+            synthetic_entry("bajra", WordType::Gismu),
+        ]));
+        let output = search(
+            dictionary,
+            &[VlackuRequest::valsi("klabajra!")],
+            &VlackuSearchOptions::default().with_data(data! {
+                count: usize::MAX,
+                decompose_lujvo: true,
+            }),
+        );
+        assert_eq!(words(&output.cards), ["klabajra!"]);
+        assert!(output.cards[0].invalid_lojban_word);
     }
 
     #[test]
