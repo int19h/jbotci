@@ -1312,14 +1312,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "generated bracket rendering uses this as a mutable TreeVisitor accumulator; stack/root balance is controlled by TreeVisitor enter/exit calls and output tests",
     ),
     (
-        "crates/jbotci-output/src/diagnostic_bound.rs:AllocProbe",
-        "zero-sized test global allocator wrapper has no state to validate",
-    ),
-    (
-        "crates/jbotci-output/src/diagnostic_bound.rs:Count",
-        "stack-only fmt::Write byte counter is valid for every usize count",
-    ),
-    (
         "crates/jbotci-output/src/indentation.rs:InvalidIndentation",
         "The unit error marker carries no data and has no invalid state.",
     ),
@@ -1382,14 +1374,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/sexpr.rs:FlattenFrame",
         "private S-expression flatten traversal frame; stack sequencing controls pending and flattened child flow",
-    ),
-    (
-        "crates/jbotci-output/src/styled.rs:StyledBuilder",
-        "private accumulator for styled lines; StyledText checks the finished line and segment invariants",
-    ),
-    (
-        "crates/jbotci-output/src/styled.rs:TextStyle",
-        "color, italic, and strikethrough are independent attributes; every combination has a defined ANSI rendering",
     ),
     (
         "crates/jbotci-output/src/trace.rs:TraceRenderOptions",

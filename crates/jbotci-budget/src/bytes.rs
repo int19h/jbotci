@@ -32,20 +32,6 @@ struct BudgetState {
     used: AtomicUsize,
 }
 
-/// Heap bytes one [`OutputBudget`] allocates for its shared `Arc` state.
-#[requires(true)]
-#[ensures(ret >= std::mem::size_of::<BudgetState>() + 2 * std::mem::size_of::<usize>())]
-pub fn budget_heap_overhead() -> usize {
-    let counts = std::alloc::Layout::new::<[AtomicUsize; 2]>();
-    let state = std::alloc::Layout::new::<BudgetState>();
-    counts
-        .extend(state)
-        .expect("Arc<BudgetState> layout fits in usize")
-        .0
-        .pad_to_align()
-        .size()
-}
-
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub struct OutputBudget {
@@ -198,14 +184,6 @@ impl BudgetedWriter {
         self.state
             .as_ref()
             .map_or(&[], |state| state.bytes.as_slice())
-    }
-
-    #[requires(true)]
-    #[ensures(self.state.is_none() -> ret == 0)]
-    pub fn capacity(&self) -> usize {
-        self.state
-            .as_ref()
-            .map_or(0, |state| state.bytes.capacity())
     }
 }
 impl Write for BudgetedWriter {
@@ -477,13 +455,5 @@ mod count_tests {
             }
             assert!(writer.write_all(b"a").is_err());
         }
-        assert!(
-            budget_heap_overhead()
-                >= std::mem::size_of::<BudgetState>() + 2 * std::mem::size_of::<usize>()
-        );
-        let mut writer = OutputBudget::new(ByteLimit::new(16).unwrap()).writer();
-        assert_eq!(writer.capacity(), 0);
-        writer.write_all(b"abc").unwrap();
-        assert!(writer.capacity() >= 3 && writer.capacity() <= 16);
     }
 }

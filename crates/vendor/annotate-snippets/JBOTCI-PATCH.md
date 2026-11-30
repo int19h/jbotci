@@ -23,20 +23,6 @@ Before the layout limit applies, the renderer still allocates in:
 - `normalize_whitespace`, which copies a source line or unstyled title when it contains a replaced character;
 - `draw_line` (copying the trimmed visible slice of a source line), `maybe_anonymized` (formatting line numbers), and per-snippet/per-line scratch collections during graphics layout.
 
-The same patch reserves exact vector capacity before the layout limit.
-`SourceMap::new` counts lines, then allocates that many line records.
-`annotated_lines` does the same for annotated lines and for each line's annotations.
-`normalize_whitespace` counts the normalized bytes, then allocates that many.
-`draw_line` allocates the visible copy at that size.
-`StyledBuffer` reserves the exact row length before it writes a cell when a finite layout limit is active, and `put_repeat` reserves repeated underline and bar ranges in one checked step.
-`render_snippet_annotations` sorts unique active multiline depths with `sort_unstable_by_key`, avoiding a merge buffer.
-`format_origin` and the line-number text reserve exact capacity too.
-`Snippet::annotations` and `Group::reserve_elements` reserve the exact element count.
-`src/renderer/heap.rs` computes a provable upper bound on every allocation for one snippet, including merge-sort scratch for `sort_by_key`, `StyledBuffer` storage, and rendered output bytes.
-The server preflight adds these sizes.
-When the sum exceeds the remaining budget, the preflight refuses the input.
-A larger charge is allowed. A smaller charge is not.
-
 A short message borrows each primary label.
 The renderer appends that label and its separator straight to the layout buffer.
 It does not build an owned copy of the label text before the layout limit applies.

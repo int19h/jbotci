@@ -5631,3 +5631,99 @@ fn gentufa_toolbar_fit_comparison_is_exact() {
         GentufaToolbarLayout::ThreeRows
     );
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn switching_gentufa_output_alone_sends_no_compute_request_and_keeps_meta_in_step() {
+    start_recording_compute_channels();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let navigator_slot = Rc::new(Cell::new(None::<Navigator>));
+        let history: Rc<dyn History> = Rc::new(dioxus::history::MemoryHistory::with_initial_path(
+            "/gentufa?text=coi",
+        ));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history.clone())
+            .with_root_context(navigator_slot.clone());
+        let flush_dom = |dom: &mut VirtualDom| {
+            for _ in 0..4 {
+                dom.render_immediate_to_vec();
+            }
+        };
+        dom.rebuild_in_place();
+        flush_dom(&mut dom);
+
+        let navigator = navigator_slot.get().expect("mounted gentufa navigator");
+        let gentufa_requests = || {
+            recorded_compute_channels()
+                .into_iter()
+                .filter(|channel| channel == COMPUTE_CHANNEL_GENTUFA)
+                .count()
+        };
+        assert_eq!(gentufa_requests(), 1, "initial gentufa load computes once");
+
+        for (path, tab_id) in [
+            ("/gentufa?text=coi&output=plain", "gentufa-text-tab-plain"),
+            ("/gentufa?text=coi&output=ipa", "gentufa-text-tab-ipa"),
+            ("/gentufa?text=coi", "gentufa-text-tab-groups"),
+        ] {
+            let target = parse_test_route("", path);
+            dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+            flush_dom(&mut dom);
+            let html = dioxus::ssr::render(&dom);
+            let tab = html
+                .split(&format!("id=\"{tab_id}\""))
+                .nth(1)
+                .and_then(|tail| tail.split('>').next())
+                .expect("rendered gentufa text output tab");
+            assert!(tab.contains("aria-selected=\"true\""), "{path}: {tab}");
+            assert_eq!(
+                gentufa_requests(),
+                1,
+                "switching output to {path} must not send a compute request"
+            );
+        }
+
+        let changed_text = parse_test_route("", "/gentufa?text=mi+klama&output=ipa");
+        dom.in_scope(ScopeId::ROOT, || navigator.push(changed_text));
+        flush_dom(&mut dom);
+        assert_eq!(
+            gentufa_requests(),
+            2,
+            "changing gentufa text still triggers a compute request"
+        );
+
+        // Page metadata keeps the parsed description and social image while
+        // updating the canonical URL for every text-output tab.
+        let base_route = parse_test_route("", "/gentufa?text=coi");
+        let WebRoute::Gentufa(base_state) = &base_route.web_route else {
+            panic!("expected gentufa route");
+        };
+        let parsed = jbotci_web_core::parse_gentufa_for_web(&GentufaWebRequest {
+            text: base_state.text.clone(),
+            options: GentufaWebOptions::default(),
+        });
+        let computed_meta = build_gentufa_page_meta_from_result("", base_state, &parsed);
+        for path in [
+            "/gentufa?text=coi",
+            "/gentufa?text=coi&output=plain",
+            "/gentufa?text=coi&output=ipa",
+        ] {
+            let route = parse_test_route("", path);
+            let resolved = document_meta_for_route("", &route, Some(&computed_meta));
+            assert_eq!(resolved.title, computed_meta.title);
+            assert_eq!(resolved.description, computed_meta.description);
+            assert_eq!(resolved.image, computed_meta.image);
+            assert_eq!(resolved.canonical_url, path);
+        }
+        let other_route = parse_test_route("", "/gentufa?text=mi+klama&output=plain");
+        assert_eq!(
+            document_meta_for_route("", &other_route, Some(&computed_meta)),
+            route_document_meta("", &other_route)
+        );
+    }));
+    stop_recording_compute_channels();
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}

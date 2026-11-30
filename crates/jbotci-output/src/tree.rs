@@ -302,7 +302,7 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
     tree: &GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     Ok(generated_root_projection(
@@ -310,7 +310,7 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
             tree,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?)),
     ))
@@ -430,12 +430,12 @@ pub(crate) fn recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
     let mut visitor = SyntaxTreeBuilder::<RecoveredSyntaxRenderModel>::new_recovered(
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         &recovered.errors,
     );
     recovered.parse_tree.visit_in_order(&mut visitor);
@@ -525,11 +525,11 @@ pub(crate) fn with_indicators_tree_value(
     word: &WithIndicators<WordLike>,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
     match word.as_data() {
         data!(WithIndicators::Plain(word_like)) => {
-            morphology_tree_value(word_like, source, options, max_leaf_bytes)
+            morphology_tree_value(word_like, source, options, leaf_budget)
         }
         data!(WithIndicators::Emphasized {
             bahe,
@@ -538,7 +538,7 @@ pub(crate) fn with_indicators_tree_value(
         }) => {
             let mut entries = vec![TreeEntry {
                 label: Some("bahe"),
-                value: word_tree_value(bahe, source, options, max_leaf_bytes)?,
+                value: word_tree_value(bahe, source, options, leaf_budget)?,
             }];
             if !extra_bahe.is_empty() {
                 entries.push(TreeEntry {
@@ -546,14 +546,14 @@ pub(crate) fn with_indicators_tree_value(
                     value: TreeValue::Collection(
                         extra_bahe
                             .iter()
-                            .map(|bahe| word_tree_value(bahe, source, options, max_leaf_bytes))
+                            .map(|bahe| word_tree_value(bahe, source, options, leaf_budget))
                             .collect::<Result<Vec<_>, _>>()?,
                     ),
                 });
             }
             entries.push(TreeEntry {
                 label: None,
-                value: morphology_tree_value(word_like, source, options, max_leaf_bytes)?,
+                value: morphology_tree_value(word_like, source, options, leaf_budget)?,
             });
             Ok(TreeValue::Node(TreeNode {
                 constructor: "Emphasized",
@@ -570,7 +570,7 @@ pub(crate) fn with_indicators_tree_value(
             let mut entries = vec![
                 TreeEntry {
                     label: None,
-                    value: with_indicators_tree_value(base, source, options, max_leaf_bytes)?,
+                    value: with_indicators_tree_value(base, source, options, leaf_budget)?,
                 },
                 TreeEntry {
                     label: Some("indicator"),
@@ -579,20 +579,14 @@ pub(crate) fn with_indicators_tree_value(
                         indicator,
                         source,
                         options,
-                        max_leaf_bytes,
+                        leaf_budget,
                     )?,
                 },
             ];
             if let Some(nai) = nai {
                 entries.push(TreeEntry {
                     label: Some("nai"),
-                    value: modified_word_tree_value(
-                        nai_bahe,
-                        nai,
-                        source,
-                        options,
-                        max_leaf_bytes,
-                    )?,
+                    value: modified_word_tree_value(nai_bahe, nai, source, options, leaf_budget)?,
                 });
             }
             Ok(TreeValue::Node(TreeNode {
@@ -610,14 +604,14 @@ fn modified_word_tree_value(
     word: &Word,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
     if bahe.is_empty() {
-        word_tree_value(word, source, options, max_leaf_bytes)
+        word_tree_value(word, source, options, leaf_budget)
     } else {
         let mut entries = vec![TreeEntry {
             label: Some("bahe"),
-            value: word_tree_value(&bahe[0], source, options, max_leaf_bytes)?,
+            value: word_tree_value(&bahe[0], source, options, leaf_budget)?,
         }];
         if bahe.len() > 1 {
             entries.push(TreeEntry {
@@ -625,14 +619,14 @@ fn modified_word_tree_value(
                 value: TreeValue::Collection(
                     bahe[1..]
                         .iter()
-                        .map(|bahe| word_tree_value(bahe, source, options, max_leaf_bytes))
+                        .map(|bahe| word_tree_value(bahe, source, options, leaf_budget))
                         .collect::<Result<Vec<_>, _>>()?,
                 ),
             });
         }
         entries.push(TreeEntry {
             label: None,
-            value: word_tree_value(word, source, options, max_leaf_bytes)?,
+            value: word_tree_value(word, source, options, leaf_budget)?,
         });
         Ok(TreeValue::Node(TreeNode {
             constructor: "Emphasized",
@@ -647,14 +641,9 @@ pub(crate) fn word_tree_value(
     word: &Word,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    morphology_tree_value(
-        &WordLike::bare(word.clone()),
-        source,
-        options,
-        max_leaf_bytes,
-    )
+    morphology_tree_value(&WordLike::bare(word.clone()), source, options, leaf_budget)
 }
 
 #[requires(true)]
@@ -663,9 +652,9 @@ pub(crate) fn morphology_tree_value(
     word_like: &WordLike,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    let mut visitor = MorphologyTreeBuilder::new(source, options, max_leaf_bytes);
+    let mut visitor = MorphologyTreeBuilder::new(source, options, leaf_budget);
     word_like.visit_in_order(&mut visitor);
     visitor.finish()
 }
@@ -676,13 +665,13 @@ fn generated_syntax_tree_value(
     tree: &GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new(
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     );
     tree.visit_in_order(&mut visitor);
@@ -695,13 +684,13 @@ fn raw_generated_syntax_tree_value(
     tree: &GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let mut visitor = SyntaxTreeBuilder::<RawGeneratedSyntaxRenderModel>::new(
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     );
     tree.visit_in_order(&mut visitor);
@@ -730,7 +719,7 @@ trait SyntaxRenderModel {
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Result<TreeValue, OutputError>;
 
     #[requires(true)]
@@ -747,7 +736,7 @@ trait SyntaxRenderModel {
         node: Self::Node<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
         syntax_index: Option<&Self::Index<'tree>>,
     ) -> Result<Option<TreeValue>, OutputError>;
 
@@ -779,11 +768,11 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Result<TreeValue, OutputError> {
         match atom {
             GeneratedSyntaxAtomRef::Token(word) => {
-                with_indicators_tree_value(word.as_indicators(), source, options, max_leaf_bytes)
+                with_indicators_tree_value(word.as_indicators(), source, options, leaf_budget)
             }
         }
     }
@@ -806,7 +795,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         node: Self::Node<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
         syntax_index: Option<&Self::Index<'tree>>,
     ) -> Result<Option<TreeValue>, OutputError> {
         match node {
@@ -814,24 +803,18 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
                 text,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?)),
-            GeneratedSyntaxNodeRef::TextBodySyntax(text) => {
-                Ok(Some(generated_text_body_tree_value(
-                    text,
-                    source,
-                    options,
-                    max_leaf_bytes,
-                    syntax_index,
-                )?))
-            }
+            GeneratedSyntaxNodeRef::TextBodySyntax(text) => Ok(Some(
+                generated_text_body_tree_value(text, source, options, leaf_budget, syntax_index)?,
+            )),
             GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(statement) => {
                 Ok(Some(generated_multiple_na_fragment_tree_value(
                     statement,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?))
             }
@@ -840,7 +823,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
                     statement,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?))
             }
@@ -849,7 +832,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
                     statement,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?))
             }
@@ -858,7 +841,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
                     statement,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?))
             }
@@ -929,9 +912,9 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Result<TreeValue, OutputError> {
-        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, max_leaf_bytes)
+        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, leaf_budget)
     }
 
     fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
@@ -946,7 +929,7 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
         _node: Self::Node<'tree>,
         _source: &str,
         _options: TreeRenderOptions,
-        _max_leaf_bytes: &crate::budget::OutputBudget,
+        _leaf_budget: &crate::budget::OutputBudget,
         _syntax_index: Option<&Self::Index<'tree>>,
     ) -> Result<Option<TreeValue>, OutputError> {
         Ok(None)
@@ -981,10 +964,10 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Result<TreeValue, OutputError> {
         let RecoveredSyntaxAtomRef::Token(token) = atom;
-        with_indicators_tree_value(token.as_indicators(), source, options, max_leaf_bytes)
+        with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
     }
 
     fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
@@ -1004,7 +987,7 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
         _node: Self::Node<'tree>,
         _source: &str,
         _options: TreeRenderOptions,
-        _max_leaf_bytes: &crate::budget::OutputBudget,
+        _leaf_budget: &crate::budget::OutputBudget,
         _syntax_index: Option<&Self::Index<'tree>>,
     ) -> Result<Option<TreeValue>, OutputError> {
         Ok(None)
@@ -1025,7 +1008,7 @@ fn generated_syntax_subtree_value<T>(
     value: &T,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<Option<TreeValue>, OutputError>
 where
@@ -1034,7 +1017,7 @@ where
     let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new(
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     );
     value.visit_in_order(&mut visitor);
@@ -1047,14 +1030,14 @@ fn required_generated_syntax_subtree_value_with_index<T>(
     value: &T,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError>
 where
     T: GeneratedSyntaxAstTreeNode,
 {
     Ok(
-        generated_syntax_subtree_value(value, source, options, max_leaf_bytes, syntax_index)?
+        generated_syntax_subtree_value(value, source, options, leaf_budget, syntax_index)?
             .expect("generated syntax atom tree walk produced a root"),
     )
 }
@@ -1065,7 +1048,7 @@ fn generated_text_tree_value(
     text: &GeneratedTextSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let generated_model::TextSyntax {
@@ -1082,7 +1065,7 @@ fn generated_text_tree_value(
         "leading_nai",
         leading_nai
             .iter()
-            .map(|token| generated_token_tree_value(token, source, options, max_leaf_bytes))
+            .map(|token| generated_token_tree_value(token, source, options, leaf_budget))
             .collect::<Result<Vec<_>, _>>()?,
     ) {
         entries.push(entry);
@@ -1091,7 +1074,7 @@ fn generated_text_tree_value(
         "leading_cmevla",
         leading_cmevla
             .iter()
-            .map(|token| generated_token_tree_value(token, source, options, max_leaf_bytes))
+            .map(|token| generated_token_tree_value(token, source, options, leaf_budget))
             .collect::<Result<Vec<_>, _>>()?,
     ) {
         entries.push(entry);
@@ -1105,7 +1088,7 @@ fn generated_text_tree_value(
                     indicator,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )
             })
@@ -1119,7 +1102,7 @@ fn generated_text_tree_value(
             leading_free_modifiers,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ) {
@@ -1132,7 +1115,7 @@ fn generated_text_tree_value(
                 connective,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         });
@@ -1143,7 +1126,7 @@ fn generated_text_tree_value(
         paragraphs.as_deref(),
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
 
@@ -1159,7 +1142,7 @@ fn generated_text_body_tree_value(
     text: &generated_model::TextBodySyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let mut entries = Vec::new();
@@ -1169,7 +1152,7 @@ fn generated_text_body_tree_value(
         text.paragraphs.as_deref(),
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
     Ok(TreeValue::Node(TreeNode {
@@ -1186,7 +1169,7 @@ fn append_generated_text_body_entries(
     paragraphs: Option<&generated_model::TextParagraphsSyntax>,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     let mut paragraph_values = paragraphs
@@ -1196,7 +1179,7 @@ fn append_generated_text_body_entries(
                 paragraph,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )
         })
@@ -1207,7 +1190,7 @@ fn append_generated_text_body_entries(
             &mut paragraph_values,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?;
     }
@@ -1240,7 +1223,7 @@ fn generated_free_modifier_tree_values_with_index(
     free_modifiers: &[Arc<generated_model::FreeModifierSyntax>],
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<Vec<TreeValue>, OutputError> {
     free_modifiers
@@ -1250,7 +1233,7 @@ fn generated_free_modifier_tree_values_with_index(
                 free_modifier,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )
         })
@@ -1264,7 +1247,7 @@ fn prepend_generated_leading_i_statement_value(
     paragraph_values: &mut Vec<TreeValue>,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     if paragraph_values.is_empty() {
@@ -1273,7 +1256,7 @@ fn prepend_generated_leading_i_statement_value(
             None,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?);
         return Ok(());
@@ -1286,7 +1269,7 @@ fn prepend_generated_leading_i_statement_value(
         first_paragraph,
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
     Ok(())
@@ -1299,7 +1282,7 @@ fn generated_prepend_marker_to_paragraph_value(
     paragraph: TreeValue,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     match paragraph {
@@ -1322,7 +1305,7 @@ fn generated_prepend_marker_to_paragraph_value(
                     value,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?;
             }
@@ -1335,7 +1318,7 @@ fn generated_prepend_marker_to_paragraph_value(
                     &mut node,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?;
                 return Ok(TreeValue::Node(node));
@@ -1357,7 +1340,7 @@ fn generated_prepend_marker_to_paragraph_value(
                             None,
                             source,
                             options,
-                            max_leaf_bytes,
+                            leaf_budget,
                             syntax_index,
                         )?,
                     },
@@ -1370,7 +1353,7 @@ fn generated_prepend_marker_to_paragraph_value(
                 statement_value.as_ref().map(|entry| entry.value.clone()),
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?;
             match statement_position {
@@ -1398,7 +1381,7 @@ fn generated_prepend_marker_to_paragraph_value(
                 *value,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         )),
@@ -1409,7 +1392,7 @@ fn generated_prepend_marker_to_paragraph_value(
                     None,
                     source,
                     options,
-                    max_leaf_bytes,
+                    leaf_budget,
                     syntax_index,
                 )?);
             } else {
@@ -1421,7 +1404,7 @@ fn generated_prepend_marker_to_paragraph_value(
                         first_item,
                         source,
                         options,
-                        max_leaf_bytes,
+                        leaf_budget,
                         syntax_index,
                     )?,
                 );
@@ -1433,7 +1416,7 @@ fn generated_prepend_marker_to_paragraph_value(
             Some(value),
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         ),
     }
@@ -1452,14 +1435,14 @@ fn prepend_generated_marker_to_paragraph_node(
     node: &mut TreeNode,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     node.entries.insert(
         0,
         TreeEntry {
             label: Some("i"),
-            value: generated_token_tree_value(&marker.i, source, options, max_leaf_bytes)?,
+            value: generated_token_tree_value(&marker.i, source, options, leaf_budget)?,
         },
     );
     attach_generated_marker_to_niho_paragraph_statement(
@@ -1467,7 +1450,7 @@ fn prepend_generated_marker_to_paragraph_node(
         node,
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
     Ok(())
@@ -1480,7 +1463,7 @@ fn attach_generated_marker_to_niho_paragraph_statement(
     node: &mut TreeNode,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     let Some(statement_position) = node.entries.iter().position(|entry| entry.label.is_none())
@@ -1491,7 +1474,7 @@ fn attach_generated_marker_to_niho_paragraph_statement(
                 marker,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         });
@@ -1506,7 +1489,7 @@ fn attach_generated_marker_to_niho_paragraph_statement(
         statement,
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
     Ok(())
@@ -1518,7 +1501,7 @@ fn generated_niho_marker_paragraph_statement_value(
     marker: &generated_model::LeadingIStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     Ok(TreeValue::Node(TreeNode {
@@ -1527,7 +1510,7 @@ fn generated_niho_marker_paragraph_statement_value(
             marker,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     }))
@@ -1539,7 +1522,7 @@ fn generated_niho_marker_paragraph_statement_entries(
     marker: &generated_model::LeadingIStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<Vec<TreeEntry>, OutputError> {
     let mut entries = Vec::new();
@@ -1550,7 +1533,7 @@ fn generated_niho_marker_paragraph_statement_entries(
                 connective,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         });
@@ -1561,7 +1544,7 @@ fn generated_niho_marker_paragraph_statement_entries(
             &marker.free_modifiers,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ) {
@@ -1577,7 +1560,7 @@ fn attach_generated_marker_to_paragraph_statement_value(
     statement: TreeValue,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     match statement {
@@ -1587,7 +1570,7 @@ fn attach_generated_marker_to_paragraph_statement_value(
                 &mut node,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?;
             prepend_generated_paragraph_statement_free_modifiers(
@@ -1595,7 +1578,7 @@ fn attach_generated_marker_to_paragraph_statement_value(
                 &mut node,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?;
             Ok(TreeValue::Node(node))
@@ -1607,7 +1590,7 @@ fn attach_generated_marker_to_paragraph_statement_value(
                 *value,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         )),
@@ -1616,7 +1599,7 @@ fn attach_generated_marker_to_paragraph_statement_value(
                 marker,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?;
             entries.push(TreeEntry { label: None, value });
@@ -1635,7 +1618,7 @@ fn set_generated_paragraph_statement_connective(
     node: &mut TreeNode,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     if let Some(position) = node
@@ -1661,7 +1644,7 @@ fn set_generated_paragraph_statement_connective(
                 connective,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         },
@@ -1676,14 +1659,14 @@ fn prepend_generated_paragraph_statement_free_modifiers(
     node: &mut TreeNode,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<(), OutputError> {
     let mut marker_free_modifiers = generated_free_modifier_tree_values_with_index(
         &marker.free_modifiers,
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )?;
     if marker_free_modifiers.is_empty() {
@@ -1750,7 +1733,7 @@ fn generated_paragraph_with_marker_value(
     statement: Option<TreeValue>,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     Ok(TreeValue::Node(TreeNode {
@@ -1762,7 +1745,7 @@ fn generated_paragraph_with_marker_value(
                 statement,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         }],
@@ -1776,16 +1759,11 @@ fn generated_paragraph_statement_with_marker_value(
     statement: Option<TreeValue>,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
-    let mut entries = generated_leading_i_statement_entries(
-        marker,
-        source,
-        options,
-        max_leaf_bytes,
-        syntax_index,
-    )?;
+    let mut entries =
+        generated_leading_i_statement_entries(marker, source, options, leaf_budget, syntax_index)?;
     match statement {
         Some(TreeValue::Node(mut node)) if node.constructor == "ParagraphStatement" => {
             entries.extend(std::mem::take(&mut node.entries));
@@ -1811,12 +1789,12 @@ fn generated_leading_i_statement_entries(
     marker: &generated_model::LeadingIStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<Vec<TreeEntry>, OutputError> {
     let mut entries = vec![TreeEntry {
         label: Some("i"),
-        value: generated_token_tree_value(&marker.i, source, options, max_leaf_bytes)?,
+        value: generated_token_tree_value(&marker.i, source, options, leaf_budget)?,
     }];
     if let Some(connective) = &marker.connective {
         entries.push(TreeEntry {
@@ -1825,7 +1803,7 @@ fn generated_leading_i_statement_entries(
                 connective,
                 source,
                 options,
-                max_leaf_bytes,
+                leaf_budget,
                 syntax_index,
             )?,
         });
@@ -1836,7 +1814,7 @@ fn generated_leading_i_statement_entries(
             &marker.free_modifiers,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ) {
@@ -1851,7 +1829,7 @@ fn generated_multiple_na_fragment_tree_value(
     statement: &generated_model::FragmentStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let generated_model::FragmentStatementSyntax::MultipleNaFragment(statement) = statement else {
@@ -1859,34 +1837,24 @@ fn generated_multiple_na_fragment_tree_value(
             statement,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         );
     };
     let mut entries = vec![
         TreeEntry {
             label: None,
-            value: generated_token_tree_value(
-                &statement.first_na,
-                source,
-                options,
-                max_leaf_bytes,
-            )?,
+            value: generated_token_tree_value(&statement.first_na, source, options, leaf_budget)?,
         },
         TreeEntry {
             label: None,
-            value: generated_token_tree_value(
-                &statement.second_na,
-                source,
-                options,
-                max_leaf_bytes,
-            )?,
+            value: generated_token_tree_value(&statement.second_na, source, options, leaf_budget)?,
         },
     ];
     for token in &statement.additional_na {
         entries.push(TreeEntry {
             label: None,
-            value: generated_token_tree_value(token, source, options, max_leaf_bytes)?,
+            value: generated_token_tree_value(token, source, options, leaf_budget)?,
         });
     }
     Ok(TreeValue::Node(TreeNode {
@@ -1901,7 +1869,7 @@ fn generated_single_na_fragment_tree_value(
     statement: &generated_model::FragmentStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let generated_model::FragmentStatementSyntax::SingleNaFragment(statement) = statement else {
@@ -1909,14 +1877,14 @@ fn generated_single_na_fragment_tree_value(
             statement,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         );
     };
     let statement = &statement.0;
     let mut entries = vec![TreeEntry {
         label: None,
-        value: generated_token_tree_value(&statement.value, source, options, max_leaf_bytes)?,
+        value: generated_token_tree_value(&statement.value, source, options, leaf_budget)?,
     }];
     if let Some(entry) = labelled_tree_collection_entry_from_values(
         "free_modifiers",
@@ -1924,7 +1892,7 @@ fn generated_single_na_fragment_tree_value(
             &statement.free_modifiers,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ) {
@@ -1942,7 +1910,7 @@ fn generated_linked_sumti_fragment_tree_value(
     statement: &generated_model::FragmentStatementSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let generated_model::FragmentStatementSyntax::LinkedSumtiFragment(statement) = statement else {
@@ -1950,7 +1918,7 @@ fn generated_linked_sumti_fragment_tree_value(
             statement,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         );
     };
@@ -1959,7 +1927,7 @@ fn generated_linked_sumti_fragment_tree_value(
             &statement.0,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
         "Linkargs",
@@ -1988,7 +1956,7 @@ fn generated_bridi_statement_tree_value(
     statement: &generated_model::StatementBaseSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     let generated_model::StatementBaseSyntax::BridiStatement(statement) = statement else {
@@ -1996,7 +1964,7 @@ fn generated_bridi_statement_tree_value(
             statement,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         );
     };
@@ -2004,7 +1972,7 @@ fn generated_bridi_statement_tree_value(
         statement.0.as_ref(),
         source,
         options,
-        max_leaf_bytes,
+        leaf_budget,
         syntax_index,
     )
 }
@@ -2015,9 +1983,9 @@ fn generated_token_tree_value(
     token: &Token,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<TreeValue, OutputError> {
-    with_indicators_tree_value(token.as_indicators(), source, options, max_leaf_bytes)
+    with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
 }
 
 #[requires(true)]
@@ -2026,7 +1994,7 @@ fn generated_standard_statement_connective_tree_value(
     connective: &generated_model::StandardStatementConnectiveSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     Ok(collapse_value(
@@ -2034,7 +2002,7 @@ fn generated_standard_statement_connective_tree_value(
             connective,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ))
@@ -2046,7 +2014,7 @@ fn generated_paragraph_i_statement_connective_tree_value(
     connective: &generated_model::IParagraphStatementConnectiveSyntax,
     source: &str,
     options: TreeRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
     Ok(collapse_value(
@@ -2054,7 +2022,7 @@ fn generated_paragraph_i_statement_connective_tree_value(
             connective,
             source,
             options,
-            max_leaf_bytes,
+            leaf_budget,
             syntax_index,
         )?,
     ))
@@ -2091,7 +2059,7 @@ enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
 struct SyntaxTreeBuilder<'source, 'index, 'tree, M: SyntaxRenderModel> {
     source: &'source str,
     options: TreeRenderOptions,
-    max_leaf_bytes: crate::budget::OutputBudget,
+    leaf_budget: crate::budget::OutputBudget,
     syntax_index: Option<&'index M::Index<'tree>>,
     recovery_errors: Option<&'index [SyntaxError]>,
     stack: Vec<SyntaxFrame<'tree, M>>,
@@ -2111,13 +2079,13 @@ where
     fn new(
         source: &'source str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
         syntax_index: Option<&'index M::Index<'tree>>,
     ) -> Self {
         Self {
             source,
             options,
-            max_leaf_bytes: max_leaf_bytes.clone(),
+            leaf_budget: leaf_budget.clone(),
             syntax_index,
             recovery_errors: None,
             stack: Vec::new(),
@@ -2134,13 +2102,13 @@ where
     fn new_recovered(
         source: &'source str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
         recovery_errors: &'index [SyntaxError],
     ) -> Self {
         Self {
             source,
             options,
-            max_leaf_bytes: max_leaf_bytes.clone(),
+            leaf_budget: leaf_budget.clone(),
             syntax_index: None,
             recovery_errors: Some(recovery_errors),
             stack: Vec::new(),
@@ -2306,7 +2274,7 @@ where
             node_ref,
             self.source,
             self.options,
-            &self.max_leaf_bytes,
+            &self.leaf_budget,
             self.syntax_index,
         ) {
             Ok(Some(value)) => value,
@@ -2410,7 +2378,7 @@ where
     fn visit_atom(&mut self, atom: Self::Atom) {
         self.last_position = M::atom_end_position(atom);
         self.recovery_projection.separate();
-        match M::atom_tree_value(atom, self.source, self.options, &self.max_leaf_bytes) {
+        match M::atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
             Ok(value) => self.push_value(value),
             Err(error) => {
                 self.render_error = Some(error);
@@ -2451,7 +2419,7 @@ where
             item,
             errors,
             self.source,
-            &self.max_leaf_bytes,
+            &self.leaf_budget,
             crate::recovered::LeafEncoding::JsonString,
         ) {
             Ok(item) => self.push_value(TreeValue::Error {
@@ -3024,7 +2992,7 @@ impl TreeRenderer<'_> {
                 self.output.write_all(b"\x1b[9m")?;
             }
         }
-        crate::json_writer::write_json_string(&mut self.output, text)?;
+        serde_json::to_writer(&mut self.output, text).map_err(crate::json_writer::json_io_error)?;
         if self.color {
             if error || elided {
                 self.output.write_all(b"\x1b[29m")?;
@@ -3251,7 +3219,7 @@ enum MorphologyFrame {
 struct MorphologyTreeBuilder<'source> {
     source: &'source str,
     options: TreeRenderOptions,
-    max_leaf_bytes: crate::budget::OutputBudget,
+    leaf_budget: crate::budget::OutputBudget,
     stack: Vec<MorphologyFrame>,
     root: Option<TreeValue>,
     limit_error: Option<OutputError>,
@@ -3263,12 +3231,12 @@ impl<'source> MorphologyTreeBuilder<'source> {
     fn new(
         source: &'source str,
         options: TreeRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Self {
         Self {
             source,
             options,
-            max_leaf_bytes: max_leaf_bytes.clone(),
+            leaf_budget: leaf_budget.clone(),
             stack: Vec::new(),
             root: None,
             limit_error: None,
@@ -3301,15 +3269,14 @@ impl<'source> MorphologyTreeBuilder<'source> {
     #[ensures(true)]
     fn copy_quote(&mut self, text: &str) -> Result<String, OutputError> {
         let trimmed = text.trim();
-        let Some(bytes) = crate::json_writer::json_string_body_len_within(
-            trimmed,
-            self.max_leaf_bytes.remaining(),
-        ) else {
+        let Some(bytes) =
+            crate::json_writer::json_string_body_len_within(trimmed, self.leaf_budget.remaining())
+        else {
             return Err(OutputError::Limit {
-                limit: self.max_leaf_bytes.limit(),
+                limit: self.leaf_budget.limit(),
             });
         };
-        self.max_leaf_bytes
+        self.leaf_budget
             .copy_accounted(trimmed, bytes)
             .map_err(|error| OutputError::Limit { limit: error.limit })
     }
@@ -3618,7 +3585,7 @@ mod tests {
     #[ensures(true)]
     fn a_quoted_tree_literal_keeps_the_original_control() {
         let value = TreeValue::Verbatim {
-            text: "a\u{85}b".to_owned(),
+            text: "a\u{1b}b\u{7f}\u{85}c".to_owned(),
             span: None,
         };
         for color in [false, true] {
@@ -3630,12 +3597,13 @@ mod tests {
                 },
                 None,
             );
-            assert!(output.contains("\\u0085"), "{output:?}");
-            assert!(!output.contains('\u{85}'), "{output:?}");
+            assert!(output.contains("\\u001b"), "{output:?}");
+            assert!(output.contains('\u{7f}'), "{output:?}");
+            assert!(output.contains('\u{85}'), "{output:?}");
             let plain = strip_style(&output);
             let literal = quoted_literal(&plain);
             let decoded: String = serde_json::from_str(literal).expect("decode literal");
-            assert_eq!(decoded, "a\u{85}b");
+            assert_eq!(decoded, "a\u{1b}b\u{7f}\u{85}c");
         }
     }
 

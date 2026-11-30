@@ -3775,6 +3775,37 @@ pub(super) async fn compute_request_json(
     promise_to_string(js_compute_request(channel, request_json)).await
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static RECORDED_COMPUTE_CHANNELS: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn start_recording_compute_channels() {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        *channels.borrow_mut() = Some(Vec::new());
+    });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn recorded_compute_channels() -> Vec<String> {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| channels.borrow().clone().unwrap_or_default())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn stop_recording_compute_channels() {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        *channels.borrow_mut() = None;
+    });
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(!channel.is_empty())]
 #[requires(!request_json.is_empty())]
@@ -3783,6 +3814,12 @@ pub(super) async fn compute_request_json(
     channel: &str,
     request_json: &str,
 ) -> Result<String, String> {
+    #[cfg(test)]
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        if let Some(channels) = channels.borrow_mut().as_mut() {
+            channels.push(channel.to_owned());
+        }
+    });
     let _ = channel;
     jbotci_web_core::run_web_compute_request_json(request_json).map_err(|error| error.to_string())
 }

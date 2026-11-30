@@ -345,6 +345,11 @@ fn render_gentufa(
             }));
         }
         GentufaFormat::Brackets | GentufaFormat::Plain => {
+            let layout = if input.format == GentufaFormat::Plain {
+                TextLayout::Plain
+            } else {
+                TextLayout::Groups
+            };
             let options = BracketRenderOptions {
                 color: color_policy.stdout,
                 phonemes: phoneme_options,
@@ -354,27 +359,16 @@ fn render_gentufa(
                 insert_hair_space: false,
                 show_elided: input.show_elided,
             };
-            if input.format == GentufaFormat::Plain {
-                let rendered = pretty_generated_model_plain_with_limit(
-                    &generated_model,
-                    &text,
-                    options,
-                    render_limits.text,
-                    cancellation,
-                )
-                .map_err(interruptible_output_error)?;
-                writeln!(stdout, "{}", visible_bracket_rendering(&rendered))?;
-            } else {
-                let rendered = pretty_generated_model_brackets_with_limit(
-                    &generated_model,
-                    &text,
-                    options,
-                    render_limits.text,
-                    cancellation,
-                )
-                .map_err(interruptible_output_error)?;
-                writeln!(stdout, "{}", visible_bracket_rendering(&rendered))?;
-            }
+            let rendered = pretty_generated_model_text_with_limit(
+                &generated_model,
+                &text,
+                layout,
+                options,
+                render_limits.text,
+                cancellation,
+            )
+            .map_err(interruptible_output_error)?;
+            writeln!(stdout, "{}", visible_bracket_rendering(&rendered))?;
         }
         GentufaFormat::Raw => {
             write_debug_output(&mut stdout, &generated_model, input.indent)?;
@@ -458,6 +452,11 @@ fn render_recovered_gentufa_output(
             );
         }
         GentufaFormat::Brackets | GentufaFormat::Plain => {
+            let layout = if input.format == GentufaFormat::Plain {
+                TextLayout::Plain
+            } else {
+                TextLayout::Groups
+            };
             let options = BracketRenderOptions {
                 color,
                 phonemes,
@@ -467,25 +466,15 @@ fn render_recovered_gentufa_output(
                 insert_hair_space: false,
                 show_elided: input.show_elided,
             };
-            let rendered = if input.format == GentufaFormat::Plain {
-                pretty_recovered_syntax_plain_with_limit(
-                    recovered,
-                    source,
-                    options,
-                    render_limits.text,
-                    cancellation,
-                )
-                .map_err(interruptible_output_error)?
-            } else {
-                pretty_recovered_syntax_brackets_with_limit(
-                    recovered,
-                    source,
-                    options,
-                    render_limits.text,
-                    cancellation,
-                )
-                .map_err(interruptible_output_error)?
-            };
+            let rendered = pretty_recovered_syntax_text_with_limit(
+                recovered,
+                source,
+                layout,
+                options,
+                render_limits.text,
+                cancellation,
+            )
+            .map_err(interruptible_output_error)?;
             bounded_format(
                 format_args!("{}\n", visible_bracket_rendering(&rendered)),
                 render_limits.text,

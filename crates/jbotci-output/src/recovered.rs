@@ -298,7 +298,7 @@ pub fn pretty_recovered_morphology_brackets_with_limit(
     let leaves = crate::budget::OutputBudget::new(limit);
     let context = brackets::BracketContext {
         options,
-        max_leaf_bytes: leaves.clone(),
+        leaf_budget: leaves.clone(),
     };
     let children =
         recovered_morphology_sequence(recovered, source, &leaves, LeafEncoding::Terminal)?
@@ -313,7 +313,13 @@ pub fn pretty_recovered_morphology_brackets_with_limit(
             })
             .collect::<Result<Vec<_>, _>>()?;
     let value = sexpr::flatten(sexpr::node(children));
-    sexpr::render_bracketed_with_limit(&value, options, limit, cancellation)
+    sexpr::render_text_with_limit(
+        &value,
+        sexpr::TextLayout::Groups,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -657,12 +663,12 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
         source: &'source str,
         errors: &'errors [SyntaxError],
         options: BracketRenderOptions,
-        max_leaf_bytes: &crate::budget::OutputBudget,
+        leaf_budget: &crate::budget::OutputBudget,
     ) -> Self {
         Self {
             context: brackets::BracketContext {
                 options,
-                max_leaf_bytes: max_leaf_bytes.clone(),
+                leaf_budget: leaf_budget.clone(),
             },
             source,
             errors,
@@ -782,7 +788,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
             item,
             self.errors,
             self.source,
-            &self.context.max_leaf_bytes,
+            &self.context.leaf_budget,
             LeafEncoding::Terminal,
         ) {
             Ok(item) => self.push(recovery_error_sexpr(&item)),
@@ -808,16 +814,17 @@ pub fn pretty_recovered_syntax_brackets_with_options(
     )
 }
 
-/// Render recovered brackets until `cancellation` is set.
+/// Render recovered brackets or plain text until `cancellation` is set.
 ///
 /// The recovered tree visitor cannot abort mid-walk. The flag is read before
 /// the walk and again when the walk returns; a set flag discards the s-expression
 /// instead of rendering it. The string writer also reads the flag at each node.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-pub fn pretty_recovered_syntax_brackets_with_limit(
+pub fn pretty_recovered_syntax_text_with_limit(
     recovered: &RecoveredSyntaxParse,
     source: &str,
+    layout: sexpr::TextLayout,
     options: BracketRenderOptions,
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
@@ -828,9 +835,10 @@ pub fn pretty_recovered_syntax_brackets_with_limit(
     // The conversion takes the tree by value. Each token is a shared pointer.
     // The quote text stays in that pointer. The leaf copy uses the byte limit.
     if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return crate::pretty_generated_model_brackets_with_limit(
+        return crate::pretty_generated_model_text_with_limit(
             &valid,
             source,
+            layout,
             options,
             limit,
             cancellation,
@@ -846,7 +854,26 @@ pub fn pretty_recovered_syntax_brackets_with_limit(
         return Err(OutputError::Interrupted);
     }
     let value = sexpr::flatten(visitor.finish()?);
-    sexpr::render_bracketed_with_limit(&value, options, limit, cancellation)
+    sexpr::render_text_with_limit(&value, layout, options, limit, cancellation)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn pretty_recovered_syntax_brackets_with_limit(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, OutputError> {
+    pretty_recovered_syntax_text_with_limit(
+        recovered,
+        source,
+        sexpr::TextLayout::Groups,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -886,8 +913,8 @@ pub fn pretty_recovered_syntax_source_fragment_pair_with_options(
     }
     let value = recovered_flat_bracket_sexpr(recovered, source, options)?;
     Ok((
-        sexpr::render_bracketed_source_fragments_with_options(&value, options),
-        sexpr::render_plain_source_fragments_with_options(&value, options),
+        sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Groups, options),
+        sexpr::render_source_fragments_with_options(&value, sexpr::TextLayout::Plain, options),
     ))
 }
 
@@ -929,31 +956,14 @@ pub fn pretty_recovered_syntax_plain_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    if cancellation.is_cancelled() {
-        return Err(OutputError::Interrupted);
-    }
-    // The conversion takes the tree by value. Each token is a shared pointer.
-    // The quote text stays in that pointer. The leaf copy uses the byte limit.
-    if let Ok(valid) = recovered.parse_tree.as_ref().clone().try_into_valid() {
-        return crate::pretty_generated_model_plain_with_limit(
-            &valid,
-            source,
-            options,
-            limit,
-            cancellation,
-        );
-    }
-    let leaves = crate::budget::OutputBudget::new(limit);
-    let mut visitor = RecoveredBracketBuilder::new(source, &recovered.errors, options, &leaves);
-    jbotci_syntax::generated_model::recovered::TreeNode::visit_in_order(
-        recovered.parse_tree.as_ref(),
-        &mut visitor,
-    );
-    if cancellation.is_cancelled() {
-        return Err(OutputError::Interrupted);
-    }
-    let value = sexpr::flatten(visitor.finish()?);
-    sexpr::render_plain_with_limit(&value, options, limit, cancellation)
+    pretty_recovered_syntax_text_with_limit(
+        recovered,
+        source,
+        sexpr::TextLayout::Plain,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -1169,7 +1179,7 @@ pub fn pretty_recovered_syntax_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jbotci_syntax::ParseOptions;
+    use jbotci_syntax::{ParseOptions, SyntaxErrorKind};
 
     #[requires(true)]
     #[ensures(true)]
@@ -1182,6 +1192,457 @@ mod tests {
             &ParseOptions::default(),
         )
         .expect("an uninterrupted recovered parse returns a tree")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_valid_empty_text_has_empty_bracket_renderings() {
+        let source = "le broda sa le si";
+        let recovered = parse_recovered_syntax(source);
+        assert!(recovered.errors.is_empty());
+        assert_eq!(
+            pretty_recovered_syntax_brackets_with_options(
+                &recovered,
+                source,
+                BracketRenderOptions::default(),
+            )
+            .expect("recovered syntax brackets"),
+            ""
+        );
+        assert_eq!(
+            pretty_recovered_syntax_bracket_source_fragments_with_options(
+                &recovered,
+                source,
+                BracketRenderOptions::default(),
+            )
+            .expect("recovered syntax bracket source fragments"),
+            Vec::new()
+        );
+    }
+
+    // The streamed recovery projection and the tree projection both name every
+    // morphology error variant; a dialect expansion failure must render with the
+    // same code and message on both paths.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_morphology_json_renders_dialect_expansion_failures() {
+        let formula = format!("({})", "(mi -> mi mi) ".repeat(12).trim_end());
+        let options = jbotci_morphology::MorphologyOptions::default()
+            .try_with_dialect_definition(
+                &jbotci_dialect::parse_dialect_definition(&formula).expect("formula parses"),
+            )
+            .expect("formula compiles");
+        let source = "mi do mi";
+        let recovered =
+            jbotci_morphology::segment_words_with_modifiers_recovered_with_options_and_source_id(
+                source, &options, None,
+            );
+        assert_eq!(recovered.errors.len(), 2);
+        assert!(
+            recovered
+                .errors
+                .iter()
+                .all(|error| matches!(error, MorphologyError::DialectExpansion(_))),
+            "{:?}",
+            recovered.errors
+        );
+        let json: Value = serde_json::from_str(
+            &compact_recovered_morphology_json_string_with_options(
+                &recovered,
+                source,
+                JsonRenderOptions::default(),
+            )
+            .expect("morphology JSON"),
+        )
+        .expect("valid morphology JSON");
+        let items = json.as_array().expect("morphology sequence");
+        assert_eq!(items.len(), 3);
+        for (item, error_index, span) in [(&items[0], 0, [0, 2]), (&items[2], 1, [6, 8])] {
+            assert_eq!(item["Error"]["span"], serde_json::json!(span));
+            assert_eq!(item["Error"]["error_index"], error_index);
+            assert_eq!(
+                item["Error"]["diagnostic_code"],
+                "morphology.dialect-expansion-limit"
+            );
+            assert_eq!(
+                item["Error"]["expected"],
+                serde_json::json!([recovered.errors[error_index].to_string()])
+            );
+        }
+        assert_eq!(items[1]["PlainWord"]["Cmavo"]["phonemes"], "do");
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_object().is_some())]
+    fn recovered_syntax_json(source: &str, recovered: &RecoveredSyntaxParse) -> Value {
+        serde_json::from_str(
+            &compact_recovered_syntax_json_string_with_options(
+                recovered,
+                source,
+                JsonRenderOptions::default(),
+            )
+            .expect("recovered syntax JSON"),
+        )
+        .expect("valid recovered syntax JSON")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_error_objects<'value>(
+        value: &'value Value,
+        errors: &mut Vec<&'value Map<String, Value>>,
+    ) {
+        match value {
+            Value::Object(object) => {
+                if let Some(Value::Object(error)) = object.get("Error") {
+                    errors.push(error);
+                    return;
+                }
+                for child in object.values() {
+                    collect_error_objects(child, errors);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_error_objects(item, errors);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn count_error_source_fragments(fragments: &[crate::BracketSourceFragment]) -> usize {
+        fragments
+            .iter()
+            .map(|fragment| match fragment {
+                crate::BracketSourceFragment::Text { role, .. } => {
+                    usize::from(*role == crate::BracketSourceFragmentRole::Error)
+                }
+                crate::BracketSourceFragment::Span { children, .. } => {
+                    count_error_source_fragments(children)
+                }
+            })
+            .sum()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn count_construct_source_fragments(
+        fragments: &[crate::BracketSourceFragment],
+        expected: crate::BracketSourceConstruct,
+    ) -> usize {
+        fragments
+            .iter()
+            .map(|fragment| match fragment {
+                crate::BracketSourceFragment::Text { .. } => 0,
+                crate::BracketSourceFragment::Span {
+                    constructs,
+                    children,
+                    ..
+                } => {
+                    usize::from(constructs.contains(&expected))
+                        + count_construct_source_fragments(children, expected)
+                }
+            })
+            .sum()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bracket_source_fragments_retain_filterable_grammar_constructs() {
+        for source in ["mi viska le mlatu", "mi ku i do viska le mlatu"] {
+            let recovered = parse_recovered_syntax(source);
+            let bracket_fragments = pretty_recovered_syntax_bracket_source_fragments_with_options(
+                &recovered,
+                source,
+                BracketRenderOptions::default(),
+            )
+            .expect("bracket source fragments");
+            let plain_fragments = pretty_recovered_syntax_plain_source_fragments_with_options(
+                &recovered,
+                source,
+                BracketRenderOptions::default(),
+            )
+            .expect("plain source fragments");
+
+            for (kind, fragments) in [("bracket", &bracket_fragments), ("plain", &plain_fragments)]
+            {
+                assert!(
+                    count_construct_source_fragments(
+                        fragments,
+                        crate::BracketSourceConstruct::Sumti,
+                    ) > 0,
+                    "sumti boundaries must survive flattening for {kind} fragments of {source:?}",
+                );
+                assert!(
+                    count_construct_source_fragments(
+                        fragments,
+                        crate::BracketSourceConstruct::BridiTail,
+                    ) > 0,
+                    "bridi-tail boundaries must survive flattening for {kind} fragments of {source:?}",
+                );
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.0.is_empty() && ret.1.0 <= ret.1.1)]
+    fn syntax_error_code_and_span(error: &SyntaxError) -> (&'static str, (usize, usize)) {
+        match error {
+            SyntaxError::NotImplemented => ("syntax.not-implemented", (0, 0)),
+            SyntaxError::Interrupted => ("syntax.interrupted", (0, 0)),
+            SyntaxError::Parse {
+                kind,
+                byte_start,
+                byte_end,
+                ..
+            } => (kind.code(), (*byte_start, *byte_end)),
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_mi_ku_i_do_preserves_both_statements_and_the_error_position() {
+        let source = "mi ku i do";
+        let recovered = parse_recovered_syntax(source);
+
+        let brackets = pretty_recovered_syntax_brackets_with_options(
+            &recovered,
+            source,
+            BracketRenderOptions::default(),
+        )
+        .expect("brackets");
+        assert_eq!(brackets, "([mi ‼ku‼] [.i do])");
+
+        let leaves = crate::budget::OutputBudget::unlimited();
+        let mut bracket_builder = RecoveredBracketBuilder::new(
+            source,
+            &recovered.errors,
+            BracketRenderOptions::default(),
+            &leaves,
+        );
+        jbotci_syntax::generated_model::recovered::TreeNode::visit_in_order(
+            recovered.parse_tree.as_ref(),
+            &mut bracket_builder,
+        );
+        let bracket_tree = bracket_builder.finish().expect("bracket tree");
+        let mut error_leaves = Vec::new();
+        collect_error_sexprs(&bracket_tree, &mut error_leaves);
+        assert_eq!(error_leaves.len(), 1);
+        let (text, range) = error_leaves[0];
+        assert_eq!(text, "ku");
+        assert_eq!(
+            range.map(|range| (range.byte_start, range.byte_end)),
+            Some((3, 5))
+        );
+
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_refs: false,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let mi = tree.find("Cmavo @[0‥2) \"mi\"").expect("initial mi");
+        let error = tree.find("Error @[3‥5) \"ku\"").expect("ku error");
+        let following = tree
+            .find("ParagraphStatement @[6‥10)")
+            .expect("following statement");
+        let do_word = tree.find("Cmavo @[8‥10) \"do\"").expect("following do");
+        assert!(tree.starts_with("ParagraphStatementSequence"));
+        assert!(
+            mi < error && error < following && following < do_word,
+            "{tree}"
+        );
+
+        let json = recovered_syntax_json(source, &recovered);
+        let root = json
+            .get("ParagraphStatementSequence")
+            .and_then(Value::as_object)
+            .expect("paragraph statement sequence");
+        let initial = root
+            .get("value")
+            .and_then(Value::as_array)
+            .expect("initial statement values");
+        assert_eq!(initial[0]["Cmavo"]["phonemes"], "mi");
+        assert_eq!(initial[1]["Error"]["span"], serde_json::json!([3, 5]));
+        assert_eq!(initial[1]["Error"]["text"], "ku");
+        let following = root["following"].as_array().expect("following statements");
+        assert_eq!(following.len(), 1);
+        assert_eq!(
+            following[0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
+            "i"
+        );
+        assert_eq!(
+            following[0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
+            "do"
+        );
+
+        let raw = pretty_recovered_syntax_raw(&recovered, Some(Indentation::compact()));
+        assert!(raw.starts_with("TextSyntax {"), "{raw}");
+        assert!(raw.contains("Prefix(RecoveredPrefix { errors: [SkippedTokens { error_index: 0"));
+        assert!(raw.contains("byte_start: 3, byte_end: 5"));
+        assert!(raw.contains("FollowingParagraphStatementSyntax"));
+        assert!(raw.contains("text: \"mi\""));
+        assert!(raw.contains("text: \"do\""));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn collect_error_sexprs<'expr>(
+        expr: &'expr sexpr::SExpr,
+        errors: &mut Vec<(&'expr str, Option<BracketSourceRange>)>,
+    ) {
+        match expr {
+            sexpr::SExpr::Leaf {
+                text,
+                range,
+                role: sexpr::LeafRole::Error,
+            } => errors.push((text, *range)),
+            sexpr::SExpr::Leaf { .. } => {}
+            sexpr::SExpr::Node { children, .. } => {
+                for child in children {
+                    collect_error_sexprs(child, errors);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_eof_error_keeps_prefix_and_zero_width_markers() {
+        let source = "mi viska lo";
+        let recovered = parse_recovered_syntax(source);
+        assert!(matches!(
+            recovered.errors.as_slice(),
+            [SyntaxError::Parse {
+                kind: SyntaxErrorKind::IncompleteSumti,
+                byte_start: 11,
+                byte_end: 11,
+                ..
+            }]
+        ));
+
+        let brackets = pretty_recovered_syntax_brackets_with_options(
+            &recovered,
+            source,
+            BracketRenderOptions::default(),
+        )
+        .expect("brackets");
+        assert_eq!(brackets, "(mi [víska {lo ‼‼}])");
+
+        let source_fragments = pretty_recovered_syntax_bracket_source_fragments_with_options(
+            &recovered,
+            source,
+            BracketRenderOptions::default(),
+        )
+        .expect("bracket source fragments");
+        assert_eq!(count_error_source_fragments(&source_fragments), 1);
+
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_refs: false,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        assert!(tree.starts_with("BridiWithLeadingTerms @[0‥11)"), "{tree}");
+        let mi = tree.find("Cmavo @[0‥2) \"mi\"").expect("mi prefix");
+        let viska = tree.find("Gismu @[3‥8) \"víska\"").expect("viska prefix");
+        let lo = tree.find("Cmavo @[9‥11) \"lo\"").expect("lo prefix");
+        let marker = tree.find("Error @[11‥11) \"\"").expect("missing marker");
+        assert!(mi < viska && viska < lo && lo < marker, "{tree}");
+        assert_eq!(tree.matches("Error @[11‥11) \"\"").count(), 1, "{tree}");
+
+        let json = recovered_syntax_json(source, &recovered);
+        assert_eq!(
+            json["BridiWithLeadingTerms"]["leading_terms"][0]["Cmavo"]["phonemes"],
+            "mi"
+        );
+        assert_eq!(
+            json["BridiWithLeadingTerms"]["bridi_tail"]["SelbriSimpleBridiTail"]["selbri"]["Gismu"]
+                ["phonemes"],
+            "víska"
+        );
+        let mut errors = Vec::new();
+        collect_error_objects(&json, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors
+                .iter()
+                .all(|error| error["span"] == serde_json::json!([11, 11]))
+        );
+        assert!(errors.iter().all(|error| error["text"] == ""));
+        assert!(errors.iter().all(|error| error["error_index"] == 0));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_two_errors_link_json_to_diagnostics_in_source_order() {
+        let source = "mi ku i do ku i mi klama";
+        let recovered = parse_recovered_syntax(source);
+        assert_eq!(recovered.errors.len(), 2);
+
+        let brackets = pretty_recovered_syntax_brackets_with_options(
+            &recovered,
+            source,
+            BracketRenderOptions::default(),
+        )
+        .expect("brackets");
+        assert_eq!(brackets, "([mi ‼ku‼] [{.i do} ‼ku‼ {.i (mi kláma)}])");
+
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_refs: false,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let first = tree.find("Error @[3‥5) \"ku\"").expect("first error");
+        let do_word = tree.find("Cmavo @[8‥10) \"do\"").expect("middle statement");
+        let second = tree.find("Error @[11‥13) \"ku\"").expect("second error");
+        let klama = tree
+            .find("Gismu @[19‥24) \"kláma\"")
+            .expect("final statement");
+        assert!(
+            first < do_word && do_word < second && second < klama,
+            "{tree}"
+        );
+
+        let json = recovered_syntax_json(source, &recovered);
+        let mut errors = Vec::new();
+        collect_error_objects(&json, &mut errors);
+        assert_eq!(errors.len(), 2);
+        for (source_order, error) in errors.iter().enumerate() {
+            let error_index = error["error_index"].as_u64().expect("error index") as usize;
+            assert_eq!(error_index, source_order);
+            let (code, (start, end)) = syntax_error_code_and_span(&recovered.errors[error_index]);
+            assert_eq!(error["diagnostic_code"], code);
+            assert_eq!(error["span"], serde_json::json!([start, end]));
+            assert_eq!(error["text"], "ku");
+        }
+        assert_eq!(
+            json["ParagraphStatementSequence"]["following"][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
+                ["bridi_tail"]["Gismu"]["phonemes"],
+            "kláma"
+        );
     }
 
     #[requires(true)]
@@ -1511,7 +1972,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn a_control_in_a_quote_is_a_visible_escape() {
-        let source = "mi nelci zoi gy.a\u{1b}b\u{80}.gy";
+        let source = "mi nelci zoi gy.a\u{1b}b\u{07}\u{7f}\u{80}.gy";
         let tree = parse_generated_syntax(source);
         let cancel = jbotci_interrupt::CancellationToken::never();
         let limit = crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit");
@@ -1529,8 +1990,12 @@ mod tests {
             )
             .expect("control quote plain");
             for rendered in [&bracketed, &plain] {
-                assert!(rendered.contains("a\\u{1b}b\\u{80}"), "{rendered:?}");
-                assert!(!rendered.contains('\u{80}'), "{rendered:?}");
+                assert!(
+                    rendered.contains("a\\u{1b}b\\u{7}\u{7f}\u{80}"),
+                    "{rendered:?}"
+                );
+                assert!(rendered.contains('\u{7f}'), "{rendered:?}");
+                assert!(rendered.contains('\u{80}'), "{rendered:?}");
                 if !color {
                     assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
                 }

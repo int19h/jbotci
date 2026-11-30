@@ -8,36 +8,110 @@ use std::io::{self, Write};
 #[allow(unused_imports)]
 use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 
+/// Byte-counting `Write` sink with an optional upper bound.
+///
+/// Transforms write once against `impl Write` and measure their exact encoded
+/// length by writing into this sink.
+#[invariant(limit.is_none_or(|limit| *count <= limit))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CountingSink {
+    count: usize,
+    limit: Option<usize>,
+}
+
+impl CountingSink {
+    #[requires(true)]
+    #[ensures(ret.count == 0 && ret.limit.is_none())]
+    pub(crate) fn unbounded() -> Self {
+        new!(CountingSink {
+            count: 0,
+            limit: None,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.count == 0 && ret.limit == Some(limit))]
+    pub(crate) fn limited(limit: usize) -> Self {
+        new!(CountingSink {
+            count: 0,
+            limit: Some(limit),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.count)]
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Write for CountingSink {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|written| *written == buf.len()) || ret.is_err())]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let next = self
+            .count
+            .checked_add(buf.len())
+            .ok_or_else(output_too_large)?;
+        if self.limit.is_some_and(|limit| next > limit) {
+            return Err(output_too_large());
+        }
+        *self = (*self).with_data(data! { count: next });
+        Ok(buf.len())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok())]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Color and text attributes for one visible run.
 ///
 /// `color` is the opening ANSI color sequence, such as `"\x1b[35m"`.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[invariant(
+    color.is_none_or(|code| code.starts_with("\x1b[") && code.ends_with('m')),
+    "a style color must be an ANSI SGR sequence"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextStyle {
     pub(crate) color: Option<&'static str>,
     pub(crate) italic: bool,
     pub(crate) strikethrough: bool,
 }
 
+impl Default for TextStyle {
+    #[requires(true)]
+    #[ensures(!ret.is_styled())]
+    fn default() -> Self {
+        new!(TextStyle {
+            color: None,
+            italic: false,
+            strikethrough: false,
+        })
+    }
+}
+
 impl TextStyle {
     #[requires(true)]
     #[ensures(ret.color.is_some() && !ret.italic && !ret.strikethrough)]
     pub(crate) fn for_depth(depth: usize) -> Self {
-        Self {
+        new!(TextStyle {
             color: Some(ansi_color_for_depth(depth)),
             italic: false,
             strikethrough: false,
-        }
+        })
     }
 
     #[requires(true)]
     #[ensures(ret.color == Some("\x1b[91m") && !ret.italic && !ret.strikethrough)]
     pub(crate) fn error_marker() -> Self {
-        Self {
+        new!(TextStyle {
             color: Some("\x1b[91m"),
             italic: false,
             strikethrough: false,
-        }
+        })
     }
 
     #[requires(true)]
@@ -48,7 +122,7 @@ impl TextStyle {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
+#[ensures(ret.starts_with("\x1b[") && ret.ends_with('m'))]
 pub(crate) fn ansi_color_for_depth(depth: usize) -> &'static str {
     match depth % 6 {
         0 => "\x1b[35m",
@@ -87,8 +161,8 @@ impl LineBreak {
 /// One visible run on a line.
 ///
 /// The text is not empty and holds no line break. A run of only whitespace
-/// has the default style. The serializer escapes other C0 controls, DEL, and
-/// C1 controls when it writes the run.
+/// has the default style. The serializer escapes other C0 controls when it
+/// writes the run.
 ///
 /// The builder checks the appended piece. Whole-text scans live in the
 /// expensive invariants.
@@ -147,10 +221,10 @@ const RESET_BYTES: &[u8] = b"\x1b[0m";
 impl StyledText {
     /// Write the document.
     ///
-    /// CR and LF stay line breaks. Every other C0 control, DEL, and every C1
-    /// control is a visible `\u{...}` escape, in color mode and in plain mode.
-    /// Color mode may also write its own ANSI sequences. Those sequences are
-    /// the only raw ESC bytes.
+    /// CR, LF, and horizontal tab stay raw. Every other C0 control is written
+    /// as a visible `\u{...}` escape, in color mode and in plain mode. Color
+    /// mode may also write its own ANSI sequences. Those sequences are the
+    /// only raw ESC bytes.
     #[requires(true)]
     #[ensures(true)]
     #[expensive_ensures(
@@ -166,7 +240,7 @@ impl StyledText {
 
     /// Write the document into a byte budget and stop when the caller cancels.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
     pub(crate) fn write_limited(
         &self,
         color: bool,
@@ -223,7 +297,22 @@ struct ByteAccount {
     open: TextStyle,
 }
 
-#[invariant(true)]
+#[invariant(
+    error.is_none() || account.is_some(),
+    "only a budgeted builder can record a budget error"
+)]
+#[invariant(
+    error.is_none() || current.is_empty(),
+    "a failed builder keeps no open line"
+)]
+#[invariant(
+    finished.last().is_none_or(|line| line.ending.is_some()),
+    "every closed line ends with a break"
+)]
+#[invariant(
+    current.len() < 2 || current[current.len() - 2].style != current[current.len() - 1].style,
+    "adjacent segments on the current line differ in style"
+)]
 pub(crate) struct StyledBuilder {
     finished: Vec<StyledLine>,
     current: Vec<StyledSegment>,
@@ -233,32 +322,43 @@ pub(crate) struct StyledBuilder {
 
 impl StyledBuilder {
     #[requires(true)]
-    #[ensures(ret.finished.is_empty() && ret.current.is_empty())]
+    #[ensures(ret.finished.is_empty() && ret.current.is_empty() && ret.error.is_none())]
     pub(crate) fn new() -> Self {
-        Self {
+        new!(StyledBuilder {
             finished: Vec::new(),
             current: Vec::new(),
             account: None,
             error: None,
-        }
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn mutate<R>(&mut self, update: impl FnOnce(&mut StyledBuilderData) -> R) -> R {
+        let mut data = std::mem::replace(self, Self::new()).into_data();
+        let result = update(&mut data);
+        *self = Self::from_data(data);
+        result
     }
 
     /// Reject text once the serialized form would pass `limit`.
     ///
     /// `color` selects the same ANSI bytes the serializer writes.
-    #[requires(limit > 0)]
-    #[ensures(true)]
+    #[requires(limit > 0 && self.finished.is_empty() && self.current.is_empty() && self.error.is_none())]
+    #[ensures(self.account.is_some())]
     pub(crate) fn set_byte_budget(&mut self, limit: usize, color: bool) {
         let limit = crate::budget::ByteLimit::new(limit).expect("positive byte budget");
-        self.account = Some(new!(ByteAccount {
-            budget: crate::budget::OutputBudget::new(limit),
-            color,
-            open: TextStyle::default(),
-        }));
+        self.mutate(|data| {
+            data.account = Some(new!(ByteAccount {
+                budget: crate::budget::OutputBudget::new(limit),
+                color,
+                open: TextStyle::default(),
+            }));
+        });
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ok() == self.error.is_none())]
     pub(crate) fn check_budget(&self) -> io::Result<()> {
         if self.error.is_some() {
             Err(output_too_large())
@@ -271,7 +371,12 @@ impl StyledBuilder {
     /// lose their style. An adjacent CR and LF with no text between them
     /// become one CR LF break.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(
+        old(self.error.is_some())
+            -> (self.error.is_some()
+                && self.finished.len() == old(self.finished.len())
+                && self.current.is_empty())
+    )]
     pub(crate) fn push_text(&mut self, text: &str, style: TextStyle) {
         if self.error.is_some() {
             return;
@@ -293,7 +398,12 @@ impl StyledBuilder {
     /// A space that would start a line, or sit immediately before a line
     /// break, is not a separator. The caller passes that fact.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(
+        old(self.error.is_some())
+            -> (self.error.is_some()
+                && self.finished.len() == old(self.finished.len())
+                && self.current.is_empty())
+    )]
     pub(crate) fn push_separator(&mut self, next_starts_with_break: bool) {
         if next_starts_with_break || self.current.is_empty() {
             return;
@@ -305,51 +415,58 @@ impl StyledBuilder {
     #[ensures(self.current.is_empty())]
     #[ensures(self.finished.last().is_none_or(|line| line.ending.is_some()))]
     #[ensures(self.finished.len() < 2 || self.finished[self.finished.len() - 2].ending.is_some())]
+    #[ensures(
+        old(self.error.is_some())
+            -> (self.error.is_some()
+                && self.finished.len() == old(self.finished.len())
+                && self.current.is_empty())
+    )]
     pub(crate) fn end_line(&mut self, ending: LineBreak) {
         if self.error.is_some() {
-            self.current.clear();
             return;
         }
-        if self.current.is_empty()
-            && ending == LineBreak::Lf
-            && self
-                .finished
-                .last()
-                .is_some_and(|line| line.ending == Some(LineBreak::Cr))
-        {
-            if !self.try_charge(1) {
-                self.error = Some(output_too_large());
+        self.mutate(|data| {
+            if data.current.is_empty()
+                && ending == LineBreak::Lf
+                && data
+                    .finished
+                    .last()
+                    .is_some_and(|line| line.ending == Some(LineBreak::Cr))
+            {
+                if !try_charge_account(&mut data.account, 1) {
+                    data.error = Some(output_too_large());
+                    return;
+                }
+                let line = data.finished.pop().expect("previous line");
+                data.finished
+                    .push(line.with_data(data! { ending: Some(LineBreak::CrLf) }));
                 return;
             }
-            let line = self.finished.pop().expect("previous line");
-            self.finished
-                .push(line.with_data(data! { ending: Some(LineBreak::CrLf) }));
-            return;
-        }
-        let reset = self
-            .account
-            .as_ref()
-            .map(|account| {
-                if account.color && account.open.is_styled() {
-                    RESET_BYTES.len()
-                } else {
-                    0
-                }
-            })
-            .unwrap_or(0);
-        if !self.try_charge(reset + ending.as_str().len()) {
-            self.current.clear();
-            self.error = Some(output_too_large());
-            return;
-        }
-        if let Some(account) = self.account.take() {
-            self.account = Some(account.with_data(data! { open: TextStyle::default() }));
-        }
-        let segments = std::mem::take(&mut self.current);
-        self.finished.push(new!(StyledLine {
-            segments,
-            ending: Some(ending),
-        }));
+            let reset = data
+                .account
+                .as_ref()
+                .map(|account| {
+                    if account.color && account.open.is_styled() {
+                        RESET_BYTES.len()
+                    } else {
+                        0
+                    }
+                })
+                .unwrap_or(0);
+            if !try_charge_account(&mut data.account, reset + ending.as_str().len()) {
+                data.current.clear();
+                data.error = Some(output_too_large());
+                return;
+            }
+            if let Some(account) = data.account.take() {
+                data.account = Some(account.with_data(data! { open: TextStyle::default() }));
+            }
+            let segments = std::mem::take(&mut data.current);
+            data.finished.push(new!(StyledLine {
+                segments,
+                ending: Some(ending),
+            }));
+        });
     }
 
     #[cfg(test)]
@@ -364,11 +481,12 @@ impl StyledBuilder {
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|text| !text.lines.is_empty()) || ret.is_err())]
     #[ensures(ret.as_ref().is_ok_and(|text| text.lines.len() < 2 || text.lines[text.lines.len() - 2].ending.is_some()) || ret.is_err())]
-    pub(crate) fn try_finish(mut self) -> io::Result<StyledText> {
-        if let Some(error) = self.error.take() {
+    pub(crate) fn try_finish(self) -> io::Result<StyledText> {
+        let mut data = self.into_data();
+        if let Some(error) = data.error.take() {
             return Err(error);
         }
-        let reset = self
+        let reset = data
             .account
             .as_ref()
             .map(|account| {
@@ -379,21 +497,27 @@ impl StyledBuilder {
                 }
             })
             .unwrap_or(0);
-        if !self.try_charge(reset) {
+        if !try_charge_account(&mut data.account, reset) {
             return Err(output_too_large());
         }
-        let segments = std::mem::take(&mut self.current);
-        self.finished.push(new!(StyledLine {
+        let segments = std::mem::take(&mut data.current);
+        data.finished.push(new!(StyledLine {
             segments,
             ending: None,
         }));
         Ok(new!(StyledText {
-            lines: self.finished,
+            lines: data.finished,
         }))
     }
 
     #[requires(!text.contains('\n') && !text.contains('\r'))]
     #[ensures(self.current.len() < 2 || self.current[self.current.len() - 2].style != self.current[self.current.len() - 1].style)]
+    #[ensures(
+        old(self.error.is_some())
+            -> (self.error.is_some()
+                && self.finished.len() == old(self.finished.len())
+                && self.current.is_empty())
+    )]
     fn push_segment(&mut self, text: &str, style: TextStyle) {
         if text.is_empty() || self.error.is_some() {
             return;
@@ -403,82 +527,75 @@ impl StyledBuilder {
         } else {
             style
         };
-        let merging = self
-            .current
-            .last()
-            .is_some_and(|segment| segment.style == style);
-        if let Some(account) = self.account.as_ref() {
-            let transition = if account.color && !merging {
-                style_transition_len(account.open, style)
-            } else {
-                0
-            };
-            let room = account.budget.remaining().saturating_sub(transition);
-            let Some(text_bytes) = escaped_byte_len_within(text, room) else {
-                self.error = Some(output_too_large());
-                return;
-            };
-            let open = if merging { account.open } else { style };
-            if !self.try_charge(transition + text_bytes) {
-                self.error = Some(output_too_large());
+        self.mutate(|data| {
+            let merging = data
+                .current
+                .last()
+                .is_some_and(|segment| segment.style == style);
+            if let Some(account) = data.account.as_ref() {
+                let transition = if account.color && !merging {
+                    style_transition_len(account.open, style)
+                } else {
+                    0
+                };
+                let room = account.budget.remaining().saturating_sub(transition);
+                let Some(text_bytes) = escaped_byte_len_within(text, room) else {
+                    data.current.clear();
+                    data.error = Some(output_too_large());
+                    return;
+                };
+                let open = if merging { account.open } else { style };
+                if !try_charge_account(&mut data.account, transition + text_bytes) {
+                    data.current.clear();
+                    data.error = Some(output_too_large());
+                    return;
+                }
+                if let Some(account) = data.account.take() {
+                    data.account = Some(account.with_data(data! { open: open }));
+                }
+            }
+            if merging {
+                let segment = data.current.pop().expect("segment");
+                let mut segment_data = segment.into_data();
+                segment_data.text.push_str(text);
+                data.current.push(StyledSegment::from_data(segment_data));
                 return;
             }
-            if let Some(account) = self.account.take() {
-                self.account = Some(account.with_data(data! { open: open }));
-            }
-        }
-        if merging {
-            let segment = self.current.pop().expect("segment");
-            let mut data = segment.into_data();
-            data.text.push_str(text);
-            self.current.push(StyledSegment::from_data(data));
-            return;
-        }
-        self.current.push(new!(StyledSegment {
-            text: text.to_owned(),
-            style,
-        }));
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn try_charge(&mut self, bytes: usize) -> bool {
-        let Some(account) = self.account.take() else {
-            return true;
-        };
-        let data = account.into_data();
-        let charged = data.budget.charge(bytes).is_ok();
-        self.account = Some(ByteAccount::from_data(data));
-        charged
+            data.current.push(new!(StyledSegment {
+                text: text.to_owned(),
+                style,
+            }));
+        });
     }
 }
 
-/// C0 controls, DEL, and C1 controls, other than CR, LF, and horizontal tab.
+#[requires(true)]
+#[ensures(account.is_none() -> ret)]
+fn try_charge_account(account: &mut Option<ByteAccount>, bytes: usize) -> bool {
+    let Some(existing) = account.take() else {
+        return true;
+    };
+    let data = existing.into_data();
+    let charged = data.budget.charge(bytes).is_ok();
+    *account = Some(ByteAccount::from_data(data));
+    charged
+}
+
+/// C0 controls other than CR, LF, and horizontal tab.
 ///
 /// A horizontal tab is whitespace. It does not change terminal state.
-/// A single-line field keeps the tab byte.
-/// A JSON string is the place a raw tab is unsafe. The JSON writer emits `\t` there.
+/// A single-line field keeps the tab byte. DEL and C1 controls pass through.
 #[requires(true)]
-#[ensures(ret == (character != '\n' && character != '\r' && character != '\t' && ((character as u32) <= 0x1F || (character as u32) == 0x7F || ((character as u32) >= 0x80 && (character as u32) <= 0x9F))))]
+#[ensures(ret == (character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F))]
 pub(crate) fn is_raw_terminal_control(character: char) -> bool {
-    let code = character as u32;
-    character != '\n'
-        && character != '\r'
-        && character != '\t'
-        && (code <= 0x1F || code == 0x7F || (0x80..=0x9F).contains(&code))
+    character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F
 }
 
-/// Replace C0 controls, DEL, and C1 controls other than CR and LF with `\u{hex}`.
+/// Replace C0 controls other than CR, LF, and horizontal tab with `\u{hex}`.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> {
-    let Some(len) = owned_control_escape_len(text) else {
-        return std::borrow::Cow::Borrowed(text);
-    };
-    let mut output = String::with_capacity(len);
-    push_escaped_controls(&mut output, text);
-    debug_assert_eq!(output.len(), len);
-    std::borrow::Cow::Owned(output)
+    escape_to_cow(text, is_raw_terminal_control)
 }
 
 /// Escape one terminal field. CR and LF become `\u{hex}` too.
@@ -487,205 +604,24 @@ pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> 
 #[requires(true)]
 #[ensures(!ret.contains('\n') && !ret.contains('\r'))]
 pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
-    let Some(len) = owned_field_escape_len(text) else {
-        return std::borrow::Cow::Borrowed(text);
-    };
-    let mut output = String::with_capacity(len);
-    for character in text.chars() {
-        if is_single_line_control(character) {
-            push_control_escape(&mut output, character);
-        } else {
-            output.push(character);
-        }
-    }
-    debug_assert_eq!(output.len(), len);
-    std::borrow::Cow::Owned(output)
+    escape_to_cow(text, is_single_line_control)
 }
 
-/// Owned byte length of [`escape_terminal_field`]. Zero means the text is borrowed.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn field_escape_owned_len(text: &str) -> usize {
-    owned_field_escape_len(text).unwrap_or(0)
-}
-
-/// Byte length of the escaped field the renderer receives.
-#[requires(true)]
-#[ensures(ret >= text.len() || field_escape_owned_len(text) > 0)]
-pub(crate) fn field_kept_len(text: &str) -> usize {
-    owned_field_escape_len(text).unwrap_or(text.len())
-}
-
-/// Display width of the escaped field as computed by the diagnostic renderer.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn field_kept_width(text: &str) -> usize {
-    let mut width = 0usize;
-    for character in text.chars() {
-        let step = if is_single_line_control(character) {
-            control_escape_len(character)
-        } else {
-            annotate_snippets::renderer::char_width(character)
-        };
-        width = width.saturating_add(step);
-    }
-    width
-}
-
-/// Turn CR LF and a lone CR into LF. Escape every other terminal control.
+/// Turn CR LF and a lone CR into LF. Escape every other C0 control.
 ///
 /// Use this for a plain note. A styled note already has color bytes.
 #[requires(true)]
 #[ensures(!ret.contains('\r'))]
 pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
-    let normalized = normalize_note_breaks(text);
-    let Some(len) = owned_control_escape_len(normalized.as_ref()) else {
-        return normalized;
-    };
-    let mut escaped = String::with_capacity(len);
-    push_escaped_controls(&mut escaped, normalized.as_ref());
-    debug_assert_eq!(escaped.len(), len);
-    std::borrow::Cow::Owned(escaped)
-}
-
-/// Bytes allocated while escaping one plain note.
-///
-/// `normalized` is the break-normalized copy. Zero means that step borrows.
-/// `escaped` is the control-escaped copy. Zero means that step borrows.
-/// The two copies are live together when both are non-zero.
-#[invariant(*kept_len >= *newlines)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NoteEscapeAlloc {
-    pub normalized: usize,
-    pub escaped: usize,
-    /// Byte length of the string the renderer receives.
-    pub kept_len: usize,
-    /// Newline bytes in that string.
-    pub newlines: usize,
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn note_escape_alloc(text: &str) -> NoteEscapeAlloc {
-    let has_break = text.chars().any(|character| character == '\r');
-    let escaped = escaped_len_after_note_breaks(text);
-    let (kept_len, newlines) = kept_note_shape(text);
-    new!(NoteEscapeAlloc {
-        // `normalize_note_breaks` reserves `text.len()` bytes, including spare
-        // when a CR LF pair shrinks.
-        normalized: if has_break { text.len() } else { 0 },
-        escaped: escaped.unwrap_or(0),
-        kept_len,
-        newlines,
-    })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn kept_note_shape(text: &str) -> (usize, usize) {
-    let mut len = 0usize;
-    let mut newlines = 0usize;
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        let character = if character == '\r' {
-            if characters.peek() == Some(&'\n') {
-                characters.next();
-            }
-            '\n'
-        } else {
-            character
-        };
-        if is_raw_terminal_control(character) {
-            len += control_escape_len(character);
-        } else {
-            if character == '\n' {
-                newlines += 1;
-            }
-            len += character.len_utf8();
-        }
+    let mut sink = CountingSink::unbounded();
+    let changed = write_escaped_note(&mut sink, text).expect("unbounded count");
+    if !changed {
+        return std::borrow::Cow::Borrowed(text);
     }
-    (len, newlines)
-}
-
-/// Owned normalize bytes and an upper bound on title cells for an escaped field.
-///
-/// The primary title is normalized after escaping. A borrowed title has no
-/// normalize allocation. Cells still cover the escaped text.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn normalized_field_charge(text: &str) -> (usize, usize) {
-    let mut normalized = 0usize;
-    let mut replaced = false;
-    for character in text.chars() {
-        if is_single_line_control(character) {
-            normalized += control_escape_len(character);
-        } else {
-            if annotate_snippets::renderer::char_is_normalized(character) {
-                replaced = true;
-            }
-            normalized += annotate_snippets::renderer::normalized_char_len(character);
-        }
-    }
-    (if replaced { normalized } else { 0 }, normalized)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn owned_control_escape_len(text: &str) -> Option<usize> {
-    let mut replaced = false;
-    let mut len = 0usize;
-    for character in text.chars() {
-        if is_raw_terminal_control(character) {
-            replaced = true;
-            len += control_escape_len(character);
-        } else {
-            len += character.len_utf8();
-        }
-    }
-    replaced.then_some(len)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn owned_field_escape_len(text: &str) -> Option<usize> {
-    let mut replaced = false;
-    let mut len = 0usize;
-    for character in text.chars() {
-        if is_single_line_control(character) {
-            replaced = true;
-            len += control_escape_len(character);
-        } else {
-            len += character.len_utf8();
-        }
-    }
-    replaced.then_some(len)
-}
-
-/// Escaped length of the break-normalized note.
-/// `None` means the escape step borrows.
-#[requires(true)]
-#[ensures(true)]
-fn escaped_len_after_note_breaks(text: &str) -> Option<usize> {
-    let mut replaced = false;
-    let mut len = 0usize;
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        let character = if character == '\r' {
-            if characters.peek() == Some(&'\n') {
-                characters.next();
-            }
-            '\n'
-        } else {
-            character
-        };
-        if is_raw_terminal_control(character) {
-            replaced = true;
-            len += control_escape_len(character);
-        } else {
-            len += character.len_utf8();
-        }
-    }
-    replaced.then_some(len)
+    let mut bytes = Vec::with_capacity(sink.count());
+    write_escaped_note(&mut bytes, text).expect("vector write");
+    debug_assert_eq!(bytes.len(), sink.count());
+    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("escaped note is UTF-8"))
 }
 
 /// Turn CR LF and a lone CR into LF. Keep every other byte.
@@ -694,7 +630,15 @@ fn escaped_len_after_note_breaks(text: &str) -> Option<usize> {
 #[requires(true)]
 #[ensures(!ret.contains('\r'))]
 pub(crate) fn normalize_terminal_breaks(text: &str) -> std::borrow::Cow<'_, str> {
-    normalize_note_breaks(text)
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut sink = CountingSink::unbounded();
+    write_normalized_breaks(&mut sink, text).expect("unbounded count");
+    let mut bytes = Vec::with_capacity(sink.count());
+    write_normalized_breaks(&mut bytes, text).expect("vector write");
+    debug_assert_eq!(bytes.len(), sink.count());
+    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("normalized text is UTF-8"))
 }
 
 #[requires(true)]
@@ -704,52 +648,64 @@ fn is_single_line_control(character: char) -> bool {
 }
 
 #[requires(true)]
-#[ensures(!ret.contains('\r'))]
-fn normalize_note_breaks(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(|character| character == '\r') {
+#[ensures(true)]
+fn escape_to_cow(text: &str, should_escape: impl Fn(char) -> bool) -> std::borrow::Cow<'_, str> {
+    let mut sink = CountingSink::unbounded();
+    let escaped =
+        write_escaped_with(&mut sink, text, &should_escape, None).expect("unbounded count");
+    if !escaped {
         return std::borrow::Cow::Borrowed(text);
     }
-    let mut output = String::with_capacity(text.len());
+    let mut bytes = Vec::with_capacity(sink.count());
+    write_escaped_with(&mut bytes, text, &should_escape, None).expect("vector write");
+    debug_assert_eq!(bytes.len(), sink.count());
+    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("escaped text is UTF-8"))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn write_normalized_breaks(writer: &mut impl Write, text: &str) -> io::Result<()> {
     let mut characters = text.chars().peekable();
+    let mut utf8 = [0u8; 4];
     while let Some(character) = characters.next() {
         if character == '\r' {
             if characters.peek() == Some(&'\n') {
                 characters.next();
             }
-            output.push('\n');
+            writer.write_all(b"\n")?;
         } else {
-            output.push(character);
+            writer.write_all(character.encode_utf8(&mut utf8).as_bytes())?;
         }
     }
-    std::borrow::Cow::Owned(output)
+    Ok(())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn push_escaped_controls(output: &mut String, text: &str) {
-    let mut start = 0usize;
-    for (index, character) in text.char_indices() {
-        if !is_raw_terminal_control(character) {
-            continue;
+fn write_escaped_note(writer: &mut impl Write, text: &str) -> io::Result<bool> {
+    let mut changed = false;
+    let mut characters = text.chars().peekable();
+    let mut utf8 = [0u8; 4];
+    while let Some(character) = characters.next() {
+        if character == '\r' {
+            changed = true;
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            writer.write_all(b"\n")?;
+        } else if is_raw_terminal_control(character) {
+            changed = true;
+            write_control_escape(writer, character)?;
+        } else {
+            writer.write_all(character.encode_utf8(&mut utf8).as_bytes())?;
         }
-        output.push_str(&text[start..index]);
-        push_control_escape(output, character);
-        start = index + character.len_utf8();
     }
-    output.push_str(&text[start..]);
+    Ok(changed)
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn push_control_escape(output: &mut String, character: char) {
-    let mut bytes = [0u8; 6];
-    let len = control_escape_bytes(character, &mut bytes);
-    output.push_str(std::str::from_utf8(&bytes[..len]).expect("escape is ASCII"));
-}
-
-#[requires(true)]
+#[requires((character as u32) <= 0x1F)]
 #[ensures(ret == 5 || ret == 6)]
-pub(crate) fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usize {
+fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usize {
     let code = character as u32;
     let hex = b"0123456789abcdef";
     bytes[0] = b'\\';
@@ -767,7 +723,7 @@ pub(crate) fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usiz
     }
 }
 
-#[requires(true)]
+#[requires((character as u32) <= 0x1F)]
 #[ensures(true)]
 fn write_control_escape(output: &mut impl Write, character: char) -> io::Result<()> {
     let mut bytes = [0u8; 6];
@@ -775,34 +731,13 @@ fn write_control_escape(output: &mut impl Write, character: char) -> io::Result<
     output.write_all(&bytes[..len])
 }
 
-#[requires(true)]
-#[ensures(ret == 5 || ret == 6)]
-fn control_escape_len(character: char) -> usize {
-    if (character as u32) < 16 { 5 } else { 6 }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn escaped_byte_len(character: char) -> usize {
-    if is_raw_terminal_control(character) {
-        control_escape_len(character)
-    } else {
-        character.len_utf8()
-    }
-}
-
 /// Count escaped bytes until `room` is passed. `None` means the text is larger.
 #[requires(true)]
-#[ensures(ret.is_some_and(|len| len <= room) || ret.is_none())]
+#[ensures(ret.is_none_or(|len| len <= room))]
 pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> {
-    let mut used = 0usize;
-    for character in text.chars() {
-        used = used.saturating_add(escaped_byte_len(character));
-        if used > room {
-            return None;
-        }
-    }
-    Some(used)
+    let mut sink = CountingSink::limited(room);
+    write_escaped_with(&mut sink, text, is_raw_terminal_control, None).ok()?;
+    Some(sink.count())
 }
 
 #[requires(true)]
@@ -862,35 +797,13 @@ fn write_style_transition(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(from == to -> ret == 0)]
+#[ensures(from != to && !to.is_styled() -> ret == RESET_BYTES.len())]
+#[ensures(from != to -> ret > 0)]
 fn style_transition_len(from: TextStyle, to: TextStyle) -> usize {
-    if from == to {
-        return 0;
-    }
-    if !to.is_styled() {
-        return RESET_BYTES.len();
-    }
-    let mut len = 0usize;
-    if from.is_styled() && from.italic && !to.italic {
-        len += b"\x1b[23m".len();
-    }
-    if from.is_styled() && from.strikethrough && !to.strikethrough {
-        len += b"\x1b[29m".len();
-    }
-    if !from.is_styled() || to.color != from.color {
-        if let Some(color) = to.color {
-            len += color.len();
-        } else if from.color.is_some() {
-            len += b"\x1b[39m".len();
-        }
-    }
-    if to.italic && !from.italic {
-        len += b"\x1b[3m".len();
-    }
-    if to.strikethrough && !from.strikethrough {
-        len += b"\x1b[9m".len();
-    }
-    len
+    let mut sink = CountingSink::unbounded();
+    write_style_transition(&mut sink, from, to).expect("unbounded count");
+    sink.count()
 }
 
 #[requires(true)]
@@ -900,17 +813,30 @@ fn write_escaped(
     text: &str,
     cancellation: Option<&jbotci_interrupt::CancellationToken>,
 ) -> io::Result<()> {
+    write_escaped_with(writer, text, is_raw_terminal_control, cancellation).map(|_| ())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn write_escaped_with(
+    writer: &mut impl Write,
+    text: &str,
+    should_escape: impl Fn(char) -> bool,
+    cancellation: Option<&jbotci_interrupt::CancellationToken>,
+) -> io::Result<bool> {
     let mut start = 0usize;
     let mut since_poll = 0usize;
+    let mut escaped = false;
     for (index, character) in text.char_indices() {
         if since_poll == 1024 {
             poll(cancellation)?;
             since_poll = 0;
         }
         since_poll += 1;
-        if !is_raw_terminal_control(character) {
+        if !should_escape(character) {
             continue;
         }
+        escaped = true;
         if index > start {
             writer.write_all(text[start..index].as_bytes())?;
         }
@@ -920,7 +846,7 @@ fn write_escaped(
     if start < text.len() {
         writer.write_all(text[start..].as_bytes())?;
     }
-    Ok(())
+    Ok(escaped)
 }
 
 #[requires(true)]
@@ -955,7 +881,7 @@ fn escaped_visible_text(text: &StyledText) -> String {
     output
 }
 
-/// The output has no raw C0 or C1 control except CR, LF, and color sequences.
+/// The output has no raw C0 control except CR, LF, horizontal tab, and color sequences.
 #[requires(true)]
 #[ensures(true)]
 fn serialization_obeys_control_rule(text: &str, color: bool) -> bool {
@@ -1070,16 +996,18 @@ mod tests {
     #[ensures(true)]
     fn controls_use_the_same_visible_escape_in_both_modes() {
         let mut builder = StyledBuilder::new();
-        builder.push_text("a\u{1b}b\u{9f}\t\u{7f}", TextStyle::for_depth(0));
+        builder.push_text("a\u{1b}b\u{07}\t\u{7f}\u{9f}", TextStyle::for_depth(0));
         let document = builder.finish();
         let plain = document.serialize(false);
         let colored = document.serialize(true);
-        assert_eq!(plain, "a\\u{1b}b\\u{9f}\t\\u{7f}");
-        assert!(colored.contains("a\\u{1b}b\\u{9f}\t\\u{7f}"));
+        assert_eq!(plain, "a\\u{1b}b\\u{7}\t\u{7f}\u{9f}");
+        assert!(colored.contains("a\\u{1b}b\\u{7}\t\u{7f}\u{9f}"));
         assert!(serialization_obeys_control_rule(&plain, false));
         assert!(serialization_obeys_control_rule(&colored, true));
         assert!(!plain.chars().any(is_raw_terminal_control));
         assert!(plain.contains('\t'));
+        assert!(plain.contains('\u{7f}'));
+        assert!(plain.contains('\u{9f}'));
     }
 
     #[test]

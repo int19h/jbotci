@@ -18,13 +18,14 @@ use crate::{
     BracketRenderOptions, BracketSourceConstruct, BracketSourceFragment, BracketSourceRange,
     OutputError, sexpr, surface,
 };
+use sexpr::TextLayout;
 
 #[derive(Debug, Clone)]
 #[invariant(true)]
 pub(crate) struct BracketContext {
     pub(crate) options: BracketRenderOptions,
     /// Shared byte budget for every quote in this rendering.
-    pub(crate) max_leaf_bytes: crate::budget::OutputBudget,
+    pub(crate) leaf_budget: crate::budget::OutputBudget,
 }
 
 #[requires(true)]
@@ -56,7 +57,7 @@ pub fn pretty_morphology_brackets_with_limit(
     let leaves = crate::budget::OutputBudget::new(limit);
     let context = BracketContext {
         options,
-        max_leaf_bytes: leaves,
+        leaf_budget: leaves,
     };
     let mut children = Vec::with_capacity(words.len());
     for word_like in words {
@@ -65,7 +66,13 @@ pub fn pretty_morphology_brackets_with_limit(
         children.push(word_like_brackets(word_like, &context)?);
     }
     let sexpr = sexpr::node(children);
-    sexpr::render_bracketed_with_limit(&sexpr::flatten(sexpr), options, limit, cancellation)
+    sexpr::render_text_with_limit(
+        &sexpr::flatten(sexpr),
+        TextLayout::Groups,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -87,6 +94,22 @@ pub(crate) fn pretty_generated_model_brackets_with_options(
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|text| text.is_empty() == generated_text_is_empty(tree)) || ret.is_err())]
+pub fn pretty_generated_model_text_with_limit(
+    tree: &GeneratedTextSyntax,
+    source: &str,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, OutputError> {
+    let leaves = crate::budget::OutputBudget::new(limit);
+    let sexpr = generated_model_bracket_sexpr(tree, source, options, &leaves, cancellation)?;
+    sexpr::render_text_with_limit(&sexpr::flatten(sexpr), layout, options, limit, cancellation)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn pretty_generated_model_brackets_with_limit(
     tree: &GeneratedTextSyntax,
     source: &str,
@@ -94,9 +117,14 @@ pub fn pretty_generated_model_brackets_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let leaves = crate::budget::OutputBudget::new(limit);
-    let sexpr = generated_model_bracket_sexpr(tree, source, options, &leaves, cancellation)?;
-    sexpr::render_bracketed_with_limit(&sexpr::flatten(sexpr), options, limit, cancellation)
+    pretty_generated_model_text_with_limit(
+        tree,
+        source,
+        TextLayout::Groups,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -108,8 +136,10 @@ pub(crate) fn pretty_generated_model_bracket_source_fragments_with_options(
     options: BracketRenderOptions,
 ) -> Result<Vec<BracketSourceFragment>, OutputError> {
     let flat = generated_model_flat_bracket_sexpr(tree, source, options)?;
-    Ok(sexpr::render_bracketed_source_fragments_with_options(
-        &flat, options,
+    Ok(sexpr::render_source_fragments_with_options(
+        &flat,
+        TextLayout::Groups,
+        options,
     ))
 }
 
@@ -125,8 +155,8 @@ pub fn pretty_generated_model_source_fragment_pair_with_options(
 ) -> Result<(Vec<BracketSourceFragment>, Vec<BracketSourceFragment>), OutputError> {
     let flat = generated_model_flat_bracket_sexpr(tree, source, options)?;
     Ok((
-        sexpr::render_bracketed_source_fragments_with_options(&flat, options),
-        sexpr::render_plain_source_fragments_with_options(&flat, options),
+        sexpr::render_source_fragments_with_options(&flat, TextLayout::Groups, options),
+        sexpr::render_source_fragments_with_options(&flat, TextLayout::Plain, options),
     ))
 }
 
@@ -158,9 +188,14 @@ pub fn pretty_generated_model_plain_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let leaves = crate::budget::OutputBudget::new(limit);
-    let sexpr = generated_model_bracket_sexpr(tree, source, options, &leaves, cancellation)?;
-    sexpr::render_plain_with_limit(&sexpr::flatten(sexpr), options, limit, cancellation)
+    pretty_generated_model_text_with_limit(
+        tree,
+        source,
+        TextLayout::Plain,
+        options,
+        limit,
+        cancellation,
+    )
 }
 
 #[requires(true)]
@@ -172,8 +207,10 @@ pub fn pretty_generated_model_plain_source_fragments_with_options(
     options: BracketRenderOptions,
 ) -> Result<Vec<BracketSourceFragment>, OutputError> {
     let flat = generated_model_flat_bracket_sexpr(tree, source, options)?;
-    Ok(sexpr::render_plain_source_fragments_with_options(
-        &flat, options,
+    Ok(sexpr::render_source_fragments_with_options(
+        &flat,
+        TextLayout::Plain,
+        options,
     ))
 }
 
@@ -202,13 +239,13 @@ pub(crate) fn generated_model_bracket_sexpr(
     tree: &GeneratedTextSyntax,
     source: &str,
     options: BracketRenderOptions,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
     let _ = source;
     let context = BracketContext {
         options,
-        max_leaf_bytes: max_leaf_bytes.clone(),
+        leaf_budget: leaf_budget.clone(),
     };
     let mut visitor = GeneratedBracketVisitor::with_cancellation(&context, cancellation);
     tree.visit_in_order(&mut visitor);
@@ -509,7 +546,7 @@ fn word_like_brackets_in_context(
         }) => Ok(sexpr::node(vec![
             word_leaf(zoi, source),
             word_leaf(opening_delimiter, source),
-            quoted_text_leaf(quoted_text, &source.max_leaf_bytes)?,
+            quoted_text_leaf(quoted_text, &source.leaf_budget)?,
             word_leaf(closing_delimiter, source),
         ])),
         data!(WordLike::QuotedWords {
@@ -527,7 +564,7 @@ fn word_like_brackets_in_context(
             quoted_text,
         }) => Ok(sexpr::node(vec![
             word_leaf(marker, source),
-            quoted_text_leaf(quoted_text, &source.max_leaf_bytes)?,
+            quoted_text_leaf(quoted_text, &source.leaf_budget)?,
         ])),
         data!(WordLike::ReplacementQuote { runs, lehai }) => {
             let mut children = Vec::new();
@@ -586,17 +623,17 @@ fn word_leaf_in_context(
 #[ensures(true)]
 fn quoted_text_leaf(
     verbatim: &jbotci_morphology::Verbatim,
-    max_leaf_bytes: &crate::budget::OutputBudget,
+    leaf_budget: &crate::budget::OutputBudget,
 ) -> Result<sexpr::SExpr, OutputError> {
     // A tab stays a tab. The charge is the terminal escaped length.
     let trimmed = verbatim.text.trim();
-    let Some(bytes) = crate::styled::escaped_byte_len_within(trimmed, max_leaf_bytes.remaining())
+    let Some(bytes) = crate::styled::escaped_byte_len_within(trimmed, leaf_budget.remaining())
     else {
         return Err(OutputError::Limit {
-            limit: max_leaf_bytes.limit(),
+            limit: leaf_budget.limit(),
         });
     };
-    let text = max_leaf_bytes
+    let text = leaf_budget
         .copy_accounted(trimmed, bytes)
         .map_err(|error| OutputError::Limit { limit: error.limit })?;
     Ok(sexpr::leaf_with_range(

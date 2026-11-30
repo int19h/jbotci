@@ -7,6 +7,14 @@ use crate::{
     BracketSourceRange,
 };
 
+/// Whether structured Lojban text keeps grouping brackets or omits them.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextLayout {
+    Groups,
+    Plain,
+}
+
 #[invariant(true)]
 #[invariant(::Normal => true)]
 #[invariant(::Elided => true)]
@@ -217,10 +225,11 @@ fn attach_constructs(mut expr: SExpr, inherited: Vec<BracketSourceConstruct>) ->
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 #[expensive_ensures(ret.as_ref().is_ok_and(|text| {
-    text == &bracket_document(expr, options).serialize(options.color)
+    text == &text_document(expr, layout, options).serialize(options.color)
 }) || ret.is_err())]
-pub(crate) fn render_bracketed_with_limit(
+pub(crate) fn render_text_with_limit(
     expr: &SExpr,
+    layout: TextLayout,
     options: BracketRenderOptions,
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
@@ -229,32 +238,7 @@ pub(crate) fn render_bracketed_with_limit(
         .check()
         .map_err(|_| crate::OutputError::Interrupted)?;
     let document =
-        build_bracket_document(expr, options, cancellation, Some(limit)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                crate::OutputError::Interrupted
-            } else {
-                crate::OutputError::from_render_io(error, limit)
-            }
-        })?;
-    write_document(&document, options.color, limit, cancellation)
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-#[expensive_ensures(ret.as_ref().is_ok_and(|text| {
-    text == &plain_document(expr, options).serialize(options.color)
-}) || ret.is_err())]
-pub(crate) fn render_plain_with_limit(
-    expr: &SExpr,
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<String, crate::OutputError> {
-    cancellation
-        .check()
-        .map_err(|_| crate::OutputError::Interrupted)?;
-    let document =
-        build_plain_document(expr, options, cancellation, Some(limit)).map_err(|error| {
+        build_document(expr, layout, options, cancellation, Some(limit)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::Interrupted {
                 crate::OutputError::Interrupted
             } else {
@@ -328,7 +312,7 @@ fn bracketed_starts_with_line_break(expr: &SExpr) -> bool {
 #[ensures(ret.italic == (role == LeafRole::Elided))]
 #[ensures(ret.strikethrough == (role == LeafRole::Error))]
 fn leaf_style(depth: usize, role: LeafRole) -> TextStyle {
-    TextStyle {
+    new!(TextStyle {
         color: Some(if role == LeafRole::Error {
             "\x1b[91m"
         } else {
@@ -336,7 +320,7 @@ fn leaf_style(depth: usize, role: LeafRole) -> TextStyle {
         }),
         italic: role == LeafRole::Elided,
         strikethrough: role == LeafRole::Error,
-    }
+    })
 }
 
 #[requires(true)]
@@ -354,32 +338,26 @@ fn check_cancellation(cancellation: &jbotci_interrupt::CancellationToken) -> std
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn bracket_document(expr: &SExpr, options: BracketRenderOptions) -> StyledText {
-    build_bracket_document(
-        expr,
-        options,
-        &jbotci_interrupt::CancellationToken::never(),
-        None,
-    )
-    .expect("bracket document build does not cancel")
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn plain_document(expr: &SExpr, options: BracketRenderOptions) -> StyledText {
-    build_plain_document(
-        expr,
-        options,
-        &jbotci_interrupt::CancellationToken::never(),
-        None,
-    )
-    .expect("plain document build does not cancel")
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn build_bracket_document(
+pub(crate) fn text_document(
     expr: &SExpr,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+) -> StyledText {
+    build_document(
+        expr,
+        layout,
+        options,
+        &jbotci_interrupt::CancellationToken::never(),
+        None,
+    )
+    .expect("text document build does not cancel")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn build_document(
+    expr: &SExpr,
+    layout: TextLayout,
     options: BracketRenderOptions,
     cancellation: &jbotci_interrupt::CancellationToken,
     budget: Option<ByteLimit>,
@@ -388,23 +366,7 @@ fn build_bracket_document(
     if let Some(limit) = budget {
         builder.set_byte_budget(limit.get(), options.color);
     }
-    append_bracketed(&mut builder, 0, expr, options, cancellation)?;
-    builder.try_finish()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn build_plain_document(
-    expr: &SExpr,
-    options: BracketRenderOptions,
-    cancellation: &jbotci_interrupt::CancellationToken,
-    budget: Option<ByteLimit>,
-) -> std::io::Result<StyledText> {
-    let mut builder = StyledBuilder::new();
-    if let Some(limit) = budget {
-        builder.set_byte_budget(limit.get(), options.color);
-    }
-    append_plain(&mut builder, 0, expr, options, cancellation)?;
+    append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
     builder.try_finish()
 }
 
@@ -417,10 +379,11 @@ pub(crate) fn bracket_document_at_depth(
     options: BracketRenderOptions,
 ) -> StyledText {
     let mut builder = StyledBuilder::new();
-    append_bracketed(
+    append_expr(
         &mut builder,
         depth,
         expr,
+        TextLayout::Groups,
         options,
         &jbotci_interrupt::CancellationToken::never(),
     )
@@ -430,10 +393,11 @@ pub(crate) fn bracket_document_at_depth(
 
 #[requires(true)]
 #[ensures(true)]
-fn append_bracketed(
+fn append_expr(
     builder: &mut StyledBuilder,
     depth: usize,
     expr: &SExpr,
+    layout: TextLayout,
     options: BracketRenderOptions,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> std::io::Result<()> {
@@ -447,71 +411,37 @@ fn append_bracketed(
             append_leaf(builder, depth, text, *role)
         }
         SExpr::Node { children, .. } => {
-            let children = children
-                .iter()
-                .filter(|child| has_text(child))
-                .collect::<Vec<_>>();
-            let Some(first) = children.first() else {
+            let mut visible = children.iter().filter(|child| has_text(child)).peekable();
+            let Some(first) = visible.next() else {
                 return Ok(());
             };
-            if children.len() == 1 {
-                return append_bracketed(builder, depth + 1, first, options, cancellation);
+            if visible.peek().is_none() {
+                return append_expr(builder, depth + 1, first, layout, options, cancellation);
             }
-            let node_style = TextStyle::for_depth(depth);
-            let (open, close) = bracket_pair(depth);
-            let mut open_token = String::from(open);
-            if options.insert_hair_space {
-                open_token.push('\u{200a}');
+            let (open_close, node_style) = match layout {
+                TextLayout::Groups => (
+                    Some(bracket_pair(depth, options.insert_hair_space)),
+                    TextStyle::for_depth(depth),
+                ),
+                TextLayout::Plain => (None, TextStyle::default()),
+            };
+            if let Some((open, _)) = open_close {
+                builder.push_text(open, node_style);
+                builder.check_budget()?;
             }
-            builder.push_text(&open_token, node_style);
-            builder.check_budget()?;
-            for (index, child) in children.iter().enumerate() {
-                if index > 0 {
-                    builder.push_separator(bracketed_starts_with_line_break(child));
-                    builder.check_budget()?;
-                }
-                append_bracketed(builder, depth + 1, child, options, cancellation)?;
+            append_expr(builder, depth + 1, first, layout, options, cancellation)?;
+            for child in visible {
+                let starts_with_break = match layout {
+                    TextLayout::Groups => bracketed_starts_with_line_break(child),
+                    TextLayout::Plain => starts_with_line_break(child),
+                };
+                builder.push_separator(starts_with_break);
+                builder.check_budget()?;
+                append_expr(builder, depth + 1, child, layout, options, cancellation)?;
             }
-            let mut close_token = String::new();
-            if options.insert_hair_space {
-                close_token.push('\u{200a}');
-            }
-            close_token.push_str(close);
-            builder.push_text(&close_token, node_style);
-            builder.check_budget()
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn append_plain(
-    builder: &mut StyledBuilder,
-    depth: usize,
-    expr: &SExpr,
-    options: BracketRenderOptions,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> std::io::Result<()> {
-    check_cancellation(cancellation)?;
-    builder.check_budget()?;
-    match expr {
-        SExpr::Leaf { text, role, .. } => {
-            if text.is_empty() && *role != LeafRole::Error {
-                return Ok(());
-            }
-            append_leaf(builder, depth, text, *role)
-        }
-        SExpr::Node { children, .. } => {
-            let children = children
-                .iter()
-                .filter(|child| has_text(child))
-                .collect::<Vec<_>>();
-            for (index, child) in children.iter().enumerate() {
-                if index > 0 {
-                    builder.push_separator(starts_with_line_break(child));
-                    builder.check_budget()?;
-                }
-                append_plain(builder, depth + 1, child, options, cancellation)?;
+            if let Some((_, close)) = open_close {
+                builder.push_text(close, node_style);
+                builder.check_budget()?;
             }
             Ok(())
         }
@@ -542,8 +472,9 @@ fn append_leaf(
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn render_bracketed_with_options(expr: &SExpr, options: BracketRenderOptions) -> String {
-    render_bracketed_with_limit(
+    render_text_with_limit(
         expr,
+        TextLayout::Groups,
         options,
         ByteLimit::new(usize::MAX).expect("positive limit"),
         &jbotci_interrupt::CancellationToken::never(),
@@ -553,11 +484,12 @@ pub(crate) fn render_bracketed_with_options(expr: &SExpr, options: BracketRender
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn render_bracketed_source_fragments_with_options(
+pub(crate) fn render_source_fragments_with_options(
     expr: &SExpr,
+    layout: TextLayout,
     options: BracketRenderOptions,
 ) -> Vec<BracketSourceFragment> {
-    render_source_fragments_at_depth(0, expr, options, true)
+    render_source_fragments_at_depth(0, expr, layout, options)
 }
 
 #[cfg(test)]
@@ -576,8 +508,8 @@ pub(crate) fn render_bracketed_at_depth(
 fn render_source_fragments_at_depth(
     depth: usize,
     expr: &SExpr,
+    layout: TextLayout,
     options: BracketRenderOptions,
-    brackets: bool,
 ) -> Vec<BracketSourceFragment> {
     match expr {
         SExpr::Leaf { text, range, role } => vec![BracketSourceFragment::Text {
@@ -601,7 +533,7 @@ fn render_source_fragments_at_depth(
             let rendered = children
                 .iter()
                 .flat_map(|child| {
-                    render_source_fragments_at_depth(depth + 1, child, options, brackets)
+                    render_source_fragments_at_depth(depth + 1, child, layout, options)
                 })
                 .filter(|fragment| !source_fragment_is_empty(fragment))
                 .collect::<Vec<_>>();
@@ -609,20 +541,16 @@ fn render_source_fragments_at_depth(
                 [] => Vec::new(),
                 [single] => vec![single.clone()],
                 _ => {
-                    let hair_space = if brackets && options.insert_hair_space {
-                        "\u{200a}"
-                    } else {
-                        ""
-                    };
+                    let brackets = layout == TextLayout::Groups;
                     let (open, close) = if brackets {
-                        bracket_pair(depth)
+                        bracket_pair(depth, options.insert_hair_space)
                     } else {
                         ("", "")
                     };
                     let mut children = Vec::new();
                     if brackets {
                         children.push(BracketSourceFragment::Text {
-                            text: format!("{open}{hair_space}"),
+                            text: open.to_owned(),
                             range: *range,
                             role: BracketSourceFragmentRole::Normal,
                         });
@@ -639,7 +567,7 @@ fn render_source_fragments_at_depth(
                     }
                     if brackets {
                         children.push(BracketSourceFragment::Text {
-                            text: format!("{hair_space}{close}"),
+                            text: close.to_owned(),
                             range: *range,
                             role: BracketSourceFragmentRole::Normal,
                         });
@@ -653,15 +581,6 @@ fn render_source_fragments_at_depth(
             }
         }
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn render_plain_source_fragments_with_options(
-    expr: &SExpr,
-    options: BracketRenderOptions,
-) -> Vec<BracketSourceFragment> {
-    render_source_fragments_at_depth(0, expr, options, false)
 }
 
 #[requires(true)]
@@ -700,11 +619,14 @@ pub(crate) fn expr_range(expr: &SExpr) -> Option<BracketSourceRange> {
 
 #[requires(true)]
 #[ensures(!ret.0.is_empty() && !ret.1.is_empty())]
-fn bracket_pair(depth: usize) -> (&'static str, &'static str) {
-    match depth % 3 {
-        0 => ("(", ")"),
-        1 => ("[", "]"),
-        _ => ("{", "}"),
+fn bracket_pair(depth: usize, insert_hair_space: bool) -> (&'static str, &'static str) {
+    match (depth % 3, insert_hair_space) {
+        (0, false) => ("(", ")"),
+        (1, false) => ("[", "]"),
+        (_, false) => ("{", "}"),
+        (0, true) => ("(\u{200a}", "\u{200a})"),
+        (1, true) => ("[\u{200a}", "\u{200a}]"),
+        (_, true) => ("{\u{200a}", "\u{200a}}"),
     }
 }
 
@@ -830,15 +752,17 @@ mod tests {
                 range: None,
                 role: LeafRole::Normal,
             };
-            let bracketed = render_bracketed_with_limit(
+            let bracketed = render_text_with_limit(
                 &expr,
+                TextLayout::Groups,
                 options,
                 ByteLimit::new(usize::MAX).expect("positive limit"),
                 &jbotci_interrupt::CancellationToken::never(),
             )
             .expect("colored brackets");
-            let plain = render_plain_with_limit(
+            let plain = render_text_with_limit(
                 &expr,
+                TextLayout::Plain,
                 options,
                 ByteLimit::new(usize::MAX).expect("positive limit"),
                 &jbotci_interrupt::CancellationToken::never(),
@@ -869,15 +793,17 @@ mod tests {
             role: LeafRole::Normal,
         };
         let expected = "\x1b[35mhello\x1b[0m\n\n";
-        let bracketed = render_bracketed_with_limit(
+        let bracketed = render_text_with_limit(
             &expr,
+            TextLayout::Groups,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("colored trailing brackets");
-        let plain = render_plain_with_limit(
+        let plain = render_text_with_limit(
             &expr,
+            TextLayout::Plain,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -896,15 +822,17 @@ mod tests {
             ..BracketRenderOptions::default()
         };
         let expr = node(vec![leaf("a".to_owned()), leaf("\nb".to_owned())]);
-        let bracketed = render_bracketed_with_limit(
+        let bracketed = render_text_with_limit(
             &expr,
+            TextLayout::Groups,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("colored leading brackets");
-        let plain = render_plain_with_limit(
+        let plain = render_text_with_limit(
             &expr,
+            TextLayout::Plain,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -931,15 +859,17 @@ mod tests {
             role: LeafRole::Error,
         };
         let expected = "\x1b[91m‼\x1b[9mhello\x1b[0m\n\x1b[91m\x1b[9mworld\x1b[29m‼\x1b[0m";
-        let bracketed = render_bracketed_with_limit(
+        let bracketed = render_text_with_limit(
             &expr,
+            TextLayout::Groups,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("colored error brackets");
-        let plain = render_plain_with_limit(
+        let plain = render_text_with_limit(
             &expr,
+            TextLayout::Plain,
             options,
             ByteLimit::new(usize::MAX).expect("positive limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -1127,30 +1057,19 @@ mod tests {
         };
         let cancel = jbotci_interrupt::CancellationToken::never();
         for color in [false, true] {
-            for plain in [false, true] {
+            for layout in [TextLayout::Groups, TextLayout::Plain] {
                 let options = BracketRenderOptions {
                     color,
                     ..BracketRenderOptions::default()
                 };
-                let full = if plain {
-                    super::plain_document(&expr, options).serialize(color)
-                } else {
-                    super::bracket_document(&expr, options).serialize(color)
-                };
+                let full = super::text_document(&expr, layout, options).serialize(color);
                 assert!(full.len() > 1, "{full:?}");
                 let fit = ByteLimit::new(full.len()).expect("positive limit");
                 let short = ByteLimit::new(full.len() - 1).expect("positive limit");
-                let rendered = if plain {
-                    super::render_plain_with_limit(&expr, options, fit, &cancel)
-                } else {
-                    super::render_bracketed_with_limit(&expr, options, fit, &cancel)
-                };
+                let rendered = super::render_text_with_limit(&expr, layout, options, fit, &cancel);
                 assert_eq!(rendered.expect("exact limit"), full);
-                let rejected = if plain {
-                    super::render_plain_with_limit(&expr, options, short, &cancel)
-                } else {
-                    super::render_bracketed_with_limit(&expr, options, short, &cancel)
-                };
+                let rejected =
+                    super::render_text_with_limit(&expr, layout, options, short, &cancel);
                 assert!(
                     matches!(rejected, Err(crate::OutputError::Limit { .. })),
                     "{rejected:?}"
@@ -1175,14 +1094,12 @@ mod tests {
                 color,
                 ..BracketRenderOptions::default()
             };
-            assert!(matches!(
-                super::render_bracketed_with_limit(&expr, options, limit, &cancel),
-                Err(crate::OutputError::Limit { .. })
-            ));
-            assert!(matches!(
-                super::render_plain_with_limit(&expr, options, limit, &cancel),
-                Err(crate::OutputError::Limit { .. })
-            ));
+            for layout in [TextLayout::Groups, TextLayout::Plain] {
+                assert!(matches!(
+                    super::render_text_with_limit(&expr, layout, options, limit, &cancel),
+                    Err(crate::OutputError::Limit { .. })
+                ));
+            }
         }
     }
 }
@@ -1193,24 +1110,21 @@ mod tests {
 fn render_colored(expr: &SExpr, options: BracketRenderOptions, plain: bool) -> String {
     let limit = ByteLimit::new(usize::MAX).expect("positive limit");
     let cancellation = jbotci_interrupt::CancellationToken::never();
-    if plain {
-        render_plain_with_limit(expr, options, limit, &cancellation).expect("colored plain")
+    let layout = if plain {
+        TextLayout::Plain
     } else {
-        render_bracketed_with_limit(expr, options, limit, &cancellation).expect("colored brackets")
-    }
+        TextLayout::Groups
+    };
+    render_text_with_limit(expr, layout, options, limit, &cancellation).expect("colored text")
 }
 
 #[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn assert_blank_lines_have_no_escapes(expr: &SExpr, options: BracketRenderOptions) {
-    for plain in [false, true] {
-        let rendered = render_colored(expr, options, plain);
-        let document = if plain {
-            plain_document(expr, options)
-        } else {
-            bracket_document(expr, options)
-        };
+    for layout in [TextLayout::Groups, TextLayout::Plain] {
+        let rendered = render_colored(expr, options, layout == TextLayout::Plain);
+        let document = text_document(expr, layout, options);
         assert_eq!(rendered, document.serialize(true));
         let mut rest = rendered.as_str();
         for line in &document.lines {
@@ -1257,7 +1171,7 @@ fn assert_document_round_trip(expr: &SExpr, depth: usize, options: BracketRender
     assert_eq!(bracketed, document.serialize(true));
     let plain_options = options;
     let plain = render_colored(expr, plain_options, true);
-    let plain_document = plain_document(expr, plain_options);
+    let plain_document = text_document(expr, TextLayout::Plain, plain_options);
     assert_eq!(plain, plain_document.serialize(true));
     assert_eq!(
         document.serialize(false).contains('\u{1b}'),

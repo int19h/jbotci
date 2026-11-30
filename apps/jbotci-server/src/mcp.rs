@@ -1273,13 +1273,7 @@ mod budget_integration_tests {
     #[requires(true)]
     #[ensures(true)]
     async fn a_tool_shares_one_text_budget_between_output_and_diagnostics() {
-        // Put the syntax error on a short line 1 and valid sentences on line 2
-        // (which is folded out of the diagnostic) in `raw` format, which uses
-        // exact byte accounting and produces stdout larger than the diagnostic
-        // heap charge. Then the exact combined stdout+stderr budget fits both,
-        // while exact - 1 fails only because they share one budget.
-        let text = format!("mi ku .i mi klama\n{}", ".i mi klama ".repeat(6));
-        let arguments = json!({ "text": text, "format": "raw" });
+        let arguments = json!({ "text": "mi ku .i do", "format": "brackets" });
         let default_tools = services(crate::ServerPolicy::default());
         let baseline = call_tool(params("gentufa", arguments.clone()), default_tools.clone()).await;
         let ToolPayload::Output(output) = baseline.payload else {

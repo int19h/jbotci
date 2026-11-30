@@ -11,10 +11,9 @@ pub use brackets::{
     pretty_generated_model_plain_source_fragments_with_options,
     pretty_generated_model_plain_with_limit,
     pretty_generated_model_source_fragment_pair_with_options,
-    pretty_morphology_brackets_with_limit,
+    pretty_generated_model_text_with_limit, pretty_morphology_brackets_with_limit,
 };
 pub mod budget;
-mod diagnostic_bound;
 mod diagnostics;
 mod indentation;
 mod json;
@@ -72,8 +71,8 @@ pub use recovered::{
     pretty_recovered_syntax_plain_with_limit, pretty_recovered_syntax_raw,
     pretty_recovered_syntax_raw_with_limit,
     pretty_recovered_syntax_source_fragment_pair_with_options,
-    pretty_recovered_syntax_tree_with_limit, pretty_recovered_syntax_tree_with_options,
-    raw_with_limit,
+    pretty_recovered_syntax_text_with_limit, pretty_recovered_syntax_tree_with_limit,
+    pretty_recovered_syntax_tree_with_options, raw_with_limit,
 };
 pub use references::{
     ReferenceAnnotationSource, ReferenceAnnotationSourceData, ReferenceAnnotations,
@@ -82,6 +81,7 @@ pub use references::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use sexpr::TextLayout;
 pub use surface::{
     LujvoFragmentKind, LujvoFragmentRenderError, phoneme_render_options_for_script,
     render_lojban_text_for_script, render_lojban_text_for_script_with_options,
