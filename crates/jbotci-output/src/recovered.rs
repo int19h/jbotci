@@ -33,12 +33,14 @@ pub(crate) struct RecoveryRenderItem {
 
 /// The escaping a recovery leaf is charged for.
 ///
-/// Terminal text and a JSON string escape the same source to different lengths.
+/// Terminal text, a JSON string, and a Rust `Debug` string escape the same
+/// source to different lengths.
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeafEncoding {
     Terminal,
     JsonString,
+    Debug,
 }
 
 #[invariant(::Valid { .. } => true)]
@@ -100,12 +102,22 @@ fn recovery_item_from_span(
     }))
 }
 
+/// Count the Rust `Debug` bytes written for `text` until `room` is passed.
+#[requires(true)]
+#[ensures(ret.is_none_or(|len| len <= room))]
+fn debug_string_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = crate::styled::CountingSink::limited(room);
+    std::io::Write::write_fmt(&mut sink, format_args!("{text:?}")).ok()?;
+    Some(sink.count())
+}
+
 #[requires(true)]
 #[ensures(ret.is_some_and(|len| len <= room) || ret.is_none())]
 fn escaped_leaf_len(text: &str, room: usize, encoding: LeafEncoding) -> Option<usize> {
     match encoding {
         LeafEncoding::Terminal => crate::styled::escaped_byte_len_within(text, room),
         LeafEncoding::JsonString => crate::json_writer::json_string_body_len_within(text, room),
+        LeafEncoding::Debug => debug_string_len_within(text, room),
     }
 }
 
@@ -570,7 +582,7 @@ pub fn pretty_recovered_morphology_raw(
             recovered,
             source,
             &crate::budget::OutputBudget::unlimited(),
-            LeafEncoding::JsonString,
+            LeafEncoding::Debug,
         )?,
         indent,
     ))
@@ -932,38 +944,6 @@ fn recovered_flat_bracket_sexpr(
         &mut visitor,
     );
     Ok(sexpr::flatten(visitor.finish()?))
-}
-
-#[requires(true)]
-#[ensures(!recovered.errors.is_empty() || ret.is_ok())]
-#[expensive_ensures(ret.as_ref().is_ok_and(|fragments| !fragments.is_empty() || recovered.errors.is_empty()) || ret.is_err())]
-pub fn pretty_recovered_syntax_plain_source_fragments_with_options(
-    recovered: &RecoveredSyntaxParse,
-    source: &str,
-    options: BracketRenderOptions,
-) -> Result<Vec<crate::BracketSourceFragment>, OutputError> {
-    let (_, plain) =
-        pretty_recovered_syntax_source_fragment_pair_with_options(recovered, source, options)?;
-    Ok(plain)
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
-pub fn pretty_recovered_syntax_plain_with_limit(
-    recovered: &RecoveredSyntaxParse,
-    source: &str,
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-    cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<String, OutputError> {
-    pretty_recovered_syntax_text_with_limit(
-        recovered,
-        source,
-        sexpr::TextLayout::Plain,
-        options,
-        limit,
-        cancellation,
-    )
 }
 
 #[requires(true)]
@@ -1357,18 +1337,13 @@ mod tests {
     fn bracket_source_fragments_retain_filterable_grammar_constructs() {
         for source in ["mi viska le mlatu", "mi ku i do viska le mlatu"] {
             let recovered = parse_recovered_syntax(source);
-            let bracket_fragments = pretty_recovered_syntax_bracket_source_fragments_with_options(
-                &recovered,
-                source,
-                BracketRenderOptions::default(),
-            )
-            .expect("bracket source fragments");
-            let plain_fragments = pretty_recovered_syntax_plain_source_fragments_with_options(
-                &recovered,
-                source,
-                BracketRenderOptions::default(),
-            )
-            .expect("plain source fragments");
+            let (bracket_fragments, plain_fragments) =
+                pretty_recovered_syntax_source_fragment_pair_with_options(
+                    &recovered,
+                    source,
+                    BracketRenderOptions::default(),
+                )
+                .expect("source fragment pair");
 
             for (kind, fragments) in [("bracket", &bracket_fragments), ("plain", &plain_fragments)]
             {
@@ -1661,9 +1636,10 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn plain_with_options(source: &str, options: BracketRenderOptions) -> String {
-        crate::pretty_generated_model_plain_with_limit(
+        crate::pretty_generated_model_text_with_limit(
             &parse_generated_syntax(source),
             source,
+            sexpr::TextLayout::Plain,
             options,
             crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -1726,10 +1702,9 @@ mod tests {
             "mi kláma lo nu do kláma vau kei ku vau"
         );
 
-        let fragments = crate::pretty_generated_model_plain_source_fragments_with_options(
-            &tree, source, options,
-        )
-        .expect("plain fragments");
+        let (_, fragments) =
+            crate::pretty_generated_model_source_fragment_pair_with_options(&tree, source, options)
+                .expect("source fragment pair");
         assert_eq!(
             fragments
                 .iter()
@@ -1831,9 +1806,10 @@ mod tests {
 
         let source = "mi ku .i do";
         let recovered = parse_recovered_syntax(source);
-        let rendered = pretty_recovered_syntax_plain_with_limit(
+        let rendered = pretty_recovered_syntax_text_with_limit(
             &recovered,
             source,
+            sexpr::TextLayout::Plain,
             color,
             crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -1899,9 +1875,10 @@ mod tests {
         };
         let bracketed = pretty_recovered_syntax_brackets_with_options(&recovered, source, options)
             .expect("multiline error brackets");
-        let plain = pretty_recovered_syntax_plain_with_limit(
+        let plain = pretty_recovered_syntax_text_with_limit(
             &recovered,
             source,
+            sexpr::TextLayout::Plain,
             options,
             crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -1985,8 +1962,13 @@ mod tests {
                 &tree, source, options, limit, &cancel,
             )
             .expect("control quote brackets");
-            let plain = crate::pretty_generated_model_plain_with_limit(
-                &tree, source, options, limit, &cancel,
+            let plain = crate::pretty_generated_model_text_with_limit(
+                &tree,
+                source,
+                sexpr::TextLayout::Plain,
+                options,
+                limit,
+                &cancel,
             )
             .expect("control quote plain");
             for rendered in [&bracketed, &plain] {
@@ -2061,14 +2043,24 @@ mod tests {
                 crate::pretty_generated_model_brackets_with_limit(
                     &generated, &source, options, limit, &cancel,
                 ),
-                crate::pretty_generated_model_plain_with_limit(
-                    &generated, &source, options, limit, &cancel,
+                crate::pretty_generated_model_text_with_limit(
+                    &generated,
+                    &source,
+                    sexpr::TextLayout::Plain,
+                    options,
+                    limit,
+                    &cancel,
                 ),
                 pretty_recovered_syntax_brackets_with_limit(
                     &recovered, &source, options, limit, &cancel,
                 ),
-                pretty_recovered_syntax_plain_with_limit(
-                    &recovered, &source, options, limit, &cancel,
+                pretty_recovered_syntax_text_with_limit(
+                    &recovered,
+                    &source,
+                    sexpr::TextLayout::Plain,
+                    options,
+                    limit,
+                    &cancel,
                 ),
                 crate::pretty_morphology_brackets_with_limit(
                     &words, &source, options, limit, &cancel,
@@ -2155,8 +2147,14 @@ mod tests {
         let text_limit = ByteLimit::new(8_192).expect("positive text limit");
         let cancel = jbotci_interrupt::CancellationToken::never();
         let options = BracketRenderOptions::default();
-        let plain =
-            pretty_recovered_syntax_plain_with_limit(&recovered, &source, options, limit, &cancel);
+        let plain = pretty_recovered_syntax_text_with_limit(
+            &recovered,
+            &source,
+            sexpr::TextLayout::Plain,
+            options,
+            limit,
+            &cancel,
+        );
         assert!(matches!(plain, Err(OutputError::Limit { .. })), "{plain:?}");
         let brackets = pretty_recovered_syntax_brackets_with_limit(
             &recovered, &source, options, limit, &cancel,
@@ -2364,9 +2362,15 @@ mod tests {
             &recovered, &source, options, limit, &cancel,
         )
         .expect("syntax brackets fit");
-        let plain =
-            pretty_recovered_syntax_plain_with_limit(&recovered, &source, options, limit, &cancel)
-                .expect("syntax plain fits");
+        let plain = pretty_recovered_syntax_text_with_limit(
+            &recovered,
+            &source,
+            sexpr::TextLayout::Plain,
+            options,
+            limit,
+            &cancel,
+        )
+        .expect("syntax plain fits");
         for rendered in [&brackets, &plain] {
             assert!(rendered.contains('\t'), "{rendered:?}");
             assert!(rendered.len() <= 80, "{}", rendered.len());
@@ -2411,14 +2415,26 @@ mod tests {
             crate::pretty_generated_model_brackets_with_limit(
                 &generated, source, options, limit, &cancel,
             ),
-            crate::pretty_generated_model_plain_with_limit(
-                &generated, source, options, limit, &cancel,
+            crate::pretty_generated_model_text_with_limit(
+                &generated,
+                source,
+                sexpr::TextLayout::Plain,
+                options,
+                limit,
+                &cancel,
             ),
             pretty_recovered_syntax_tree_with_limit(&recovered, source, tree_options, limit),
             pretty_recovered_syntax_brackets_with_limit(
                 &recovered, source, options, limit, &cancel,
             ),
-            pretty_recovered_syntax_plain_with_limit(&recovered, source, options, limit, &cancel),
+            pretty_recovered_syntax_text_with_limit(
+                &recovered,
+                source,
+                sexpr::TextLayout::Plain,
+                options,
+                limit,
+                &cancel,
+            ),
             crate::pretty_morphology_tree_with_limit(&words, source, tree_options, limit, &cancel),
             crate::pretty_morphology_brackets_with_limit(&words, source, options, limit, &cancel),
         ];
@@ -2443,9 +2459,10 @@ mod tests {
         };
         let bracketed = pretty_recovered_syntax_brackets_with_options(&recovered, source, color)
             .expect("colored error brackets");
-        let plain = pretty_recovered_syntax_plain_with_limit(
+        let plain = pretty_recovered_syntax_text_with_limit(
             &recovered,
             source,
+            sexpr::TextLayout::Plain,
             color,
             crate::budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
             &jbotci_interrupt::CancellationToken::never(),
@@ -2705,6 +2722,70 @@ mod tests {
         assert!(current.contains("\x1b[3mtoi\x1b[23m"), "{current:?}");
         assert!(!current.contains("\x1b[9m"), "{current:?}");
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn raw_recovered_morphology_charges_debug_length_not_json_length() {
+        let source = format!("mi {} klama", "\u{0001}".repeat(1000));
+        let recovered = recovered_words(&source);
+        assert!(!recovered.errors.is_empty());
+        let cancel = jbotci_interrupt::CancellationToken::never();
+        let unlimited = ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+        let full = pretty_recovered_morphology_raw_with_limit(
+            &recovered,
+            &source,
+            Some(Indentation::compact()),
+            unlimited,
+            &cancel,
+        )
+        .expect("unrestricted raw recovered morphology");
+        let error_span = &recovered.error_regions[0];
+        let error_text = &source[error_span.byte_start..error_span.byte_end];
+        let old_json_charge =
+            crate::json_writer::json_string_body_len_within(error_text, usize::MAX)
+                .expect("json charge");
+        assert!(
+            full.len() < old_json_charge,
+            "printed raw output ({}) must be smaller than the old JSON charge ({old_json_charge})",
+            full.len()
+        );
+        let between = ByteLimit::new((full.len() + old_json_charge) / 2).expect("positive limit");
+        assert_eq!(
+            pretty_recovered_morphology_raw_with_limit(
+                &recovered,
+                &source,
+                Some(Indentation::compact()),
+                between,
+                &cancel,
+            )
+            .expect("limit between printed size and old JSON charge must fit"),
+            full
+        );
+        let exact = ByteLimit::new(full.len()).expect("positive exact limit");
+        assert_eq!(
+            pretty_recovered_morphology_raw_with_limit(
+                &recovered,
+                &source,
+                Some(Indentation::compact()),
+                exact,
+                &cancel,
+            )
+            .expect("exact printed size must fit"),
+            full
+        );
+        let too_small = ByteLimit::new(full.len() - 1).expect("positive smaller limit");
+        assert!(matches!(
+            pretty_recovered_morphology_raw_with_limit(
+                &recovered,
+                &source,
+                Some(Indentation::compact()),
+                too_small,
+                &cancel,
+            ),
+            Err(OutputError::Limit { .. })
+        ));
+    }
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
@@ -2740,7 +2821,7 @@ pub fn pretty_recovered_morphology_raw_with_limit(
                 recovered,
                 source,
                 &crate::budget::OutputBudget::new(limit),
-                LeafEncoding::JsonString,
+                LeafEncoding::Debug,
             )?,
             indent,
             limit,

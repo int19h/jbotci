@@ -778,7 +778,8 @@ pub(super) fn render_bracket_fragment(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_some() == matches!(key, Key::ArrowLeft | Key::ArrowRight))]
+#[ensures(ret != Some(current))]
 pub(super) fn next_text_output_for_arrow(
     current: GentufaTextOutput,
     key: &Key,

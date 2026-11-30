@@ -5941,13 +5941,23 @@ fn parse_gentufa_view_mode(value: &str) -> Option<GentufaWebViewMode> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_none_or(|output| output.query_value().eq_ignore_ascii_case(value.trim())))]
+#[ensures(
+    ret.is_some()
+        == (value.trim().eq_ignore_ascii_case("groups")
+            || value.trim().eq_ignore_ascii_case("plain")
+            || value.trim().eq_ignore_ascii_case("ipa"))
+)]
 fn parse_gentufa_text_output(value: &str) -> Option<GentufaTextOutput> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "groups" => Some(GentufaTextOutput::Groups),
-        "plain" => Some(GentufaTextOutput::Plain),
-        "ipa" => Some(GentufaTextOutput::Ipa),
-        _ => None,
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("groups") {
+        Some(GentufaTextOutput::Groups)
+    } else if trimmed.eq_ignore_ascii_case("plain") {
+        Some(GentufaTextOutput::Plain)
+    } else if trimmed.eq_ignore_ascii_case("ipa") {
+        Some(GentufaTextOutput::Ipa)
+    } else {
+        None
     }
 }
 

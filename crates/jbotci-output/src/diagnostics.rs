@@ -493,14 +493,11 @@ fn visible_segment_text<'text>(
 ) -> std::io::Result<Cow<'text, str>> {
     match (color, role) {
         (false, DiagnosticTextRole::SpecificWord) | (true, DiagnosticTextRole::WordCategory) => {
-            let mut sink = crate::styled::CountingSink::limited(remaining);
-            write_visible_segment(&mut sink, role, text, color).map_err(|_| note_byte_limit())?;
-            let mut bytes = Vec::with_capacity(sink.count());
-            write_visible_segment(&mut bytes, role, text, color).expect("vector write");
-            debug_assert_eq!(bytes.len(), sink.count());
-            Ok(Cow::Owned(
-                String::from_utf8(bytes).expect("visible segment text is UTF-8"),
-            ))
+            let owned = crate::styled::write_twice_into_string(Some(remaining), |writer| {
+                write_visible_segment(writer, role, text, color)
+            })
+            .map_err(|_| note_byte_limit())?;
+            Ok(Cow::Owned(owned))
         }
         _ => Ok(Cow::Borrowed(text)),
     }
@@ -509,7 +506,7 @@ fn visible_segment_text<'text>(
 #[requires(!text.is_empty())]
 #[ensures(true)]
 fn write_visible_segment(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     role: DiagnosticTextRole,
     text: &str,
     color: bool,
@@ -554,7 +551,7 @@ fn continuation_indent(line_text: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.kind() == std::io::ErrorKind::FileTooLarge)]
 fn note_byte_limit() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::FileTooLarge,

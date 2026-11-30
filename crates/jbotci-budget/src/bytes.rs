@@ -71,16 +71,6 @@ impl OutputBudget {
         Self::new(ByteLimit::new(usize::MAX).expect("the maximum byte count is positive"))
     }
 
-    /// Copy `text` when its byte length fits in the bytes still available.
-    ///
-    /// Clones share this charge. A later copy sees the bytes this copy took.
-    /// The copy is at most the remaining budget. It is not the remaining budget plus one byte.
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text && copied.len() <= old(self.remaining())) || ret.is_err())]
-    pub fn copy(&self, text: &str) -> Result<String, OutputLimitError> {
-        self.copy_accounted(text, text.len())
-    }
-
     /// Keep `text` and charge `bytes`.
     ///
     /// `bytes` is the size of the form this copy adds to the document.
@@ -293,12 +283,12 @@ mod tests {
     #[ensures(true)]
     fn copies_share_one_budget_and_charge_the_given_length() {
         let budget = OutputBudget::new(ByteLimit::new(4).unwrap());
-        assert_eq!(budget.copy("abcd").unwrap(), "abcd");
-        assert!(budget.copy("abcd").is_err());
+        assert_eq!(budget.copy_accounted("abcd", 4).unwrap(), "abcd");
+        assert!(budget.copy_accounted("abcd", 4).is_err());
         assert_eq!(budget.used(), 4);
         let escaped = OutputBudget::new(ByteLimit::new(6).unwrap());
         assert_eq!(escaped.copy_accounted("a", 6).unwrap(), "a");
-        assert!(escaped.copy("b").is_err());
+        assert!(escaped.copy_accounted("b", 1).is_err());
         assert_eq!(escaped.remaining(), 0);
     }
 

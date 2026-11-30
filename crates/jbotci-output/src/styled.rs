@@ -226,7 +226,7 @@ impl StyledText {
     /// mode may also write its own ANSI sequences. Those sequences are the
     /// only raw ESC bytes.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.lines.is_empty() -> ret.is_empty())]
     #[expensive_ensures(
         serialization_obeys_control_rule(&ret, color)
             && (color || (ret == escaped_visible_text(self)))
@@ -421,7 +421,7 @@ impl StyledBuilder {
                 && self.finished.len() == old(self.finished.len())
                 && self.current.is_empty())
     )]
-    pub(crate) fn end_line(&mut self, ending: LineBreak) {
+    fn end_line(&mut self, ending: LineBreak) {
         if self.error.is_some() {
             return;
         }
@@ -581,19 +581,67 @@ fn try_charge_account(account: &mut Option<ByteAccount>, bytes: usize) -> bool {
     charged
 }
 
+/// Write UTF-8 text into a `String` of the exact byte length counted beforehand.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() == expected_len) || ret.is_err())]
+fn write_exact_utf8(
+    expected_len: usize,
+    write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<String> {
+    let mut bytes = Vec::with_capacity(expected_len);
+    write(&mut bytes)?;
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Count bytes into a [`CountingSink`], then write the same bytes into an exact-capacity `String`.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| limit.is_none_or(|limit| text.len() <= limit)) || ret.is_err())]
+pub(crate) fn write_twice_into_string(
+    limit: Option<usize>,
+    mut write: impl FnMut(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<String> {
+    let mut sink = match limit {
+        Some(limit) => CountingSink::limited(limit),
+        None => CountingSink::unbounded(),
+    };
+    write(&mut sink)?;
+    write_exact_utf8(sink.count(), |bytes| write(bytes))
+}
+
+/// Count and test whether `write` modifies `text`; borrow `text` if unchanged,
+/// otherwise write once more into an exact-capacity `String`.
+#[requires(true)]
+#[ensures(
+    matches!(&ret, std::borrow::Cow::Borrowed(borrowed) if *borrowed == text)
+        || matches!(&ret, std::borrow::Cow::Owned(_))
+)]
+fn write_twice_into_cow<'a>(
+    text: &'a str,
+    mut write: impl FnMut(&mut dyn Write) -> io::Result<bool>,
+) -> std::borrow::Cow<'a, str> {
+    let mut sink = CountingSink::unbounded();
+    let changed = write(&mut sink).expect("unbounded count");
+    if !changed {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let owned = write_exact_utf8(sink.count(), |bytes| write(bytes).map(|_| ()))
+        .expect("written text is UTF-8");
+    std::borrow::Cow::Owned(owned)
+}
+
 /// C0 controls other than CR, LF, and horizontal tab.
 ///
 /// A horizontal tab is whitespace. It does not change terminal state.
 /// A single-line field keeps the tab byte. DEL and C1 controls pass through.
 #[requires(true)]
 #[ensures(ret == (character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F))]
-pub(crate) fn is_raw_terminal_control(character: char) -> bool {
+fn is_raw_terminal_control(character: char) -> bool {
     character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F
 }
 
 /// Replace C0 controls other than CR, LF, and horizontal tab with `\u{hex}`.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.chars().any(is_raw_terminal_control))]
 pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> {
     escape_to_cow(text, is_raw_terminal_control)
 }
@@ -602,7 +650,7 @@ pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> 
 ///
 /// Styled text keeps those bytes as line breaks. A single-line field does not.
 #[requires(true)]
-#[ensures(!ret.contains('\n') && !ret.contains('\r'))]
+#[ensures(!ret.chars().any(is_single_line_control))]
 pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
     escape_to_cow(text, is_single_line_control)
 }
@@ -611,17 +659,17 @@ pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
 ///
 /// Use this for a plain note. A styled note already has color bytes.
 #[requires(true)]
-#[ensures(!ret.contains('\r'))]
-pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
-    let mut sink = CountingSink::unbounded();
-    let changed = write_escaped_note(&mut sink, text).expect("unbounded count");
-    if !changed {
-        return std::borrow::Cow::Borrowed(text);
+#[ensures(!ret.contains('\r') && !ret.chars().any(is_raw_terminal_control))]
+#[ensures(match &ret {
+    std::borrow::Cow::Borrowed(borrowed) => {
+        *borrowed == text && !text.contains('\r') && !text.chars().any(is_raw_terminal_control)
     }
-    let mut bytes = Vec::with_capacity(sink.count());
-    write_escaped_note(&mut bytes, text).expect("vector write");
-    debug_assert_eq!(bytes.len(), sink.count());
-    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("escaped note is UTF-8"))
+    std::borrow::Cow::Owned(_) => {
+        text.contains('\r') || text.chars().any(is_raw_terminal_control)
+    }
+})]
+pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
+    write_twice_into_cow(text, |writer| write_escaped_note(writer, text))
 }
 
 /// Turn CR LF and a lone CR into LF. Keep every other byte.
@@ -629,16 +677,18 @@ pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
 /// A styled note already escaped its controls. This pass keeps the color bytes.
 #[requires(true)]
 #[ensures(!ret.contains('\r'))]
+#[ensures(match &ret {
+    std::borrow::Cow::Borrowed(borrowed) => *borrowed == text && !text.contains('\r'),
+    std::borrow::Cow::Owned(_) => text.contains('\r'),
+})]
 pub(crate) fn normalize_terminal_breaks(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('\r') {
         return std::borrow::Cow::Borrowed(text);
     }
-    let mut sink = CountingSink::unbounded();
-    write_normalized_breaks(&mut sink, text).expect("unbounded count");
-    let mut bytes = Vec::with_capacity(sink.count());
-    write_normalized_breaks(&mut bytes, text).expect("vector write");
-    debug_assert_eq!(bytes.len(), sink.count());
-    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("normalized text is UTF-8"))
+    std::borrow::Cow::Owned(
+        write_twice_into_string(None, |writer| write_normalized_breaks(writer, text))
+            .expect("normalized text is UTF-8"),
+    )
 }
 
 #[requires(true)]
@@ -648,23 +698,19 @@ fn is_single_line_control(character: char) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(match &ret {
+    std::borrow::Cow::Borrowed(borrowed) => *borrowed == text && !text.chars().any(&should_escape),
+    std::borrow::Cow::Owned(_) => text.chars().any(&should_escape),
+})]
 fn escape_to_cow(text: &str, should_escape: impl Fn(char) -> bool) -> std::borrow::Cow<'_, str> {
-    let mut sink = CountingSink::unbounded();
-    let escaped =
-        write_escaped_with(&mut sink, text, &should_escape, None).expect("unbounded count");
-    if !escaped {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut bytes = Vec::with_capacity(sink.count());
-    write_escaped_with(&mut bytes, text, &should_escape, None).expect("vector write");
-    debug_assert_eq!(bytes.len(), sink.count());
-    std::borrow::Cow::Owned(String::from_utf8(bytes).expect("escaped text is UTF-8"))
+    write_twice_into_cow(text, |writer| {
+        write_escaped_with(writer, text, &should_escape, None)
+    })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn write_normalized_breaks(writer: &mut impl Write, text: &str) -> io::Result<()> {
+fn write_normalized_breaks(writer: &mut (impl Write + ?Sized), text: &str) -> io::Result<()> {
     let mut characters = text.chars().peekable();
     let mut utf8 = [0u8; 4];
     while let Some(character) = characters.next() {
@@ -681,8 +727,12 @@ fn write_normalized_breaks(writer: &mut impl Write, text: &str) -> io::Result<()
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn write_escaped_note(writer: &mut impl Write, text: &str) -> io::Result<bool> {
+#[ensures(
+    ret.as_ref().is_ok_and(|changed| {
+        *changed == (text.contains('\r') || text.chars().any(is_raw_terminal_control))
+    }) || ret.is_err()
+)]
+fn write_escaped_note(writer: &mut (impl Write + ?Sized), text: &str) -> io::Result<bool> {
     let mut changed = false;
     let mut characters = text.chars().peekable();
     let mut utf8 = [0u8; 4];
@@ -725,7 +775,7 @@ fn control_escape_bytes(character: char, bytes: &mut [u8; 6]) -> usize {
 
 #[requires((character as u32) <= 0x1F)]
 #[ensures(true)]
-fn write_control_escape(output: &mut impl Write, character: char) -> io::Result<()> {
+fn write_control_escape(output: &mut (impl Write + ?Sized), character: char) -> io::Result<()> {
     let mut bytes = [0u8; 6];
     let len = control_escape_bytes(character, &mut bytes);
     output.write_all(&bytes[..len])
@@ -741,7 +791,12 @@ pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> 
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_some() == (text.contains('\n') || text.contains('\r')))]
+#[ensures(ret.is_none_or(|(before, kind, after)| {
+    !before.contains('\n')
+        && !before.contains('\r')
+        && before.len() + kind.as_str().len() + after.len() == text.len()
+}))]
 fn split_first_line_break(text: &str) -> Option<(&str, LineBreak, &str)> {
     for (index, character) in text.char_indices() {
         match character {
@@ -817,9 +872,9 @@ fn write_escaped(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|escaped| *escaped == text.chars().any(&should_escape)) || ret.is_err())]
 fn write_escaped_with(
-    writer: &mut impl Write,
+    writer: &mut (impl Write + ?Sized),
     text: &str,
     should_escape: impl Fn(char) -> bool,
     cancellation: Option<&jbotci_interrupt::CancellationToken>,
@@ -850,7 +905,8 @@ fn write_escaped_with(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_some_and(|token| token.is_cancelled()))]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.kind() == io::ErrorKind::Interrupted))]
 fn poll(cancellation: Option<&jbotci_interrupt::CancellationToken>) -> io::Result<()> {
     if let Some(token) = cancellation {
         token
@@ -861,13 +917,13 @@ fn poll(cancellation: Option<&jbotci_interrupt::CancellationToken>) -> io::Resul
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.kind() == io::ErrorKind::FileTooLarge)]
 fn output_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::FileTooLarge, "output byte limit")
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.chars().any(is_raw_terminal_control))]
 fn escaped_visible_text(text: &StyledText) -> String {
     let mut output = String::new();
     for line in &text.lines {

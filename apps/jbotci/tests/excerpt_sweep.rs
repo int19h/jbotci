@@ -4,9 +4,7 @@
 //! That binary is the renderer this branch is based on.
 //! The test does not guess a binary. An old binary can draw a different fold mark.
 //! Every compared case must match that stderr byte for byte.
-//! A case in the `han/` family is the only exception.
-//! That family is the wide-Han underline defect recorded for the baseline.
-//! A mismatch outside that class fails the sweep.
+//! Any byte mismatch or raw C0 control leak fails the sweep.
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
@@ -27,8 +25,6 @@ struct SweepCase {
 struct SweepTotals {
     inputs: usize,
     byte_equal: usize,
-    han_exceptions: usize,
-    han_differ_runs: usize,
     parity_failures: usize,
     control_leaks: usize,
     failed: Vec<String>,
@@ -38,7 +34,7 @@ struct SweepTotals {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn excerpt_sweep_matches_the_baseline_except_han() {
+fn excerpt_sweep_matches_the_baseline() {
     let cases = sweep_cases();
     assert!(
         cases.len() >= 307,
@@ -62,8 +58,6 @@ fn excerpt_sweep_matches_the_baseline_except_han() {
     let mut totals = new!(SweepTotals {
         inputs: 0,
         byte_equal: 0,
-        han_exceptions: 0,
-        han_differ_runs: 0,
         parity_failures: 0,
         control_leaks: 0,
         failed: Vec::new(),
@@ -74,8 +68,6 @@ fn excerpt_sweep_matches_the_baseline_except_han() {
         let part = part.into_data();
         totals.inputs += part.inputs;
         totals.byte_equal += part.byte_equal;
-        totals.han_exceptions += part.han_exceptions;
-        totals.han_differ_runs += part.han_differ_runs;
         totals.parity_failures += part.parity_failures;
         totals.control_leaks += part.control_leaks;
         for tag in part.failed {
@@ -88,11 +80,9 @@ fn excerpt_sweep_matches_the_baseline_except_han() {
         }
     }
     let summary = format!(
-        "SWEEP inputs={} byte_equal={} han_exceptions={} han_differ_runs={} parity_failures={} control_leaks={} baseline={} cases={}",
+        "SWEEP inputs={} byte_equal={} parity_failures={} control_leaks={} baseline={} cases={}",
         totals.inputs,
         totals.byte_equal,
-        totals.han_exceptions,
-        totals.han_differ_runs,
         totals.parity_failures,
         totals.control_leaks,
         if baseline.is_some() { "yes" } else { "no" },
@@ -125,8 +115,6 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
     let mut totals = new!(SweepTotals {
         inputs: 0,
         byte_equal: 0,
-        han_exceptions: 0,
-        han_differ_runs: 0,
         parity_failures: 0,
         control_leaks: 0,
         failed: Vec::new(),
@@ -134,7 +122,6 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
     })
     .into_data();
     for case in cases {
-        let han = is_han_case(&case.name);
         let mut equal_runs = 0usize;
         let mut compared = false;
         for ascii in [false, true] {
@@ -160,10 +147,6 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
                     equal_runs += 1;
                     continue;
                 }
-                if han {
-                    totals.han_differ_runs += 1;
-                    continue;
-                }
                 totals.parity_failures += 1;
                 remember(&mut totals.failed, &tag);
                 note(
@@ -179,9 +162,7 @@ fn run_chunk(cases: &[SweepCase], baseline: Option<&Path>) -> SweepTotals {
         if !compared {
             continue;
         }
-        if han {
-            totals.han_exceptions += 1;
-        } else if equal_runs == 4 {
+        if equal_runs == 4 {
             totals.byte_equal += 1;
         }
     }
@@ -935,16 +916,9 @@ fn render_baseline(binary: &Path, text: &str, ascii: bool, color: bool) -> Strin
 }
 
 #[requires(true)]
-#[ensures(ret == name.starts_with("han/"))]
-fn is_han_case(name: &str) -> bool {
-    name.starts_with("han/")
-}
-
-#[requires(true)]
-#[ensures(true)]
+#[ensures(ret == (character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F))]
 fn is_terminal_control(character: char) -> bool {
-    let code = character as u32;
-    character != '\n' && character != '\r' && character != '\t' && (code <= 0x1F || code == 0x7F)
+    character != '\n' && character != '\r' && character != '\t' && (character as u32) <= 0x1F
 }
 
 #[requires(true)]

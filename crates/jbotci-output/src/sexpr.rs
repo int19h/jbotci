@@ -324,7 +324,8 @@ fn leaf_style(depth: usize, role: LeafRole) -> TextStyle {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.kind() == std::io::ErrorKind::Interrupted))]
 fn check_cancellation(cancellation: &jbotci_interrupt::CancellationToken) -> std::io::Result<()> {
     if cancellation.is_cancelled() {
         Err(std::io::Error::new(
@@ -337,12 +338,8 @@ fn check_cancellation(cancellation: &jbotci_interrupt::CancellationToken) -> std
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(crate) fn text_document(
-    expr: &SExpr,
-    layout: TextLayout,
-    options: BracketRenderOptions,
-) -> StyledText {
+#[ensures(!ret.lines.is_empty())]
+fn text_document(expr: &SExpr, layout: TextLayout, options: BracketRenderOptions) -> StyledText {
     build_document(
         expr,
         layout,
@@ -354,7 +351,7 @@ pub(crate) fn text_document(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.lines.is_empty()) || ret.is_err())]
 fn build_document(
     expr: &SExpr,
     layout: TextLayout,
@@ -372,8 +369,8 @@ fn build_document(
 
 #[cfg(test)]
 #[requires(true)]
-#[ensures(true)]
-pub(crate) fn bracket_document_at_depth(
+#[ensures(!ret.lines.is_empty())]
+fn bracket_document_at_depth(
     depth: usize,
     expr: &SExpr,
     options: BracketRenderOptions,
@@ -471,7 +468,7 @@ fn append_leaf(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn render_bracketed_with_options(expr: &SExpr, options: BracketRenderOptions) -> String {
+fn render_bracketed_with_options(expr: &SExpr, options: BracketRenderOptions) -> String {
     render_text_with_limit(
         expr,
         TextLayout::Groups,
@@ -495,11 +492,7 @@ pub(crate) fn render_source_fragments_with_options(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn render_bracketed_at_depth(
-    depth: usize,
-    expr: &SExpr,
-    options: BracketRenderOptions,
-) -> String {
+fn render_bracketed_at_depth(depth: usize, expr: &SExpr, options: BracketRenderOptions) -> String {
     bracket_document_at_depth(depth, expr, options).serialize(options.color)
 }
 

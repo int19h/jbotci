@@ -414,6 +414,22 @@ pub enum GentufaFormat {
     Json,
 }
 
+impl GentufaFormat {
+    #[requires(true)]
+    #[ensures(ret == match self {
+        Self::Brackets => Some(TextLayout::Groups),
+        Self::Plain => Some(TextLayout::Plain),
+        Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+    })]
+    pub(crate) fn text_layout(self) -> Option<TextLayout> {
+        match self {
+            Self::Brackets => Some(TextLayout::Groups),
+            Self::Plain => Some(TextLayout::Plain),
+            Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GentufaImageOutputType {
     Svg,

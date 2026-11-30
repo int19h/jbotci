@@ -128,18 +128,13 @@ fn plain_and_groups_have_the_same_words_in_the_same_order_for_the_fixture_corpus
         ) else {
             continue;
         };
-        let groups = jbotci_output::pretty_bracket_source_fragments_with_options(
-            &tree,
-            &fixture.test_case.lojban,
-            options,
-        )
-        .expect("group fragments");
-        let plain = jbotci_output::pretty_generated_model_plain_source_fragments_with_options(
-            &tree,
-            &fixture.test_case.lojban,
-            options,
-        )
-        .expect("plain fragments");
+        let (groups, plain) =
+            jbotci_output::pretty_generated_model_source_fragment_pair_with_options(
+                &tree,
+                &fixture.test_case.lojban,
+                options,
+            )
+            .expect("source fragment pair");
         let mut group_words = Vec::new();
         let mut plain_words = Vec::new();
         for fragment in &groups {
