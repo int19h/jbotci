@@ -1502,10 +1502,7 @@ fn candidate_list_for_input(
                     && mode == JvozbaMode::Cmevla
                     && is_last_input)
                     || (offer_alternatives
-                        && matches!(
-                            part.kind,
-                            FinalPartKind::Rafsi | FinalPartKind::NameRafsi
-                        )))
+                        && matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)))
             {
                 let source = part.source.expect("a kept rafsi names a source");
                 let entry = dictionary
@@ -3895,8 +3892,7 @@ mod tests {
                     vec![word("klama"), word(&check_word)],
                 ] {
                     assert!(
-                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token)
-                            .is_ok(),
+                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token).is_ok(),
                         "{check_word} does not work again as an input in {reuse:?}"
                     );
                 }
