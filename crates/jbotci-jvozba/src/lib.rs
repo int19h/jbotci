@@ -394,12 +394,14 @@ fn build_best_jvozba_with_evaluator(
         &expanded_inputs,
         cancellation,
     )?;
-    // A kept vowel-final rafsi cannot join a vowel-initial next piece, so
-    // at that one joint the build switches to another rafsi of the same
-    // source word. The strict lists are tried first, so the switch
-    // happens only when the kept form has no spelling at all, and only
-    // at the joints that have no spelling: every other kept piece
-    // still offers only its kept form on the retry.
+    // A kept rafsi whose right joint cannot join — the bonded pair
+    // does not decompose back into the two pieces with their sources,
+    // as `failing_joint_indexes` defines it — switches at that one
+    // joint to another rafsi of the same source word. The strict lists
+    // are tried first, so the switch happens only when the kept forms
+    // have no spelling at all, and only at the joints that cannot
+    // join: every other kept piece still offers only its kept form on
+    // the retry.
     let candidate = match candidate {
         Some(candidate) => Some(candidate),
         None => {
@@ -408,7 +410,13 @@ fn build_best_jvozba_with_evaluator(
             // `n` before `rai`), so at that one joint the builder chooses
             // the hyphen for the switched rafsi (`li'ertraj`, not the
             // unparseable `li'entraj`). Every kept rafsi itself stays.
-            let fallback_pieces = failing_joint_indexes(&expanded_inputs, &candidate_lists);
+            let fallback_pieces = failing_joint_indexes(
+                mode,
+                dictionary,
+                &expanded_inputs,
+                &candidate_lists,
+                cancellation,
+            )?;
             let fallback_inputs = fallback_expanded_inputs(&expanded_inputs, &fallback_pieces);
             let fallback_lists = build_candidate_lists(
                 mode,
@@ -1211,53 +1219,76 @@ fn is_y_bonding_hyphen(hyphen: &str) -> bool {
     matches!(hyphen, "y" | "y'" | "'y" | "'y'")
 }
 
-/// The piece indexes whose own right joint has no spelling. Two pair
-/// shapes have none: a kept vowel-final final rafsi before a piece
-/// whose candidates all start with a vowel, and a kept vowel-final
-/// final rafsi before a fu'ivla piece, which reads back only after a
-/// `y`-family hyphen that bonding never writes after a vowel-final
-/// rafsi. Only those pieces offer their source's other forms on the
+/// The piece indexes whose own right joint cannot join. A joint
+/// cannot join when no bonding of the pieces up to and including the
+/// pair decomposes back into those pieces with their sources: the
+/// pair is judged where it will actually be read, because a pair
+/// alone can read differently (a pair starting with a cmavo rafsi
+/// is two words alone, but one joint inside a lujvo). This is the
+/// one definition, in both modes, for vowel-final and consonant-final
+/// kept rafsi alike. A vowel-final rafsi before a vowel-initial piece
+/// fails it, and so does a CVC rafsi directly before a fu'ivla piece,
+/// which the reader reads as one fu'ivla (`baj` before `ba'alto`).
+/// Only those pieces offer their source's other forms on the
 /// fallback attempt, and only the hyphen before one of them is
 /// re-chosen.
 #[requires(candidate_lists.len() == expanded.len())]
-#[ensures(ret.iter().all(|index| *index + 1 < expanded.len()))]
+#[ensures(ret.as_ref().is_ok_and(|indexes| indexes.iter().all(|index| *index + 1 < expanded.len())) || ret.is_err())]
 fn failing_joint_indexes(
+    mode: JvozbaMode,
+    dictionary: &Dictionary<'_>,
     expanded: &[ExpandedInput<'_>],
     candidate_lists: &[Vec<LujvoBuildPart>],
-) -> std::collections::BTreeSet<usize> {
-    (0..expanded.len().saturating_sub(1))
-        .filter(|index| {
-            let ExpandedInput::FinalPart(part) = &expanded[*index] else {
-                return false;
-            };
-            if part.kind != FinalPartKind::Rafsi || !ends_with_vowel(&part.form) {
-                return false;
+    cancellation: &CancellationToken,
+) -> Result<std::collections::BTreeSet<usize>, JvozbaError> {
+    let mut indexes = std::collections::BTreeSet::new();
+    for index in 0..expanded.len().saturating_sub(1) {
+        let ExpandedInput::FinalPart(part) = &expanded[index] else {
+            continue;
+        };
+        if !matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)
+            || part.source.is_none()
+        {
+            continue;
+        }
+        // The last piece of the prefix is not last in the build, so a
+        // hyphen it prescribes for the joint after it cannot be
+        // honored here and must not refuse the bonding: the test
+        // strips it, keeping the piece's own form.
+        let mut prefix_choices = candidate_lists[..=index + 1].to_vec();
+        if let Some(last) = prefix_choices.last_mut() {
+            for candidate in last.iter_mut() {
+                if matches!(
+                    candidate.as_data(),
+                    data!(LujvoBuildPart::RafsiWithHyphen { .. })
+                ) {
+                    *candidate = new!(LujvoBuildPart::Rafsi(candidate.as_text().to_owned()));
+                }
             }
-            let next = &candidate_lists[*index + 1];
-            next.iter()
-                .all(|candidate| starts_with_vowel(candidate.as_text()))
-                || next.iter().any(|candidate| {
-                    matches!(
-                        candidate.as_data(),
-                        data!(LujvoBuildPart::FuhivlaStem(_))
-                            | data!(LujvoBuildPart::BrivlaCore(_))
-                    )
-                })
-        })
-        .collect()
-}
-
-/// Whether a candidate text starts with a vowel letter.
-#[requires(true)]
-#[ensures(ret == text.chars().next().is_some_and(|letter| "aeiou".contains(letter)))]
-fn starts_with_vowel(text: &str) -> bool {
-    text.chars()
-        .next()
-        .is_some_and(|letter| "aeiou".contains(letter))
+        }
+        let prefix_inputs = &expanded[..=index + 1];
+        let joined = choose_best_lujvo_candidate_from_parts_with_filter(
+            mode.into(),
+            &prefix_choices,
+            cancellation,
+            |parsed| sources_match(dictionary, prefix_inputs, parsed),
+        )
+        .map_err(|error| {
+            if error.is_interrupted() {
+                JvozbaError::Interrupted
+            } else {
+                JvozbaError::CouldNotBuildLujvo
+            }
+        })?;
+        if joined.is_none() {
+            indexes.insert(index);
+        }
+    }
+    Ok(indexes)
 }
 
 /// The expanded inputs for the fallback attempt: before each piece
-/// whose right joint has no spelling, the kept piece's written `r` or
+/// whose right joint cannot join, the kept piece's written `r` or
 /// `n` hyphen is dropped, because that hyphen was chosen for the kept
 /// rafsi and the builder chooses the hyphen for the switched one. A
 /// `y` hyphen stays: the left piece chooses it (a fu'ivla rafsi, a
@@ -1463,12 +1494,18 @@ fn candidate_list_for_input(
             // are the last input in cmevla mode, whose source's forms
             // the consonant-final preference picks among (the F2
             // ruling), and a piece on the fallback attempt whose own
-            // right joint has no spelling, which offers its source's
+            // right joint cannot join, which offers its source's
             // forms at that one joint. Everywhere else the scorer
             // must not be able to replace a kept form.
-            if part.kind == FinalPartKind::Rafsi
-                && part.source.is_some()
-                && ((mode == JvozbaMode::Cmevla && is_last_input) || offer_alternatives)
+            if part.source.is_some()
+                && ((part.kind == FinalPartKind::Rafsi
+                    && mode == JvozbaMode::Cmevla
+                    && is_last_input)
+                    || (offer_alternatives
+                        && matches!(
+                            part.kind,
+                            FinalPartKind::Rafsi | FinalPartKind::NameRafsi
+                        )))
             {
                 let source = part.source.expect("a kept rafsi names a source");
                 let entry = dictionary
@@ -3761,6 +3798,110 @@ mod tests {
         // alone, for the consonant-final preference).
         assert_eq!(cmevla(&[word("klasi'o"), word("mlatu")]), "klasi'olat");
         assert_eq!(cmevla(&[word("klasi'o"), word("jbobau")]), "klasi'ojboban");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lefmybaj_with_a_dictionary_fuivla_builds_in_both_positions_and_modes() {
+        // `lefmybaj` ends in the kept name rafsi `baj`, written directly
+        // before a fu'ivla: that joint cannot join, because the reader
+        // reads `bajba'alto` as one fu'ivla. At that one joint the
+        // build switches to the long rafsi `bajr` of the same source
+        // (`bajra`), and bonding writes its `y` hyphen. Every built
+        // word decomposes back into the parts and sources that built
+        // it and works again as an input; a cmevla that needs the
+        // added `s` is the one exception, and its base is checked
+        // instead, exactly as the sweep checks it.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        for (mode, inputs, expected) in [
+            (
+                JvozbaMode::Lujvo,
+                vec![word("lefmybaj"), word("ba'alto")],
+                "lefmybajryba'alto",
+            ),
+            (
+                JvozbaMode::Lujvo,
+                vec![word("ba'alto"), word("lefmybaj")],
+                "ba'altylefmybajra",
+            ),
+            (
+                JvozbaMode::Cmevla,
+                vec![word("lefmybaj"), word("ba'alto")],
+                "lefmybajryba'altos",
+            ),
+            (
+                JvozbaMode::Cmevla,
+                vec![word("ba'alto"), word("lefmybaj")],
+                "ba'altylefmybaj",
+            ),
+        ] {
+            let result = build_best_jvozba_detailed(mode, dictionary, &inputs, &token)
+                .unwrap_or_else(|error| panic!("{inputs:?} in {mode:?} builds: {error}"));
+            assert_eq!(result.word, expected, "{inputs:?} in {mode:?}");
+            let added_s = mode == JvozbaMode::Cmevla
+                && result
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.text == "s");
+            // An added-`s` name is checked through its base: the base
+            // is no cmevla and ends in a vowel, and it is the base
+            // that must decompose and work again as an input.
+            let check_word = if added_s {
+                let base = result
+                    .word
+                    .strip_suffix('s')
+                    .unwrap_or_else(|| panic!("{} is not an added-s name", result.word));
+                assert!(
+                    !ends_with_consonant(base),
+                    "{} is not an added-s name: its base ends in a consonant",
+                    result.word
+                );
+                assert!(
+                    !is_cmevla_word(base, &token).expect("segmenting is not interrupted"),
+                    "{} is not an added-s name: {base} is already a cmevla",
+                    result.word
+                );
+                base.to_owned()
+            } else {
+                result.word.clone()
+            };
+            let decomposition = decompose_lujvo_like(dictionary, &check_word, &token)
+                .expect("a built word decomposes without interruption")
+                .unwrap_or_else(|| panic!("{check_word} does not decompose"));
+            let pieces = decomposition_pieces(dictionary, &check_word, &decomposition, &token)
+                .unwrap_or_else(|error| panic!("{check_word} has no pieces: {error}"));
+            let mut expanded = Vec::new();
+            for input in &inputs {
+                plan_expansion(dictionary, input, &token)
+                    .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
+                    .append_to(&mut expanded);
+            }
+            let parsed = decomposition
+                .segments
+                .iter()
+                .map(|segment| segment.segment.clone())
+                .collect::<Vec<_>>();
+            assert!(
+                sources_match(dictionary, &expanded, &parsed),
+                "{check_word} does not decompose into the parts and sources that built it"
+            );
+            assert_eq!(pieces.len(), expanded.len(), "{check_word}");
+            for reuse_mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                for reuse in [
+                    vec![word(&check_word), word("klama")],
+                    vec![word("klama"), word(&check_word)],
+                ] {
+                    assert!(
+                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token)
+                            .is_ok(),
+                        "{check_word} does not work again as an input in {reuse:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
