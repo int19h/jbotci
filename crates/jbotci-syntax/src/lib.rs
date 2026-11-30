@@ -3780,6 +3780,63 @@ mod tests {
         );
     }
 
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|&matched| matched > 0) || ret.is_err())]
+    fn verify_replay_spans_agree_with_live_exit_spans(
+        source: &str,
+        events: &[jbotci_diagnostics::TraceEvent],
+    ) -> Result<usize, String> {
+        let mut exit_ends: std::collections::HashMap<(&str, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for event in events {
+            if event.kind == TraceEventKind::ConstructSuccess {
+                exit_ends
+                    .entry((event.label.as_str(), event.byte_start))
+                    .or_default()
+                    .push(event.byte_end);
+            }
+        }
+        let mut matched = 0usize;
+        for event in events {
+            if event.kind != TraceEventKind::ConstructReplayed {
+                continue;
+            }
+            if event.byte_start > event.byte_end {
+                return Err(format!("{source}: inverted replay span {event:?}"));
+            }
+            // Only success replays must agree with a live exit: the memo
+            // stores the exact end location the live rule reached. A
+            // failure entry instead records the error's end location,
+            // so its span covers the tokens up to the error, not every
+            // token the failed body consumed before rewinding.
+            // Empty successes are exempt: a live zero-consumption exit
+            // reports the whole remaining input span (a `span_between`
+            // quirk), while the replay reports the empty span at the
+            // token start, which is the span the entry actually has.
+            if event.outcome == Some(TraceReplayOutcome::Success)
+                && event.byte_start < event.byte_end
+            {
+                let Some(ends) = exit_ends.get(&(event.label.as_str(), event.byte_start)) else {
+                    return Err(format!(
+                        "{source}: replay of {} at {}..{} has no matching live ConstructSuccess at byte_start {}",
+                        event.label, event.byte_start, event.byte_end, event.byte_start,
+                    ));
+                };
+                matched += 1;
+                if !ends.contains(&event.byte_end) {
+                    return Err(format!(
+                        "{source}: replay of {} at {}..{} disagrees with live exits {ends:?}",
+                        event.label, event.byte_start, event.byte_end,
+                    ));
+                }
+            }
+        }
+        if matched == 0 {
+            return Err(format!("{source}: no replay matched a live exit"));
+        }
+        Ok(matched)
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -3806,50 +3863,62 @@ mod tests {
                 .trace
                 .as_ref()
                 .expect("the traced strict parse reports its events");
-            let mut exit_ends: std::collections::HashMap<(&str, usize), Vec<usize>> =
-                std::collections::HashMap::new();
-            for event in &trace.events {
-                if matches!(
-                    event.kind,
-                    TraceEventKind::ConstructSuccess | TraceEventKind::ConstructFailure
-                ) {
-                    exit_ends
-                        .entry((event.label.as_str(), event.byte_start))
-                        .or_default()
-                        .push(event.byte_end);
-                }
-            }
-            let mut matched = 0usize;
-            for event in &trace.events {
-                if event.kind != TraceEventKind::ConstructReplayed {
-                    continue;
-                }
-                assert!(event.byte_start <= event.byte_end, "{source}: {event:?}");
-                // Only success replays must agree with a live exit: the memo
-                // stores the exact end location the live rule reached. A
-                // failure entry instead records the error's end location,
-                // so its span covers the tokens up to the error, not every
-                // token the failed body consumed before rewinding.
-                // Empty successes are exempt: a live zero-consumption exit
-                // reports the whole remaining input span (a `span_between`
-                // quirk), while the replay reports the empty span at the
-                // token start, which is the span the entry actually has.
-                if event.outcome == Some(TraceReplayOutcome::Success)
-                    && event.byte_start < event.byte_end
-                    && let Some(ends) = exit_ends.get(&(event.label.as_str(), event.byte_start))
-                {
-                    matched += 1;
-                    assert!(
-                        ends.contains(&event.byte_end),
-                        "{source}: replay of {} at {}..{} disagrees with live exits {ends:?}",
-                        event.label,
-                        event.byte_start,
-                        event.byte_end,
-                    );
-                }
-            }
-            assert!(matched > 0, "{source}: no replay matched a live exit");
+            verify_replay_spans_agree_with_live_exit_spans(source, &trace.events)
+                .unwrap_or_else(|err| panic!("{err}"));
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn wrong_replay_byte_start_fails_live_exit_agreement() {
+        // Negative control for `traced_replay_spans_agree_with_live_exit_spans`
+        // (#1168): if a non-empty success replay's `byte_start` shifts (for
+        // example, dropping a leading `ba'e ` from `0` to `5`), the lookup in
+        // `exit_ends` must fail instead of skipping the replay.
+        let source = "ba'e mi klama";
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some(source),
+            &traced_options,
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let mut events = trace.events.clone();
+        assert!(
+            verify_replay_spans_agree_with_live_exit_spans(source, &events).is_ok(),
+            "unmodified trace events pass the agreement check"
+        );
+        let mut shifted = 0usize;
+        for event in &mut events {
+            if event.kind == TraceEventKind::ConstructReplayed
+                && event.outcome == Some(TraceReplayOutcome::Success)
+                && event.byte_start == 0
+                && event.byte_end > 5
+            {
+                *event = event.clone().with_data(data! { byte_start: 5 });
+                shifted += 1;
+            }
+        }
+        assert!(
+            shifted > 0,
+            "{source}: expected at least one non-empty success replay starting at 0"
+        );
+        let err = verify_replay_spans_agree_with_live_exit_spans(source, &events)
+            .expect_err("a wrong replay byte_start must fail the agreement check");
+        assert!(
+            err.contains("no matching live ConstructSuccess at byte_start 5"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
