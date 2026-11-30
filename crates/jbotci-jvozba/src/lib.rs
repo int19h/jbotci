@@ -4193,8 +4193,9 @@ mod tests {
                         // defect.
                         // The pieces a reuse build actually plans
                         // with, which decide what can join in a lujvo.
+                        let reuse_input = word(&result.word);
                         let mut reuse_pieces = Vec::new();
-                        if let Ok(plan) = plan_expansion(dictionary, &word(&result.word), &token) {
+                        if let Ok(plan) = plan_expansion(dictionary, &reuse_input, &token) {
                             plan.append_to(&mut reuse_pieces);
                         }
                         let stem_final = matches!(
