@@ -223,6 +223,7 @@ RUSTC_NAMES = ("rustc", "rustc.exe")
 COMPILER_WRAPPER_ENV = ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
 COMPILER_CONFIG_KEYS = {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"}
 UNSUPPORTED_COMPILER = "The compiler configuration is not supported."
+PACKAGE_MISMATCH = "The target package does not match CARGO_PKG_NAME"
 
 
 def has_flag(arguments: list[str], name: str) -> bool:
@@ -660,8 +661,7 @@ def build_unit_build_script_fingerprint(target: Path, executable: Path, out_dir:
     ):
         raise TraceError("Unknown build script unit layout")
     if package_dir.name != cargo_package:
-        raise TraceError(
-            f"The target package {package_dir.name} does not match CARGO_PKG_NAME {cargo_package}")
+        raise TraceError(PACKAGE_MISMATCH)
     return run_fingerprint
 
 
@@ -1609,7 +1609,7 @@ class Parser:
             raise TraceError("Unknown rustc unit layout")
         path_package = fingerprint.parents[1].name
         if path_package != package:
-            raise TraceError(f"The target package {path_package} does not match CARGO_PKG_NAME {package}")
+            raise TraceError(PACKAGE_MISMATCH)
         key = fingerprint.relative_to(self.target).as_posix()
         # The proxy and the real compiler can exec in the same process.
         if process.unit == key and process.unit_kind == "compile":

@@ -384,6 +384,165 @@ class CargoUnitTests(unittest.TestCase):
                 self.assertNotIn("secret", raw_output)
                 self.assertNotIn("secret", diagnostic.getvalue())
 
+    def test_package_mismatch_errors_omit_package_names_and_secrets(self) -> None:
+        target = self.layout.target
+
+        # Compile unit: secret marker in both CARGO_PKG_NAME and --out-dir package directory.
+        compile_fp = target / "debug/build/secret-out-pkg/0123456789abcdef/fingerprint"
+        compile_fp.mkdir(parents=True)
+        compile_out = compile_fp.parent / "out"
+        output = io.StringIO()
+        diagnostic = io.StringIO()
+        parser = Parser(self.workspace, target, output, compiler=FIXTURE_COMPILER)
+        with redirect_stderr(diagnostic):
+            parser.feed([
+                (
+                    f'1 execve("/usr/bin/rustc", ["rustc", "--crate-name", "demo", "--out-dir", "{compile_out}", '
+                    '"-C", "metadata=aaaaaaaaaaaaaaaa"], '
+                    f'["CARGO_PKG_NAME=secret-env-pkg", "CARGO_MANIFEST_DIR={self.workspace}"]) = 0\n'
+                ).encode(),
+            ])
+        raw_output = output.getvalue()
+        raw_stderr = diagnostic.getvalue()
+        events = [json.loads(item) for item in raw_output.splitlines()]
+        error = next(event for event in events if event["event"] == "trace-error")
+        self.assertEqual(error["reason"], "The target package does not match CARGO_PKG_NAME")
+        self.assertNotIn("secret", raw_output)
+        self.assertNotIn("secret", raw_stderr)
+
+        # Build script: secret marker in CARGO_PKG_NAME and in OUT_DIR.
+        compile_dir = target / "debug/build/foo/aaaaaaaaaaaaaaaa/fingerprint"
+        compile_dir.mkdir(parents=True)
+        (compile_dir / "build-script-build-script-build").write_text("aaaaaaaaaaaaaaaa")
+        run_fp = target / "debug/build/foo/0123456789abcdef/fingerprint"
+        run_fp.mkdir(parents=True)
+        executable = compile_dir.parent / "out/build_script_build"
+        for label, out_dir, expected_reason in (
+            ("pkg-env-mismatch", run_fp.parent / "out", "The target package does not match CARGO_PKG_NAME"),
+            (
+                "out-dir-mismatch",
+                target / "debug/build/secret-out-pkg/0123456789abcdef/out",
+                "Unknown build script unit layout",
+            ),
+        ):
+            with self.subTest(case=label):
+                output = io.StringIO()
+                diagnostic = io.StringIO()
+                parser = Parser(self.workspace, target, output, compiler=FIXTURE_COMPILER)
+                with redirect_stderr(diagnostic):
+                    parser.feed([
+                        (
+                            f'1 execve("{executable}", ["{executable}", "secret-arg"], '
+                            f'["CARGO_PKG_NAME=secret-env-pkg", "CARGO_MANIFEST_DIR={self.workspace}", '
+                            f'"OUT_DIR={out_dir}"]) = 0\n'
+                        ).encode(),
+                    ])
+                raw_output = output.getvalue()
+                raw_stderr = diagnostic.getvalue()
+                events = [json.loads(item) for item in raw_output.splitlines()]
+                error = next(event for event in events if event["event"] == "trace-error")
+                self.assertEqual(error["reason"], expected_reason)
+                self.assertNotIn("foo", error["reason"])
+                self.assertNotIn("secret", raw_output)
+                self.assertNotIn("secret", raw_stderr)
+
+        # Even when the executable's target package directory itself has a distinct name,
+        # neither package name appears in the mismatch reason.
+        secret_compile = target / "debug/build/secret-exec-pkg/aaaaaaaaaaaaaaaa/fingerprint"
+        secret_compile.mkdir(parents=True)
+        (secret_compile / "build-script-build-script-build").write_text("aaaaaaaaaaaaaaaa")
+        secret_run = target / "debug/build/secret-exec-pkg/0123456789abcdef/fingerprint"
+        secret_run.mkdir(parents=True)
+        secret_exe = secret_compile.parent / "out/build_script_build"
+        output = io.StringIO()
+        diagnostic = io.StringIO()
+        parser = Parser(self.workspace, target, output, compiler=FIXTURE_COMPILER)
+        with redirect_stderr(diagnostic):
+            parser.feed([
+                (
+                    f'1 execve("{secret_exe}", ["{secret_exe}", "secret-arg"], '
+                    f'["CARGO_PKG_NAME=secret-env-pkg", "CARGO_MANIFEST_DIR={self.workspace}", '
+                    f'"OUT_DIR={secret_run.parent / "out"}"]) = 0\n'
+                ).encode(),
+            ])
+        raw_output = output.getvalue()
+        raw_stderr = diagnostic.getvalue()
+        events = [json.loads(item) for item in raw_output.splitlines()]
+        error = next(event for event in events if event["event"] == "trace-error")
+        self.assertEqual(error["reason"], "The target package does not match CARGO_PKG_NAME")
+        self.assertNotIn("secret-exec-pkg", error["reason"])
+        self.assertNotIn("secret-env-pkg", raw_output)
+        self.assertNotIn("secret-env-pkg", raw_stderr)
+        self.assertNotIn("secret-arg", raw_output)
+        self.assertNotIn("secret-arg", raw_stderr)
+
+    def test_parser_never_emits_secret_arguments_or_environment_values(self) -> None:
+        marker = "SECRET_TRACE_VALUE"
+        target = self.layout.target
+        compile_fp = target / f"debug/build/{marker}-path/0123456789abcdef/fingerprint"
+        compile_fp.mkdir(parents=True)
+        compile_out = compile_fp.parent / "out"
+        bs_compile = target / "debug/build/demo/aaaaaaaaaaaaaaaa/fingerprint"
+        bs_compile.mkdir(parents=True)
+        (bs_compile / "build-script-build-script-build").write_text("aaaaaaaaaaaaaaaa")
+        bs_run = target / "debug/build/demo/0123456789abcdef/fingerprint"
+        bs_run.mkdir(parents=True)
+        bs_exe = bs_compile.parent / "out/build_script_build"
+        bs_out = bs_run.parent / "out"
+        bs_bad_out = target / f"debug/build/{marker}/fedcba9876543210/out"
+
+        lines = [
+            f'1 execve("/bin/sh", ["sh", "{marker}"], ["GH_TOKEN={marker}"]) = 0',
+            f'1 execve("/bin/true", ["{marker}"...], ["API_KEY={marker}"]) = 0',
+            f'1 execve("/bin/true", ["true", "{marker}"], ["RUSTC_WRAPPER={marker}"]) = 0',
+            (
+                f'1 execve("/usr/bin/rustc", ["rustc", "--crate-name", "{marker}", "--out-dir", "{compile_out}", '
+                f'"-C", "metadata=aaaaaaaaaaaaaaaa"], '
+                f'["CARGO_PKG_NAME={marker}", "CARGO_MANIFEST_DIR={marker}", "TOKEN={marker}"]) = 0'
+            ),
+            (
+                f'1 execve("{bs_exe}", ["{bs_exe}", "{marker}"], '
+                f'["CARGO_PKG_NAME={marker}", "CARGO_MANIFEST_DIR={marker}", '
+                f'"OUT_DIR={bs_out}", "TOKEN={marker}"]) = 0'
+            ),
+            (
+                f'1 execve("{bs_exe}", ["{bs_exe}", "{marker}"], '
+                f'["CARGO_PKG_NAME={marker}", "CARGO_MANIFEST_DIR={marker}", '
+                f'"OUT_DIR={bs_bad_out}", "TOKEN={marker}"]) = 0'
+            ),
+            f'2 execve("/usr/bin/sleep", ["sleep", "{marker}"], ["GH_TOKEN={marker}"]) <unfinished ...>',
+            "2 +++ killed by SIGKILL +++",
+            f'3 execve("/usr/bin/sleep", ["sleep", "{marker}"], ["GH_TOKEN={marker}"]) <pid changed to 1 ...>',
+            "3 +++ killed by SIGKILL +++",
+            "1 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            f'4 execve("/bin/true", ["true", "{marker}"], ["RUSTC_WRAPPER={marker}"]) = 0',
+            "4 +++ exited with 0 +++",
+            "1 <... clone resumed>) = 4",
+            "1 clone(child_stack=NULL, flags=SIGCHLD) = 5",
+            "5 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>",
+            "5 +++ killed by SIGKILL +++",
+            f'6 execve("/bin/helper", ["helper", "{marker}"], ["SECRET={marker}"]) = 0',
+            '6 openat(AT_FDCWD, "/source/file", O_RDONLY) = 3</source/file>',
+            "6 +++ exited with 0 +++",
+            f'1 execve("/bin/true", ["true", "{marker}"], ["TOKEN={marker}"]) <unfinished ...>',
+        ]
+
+        output = io.StringIO()
+        diagnostic = io.StringIO()
+        parser = Parser(self.workspace, target, output, compiler=FIXTURE_COMPILER)
+        with redirect_stderr(diagnostic):
+            parser.feed([f"{line}\n".encode() for line in lines])
+        raw_output = output.getvalue()
+        raw_stderr = diagnostic.getvalue()
+        events = [json.loads(item) for item in raw_output.splitlines()]
+        names = {event["event"] for event in events}
+        self.assertTrue(
+            {"process", "unattributed-exit", "interrupted-fork", "trace-error", "incomplete-processes", "complete"}
+            <= names
+        )
+        self.assertNotIn(marker, raw_output)
+        self.assertNotIn(marker, raw_stderr)
+
     def test_killed_exec_with_an_unknown_result_has_no_cache_input(self) -> None:
         # The third local trace of issue #1166. The clone result is `= ?`.
         # The child resumes execve as `= ?` and then dies. The snapshot is empty.
@@ -3477,7 +3636,9 @@ class CargoUnitTests(unittest.TestCase):
             f'1 execve("{executable}", ["{executable}"], '
             f'["CARGO_PKG_NAME=other", "CARGO_MANIFEST_DIR={self.workspace}", "OUT_DIR={out}"]) = 0\n'
         )
-        self.write_rejected_trace(session, "build-unit-package", line, "target package foo")
+        self.write_rejected_trace(
+            session, "build-unit-package", line, "The target package does not match CARGO_PKG_NAME",
+        )
         self.finish_run_fingerprint(session, fingerprint, "0123456789abcdef")
         with self.assertRaisesRegex(c.InputError, "did not finish without errors"):
             c.save(self.layout, session, scrub=False)
@@ -3495,7 +3656,9 @@ class CargoUnitTests(unittest.TestCase):
             f'1 execve("/usr/bin/rustc", ["rustc", "--crate-name", "demo", "--out-dir", "{out}", '
             f'"-C", "metadata=aaaaaaaaaaaaaaaa"], ["CARGO_PKG_NAME=other", "CARGO_MANIFEST_DIR={self.workspace}"]) = 0\n'
         )
-        self.write_rejected_trace(session, "compile-package", line, "target package foo")
+        self.write_rejected_trace(
+            session, "compile-package", line, "The target package does not match CARGO_PKG_NAME",
+        )
         marker = fingerprint / "bin-demo"
         marker.write_text("0123456789abcdef")
         (fingerprint / "bin-demo.json").write_text('{"deps":[]}')
