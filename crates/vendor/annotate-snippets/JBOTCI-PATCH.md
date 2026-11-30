@@ -29,4 +29,13 @@ It does not build an owned copy of the label text before the layout limit applie
 
 The package manifest ends with an empty `[workspace]` table so that Cargo commands started in this directory do not discover the enclosing `jbotci` workspace, because this vendored crate is a path dependency rather than a workspace member.
 
-`/Cargo.lock` is removed from `.gitignore` and `Cargo.lock` is committed so that standalone `cargo test --locked` runs of the vendored crate resolve reproducible dependency versions (matching the enclosing `jbotci` workspace lock where dependencies overlap) instead of resolving floating versions from crates.io.
+`/Cargo.lock` is removed from `.gitignore`, and the committed `Cargo.lock` replaces the `Cargo.lock` shipped in the published `annotate-snippets 0.12.18` crates.io package (which the old `.gitignore` hid). This local replacement ensures that standalone `cargo test --locked` runs of the vendored crate resolve reproducible versions and that every package shared with the enclosing `jbotci` workspace matches the exact version and checksum that `jbotci` ships.
+
+To regenerate `crates/vendor/annotate-snippets/Cargo.lock` after a vendor update or a workspace dependency update, seed it from the root `Cargo.lock` and resolve offline from the repository root:
+
+```sh
+cp Cargo.lock crates/vendor/annotate-snippets/Cargo.lock
+cargo metadata --offline --manifest-path crates/vendor/annotate-snippets/Cargo.toml --format-version 1 > /dev/null
+```
+
+Cargo keeps every locked version from the root lock that still satisfies the manifest, adds the vendored dev-only dependencies, and drops unused packages. Verify that every shared package still matches the root lock with `python3 -m unittest tools.tests.test_vendored_locks -v`.

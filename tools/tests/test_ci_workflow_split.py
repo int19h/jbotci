@@ -11,6 +11,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import yaml
 from markdown_it import MarkdownIt
 
 from tools.cargo_inputs_trace import dioxus_cli_version, shared_rustup_home
@@ -218,12 +219,25 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("node-version: ${{ env.NODE_VERSION }}", self.test_workflow)
         self.assertIn("node --version", self.test_workflow)
         self.assertIn("npm --version", self.test_workflow)
-        self.assertIn("cargo test -r --workspace", self.test_workflow)
+        self.assertIn("tools.tests.test_vendored_locks", self.test_workflow)
+        self.assertIn(
+            "hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock')",
+            self.test_workflow,
+        )
+        self.assertIn("cargo test -r --locked --workspace", self.test_workflow)
         self.assertIn(
             "cargo test -r --locked --manifest-path crates/vendor/annotate-snippets/Cargo.toml",
             self.test_workflow,
         )
-        self.assertIn("fixture-test --profile all", self.test_workflow)
+        self.assertIn(
+            "cargo run -r --locked -p xtask-full -- fixture-test --profile all",
+            self.test_workflow,
+        )
+        self.assertIn("cargo tree --locked -p jbotci", self.test_workflow)
+        self.assertIn(
+            "cargo tree --locked -p jbotci-app --features native-desktop",
+            self.test_workflow,
+        )
         for removed in (
             "wasm-stack-test",
             "f2llm-native-lavapipe",
@@ -237,8 +251,8 @@ class CiWorkflowSplitTests(unittest.TestCase):
         build_bundle = self.render_workflow.split("  build-bundle:\n", 1)[1].split(
             "  f2llm-native-lavapipe:\n", 1
         )[0]
-        build = build_bundle.index("cargo run --release -p xtask -- dist-server")
-        probe = build_bundle.index("cargo run --release -p xtask-full -- wasm-stack-test")
+        build = build_bundle.index("cargo run --release --locked -p xtask -- dist-server")
+        probe = build_bundle.index("cargo run --release --locked -p xtask-full -- wasm-stack-test")
         archive = build_bundle.index("tar -C .jbotci-build/render")
         self.assertLess(build, probe)
         self.assertLess(probe, archive)
@@ -256,7 +270,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
     def test_image_publication_waits_for_bundle_and_native_goldens(self) -> None:
         self.assertIn("  f2llm-native-lavapipe:\n", self.render_workflow)
         self.assertIn(
-            "cargo test -r -p jbotci-f2llm-runtime --features native",
+            "cargo test -r --locked -p jbotci-f2llm-runtime --features native",
             self.render_workflow,
         )
         publish = self.render_workflow.split("  publish-image:\n", 1)[1]
@@ -528,6 +542,49 @@ class TracedTargetTests(unittest.TestCase):
                 other = "deploy" if lane == "test" else "test"
                 other_needle = f"printf 'CARGO_TARGET_DIR=%s/cargo-target/{other}\\n'"
                 self.assertEqual(workflow.count(other_needle), 0)
+
+    def test_every_workflow_cargo_command_passes_locked(self) -> None:
+        cargo_subcommands = (
+            "build",
+            "check",
+            "clippy",
+            "doc",
+            "install",
+            "metadata",
+            "run",
+            "rustc",
+            "test",
+            "tree",
+        )
+        command_pattern = re.compile(
+            r"(?:^|\s)cargo\s+("
+            + "|".join(cargo_subcommands)
+            + r")\b[^\n]*"
+        )
+        checked = 0
+        for workflow_path in sorted(WORKFLOWS.glob("*.yml")):
+            workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+            for job_name, job in (workflow.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    script = step.get("run")
+                    if not isinstance(script, str):
+                        continue
+                    joined = re.sub(r"\\\n\s*", " ", script)
+                    for raw_line in joined.splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        for match in command_pattern.finditer(line):
+                            command = match.group(0).strip()
+                            checked += 1
+                            with self.subTest(
+                                workflow=workflow_path.name,
+                                job=job_name,
+                                step=step.get("name"),
+                                command=command,
+                            ):
+                                self.assertIn("--locked", command)
+        self.assertEqual(checked, 13)
 
 
 if __name__ == "__main__":

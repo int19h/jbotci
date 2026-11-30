@@ -866,24 +866,37 @@ mod tests {
         assert!(rendered.contains("non-ASCII label"));
     }
 
-    #[requires(true)]
+    #[invariant(start <= end)]
+    struct MultilineTestLabel<'a> {
+        start: usize,
+        end: usize,
+        message: &'a str,
+        is_primary: bool,
+    }
+
+    #[requires(labels.iter().all(|label| {
+        label.start <= label.end
+            && label.end <= source.len()
+            && source.is_char_boundary(label.start)
+            && source.is_char_boundary(label.end)
+    }))]
     #[ensures(true)]
     fn render_unicode_multiline_diagnostic(
         source: &str,
-        labels: Vec<(usize, usize, &str, bool)>,
+        labels: &[MultilineTestLabel<'_>],
         terminal_width: usize,
     ) -> String {
         let labels = labels
-            .into_iter()
-            .map(|(start, end, message, is_primary)| {
+            .iter()
+            .map(|label| {
                 let span = source_span_from_byte_offsets(
                     Some(SourceId("<input>".to_owned())),
                     source,
-                    start,
-                    end,
+                    label.start,
+                    label.end,
                 )
                 .expect("multiline diagnostic span");
-                DiagnosticLabel::new(span, message.to_owned(), is_primary)
+                DiagnosticLabel::new(span, label.message.to_owned(), label.is_primary)
             })
             .collect();
         let diagnostic = Diagnostic::new(
@@ -921,19 +934,19 @@ mod tests {
 
         let rendered = render_unicode_multiline_diagnostic(
             &source,
-            vec![
-                (
-                    primary_start,
-                    source.len(),
-                    "expected closing delimiter `gy`",
-                    true,
-                ),
-                (
-                    secondary_start,
-                    secondary_end,
-                    "while parsing ZOI quote",
-                    false,
-                ),
+            &[
+                new!(MultilineTestLabel {
+                    start: primary_start,
+                    end: source.len(),
+                    message: "expected closing delimiter `gy`",
+                    is_primary: true,
+                }),
+                new!(MultilineTestLabel {
+                    start: secondary_start,
+                    end: secondary_end,
+                    message: "while parsing ZOI quote",
+                    is_primary: false,
+                }),
             ],
             80,
         );
@@ -969,19 +982,19 @@ mod tests {
 
         let rendered_primary = render_unicode_multiline_diagnostic(
             &source,
-            vec![
-                (
-                    primary_start,
-                    source.len(),
-                    "expected closing delimiter `gy`",
-                    true,
-                ),
-                (
-                    secondary_start,
-                    secondary_end,
-                    "while parsing ZOI quote",
-                    false,
-                ),
+            &[
+                new!(MultilineTestLabel {
+                    start: primary_start,
+                    end: source.len(),
+                    message: "expected closing delimiter `gy`",
+                    is_primary: true,
+                }),
+                new!(MultilineTestLabel {
+                    start: secondary_start,
+                    end: secondary_end,
+                    message: "while parsing ZOI quote",
+                    is_primary: false,
+                }),
             ],
             80,
         );
@@ -1008,9 +1021,19 @@ mod tests {
 
         let rendered_secondary = render_unicode_multiline_diagnostic(
             &source,
-            vec![
-                (0, 2, "primary marker", true),
-                (primary_start, source.len(), "secondary span", false),
+            &[
+                new!(MultilineTestLabel {
+                    start: 0,
+                    end: 2,
+                    message: "primary marker",
+                    is_primary: true,
+                }),
+                new!(MultilineTestLabel {
+                    start: primary_start,
+                    end: source.len(),
+                    message: "secondary span",
+                    is_primary: false,
+                }),
             ],
             80,
         );

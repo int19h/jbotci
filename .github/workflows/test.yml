@@ -52,7 +52,7 @@ jobs:
       - name: Run release tooling tests
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-cache
-        run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
+        run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
 
   build-image:
     name: Resolve immutable build image
@@ -144,7 +144,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CARGO_HOME }}
-          key: jbotci-cargo-home-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: jbotci-cargo-home-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/vendor/annotate-snippets/Cargo.lock') }}
           restore-keys: |
             jbotci-cargo-home-${{ runner.os }}-
 
@@ -161,15 +161,15 @@ jobs:
         run: python3 -m tools.cargo_inputs restore
 
       - name: Run workspace tests with import feature
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --workspace --features jbotci-dictionary/import
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import
 
       - name: Run fixture tests
-        run: python3 -m tools.cargo_inputs trace -- cargo run -r -p xtask-full -- fixture-test --profile all
+        run: python3 -m tools.cargo_inputs trace -- cargo run -r --locked -p xtask-full -- fixture-test --profile all
 
       - name: Assert native application graphs contain no wgpu
         run: |
-          cargo tree -p jbotci > "${RUNNER_TEMP}/jbotci-native-tree.txt"
-          cargo tree -p jbotci-app --features native-desktop > "${RUNNER_TEMP}/jbotci-app-native-tree.txt"
+          cargo tree --locked -p jbotci > "${RUNNER_TEMP}/jbotci-native-tree.txt"
+          cargo tree --locked -p jbotci-app --features native-desktop > "${RUNNER_TEMP}/jbotci-app-native-tree.txt"
           if grep -Eq '(^| )wgpu v|jbotci-f2llm-runtime' \
               "${RUNNER_TEMP}/jbotci-native-tree.txt" \
               "${RUNNER_TEMP}/jbotci-app-native-tree.txt"; then
