@@ -4,7 +4,7 @@ use clap::CommandFactory;
 use clap::error::ErrorKind;
 use jbotci_dialect::DialectFeature;
 use jbotci_embeddings::{EMBEDDING_INDEX_DIR_ENV, EMBEDDING_MODEL_DIR_ENV};
-use jbotci_search::vlacku::INVALID_LOJBAN_WORD_MESSAGE_PREFIX;
+use jbotci_search::vlacku::{INVALID_LOJBAN_WORD_CARD_MESSAGE, INVALID_LOJBAN_WORD_MESSAGE_PREFIX};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -226,6 +226,26 @@ fn tool_vlacku_semantic_uses_supplied_embedding_context_error() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn tool_vlacku_rejects_blank_queries_without_a_contract_panic() {
+    for query in ["", "   "] {
+        let error = run_tool_vlacku(ToolVlackuRequest {
+            mode: ToolVlackuMode::Word,
+            query: query.to_owned(),
+            count: Some(1),
+            word_types: Vec::new(),
+            min_votes: None,
+            min_similarity: None,
+            decompose_lujvo: true,
+            show_etymology: false,
+        })
+        .expect_err("blank input is a tool error");
+        assert!(error.to_string().contains("query must not be empty"));
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn tool_vlacku_punctuation_only_query_reports_invalid_input_status() {
     let output = run_tool_vlacku(ToolVlackuRequest {
         mode: ToolVlackuMode::Word,
@@ -244,6 +264,36 @@ fn tool_vlacku_punctuation_only_query_reports_invalid_input_status() {
     assert_eq!(
         output.stderr,
         format!("vlacku: {INVALID_LOJBAN_WORD_MESSAGE_PREFIX}!!!\n")
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn tool_vlacku_invalid_word_with_entry_outputs_card_and_warning() {
+    let output = run_tool_vlacku(ToolVlackuRequest {
+        mode: ToolVlackuMode::Word,
+        query: "fa'onai".to_owned(),
+        count: Some(1),
+        word_types: Vec::new(),
+        min_votes: None,
+        min_similarity: None,
+        decompose_lujvo: true,
+        show_etymology: false,
+    })
+    .expect("tool output");
+
+    assert_eq!(output.status, ToolStatus::Success);
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(stdout.contains("1. fa'onai"), "{stdout}");
+    assert!(
+        stdout.contains(INVALID_LOJBAN_WORD_CARD_MESSAGE),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("decomposition:"), "{stdout}");
+    assert_eq!(
+        output.stderr,
+        format!("vlacku: {INVALID_LOJBAN_WORD_MESSAGE_PREFIX}fa'onai\n")
     );
 }
 
@@ -371,10 +421,7 @@ fn parses_vlacku_primary_name_and_dict_alias() {
     else {
         panic!("expected vlacku command");
     };
-    assert_eq!(
-        primary_input.requests,
-        vec![VlackuRequest::valsi("klama".to_owned())]
-    );
+    assert_eq!(primary_input.requests, vec![VlackuRequest::valsi("klama")]);
     assert_eq!(primary_input.sumti_places, CliSumtiPlaces::Index);
 
     let Command::Vlacku(alias_input) =
@@ -384,10 +431,7 @@ fn parses_vlacku_primary_name_and_dict_alias() {
     else {
         panic!("expected vlacku command");
     };
-    assert_eq!(
-        alias_input.requests,
-        vec![VlackuRequest::rafsi("kla".to_owned())]
-    );
+    assert_eq!(alias_input.requests, vec![VlackuRequest::rafsi("kla")]);
     assert_eq!(alias_input.sumti_places, CliSumtiPlaces::Raw);
 }
 
@@ -704,10 +748,10 @@ fn parses_vlacku_mixed_repeated_request_order() {
     assert_eq!(
         input.requests,
         vec![
-            VlackuRequest::valsi("a".to_owned()),
-            VlackuRequest::rafsi("bau".to_owned()),
-            VlackuRequest::valsi("klama".to_owned()),
-            VlackuRequest::lujvo("mivyselbai".to_owned()),
+            VlackuRequest::valsi("a"),
+            VlackuRequest::rafsi("bau"),
+            VlackuRequest::valsi("klama"),
+            VlackuRequest::lujvo("mivyselbai"),
         ]
     );
 }
@@ -784,6 +828,26 @@ fn vlacku_positional_query_uses_semantic_search() {
     );
     assert_eq!(run.status, CliStatus::InvalidInput);
     assert!(run.stderr.contains("jbotci setup --embedding"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn rejects_blank_vlacku_positional_queries() {
+    for query in ["", "   "] {
+        let cli = Cli::try_parse_from(["jbotci", "vlacku", query]).expect("blank query parses");
+        let error = run_cli(cli, &mut Vec::new(), &mut Vec::new(), false)
+            .expect_err("blank positional query is invalid");
+        assert!(error.to_string().contains("query text must be non-empty"));
+    }
+    for flag in ["--valsi", "--rafsi", "--lujvo", "--sound"] {
+        let cli = Cli::try_parse_from(["jbotci", "vlacku", flag, "   "])
+            .expect("blank flag value parses");
+        assert!(
+            run_cli(cli, &mut Vec::new(), &mut Vec::new(), false).is_err(),
+            "{flag}"
+        );
+    }
 }
 
 #[test]
@@ -3835,6 +3899,59 @@ fn vlacku_exact_invalid_word_reports_invalid_input_status() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn vlacku_invalid_word_with_entry_outputs_card_and_warning() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "vlacku",
+            "--decompose-lujvo",
+            "--valsi",
+            "fa'onai",
+        ],
+        false,
+    );
+
+    assert_eq!(run.status, CliStatus::Success);
+    assert!(run.stdout.contains("1. fa'onai"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains(INVALID_LOJBAN_WORD_CARD_MESSAGE),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("decomposition:"), "{}", run.stdout);
+    assert!(
+        run.stderr
+            .contains(&format!("{INVALID_LOJBAN_WORD_MESSAGE_PREFIX}fa'onai"))
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_lexical_magic_word_has_no_false_morphology_warning() {
+    let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", "zo"], false);
+
+    assert_eq!(run.status, CliStatus::Success);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    assert!(run.stdout.contains("1. zo"), "{}", run.stdout);
+    assert!(!run.stdout.contains(INVALID_LOJBAN_WORD_CARD_MESSAGE));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_cyrillic_fallback_uses_the_transliterated_lookup_key() {
+    let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", "фа'онай"], false);
+
+    assert_eq!(run.status, CliStatus::Success, "{}", run.stderr);
+    assert!(run.stdout.contains("1. fa'onai"), "{}", run.stdout);
+    assert!(run.stdout.contains(INVALID_LOJBAN_WORD_CARD_MESSAGE));
+    assert!(run.stderr.contains("фа'онай"), "{}", run.stderr);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn vlacku_punctuation_only_query_reports_invalid_input_status() {
     let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", "!!!"], false);
 
@@ -4165,6 +4282,7 @@ fn vlacku_colors_card_labels_dividers_and_rich_text() {
                 word_type: "gismu".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: Some(1.0),
@@ -4216,6 +4334,7 @@ fn vlacku_raw_sumti_places_keep_dollar_spans_and_color_equals() {
                 word_type: "gismu".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: Some(1.0),
@@ -4257,6 +4376,7 @@ fn vlacku_raw_sumti_places_keep_gloss_and_etymology_references() {
                 word_type: "lujvo".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: Some(1.0),
@@ -4306,6 +4426,7 @@ fn vlacku_terminal_width_wraps_long_detail_lines_with_indent() {
                 word_type: "lujvo".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: Some(1.0),
@@ -4354,6 +4475,7 @@ fn vlacku_official_author_renders_infinity() {
                 word_type: "gismu".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: Some(new!(VlackuAuthor {
                     username: "officialdata".to_owned(),
                     realname: Some("Official Data".to_owned()),
@@ -4391,6 +4513,7 @@ fn vlacku_ascii_renders_index_places_and_official_votes_as_ascii() {
                 word_type: "fu'ivla".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: Some(new!(VlackuAuthor {
                     username: "officialdata".to_owned(),
                     realname: Some("Official Data".to_owned()),
@@ -4435,6 +4558,7 @@ fn vlacku_unknown_gismu_shaped_word_renders_not_in_dictionary_note() {
                 word_type: "gismu".to_owned(),
                 selmaho: None,
                 known: false,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: None,
@@ -4478,6 +4602,7 @@ fn vlacku_unknown_lujvo_renders_note_and_keeps_decomposition() {
                 word_type: "lujvo".to_owned(),
                 selmaho: None,
                 known: false,
+                invalid_lojban_word: false,
                 author: None,
                 is_official: false,
                 similarity: None,
@@ -4545,6 +4670,7 @@ fn vlacku_known_card_rendering_is_byte_identical_to_before_known_flag() {
                 word_type: "gismu".to_owned(),
                 selmaho: None,
                 known: true,
+                invalid_lojban_word: false,
                 author: Some(new!(VlackuAuthor {
                     username: "officialdata".to_owned(),
                     realname: None,
@@ -4951,11 +5077,9 @@ fn vlacku_vote_exemption_uses_original_word_boundaries() {
             ],
             false,
         );
-        assert!(
-            run.stdout.contains("No matches found"),
-            "{query}: {}",
-            run.stdout
-        );
+        for word in ["lojbangirzu", "logji", "bangu", "girzu"] {
+            assert!(run.stdout.contains(word), "{query}: {}", run.stdout);
+        }
     }
     for (query, expected) in [
         (".klama.", "klama"),

@@ -4,7 +4,10 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_output::{DefinitionPlaceMap, GlyphStyle};
-use jbotci_search::vlacku::{VlackuCard, VlackuCompositionKind, format_vote_display};
+use jbotci_search::vlacku::{
+    INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind,
+    VlackuOutcome as SearchOutcome, format_vote_display,
+};
 
 use super::markdown::{
     escape_in_scope, inline_code_in_scope, join_lines_in_scope, percent_in_scope, subtext_in_scope,
@@ -52,7 +55,7 @@ pub(crate) fn render_in_scope(
         VlackuOutcome::Results {
             results,
             diagnostics,
-            valid_missing,
+            outcome,
         } => {
             let mut status = text_scope.buffer_with(&text_scope.format(format_args!(
                 "vlacku · {mode_label} · {}",
@@ -78,9 +81,11 @@ pub(crate) fn render_in_scope(
                     escape_in_scope(diagnostic, text_scope)
                 )));
             }
-            if results.is_empty() && diagnostics.is_empty() {
+            if results.is_empty() && *outcome != SearchOutcome::Invalid {
                 lines.push("**No matches found.**".to_owned());
-            } else if *valid_missing {
+            } else if *outcome == SearchOutcome::ValidMissing
+                || (*outcome == SearchOutcome::Found && results.is_empty())
+            {
                 lines.push("**No dictionary entry for this word.**".to_owned());
             }
             let mut full = Vec::new();
@@ -175,6 +180,13 @@ fn card_markdown(
     let mut lines = vec![head.into_piece()];
     let mut plain = vec![plain_head.into_piece()];
     let mut is_excerpt = false;
+    if card.invalid_lojban_word {
+        lines.push(subtext_in_scope(
+            INVALID_LOJBAN_WORD_CARD_MESSAGE,
+            text_scope,
+        ));
+        plain.push(INVALID_LOJBAN_WORD_CARD_MESSAGE.to_owned());
+    }
     if !card.known {
         let line = "not in the dictionary; the class above is the morphology parser's analysis of the word form, not a definition";
         lines.push(subtext_in_scope(line, text_scope));
@@ -325,7 +337,7 @@ mod tests {
     fn cards(query: &str) -> Vec<VlackuCard> {
         run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[SearchRequest::valsi(query.to_owned())],
+            &[SearchRequest::valsi(query)],
             &VlackuSearchOptions::default().with_data(data! { count: 10, decompose_lujvo: true }),
         )
         .expect("the test token stays clear")
@@ -351,7 +363,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: Vec::new(),
-                valid_missing: false,
+                outcome: SearchOutcome::Found,
             },
             &request("klama"),
         );
@@ -388,7 +400,7 @@ mod tests {
             &VlackuOutcome::Results {
                 results,
                 diagnostics: Vec::new(),
-                valid_missing: true,
+                outcome: SearchOutcome::ValidMissing,
             },
             &request("klabajra"),
         );
@@ -403,6 +415,64 @@ mod tests {
             "component cards follow: {body}"
         );
         assert!(!body.contains("**Search problem"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_word_entry_card_shows_morphology_warning() {
+        let cards = cards("fa'onai");
+        let results = PagedResults::from_all(cards, PageNumber::first()).expect("page");
+        let rendered = render(
+            &VlackuOutcome::Results {
+                results,
+                diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
+                outcome: SearchOutcome::Found,
+            },
+            &request("fa'onai"),
+        );
+        let body = rendered.body.join("\n");
+        assert!(body.contains("1. **fa'onai**"), "{body}");
+        assert!(body.contains(INVALID_LOJBAN_WORD_CARD_MESSAGE), "{body}");
+        assert!(!body.contains("decomposition:"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn filtered_fallback_does_not_claim_dictionary_absence() {
+        let results = PagedResults::from_all(Vec::new(), PageNumber::first()).expect("empty page");
+        let rendered = render(
+            &VlackuOutcome::Results {
+                results,
+                diagnostics: vec!["Invalid Lojban word: fa'onai".to_owned()],
+                outcome: SearchOutcome::ValidMissing,
+            },
+            &request("fa'onai"),
+        );
+        let body = rendered.body.join("\n");
+        assert!(body.contains("No matches found"), "{body}");
+        assert!(!body.contains("No dictionary entry"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_result_does_not_claim_no_matches() {
+        let results = PagedResults::from_all(Vec::new(), PageNumber::first()).expect("empty page");
+        let rendered = render(
+            &VlackuOutcome::Results {
+                results,
+                diagnostics: vec![
+                    "Invalid Lojban word: klâma (unsupported character `â`)".to_owned(),
+                ],
+                outcome: SearchOutcome::Invalid,
+            },
+            &request("klâma"),
+        );
+        let body = rendered.body.join("\n");
+        assert!(body.contains("Search problem"), "{body}");
+        assert!(!body.contains("No matches found"), "{body}");
     }
 
     #[test]

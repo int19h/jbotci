@@ -821,7 +821,7 @@ struct ToolVlackuCommandQuery {
 impl ToolVlackuMode {
     #[requires(true)]
     #[ensures(true)]
-    fn command_query(self, query: String) -> ToolVlackuCommandQuery {
+    fn command_query(self, query: &str) -> ToolVlackuCommandQuery {
         match self {
             Self::Word => new!(ToolVlackuCommandQuery {
                 requests: vec![VlackuRequest::valsi(query)],
@@ -854,11 +854,12 @@ impl TryFrom<ToolVlackuRequest> for Command {
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn try_from(request: ToolVlackuRequest) -> std::result::Result<Self, Self::Error> {
         let query = request.query;
+        let query = query.trim();
         if query.is_empty() {
             bail!("vlacku query must not be empty");
         }
         let command_query = request.mode.command_query(query).into_data();
-        Ok(Self::Vlacku(VlackuInput {
+        Ok(Self::Vlacku(new!(VlackuInput {
             count: request.count,
             ascii: false,
             word_types: request.word_types,
@@ -869,7 +870,8 @@ impl TryFrom<ToolVlackuRequest> for Command {
             show_etymology: request.show_etymology,
             requests: command_query.requests,
             query: command_query.query_text,
-        }))
+            has_blank_request: false,
+        })))
     }
 }
 

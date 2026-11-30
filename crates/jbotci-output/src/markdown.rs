@@ -3,7 +3,9 @@ use std::fmt::Write;
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
 use jbotci_diagnostics::{DiagnosticTextLink, DiagnosticTextRole, DiagnosticTextSegment};
-use jbotci_search::vlacku::{VlackuCard, VlackuCompositionKind, VlackuCompositionPiece};
+use jbotci_search::vlacku::{
+    INVALID_LOJBAN_WORD_CARD_MESSAGE, VlackuCard, VlackuCompositionKind, VlackuCompositionPiece,
+};
 
 use crate::unicode_math;
 use crate::{DefinitionPlaceMap, GlyphStyle, indexed_place_spans_for_definition_line};
@@ -63,6 +65,10 @@ pub fn render_vlacku_card_markdown_with_link_base(card: &VlackuCard, link_base: 
             .filter(|selmaho| !selmaho.trim().is_empty()),
     );
 
+    if card.invalid_lojban_word {
+        output.push_str("\n\n**Morphology:** ");
+        output.push_str(INVALID_LOJBAN_WORD_CARD_MESSAGE);
+    }
     if !card.decomposition.is_empty() {
         output.push_str("\n\n**Decomposition:** ");
         output.push_str(&render_vlacku_decomposition_markdown(&card.decomposition));
@@ -461,7 +467,7 @@ mod tests {
     fn vlacku_card_markdown_indexes_places_and_renders_dictionary_fields() {
         let output = run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("klama".to_owned())],
+            &[VlackuRequest::valsi("klama")],
             &VlackuSearchOptions::default(),
         )
         .expect("the test token stays clear");
@@ -486,7 +492,7 @@ mod tests {
     fn vlacku_card_markdown_uses_the_whole_definition_place_map() {
         let output = run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("baldakyxa'i".to_owned())],
+            &[VlackuRequest::valsi("baldakyxa'i")],
             &VlackuSearchOptions::default(),
         )
         .expect("the test token stays clear");
@@ -510,7 +516,7 @@ mod tests {
     fn vlacku_card_markdown_renders_avgadro_unicode_math() {
         let output = run_vlacku_requests(
             jbotci_dictionary_data::english(),
-            &[VlackuRequest::valsi("avgadro".to_owned())],
+            &[VlackuRequest::valsi("avgadro")],
             &VlackuSearchOptions::default(),
         )
         .expect("the test token stays clear");
