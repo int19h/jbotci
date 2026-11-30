@@ -1,30 +1,30 @@
 // Most of this file is adapted from https://github.com/rust-lang/rust/blob/160905b6253f42967ed4aef4b98002944c7df24c/compiler/rustc_errors/src/emitter.rs
 
-use alloc::borrow::{Cow, ToOwned};
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::{format, vec, vec::Vec};
-use core::cmp::{max, min, Ordering, Reverse};
-use core::fmt;
+use core::cmp::{Ordering, Reverse, max, min};
+use core::fmt::{self, Write};
 
 use anstyle::Style;
 
-use super::margin::Margin;
-use super::stylesheet::Stylesheet;
 use super::DecorStyle;
 use super::Renderer;
+use super::margin::Margin;
+use super::preprocess::{DisplaySuggestion, Preprocessed, PreprocessedElement, PreprocessedGroup};
+use super::stylesheet::Stylesheet;
 use crate::level::{Level, LevelInner};
 use crate::renderer::source_map::{
-    AnnotatedLineInfo, LineInfo, Loc, SourceMap, SplicedLines, SubstitutionHighlight, TrimmedPatch,
+    AnnotatedLineInfo, LineInfo, Loc, PatchKind, SourceMap, SplicedLines, SubstitutionHighlight,
 };
 use crate::renderer::styled_buffer::StyledBuffer;
 use crate::snippet::Id;
 use crate::{
-    Annotation, AnnotationKind, Element, Group, Message, Origin, Padding, Patch, Report, Snippet,
-    Title,
+    Annotation, AnnotationKind, Element, Group, Message, Origin, Patch, Report, Snippet, Title,
 };
 
-const ANONYMIZED_LINE_NUM: &str = "LL";
+pub(crate) const ANONYMIZED_LINE_NUM: &str = "LL";
 
 pub(crate) fn render(renderer: &Renderer, groups: Report<'_>) -> String {
     let mut output = String::new();
@@ -36,219 +36,229 @@ pub(crate) fn render(renderer: &Renderer, groups: Report<'_>) -> String {
 pub(crate) fn render_into(
     renderer: &Renderer,
     groups: Report<'_>,
-    output: &mut impl fmt::Write,
+    output: &mut impl Write,
     limit: usize,
 ) -> fmt::Result {
     if renderer.short_message {
-        render_short_message_into(renderer, groups, output, limit)
+        render_short_message(renderer, groups, output, limit)
     } else {
-        let (max_line_num, og_primary_path, groups) = pre_process(groups);
-        let max_line_num_len = if renderer.anonymized_line_numbers {
-            ANONYMIZED_LINE_NUM.len()
-        } else {
-            num_decimal_digits(max_line_num)
-        };
-        let group_len = groups.len();
-        for (
-            g,
-            PreProcessedGroup {
-                group,
-                elements,
-                primary_path,
-                max_depth,
-            },
-        ) in groups.into_iter().enumerate()
-        {
-            let mut buffer = StyledBuffer::new(limit);
-            let level = group.primary_level.clone();
-            let mut message_iter = elements.into_iter().enumerate().peekable();
-            if let Some(title) = &group.title {
-                let peek = message_iter.peek().map(|(_, s)| s);
-                let title_style = if title.allows_styling {
-                    TitleStyle::Header
-                } else {
-                    TitleStyle::MainHeader
-                };
-                let buffer_msg_line_offset = buffer.num_lines();
-                render_title(
+        render_full_message(renderer, groups, output, limit)
+    }
+}
+
+pub(crate) fn render_full_message(
+    renderer: &Renderer,
+    groups: Report<'_>,
+    output: &mut impl Write,
+    limit: usize,
+) -> fmt::Result {
+    let Preprocessed {
+        max_line_num,
+        report_primary_path,
+        groups,
+    } = Preprocessed::preprocess(groups);
+    let max_line_num_len = if renderer.anonymized_snippet_line_numbers {
+        ANONYMIZED_LINE_NUM.len()
+    } else {
+        num_decimal_digits(max_line_num)
+    };
+    let group_len = groups.len();
+    for (
+        g,
+        PreprocessedGroup {
+            group,
+            elements,
+            primary_path,
+            max_depth,
+        },
+    ) in groups.into_iter().enumerate()
+    {
+        let mut buffer = StyledBuffer::new(limit);
+        let level = group.primary_level.clone();
+        let mut message_iter = elements.into_iter().enumerate().peekable();
+        if let Some(title) = &group.title {
+            let peek = message_iter.peek().map(|(_, s)| s);
+            let title_style = if title.allows_styling {
+                TitleStyle::Secondary
+            } else {
+                TitleStyle::Primary
+            };
+            let buffer_msg_line_offset = buffer.num_lines();
+            render_title(
+                renderer,
+                &mut buffer,
+                title,
+                max_line_num_len,
+                title_style,
+                matches!(peek, Some(PreprocessedElement::Message(_))),
+                buffer_msg_line_offset,
+            );
+            let buffer_msg_line_offset = buffer.num_lines();
+
+            if matches!(peek, Some(PreprocessedElement::Message(_))) {
+                draw_col_separator_no_space(
                     renderer,
                     &mut buffer,
-                    title,
-                    max_line_num_len,
-                    title_style,
-                    matches!(peek, Some(PreProcessedElement::Message(_))),
                     buffer_msg_line_offset,
+                    max_line_num_len + 1,
                 );
-                let buffer_msg_line_offset = buffer.num_lines();
-
-                if matches!(peek, Some(PreProcessedElement::Message(_))) {
-                    draw_col_separator_no_space(
-                        renderer,
-                        &mut buffer,
-                        buffer_msg_line_offset,
-                        max_line_num_len + 1,
-                    );
-                }
-                if peek.is_none()
-                    && title_style == TitleStyle::MainHeader
-                    && g == 0
-                    && group_len > 1
-                {
-                    draw_col_separator_end(
-                        renderer,
-                        &mut buffer,
-                        buffer_msg_line_offset,
-                        max_line_num_len + 1,
-                    );
-                }
             }
-            let mut seen_primary = false;
-            let mut last_suggestion_path = None;
-            while let Some((i, section)) = message_iter.next() {
-                let peek = message_iter.peek().map(|(_, s)| s);
-                let is_first = i == 0;
-                match section {
-                    PreProcessedElement::Message(title) => {
-                        let title_style = TitleStyle::Secondary;
-                        let buffer_msg_line_offset = buffer.num_lines();
-                        render_title(
-                            renderer,
-                            &mut buffer,
-                            title,
-                            max_line_num_len,
-                            title_style,
-                            peek.is_some(),
-                            buffer_msg_line_offset,
-                        );
-                    }
-                    PreProcessedElement::Cause((cause, source_map, annotated_lines)) => {
-                        let is_primary = primary_path == cause.path.as_ref() && !seen_primary;
-                        seen_primary |= is_primary;
-                        render_snippet_annotations(
-                            renderer,
-                            &mut buffer,
-                            max_line_num_len,
-                            cause,
-                            is_primary,
-                            &source_map,
-                            &annotated_lines,
-                            max_depth,
-                            peek.is_some() || (g == 0 && group_len > 1),
-                            is_first,
-                        );
+            if peek.is_none() && title_style == TitleStyle::Primary && g == 0 && group_len > 1 {
+                draw_col_separator_end(
+                    renderer,
+                    &mut buffer,
+                    buffer_msg_line_offset,
+                    max_line_num_len + 1,
+                );
+            }
+        }
+        let mut seen_primary = false;
+        let mut last_suggestion_path = None;
+        while let Some((i, section)) = message_iter.next() {
+            let peek = message_iter.peek().map(|(_, s)| s);
+            let is_first = i == 0;
+            match section {
+                PreprocessedElement::Message(title) => {
+                    let title_style = TitleStyle::Message;
+                    let buffer_msg_line_offset = buffer.num_lines();
+                    render_title(
+                        renderer,
+                        &mut buffer,
+                        title,
+                        max_line_num_len,
+                        title_style,
+                        peek.is_some(),
+                        buffer_msg_line_offset,
+                    );
+                }
+                PreprocessedElement::Cause((cause, source_map, annotated_lines)) => {
+                    let is_primary = primary_path == cause.path.as_ref() && !seen_primary;
+                    seen_primary |= is_primary;
+                    render_snippet_annotations(
+                        renderer,
+                        &mut buffer,
+                        max_line_num_len,
+                        cause,
+                        is_primary,
+                        &source_map,
+                        &annotated_lines,
+                        max_depth,
+                        peek.is_some() || (g == 0 && group_len > 1),
+                        is_first,
+                    );
 
-                        if g == 0 {
-                            let current_line = buffer.num_lines();
-                            match peek {
-                                Some(PreProcessedElement::Message(_)) => {
-                                    draw_col_separator_no_space(
-                                        renderer,
-                                        &mut buffer,
-                                        current_line,
-                                        max_line_num_len + 1,
-                                    );
-                                }
-                                None if group_len > 1 => draw_col_separator_end(
+                    if g == 0 {
+                        let current_line = buffer.num_lines();
+                        match peek {
+                            Some(PreprocessedElement::Message(_)) => {
+                                draw_col_separator_no_space(
                                     renderer,
                                     &mut buffer,
                                     current_line,
                                     max_line_num_len + 1,
-                                ),
-                                _ => {}
+                                );
                             }
-                        }
-                    }
-                    PreProcessedElement::Suggestion((
-                        suggestion,
-                        source_map,
-                        spliced_lines,
-                        display_suggestion,
-                    )) => {
-                        let matches_previous_suggestion =
-                            last_suggestion_path == Some(suggestion.path.as_ref());
-                        emit_suggestion_default(
-                            renderer,
-                            &mut buffer,
-                            suggestion,
-                            spliced_lines,
-                            display_suggestion,
-                            max_line_num_len,
-                            &source_map,
-                            primary_path.or(og_primary_path),
-                            matches_previous_suggestion,
-                            is_first,
-                            //matches!(peek, Some(Element::Message(_) | Element::Padding(_))),
-                            peek.is_some(),
-                        );
-
-                        if matches!(peek, Some(PreProcessedElement::Suggestion(_))) {
-                            last_suggestion_path = Some(suggestion.path.as_ref());
-                        } else {
-                            last_suggestion_path = None;
-                        }
-                    }
-
-                    PreProcessedElement::Origin(origin) => {
-                        let buffer_msg_line_offset = buffer.num_lines();
-                        let is_primary = primary_path == Some(&origin.path) && !seen_primary;
-                        seen_primary |= is_primary;
-                        render_origin(
-                            renderer,
-                            &mut buffer,
-                            max_line_num_len,
-                            origin,
-                            is_primary,
-                            is_first,
-                            peek.is_none(),
-                            buffer_msg_line_offset,
-                        );
-                        let current_line = buffer.num_lines();
-                        if g == 0 && peek.is_none() && group_len > 1 {
-                            draw_col_separator_end(
+                            None if group_len > 1 => draw_col_separator_end(
                                 renderer,
                                 &mut buffer,
                                 current_line,
                                 max_line_num_len + 1,
-                            );
-                        }
-                    }
-                    PreProcessedElement::Padding(_) => {
-                        let current_line = buffer.num_lines();
-                        if peek.is_none() {
-                            draw_col_separator_end(
-                                renderer,
-                                &mut buffer,
-                                current_line,
-                                max_line_num_len + 1,
-                            );
-                        } else {
-                            draw_col_separator_no_space(
-                                renderer,
-                                &mut buffer,
-                                current_line,
-                                max_line_num_len + 1,
-                            );
+                            ),
+                            _ => {}
                         }
                     }
                 }
-            }
-            buffer.render(&level, &renderer.stylesheet, output)?;
-            if g != group_len - 1 {
-                writeln!(output)?;
+                PreprocessedElement::Suggestion((
+                    suggestion,
+                    source_map,
+                    spliced_lines,
+                    display_suggestion,
+                )) => {
+                    let matches_previous_suggestion =
+                        last_suggestion_path == Some(suggestion.path.as_ref());
+                    emit_suggestion_default(
+                        renderer,
+                        &mut buffer,
+                        suggestion,
+                        spliced_lines,
+                        display_suggestion,
+                        max_line_num_len,
+                        &source_map,
+                        primary_path.or(report_primary_path),
+                        matches_previous_suggestion,
+                        is_first,
+                        //matches!(peek, Some(Element::Message(_) | Element::Padding(_))),
+                        peek.is_some(),
+                    );
+
+                    if matches!(peek, Some(PreprocessedElement::Suggestion(_))) {
+                        last_suggestion_path = Some(suggestion.path.as_ref());
+                    } else {
+                        last_suggestion_path = None;
+                    }
+                }
+
+                PreprocessedElement::Origin(origin) => {
+                    let buffer_msg_line_offset = buffer.num_lines();
+                    let is_primary = primary_path == origin.path.as_ref() && !seen_primary;
+                    seen_primary |= is_primary;
+                    render_origin(
+                        renderer,
+                        &mut buffer,
+                        max_line_num_len,
+                        origin,
+                        is_primary,
+                        is_first,
+                        peek.is_none(),
+                        buffer_msg_line_offset,
+                    );
+                    let current_line = buffer.num_lines();
+                    if g == 0 && peek.is_none() && group_len > 1 {
+                        draw_col_separator_end(
+                            renderer,
+                            &mut buffer,
+                            current_line,
+                            max_line_num_len + 1,
+                        );
+                    }
+                }
+                PreprocessedElement::Padding(_) => {
+                    let current_line = buffer.num_lines();
+                    if peek.is_none() {
+                        draw_col_separator_end(
+                            renderer,
+                            &mut buffer,
+                            current_line,
+                            max_line_num_len + 1,
+                        );
+                    } else {
+                        draw_col_separator_no_space(
+                            renderer,
+                            &mut buffer,
+                            current_line,
+                            max_line_num_len + 1,
+                        );
+                    }
+                }
             }
         }
-        Ok(())
+        buffer.render(&level, &renderer.stylesheet, output)?;
+        if g != group_len - 1 {
+            writeln!(output)?;
+        }
     }
+    Ok(())
 }
 
-fn render_short_message_into(
+fn render_short_message(
     renderer: &Renderer,
     groups: &[Group<'_>],
-    output: &mut impl fmt::Write,
+    output: &mut impl Write,
     limit: usize,
 ) -> fmt::Result {
     let mut buffer = StyledBuffer::new(limit);
-    let mut labels = Vec::new();
+    // Borrow each primary label. Copying the text here would escape the layout limit.
+    let mut labels: Vec<&str> = Vec::new();
     let group = groups.first().expect("Expected at least one group");
 
     let Some(title) = &group.title else {
@@ -260,7 +270,7 @@ fn render_short_message_into(
         .iter()
         .find(|e| matches!(e, Element::Cause(_)))
     {
-        let labels_inner = cause
+        labels = cause
             .markers
             .iter()
             .filter_map(|ann| match &ann.label {
@@ -274,11 +284,8 @@ fn render_short_message_into(
                 _ => None,
             })
             .collect::<Vec<_>>();
-        labels = labels_inner;
 
-        if let Some(path) = &cause.path {
-            let mut origin = Origin::path(path.as_ref());
-
+        if let Some(mut origin) = cause.to_origin() {
             let source_map = SourceMap::new(&cause.source, cause.line_start);
             let (_depth, annotated_lines) =
                 source_map.annotated_lines(cause.markers.clone(), cause.fold);
@@ -298,7 +305,8 @@ fn render_short_message_into(
                 }
             }
 
-            render_origin(renderer, &mut buffer, 0, &origin, true, true, true, 0);
+            let str = format_origin(&origin, renderer.anonymized_origin_line_numbers);
+            buffer.append(0, &str, ElementStyle::LineAndColumn);
             buffer.append(0, ": ", ElementStyle::LineAndColumn);
         }
     }
@@ -308,7 +316,7 @@ fn render_short_message_into(
         &mut buffer,
         title,
         0, // No line numbers in short messages
-        TitleStyle::MainHeader,
+        TitleStyle::Primary,
         false,
         0,
     );
@@ -321,10 +329,11 @@ fn render_short_message_into(
         );
         buffer.append(0, label, ElementStyle::NoStyle);
     }
+
     buffer.render(&title.level, &renderer.stylesheet, output)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_title(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -335,7 +344,7 @@ fn render_title(
     buffer_msg_line_offset: usize,
 ) {
     let (label_style, title_element_style) = match title_style {
-        TitleStyle::MainHeader => (
+        TitleStyle::Primary => (
             ElementStyle::Level(title.level().level),
             if renderer.short_message {
                 ElementStyle::NoStyle
@@ -343,13 +352,13 @@ fn render_title(
                 ElementStyle::MainHeaderMsg
             },
         ),
-        TitleStyle::Header => (
+        TitleStyle::Secondary => (
             ElementStyle::Level(title.level().level),
             ElementStyle::HeaderMsg,
         ),
-        TitleStyle::Secondary => {
+        TitleStyle::Message => {
             for _ in 0..max_line_num_len {
-                buffer.prepend(buffer_msg_line_offset, " ", ElementStyle::NoStyle);
+                buffer.append(buffer_msg_line_offset, " ", ElementStyle::NoStyle);
             }
 
             draw_note_separator(
@@ -362,32 +371,48 @@ fn render_title(
             (ElementStyle::MainHeaderMsg, ElementStyle::NoStyle)
         }
     };
-    let mut label_width = 0;
 
-    if title.level().name != Some(None) {
-        buffer.append(buffer_msg_line_offset, title.level().as_str(), label_style);
-        label_width += title.level().as_str().len();
-        if let Some(Id { id: Some(id), url }) = &title.id() {
-            buffer.append(buffer_msg_line_offset, "[", label_style);
-            if let Some(url) = url.as_ref() {
-                buffer.append(
-                    buffer_msg_line_offset,
-                    &format!("\x1B]8;;{url}\x1B\\"),
-                    label_style,
-                );
-            }
-            buffer.append(buffer_msg_line_offset, id, label_style);
-            if url.is_some() {
-                buffer.append(buffer_msg_line_offset, "\x1B]8;;\x1B\\", label_style);
-            }
-            buffer.append(buffer_msg_line_offset, "]", label_style);
-            label_width += 2 + id.len();
+    let mut label_width = 0;
+    let level_is_visible = title.level().name != Some(None);
+    if level_is_visible || title.id().is_some() {
+        if level_is_visible {
+            buffer.append(buffer_msg_line_offset, title.level().as_str(), label_style);
+            label_width += str_width(title.level().as_str());
         }
+
+        if let Some(Id { id: Some(id), url }) = &title.id() {
+            let url = url
+                .as_deref()
+                .filter(|_| renderer.hyperlink)
+                .map(Hyperlink::with_url)
+                .unwrap_or_default();
+
+            if level_is_visible {
+                buffer.append(buffer_msg_line_offset, "[", label_style);
+                label_width += 1;
+            }
+
+            buffer.append(buffer_msg_line_offset, &format!("{url}"), label_style);
+            buffer.append(buffer_msg_line_offset, id, label_style);
+            buffer.append(buffer_msg_line_offset, &format!("{url:#}"), label_style);
+            label_width += str_width(id);
+
+            if level_is_visible {
+                buffer.append(buffer_msg_line_offset, "]", label_style);
+                label_width += 1;
+            }
+        }
+
+        if let Some(footnote_marker) = title.footnote_marker() {
+            buffer.append(buffer_msg_line_offset, footnote_marker, label_style);
+            label_width += str_width(footnote_marker);
+        }
+
         buffer.append(buffer_msg_line_offset, ": ", title_element_style);
         label_width += 2;
     }
 
-    let padding = " ".repeat(if title_style == TitleStyle::Secondary {
+    let padding = " ".repeat(if title_style == TitleStyle::Message {
         // The extra 3 ` ` is padding that's always needed to align to the
         // label i.e. `note: `:
         //
@@ -411,14 +436,14 @@ fn render_title(
     });
 
     let (title_str, style) = if title.allows_styling() {
-        (title.text().to_owned(), ElementStyle::NoStyle)
+        (Cow::Borrowed(title.text()), ElementStyle::NoStyle)
     } else {
         (normalize_whitespace(title.text()), title_element_style)
     };
     for (i, text) in title_str.split('\n').enumerate() {
         if i != 0 {
             buffer.append(buffer_msg_line_offset + i, &padding, ElementStyle::NoStyle);
-            if title_style == TitleStyle::Secondary
+            if title_style == TitleStyle::Message
                 && is_cont
                 && matches!(renderer.decor_style, DecorStyle::Unicode)
             {
@@ -445,7 +470,7 @@ fn render_title(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_origin(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -456,57 +481,78 @@ fn render_origin(
     alone: bool,
     buffer_msg_line_offset: usize,
 ) {
-    if is_primary && !renderer.short_message {
-        buffer.prepend(
-            buffer_msg_line_offset,
-            renderer.decor_style.file_start(is_first, alone),
-            ElementStyle::LineNumber,
-        );
-    } else if !renderer.short_message {
-        // if !origin.standalone {
-        //     // Add spacing line, as shown:
-        //     //   --> $DIR/file:54:15
-        //     //    |
-        //     // LL |         code
-        //     //    |         ^^^^
-        //     //    | (<- It prints *this* line)
-        //     //   ::: $DIR/other_file.rs:15:5
-        //     //    |
-        //     // LL |     code
-        //     //    |     ----
-        //     draw_col_separator_no_space(renderer,
-        //         buffer,
-        //         buffer_msg_line_offset,
-        //         max_line_num_len + 1,
-        //     );
-        //
-        //     buffer_msg_line_offset += 1;
-        // }
-        // Then, the secondary file indicator
-        buffer.prepend(
-            buffer_msg_line_offset,
-            renderer.decor_style.secondary_file_start(),
-            ElementStyle::LineNumber,
-        );
-    }
-
-    let str = match (&origin.line, &origin.char_column) {
-        (Some(line), Some(col)) => {
-            format!("{}:{}:{}", origin.path, line, col)
-        }
-        (Some(line), None) => format!("{}:{}", origin.path, line),
-        _ => origin.path.to_string(),
-    };
-
-    buffer.append(buffer_msg_line_offset, &str, ElementStyle::LineAndColumn);
     if !renderer.short_message {
         for _ in 0..max_line_num_len {
-            buffer.prepend(buffer_msg_line_offset, " ", ElementStyle::NoStyle);
+            buffer.append(buffer_msg_line_offset, " ", ElementStyle::NoStyle);
+        }
+
+        if is_primary {
+            buffer.append(
+                buffer_msg_line_offset,
+                renderer.decor_style.file_start(is_first, alone),
+                ElementStyle::LineNumber,
+            );
+        } else {
+            // if !origin.standalone {
+            //     // Add spacing line, as shown:
+            //     //   --> $DIR/file:54:15
+            //     //    |
+            //     // LL |         code
+            //     //    |         ^^^^
+            //     //    | (<- It prints *this* line)
+            //     //   ::: $DIR/other_file.rs:15:5
+            //     //    |
+            //     // LL |     code
+            //     //    |     ----
+            //     draw_col_separator_no_space(renderer,
+            //         buffer,
+            //         buffer_msg_line_offset,
+            //         max_line_num_len + 1,
+            //     );
+            //
+            //     buffer_msg_line_offset += 1;
+            // }
+            // Then, the secondary file indicator
+            buffer.append(
+                buffer_msg_line_offset,
+                renderer.decor_style.secondary_file_start(),
+                ElementStyle::LineNumber,
+            );
         }
     }
+
+    let str = format_origin(origin, renderer.anonymized_origin_line_numbers);
+    buffer.append(buffer_msg_line_offset, &str, ElementStyle::LineAndColumn);
 }
 
-#[allow(clippy::too_many_arguments)]
+fn format_origin(origin: &Origin<'_>, anonymized_origin_line_numbers: bool) -> String {
+    use core::fmt::Write as _;
+
+    let mut buffer = String::new();
+    if let Some(path) = &origin.path {
+        write!(&mut buffer, "{path}").unwrap();
+    }
+    if let Some(section) = &origin.section {
+        if !buffer.is_empty() {
+            write!(&mut buffer, ":").unwrap();
+        }
+        write!(&mut buffer, "{section}").unwrap();
+    }
+    if let Some(line) = origin.line {
+        if anonymized_origin_line_numbers {
+            let line = ANONYMIZED_LINE_NUM;
+            write!(&mut buffer, ":{line}").unwrap();
+        } else {
+            write!(&mut buffer, ":{line}").unwrap();
+        }
+        if let Some(col) = origin.char_column {
+            write!(&mut buffer, ":{col}").unwrap();
+        }
+    }
+    buffer
+}
+
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_snippet_annotations(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -519,8 +565,7 @@ fn render_snippet_annotations(
     is_cont: bool,
     is_first: bool,
 ) {
-    if let Some(path) = &snippet.path {
-        let mut origin = Origin::path(path.as_ref());
+    if let Some(mut origin) = snippet.to_origin() {
         // print out the span location and spacer before we print the annotated source
         // to do this, we need to know if this span will be primary
         //let is_primary = primary_path == Some(&origin.path);
@@ -558,7 +603,11 @@ fn render_snippet_annotations(
                 buffer_msg_line_offset,
                 max_line_num_len + 1,
             );
-            if let Some(first_line) = annotated_lines.first() {
+            if let Some(first_line) = annotated_lines
+                .iter()
+                .find(|l| !l.annotations.is_empty())
+                .or(annotated_lines.first())
+            {
                 origin.line = Some(first_line.line_index);
                 if let Some(first_annotation) = first_line.annotations.first() {
                     origin.char_column = Some(first_annotation.start.char + 1);
@@ -658,6 +707,12 @@ fn render_snippet_annotations(
     let mut span_left_margin = usize::MAX;
     for line_info in annotated_lines {
         for ann in &line_info.annotations {
+            // The spans from `LineAnnotationType::MultilineLine` are always
+            // zero, which leads to incorrect calculation of the left margin,
+            // so we skip them here.
+            if matches!(ann.annotation_type, LineAnnotationType::MultilineLine(_)) {
+                continue;
+            }
             span_left_margin = min(span_left_margin, ann.start.display);
             span_left_margin = min(span_left_margin, ann.end.display);
         }
@@ -711,6 +766,7 @@ fn render_snippet_annotations(
             max_line_num_len,
             margin,
             !is_cont && annotated_line_idx + 1 == annotated_lines.len(),
+            snippet.line_numbering,
         );
 
         let mut to_add = BTreeMap::new();
@@ -727,7 +783,7 @@ fn render_snippet_annotations(
         // the code in this line.
         for (depth, style) in &multilines {
             for line in previous_buffer_line..buffer.num_lines() {
-                draw_multiline_line(renderer, buffer, line, width_offset, *depth, *style);
+                draw_multiline_line(renderer, buffer, line, width_offset, *depth, *style, false);
             }
         }
         // check to see if we need to print out or elide lines that come between
@@ -750,6 +806,7 @@ fn render_snippet_annotations(
                             width_offset,
                             *depth,
                             *style,
+                            true,
                         );
                     }
                     if let Some(line) = annotated_lines.get(annotated_line_idx) {
@@ -769,6 +826,7 @@ fn render_snippet_annotations(
                                     } else {
                                         ElementStyle::UnderlineSecondary
                                     },
+                                    true,
                                 );
                             }
                         }
@@ -792,6 +850,7 @@ fn render_snippet_annotations(
                         code_offset,
                         max_line_num_len,
                         margin,
+                        snippet.line_numbering,
                     );
 
                     for (depth, style) in &multilines {
@@ -802,6 +861,7 @@ fn render_snippet_annotations(
                             width_offset,
                             *depth,
                             *style,
+                            false,
                         );
                     }
                     if let Some(line) = annotated_lines.get(annotated_line_idx) {
@@ -818,6 +878,7 @@ fn render_snippet_annotations(
                                     } else {
                                         ElementStyle::UnderlineSecondary
                                     },
+                                    false,
                                 );
                             }
                         }
@@ -831,7 +892,7 @@ fn render_snippet_annotations(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn render_source_line(
     renderer: &Renderer,
     line_info: &AnnotatedLineInfo<'_>,
@@ -841,6 +902,7 @@ fn render_source_line(
     max_line_num_len: usize,
     margin: Margin,
     close_window: bool,
+    line_numbering: bool,
 ) -> Vec<(usize, ElementStyle)> {
     // Draw:
     //
@@ -870,6 +932,7 @@ fn render_source_line(
         code_offset,
         max_line_num_len,
         margin,
+        line_numbering,
     );
 
     // If there are no annotations, we are done
@@ -1108,27 +1171,26 @@ fn render_source_line(
     if annotations_position
         .iter()
         .all(|(_, ann)| matches!(ann.annotation_type, LineAnnotationType::MultilineStart(_)))
+        && let Some(max_pos) = annotations_position.iter().map(|(pos, _)| *pos).max()
     {
-        if let Some(max_pos) = annotations_position.iter().map(|(pos, _)| *pos).max() {
-            // Special case the following, so that we minimize overlapping multiline spans.
-            //
-            // 3 │       X0 Y0 Z0
-            //   │ ┏━━━━━┛  │  │     < We are writing these lines
-            //   │ ┃┌───────┘  │     < by reverting the "depth" of
-            //   │ ┃│┌─────────┘     < their multiline spans.
-            // 4 │ ┃││   X1 Y1 Z1
-            // 5 │ ┃││   X2 Y2 Z2
-            //   │ ┃│└────╿──│──┘ `Z` label
-            //   │ ┃└─────│──┤
-            //   │ ┗━━━━━━┥  `Y` is a good letter too
-            //   ╰╴       `X` is a good letter
-            for (pos, _) in &mut annotations_position {
-                *pos = max_pos - *pos;
-            }
-            // We know then that we don't need an additional line for the span label, saving us
-            // one line of vertical space.
-            line_len = line_len.saturating_sub(1);
+        // Special case the following, so that we minimize overlapping multiline spans.
+        //
+        // 3 │       X0 Y0 Z0
+        //   │ ┏━━━━━┛  │  │     < We are writing these lines
+        //   │ ┃┌───────┘  │     < by reverting the "depth" of
+        //   │ ┃│┌─────────┘     < their multiline spans.
+        // 4 │ ┃││   X1 Y1 Z1
+        // 5 │ ┃││   X2 Y2 Z2
+        //   │ ┃│└────╿──│──┘ `Z` label
+        //   │ ┃└─────│──┤
+        //   │ ┗━━━━━━┥  `Y` is a good letter too
+        //   ╰╴       `X` is a good letter
+        for (pos, _) in &mut annotations_position {
+            *pos = max_pos - *pos;
         }
+        // We know then that we don't need an additional line for the span label, saving us
+        // one line of vertical space.
+        line_len = line_len.saturating_sub(1);
     }
 
     // Write the column separator.
@@ -1441,7 +1503,7 @@ fn render_source_line(
         .collect::<Vec<_>>()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn emit_suggestion_default(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -1457,10 +1519,28 @@ fn emit_suggestion_default(
 ) {
     let buffer_offset = buffer.num_lines();
     let mut row_num = buffer_offset + usize::from(!matches_previous_suggestion);
-    let (complete, parts, highlights, replaced_highlights) = spliced_lines;
-    let is_multiline = complete.lines().count() > 1;
+    let is_multiline = spliced_lines.complete.lines().count() > 1;
 
-    if matches_previous_suggestion {
+    if suggestion.path.as_ref() != primary_path
+        && let Some(mut origin) = suggestion.to_origin()
+        && !matches_previous_suggestion
+    {
+        let (loc, _) = sm.span_to_locations(spliced_lines.patches[0].span());
+        // --> file.rs:line:col
+        //  |
+        for _ in 0..max_line_num_len {
+            buffer.append(row_num - 1, " ", ElementStyle::NoStyle);
+        }
+        let arrow = renderer.decor_style.file_start(is_first, false);
+        buffer.append(row_num - 1, arrow, ElementStyle::LineNumber);
+        origin.line = Some(loc.line);
+        origin.char_column = Some(loc.char + 1);
+        let message = format_origin(&origin, renderer.anonymized_origin_line_numbers);
+        buffer.append(row_num - 1, &message, ElementStyle::LineAndColumn);
+
+        draw_col_separator_no_space(renderer, buffer, row_num, max_line_num_len + 1);
+        row_num += 1;
+    } else if matches_previous_suggestion {
         buffer.puts(
             row_num - 1,
             max_line_num_len + 1,
@@ -1470,48 +1550,39 @@ fn emit_suggestion_default(
     } else {
         draw_col_separator_start(renderer, buffer, row_num - 1, max_line_num_len + 1);
     }
-    if suggestion.path.as_ref() != primary_path {
-        if let Some(path) = suggestion.path.as_ref() {
-            if !matches_previous_suggestion {
-                let (loc, _) = sm.span_to_locations(parts[0].span.clone());
-                // --> file.rs:line:col
-                //  |
-                let arrow = renderer.decor_style.file_start(is_first, false);
-                buffer.puts(row_num - 1, 0, arrow, ElementStyle::LineNumber);
-                let message = format!("{}:{}:{}", path, loc.line, loc.char + 1);
-                let col = usize::max(max_line_num_len + 1, str_width(arrow));
-                buffer.puts(row_num - 1, col, &message, ElementStyle::LineAndColumn);
-                for _ in 0..max_line_num_len {
-                    buffer.prepend(row_num - 1, " ", ElementStyle::NoStyle);
-                }
-                draw_col_separator_no_space(renderer, buffer, row_num, max_line_num_len + 1);
-                row_num += 1;
-            }
-        }
-    }
 
     if let DisplaySuggestion::Diff = show_code_change {
         row_num += 1;
     }
 
-    let lo = parts.iter().map(|p| p.span.start).min().unwrap();
-    let hi = parts.iter().map(|p| p.span.end).max().unwrap();
+    let lo = spliced_lines
+        .patches
+        .iter()
+        .map(|p| p.span().start)
+        .min()
+        .unwrap();
+    let hi = spliced_lines
+        .patches
+        .iter()
+        .map(|p| p.span().end)
+        .max()
+        .unwrap();
 
     let file_lines = sm.span_to_lines(lo..hi);
     let (line_start, line_end) = if suggestion.fold {
         // We use the original span to get original line_start
-        sm.span_to_locations(parts[0].original_span.clone())
+        sm.span_to_locations(spliced_lines.patches[0].original_span())
     } else {
         sm.span_to_locations(0..sm.source.len())
     };
-    let mut lines = complete.lines();
+    let mut lines = spliced_lines.complete.lines();
     if lines.clone().next().is_none() {
         // Account for a suggestion to completely remove a line(s) with whitespace (#94192).
         for line in line_start.line..=line_end.line {
             buffer.puts(
                 row_num - 1 + line - line_start.line,
                 0,
-                &maybe_anonymized(renderer, line, max_line_num_len),
+                &maybe_anonymized(renderer, line, max_line_num_len, suggestion.line_numbering),
                 ElementStyle::LineNumber,
             );
             buffer.puts(
@@ -1530,7 +1601,9 @@ fn emit_suggestion_default(
         row_num += line_end.line - line_start.line;
     }
     let mut unhighlighted_lines = Vec::new();
-    for (line_pos, (line, highlight_parts)) in lines.by_ref().zip(highlights).enumerate() {
+    for (line_pos, (line, highlight_parts)) in
+        lines.by_ref().zip(spliced_lines.highlights).enumerate()
+    {
         // Remember lines that are not highlighted to hide them if needed
         if highlight_parts.is_empty() && suggestion.fold {
             unhighlighted_lines.push((line_pos, line));
@@ -1556,6 +1629,7 @@ fn emit_suggestion_default(
                     max_line_num_len,
                     &file_lines,
                     is_multiline,
+                    suggestion.line_numbering,
                 );
             }),
             // Print first unhighlighted line, "..." and last unhighlighted line, like so:
@@ -1582,6 +1656,7 @@ fn emit_suggestion_default(
                         max_line_num_len,
                         &file_lines,
                         is_multiline,
+                        suggestion.line_numbering,
                     );
                 }
 
@@ -1608,6 +1683,7 @@ fn emit_suggestion_default(
                         max_line_num_len,
                         &file_lines,
                         is_multiline,
+                        suggestion.line_numbering,
                     );
                 }
             }
@@ -1617,13 +1693,14 @@ fn emit_suggestion_default(
             buffer,
             &mut row_num,
             &highlight_parts,
-            &replaced_highlights,
+            &spliced_lines.replaced_highlights,
             line_pos + line_start.line,
             line,
             show_code_change,
             max_line_num_len,
             &file_lines,
             is_multiline,
+            suggestion.line_numbering,
         );
     }
 
@@ -1635,29 +1712,29 @@ fn emit_suggestion_default(
     if let DisplaySuggestion::Diff | DisplaySuggestion::Underline | DisplaySuggestion::Add =
         show_code_change
     {
-        for part in parts {
-            let (span_start, span_end) = sm.span_to_locations(part.span.clone());
+        for part in spliced_lines.patches {
+            let (span_start, span_end) = sm.span_to_locations(part.span());
             let span_start_pos = span_start.display;
             let span_end_pos = span_end.display;
 
             // If this addition is _only_ whitespace, then don't trim it,
             // or else we're just not rendering anything.
-            let is_whitespace_addition = part.replacement.trim().is_empty();
+            let is_whitespace_addition = part.replacement().trim().is_empty();
 
             // Do not underline the leading...
             let start = if is_whitespace_addition {
                 0
             } else {
-                part.replacement
+                part.replacement()
                     .len()
-                    .saturating_sub(part.replacement.trim_start().len())
+                    .saturating_sub(part.replacement().trim_start().len())
             };
             // ...or trailing spaces. Account for substitutions containing unicode
             // characters.
             let sub_len: usize = str_width(if is_whitespace_addition {
-                &part.replacement
+                part.replacement()
             } else {
-                part.replacement.trim()
+                part.replacement().trim()
             });
 
             let offset: isize = offsets
@@ -1670,8 +1747,8 @@ fn emit_suggestion_default(
                     }
                 })
                 .sum();
-            let underline_start = (span_start_pos + start) as isize + offset;
-            let underline_end = (span_start_pos + start + sub_len) as isize + offset;
+            let underline_start = (span_start_pos + start).cast_signed() + offset;
+            let underline_end = (span_start_pos + start + sub_len).cast_signed() + offset;
             assert!(underline_start >= 0 && underline_end >= 0);
             let padding: usize = max_line_num_len + 3;
             for p in underline_start..underline_end {
@@ -1680,8 +1757,8 @@ fn emit_suggestion_default(
                     // underline with `+`.
                     buffer.putc(
                         row_num,
-                        (padding as isize + p) as usize,
-                        if part.is_addition(sm) {
+                        (padding.cast_signed() + p).cast_unsigned(),
+                        if matches!(part.kind(), Some(PatchKind::Insertion)) {
                             '+'
                         } else {
                             renderer.decor_style.diff()
@@ -1692,10 +1769,10 @@ fn emit_suggestion_default(
             }
 
             // length of the code after substitution
-            let full_sub_len = str_width(&part.replacement) as isize;
+            let full_sub_len = str_width(part.replacement()).cast_signed();
 
             // length of the code to be substituted
-            let snippet_len = span_end_pos as isize - span_start_pos as isize;
+            let snippet_len = span_end_pos.cast_signed() - span_start_pos.cast_signed();
             // For multiple substitutions, use the position *after* the previous
             // substitutions have happened, only when further substitutions are
             // located strictly after.
@@ -1729,7 +1806,7 @@ fn emit_suggestion_default(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn draw_code_line(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -1742,6 +1819,7 @@ fn draw_code_line(
     max_line_num_len: usize,
     file_lines: &[&LineInfo<'_>],
     is_multiline: bool,
+    line_numbering: bool,
 ) {
     if let DisplaySuggestion::Diff = show_code_change {
         // We need to print more than one line if the span we need to remove is multiline.
@@ -1751,7 +1829,7 @@ fn draw_code_line(
             buffer.puts(
                 *row_num - 1,
                 0,
-                &maybe_anonymized(renderer, line_num + index, max_line_num_len),
+                &maybe_anonymized(renderer, line_num + index, max_line_num_len, line_numbering),
                 ElementStyle::LineNumber,
             );
             buffer.puts(
@@ -1800,7 +1878,12 @@ fn draw_code_line(
             buffer.puts(
                 *row_num - 1,
                 0,
-                &maybe_anonymized(renderer, line_num + file_lines.len() - 1, max_line_num_len),
+                &maybe_anonymized(
+                    renderer,
+                    line_num + file_lines.len() - 1,
+                    max_line_num_len,
+                    line_numbering,
+                ),
                 ElementStyle::LineNumber,
             );
             buffer.puts(
@@ -1843,7 +1926,7 @@ fn draw_code_line(
                 buffer.puts(
                     *row_num,
                     0,
-                    &maybe_anonymized(renderer, line_num, max_line_num_len),
+                    &maybe_anonymized(renderer, line_num, max_line_num_len, line_numbering),
                     ElementStyle::LineNumber,
                 );
                 buffer.puts(*row_num, max_line_num_len + 1, "+ ", ElementStyle::Addition);
@@ -1858,7 +1941,7 @@ fn draw_code_line(
         buffer.puts(
             *row_num,
             0,
-            &maybe_anonymized(renderer, line_num, max_line_num_len),
+            &maybe_anonymized(renderer, line_num, max_line_num_len, line_numbering),
             ElementStyle::LineNumber,
         );
         match &highlight_parts {
@@ -1894,7 +1977,7 @@ fn draw_code_line(
         buffer.puts(
             *row_num,
             0,
-            &maybe_anonymized(renderer, line_num, max_line_num_len),
+            &maybe_anonymized(renderer, line_num, max_line_num_len, line_numbering),
             ElementStyle::LineNumber,
         );
         buffer.puts(*row_num, max_line_num_len + 1, "+ ", ElementStyle::Addition);
@@ -1907,7 +1990,7 @@ fn draw_code_line(
         buffer.puts(
             *row_num,
             0,
-            &maybe_anonymized(renderer, line_num, max_line_num_len),
+            &maybe_anonymized(renderer, line_num, max_line_num_len, line_numbering),
             ElementStyle::LineNumber,
         );
         draw_col_separator(renderer, buffer, *row_num, max_line_num_len + 1);
@@ -1956,7 +2039,7 @@ fn style_substitution_highlights(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "All arguments are necessary")]
 fn draw_line(
     renderer: &Renderer,
     buffer: &mut StyledBuffer,
@@ -1967,6 +2050,7 @@ fn draw_line(
     code_offset: usize,
     max_line_num_len: usize,
     margin: Margin,
+    line_numbering: bool,
 ) -> usize {
     // Tabs are assumed to have been replaced by spaces in calling code.
     debug_assert!(!source_string.contains('\t'));
@@ -2059,7 +2143,7 @@ fn draw_line(
     buffer.puts(
         line_offset,
         0,
-        &maybe_anonymized(renderer, line_index, max_line_num_len),
+        &maybe_anonymized(renderer, line_index, max_line_num_len, line_numbering),
         ElementStyle::LineNumber,
     );
 
@@ -2088,12 +2172,25 @@ fn draw_multiline_line(
     offset: usize,
     depth: usize,
     style: ElementStyle,
+    elided: bool,
 ) {
     let chr = match (style, renderer.decor_style) {
         (ElementStyle::UnderlinePrimary | ElementStyle::LabelPrimary, DecorStyle::Ascii) => '|',
         (_, DecorStyle::Ascii) => '|',
-        (ElementStyle::UnderlinePrimary | ElementStyle::LabelPrimary, DecorStyle::Unicode) => '┃',
-        (_, DecorStyle::Unicode) => '│',
+        (ElementStyle::UnderlinePrimary | ElementStyle::LabelPrimary, DecorStyle::Unicode) => {
+            if elided {
+                '┇'
+            } else {
+                '┃'
+            }
+        }
+        (_, DecorStyle::Unicode) => {
+            if elided {
+                '┆'
+            } else {
+                '│'
+            }
+        }
     };
     buffer.putc(line, offset + depth - 1, chr, style);
 }
@@ -2188,10 +2285,17 @@ fn draw_col_separator_no_space_with_style(
     buffer.putc(line, col, chr, style);
 }
 
-fn maybe_anonymized(renderer: &Renderer, line_num: usize, max_line_num_len: usize) -> String {
+fn maybe_anonymized(
+    renderer: &Renderer,
+    line_num: usize,
+    max_line_num_len: usize,
+    line_numbering: bool,
+) -> String {
     format!(
         "{:>max_line_num_len$}",
-        if renderer.anonymized_line_numbers {
+        if !line_numbering {
+            Cow::Borrowed("")
+        } else if renderer.anonymized_snippet_line_numbers {
             Cow::Borrowed(ANONYMIZED_LINE_NUM)
         } else {
             Cow::Owned(line_num.to_string())
@@ -2213,14 +2317,15 @@ fn draw_note_separator(
 fn draw_line_separator(renderer: &Renderer, buffer: &mut StyledBuffer, line: usize, col: usize) {
     let (column, dots) = match renderer.decor_style {
         DecorStyle::Ascii => (0, "..."),
-        DecorStyle::Unicode => (col - 2, "‡"),
+        DecorStyle::Unicode => (col - 2, "┆"),
     };
     buffer.puts(line, column, dots, ElementStyle::LineNumber);
 }
 
-trait MessageOrTitle {
+pub(crate) trait MessageOrTitle {
     fn level(&self) -> &Level<'_>;
     fn id(&self) -> Option<&Id<'_>>;
+    fn footnote_marker(&self) -> Option<&str>;
     fn text(&self) -> &str;
     fn allows_styling(&self) -> bool;
 }
@@ -2231,6 +2336,9 @@ impl MessageOrTitle for Title<'_> {
     }
     fn id(&self) -> Option<&Id<'_>> {
         self.id.as_ref()
+    }
+    fn footnote_marker(&self) -> Option<&str> {
+        self.footnote_marker.as_deref()
     }
     fn text(&self) -> &str {
         self.text.as_ref()
@@ -2245,6 +2353,9 @@ impl MessageOrTitle for Message<'_> {
         &self.level
     }
     fn id(&self) -> Option<&Id<'_>> {
+        None
+    }
+    fn footnote_marker(&self) -> Option<&str> {
         None
     }
     fn text(&self) -> &str {
@@ -2265,7 +2376,7 @@ fn extra_width_from_tabs(s: &str, n: usize) -> usize {
 // we're higher. If the loop isn't exited by the `return`, the last multiplication will wrap, which
 // is OK, because while we cannot fit a higher power of 10 in a usize, the loop will end anyway.
 // This is also why we need the max number of decimal digits within a `usize`.
-fn num_decimal_digits(num: usize) -> usize {
+fn num_decimal_digits(num: Option<usize>) -> usize {
     #[cfg(target_pointer_width = "64")]
     const MAX_DIGITS: usize = 20;
 
@@ -2274,6 +2385,10 @@ fn num_decimal_digits(num: usize) -> usize {
 
     #[cfg(target_pointer_width = "16")]
     const MAX_DIGITS: usize = 5;
+
+    let Some(num) = num else {
+        return 0;
+    };
 
     let mut lim = 10;
     for num_digits in 1..MAX_DIGITS {
@@ -2285,7 +2400,7 @@ fn num_decimal_digits(num: usize) -> usize {
     MAX_DIGITS
 }
 
-fn str_width(s: &str) -> usize {
+pub(crate) fn str_width(s: &str) -> usize {
     s.chars().map(char_width).sum()
 }
 
@@ -2423,39 +2538,6 @@ impl LineAnnotation<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum DisplaySuggestion {
-    Underline,
-    Diff,
-    None,
-    Add,
-}
-
-impl DisplaySuggestion {
-    fn new(complete: &str, patches: &[TrimmedPatch<'_>], sm: &SourceMap<'_>) -> Self {
-        let has_deletion = patches
-            .iter()
-            .any(|p| p.is_deletion(sm) || p.is_destructive_replacement(sm));
-        let is_multiline = complete.lines().count() > 1;
-        if has_deletion && !is_multiline {
-            DisplaySuggestion::Diff
-        } else if patches.len() == 1
-            && patches.first().is_some_and(|p| {
-                p.replacement.ends_with('\n') && p.replacement.trim() == complete.trim()
-            })
-        {
-            // We are adding a line(s) of code before code that was already there.
-            DisplaySuggestion::Add
-        } else if (patches.len() != 1 || patches[0].replacement.trim() != complete.trim())
-            && !is_multiline
-        {
-            DisplaySuggestion::Underline
-        } else {
-            DisplaySuggestion::None
-        }
-    }
-}
-
 // We replace some characters so the CLI output is always consistent and underlines aligned.
 // Keep the following list in sync with `rustc_span::char_width`.
 const OUTPUT_REPLACEMENTS: &[(char, &str)] = &[
@@ -2506,17 +2588,25 @@ const OUTPUT_REPLACEMENTS: &[(char, &str)] = &[
     ('\u{2069}', "�"),
 ];
 
-pub(crate) fn normalize_whitespace(s: &str) -> String {
+pub(crate) fn normalize_whitespace(s: &str) -> Cow<'_, str> {
+    if !s
+        .chars()
+        .any(|user| OUTPUT_REPLACEMENTS.iter().any(|(bad, _)| user == *bad))
+    {
+        return Cow::Borrowed(s);
+    }
+
     // Scan the input string for a character in the ordered table above.
     // If it's present, replace it with its alternative string (it can be more than 1 char!).
     // Otherwise, retain the input char.
-    s.chars().fold(String::with_capacity(s.len()), |mut s, c| {
+    let normalized = s.chars().fold(String::with_capacity(s.len()), |mut s, c| {
         match OUTPUT_REPLACEMENTS.binary_search_by_key(&c, |(k, _)| *k) {
             Ok(i) => s.push_str(OUTPUT_REPLACEMENTS[i].1),
             _ => s.push(c),
         }
         s
-    })
+    });
+    Cow::Owned(normalized)
 }
 
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
@@ -2539,16 +2629,16 @@ pub(crate) enum ElementStyle {
 impl ElementStyle {
     pub(crate) fn color_spec(&self, level: &Level<'_>, stylesheet: &Stylesheet) -> Style {
         match self {
-            ElementStyle::Addition => stylesheet.addition,
-            ElementStyle::Removal => stylesheet.removal,
-            ElementStyle::LineAndColumn => stylesheet.none,
-            ElementStyle::LineNumber => stylesheet.line_num,
-            ElementStyle::Quotation => stylesheet.none,
-            ElementStyle::MainHeaderMsg => stylesheet.emphasis,
-            ElementStyle::UnderlinePrimary | ElementStyle::LabelPrimary => level.style(stylesheet),
-            ElementStyle::UnderlineSecondary | ElementStyle::LabelSecondary => stylesheet.context,
-            ElementStyle::HeaderMsg | ElementStyle::NoStyle => stylesheet.none,
-            ElementStyle::Level(lvl) => lvl.style(stylesheet),
+            Self::Addition => stylesheet.addition,
+            Self::Removal => stylesheet.removal,
+            Self::LineAndColumn => stylesheet.none,
+            Self::LineNumber => stylesheet.line_num,
+            Self::Quotation => stylesheet.none,
+            Self::MainHeaderMsg => stylesheet.emphasis,
+            Self::UnderlinePrimary | Self::LabelPrimary => level.style(stylesheet),
+            Self::UnderlineSecondary | Self::LabelSecondary => stylesheet.context,
+            Self::HeaderMsg | Self::NoStyle => stylesheet.none,
+            Self::Level(lvl) => lvl.style(stylesheet),
         }
     }
 }
@@ -2573,166 +2663,44 @@ pub(crate) struct UnderlineParts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TitleStyle {
-    MainHeader,
-    Header,
+pub(crate) enum TitleStyle {
+    Primary,
     Secondary,
+    Message,
 }
 
-struct PreProcessedGroup<'a> {
-    group: &'a Group<'a>,
-    elements: Vec<PreProcessedElement<'a>>,
-    primary_path: Option<&'a Cow<'a, str>>,
-    max_depth: usize,
+pub(crate) struct Hyperlink<D: fmt::Display> {
+    url: Option<D>,
 }
 
-enum PreProcessedElement<'a> {
-    Message(&'a Message<'a>),
-    Cause(
-        (
-            &'a Snippet<'a, Annotation<'a>>,
-            SourceMap<'a>,
-            Vec<AnnotatedLineInfo<'a>>,
-        ),
-    ),
-    Suggestion(
-        (
-            &'a Snippet<'a, Patch<'a>>,
-            SourceMap<'a>,
-            SplicedLines<'a>,
-            DisplaySuggestion,
-        ),
-    ),
-    Origin(&'a Origin<'a>),
-    Padding(Padding),
+impl<D: fmt::Display> Hyperlink<D> {
+    pub(crate) fn with_url(url: D) -> Self {
+        Self { url: Some(url) }
+    }
 }
 
-fn pre_process<'a>(
-    groups: &'a [Group<'a>],
-) -> (usize, Option<&'a Cow<'a, str>>, Vec<PreProcessedGroup<'a>>) {
-    let mut max_line_num = 0;
-    let mut og_primary_path = None;
-    let mut out = Vec::with_capacity(groups.len());
-    for group in groups {
-        let mut elements = Vec::with_capacity(group.elements.len());
-        let mut primary_path = None;
-        let mut max_depth = 0;
-        for element in &group.elements {
-            match element {
-                Element::Message(message) => {
-                    elements.push(PreProcessedElement::Message(message));
-                }
-                Element::Cause(cause) => {
-                    let sm = SourceMap::new(&cause.source, cause.line_start);
-                    let (depth, annotated_lines) =
-                        sm.annotated_lines(cause.markers.clone(), cause.fold);
+impl<D: fmt::Display> Default for Hyperlink<D> {
+    fn default() -> Self {
+        Self { url: None }
+    }
+}
 
-                    if cause.fold {
-                        let end = cause
-                            .markers
-                            .iter()
-                            .map(|a| a.span.end)
-                            .max()
-                            .unwrap_or(cause.source.len())
-                            .min(cause.source.len());
-
-                        max_line_num = max(
-                            cause.line_start + newline_count(&cause.source[..end]),
-                            max_line_num,
-                        );
-                    } else {
-                        max_line_num = max(
-                            cause.line_start + newline_count(&cause.source),
-                            max_line_num,
-                        );
-                    }
-
-                    if primary_path.is_none() {
-                        primary_path = Some(cause.path.as_ref());
-                    }
-                    max_depth = max(depth, max_depth);
-                    elements.push(PreProcessedElement::Cause((cause, sm, annotated_lines)));
-                }
-                Element::Suggestion(suggestion) => {
-                    let sm = SourceMap::new(&suggestion.source, suggestion.line_start);
-                    if let Some((complete, patches, highlights, replaced_highlights)) =
-                        sm.splice_lines(suggestion.markers.clone(), suggestion.fold)
-                    {
-                        let display_suggestion = DisplaySuggestion::new(&complete, &patches, &sm);
-
-                        if suggestion.fold {
-                            if let Some(first) = patches.first() {
-                                let (l_start, _) =
-                                    sm.span_to_locations(first.original_span.clone());
-                                let nc = newline_count(&complete);
-                                let sugg_max_line_num = match display_suggestion {
-                                    DisplaySuggestion::Underline => l_start.line,
-                                    DisplaySuggestion::Diff => {
-                                        let file_lines = sm.span_to_lines(first.span.clone());
-                                        file_lines
-                                            .last()
-                                            .map_or(l_start.line + nc, |line| line.line_index)
-                                    }
-                                    DisplaySuggestion::None => l_start.line + nc,
-                                    DisplaySuggestion::Add => l_start.line + nc,
-                                };
-                                max_line_num = max(sugg_max_line_num, max_line_num);
-                            }
-                        } else {
-                            max_line_num = max(
-                                suggestion.line_start + newline_count(&complete),
-                                max_line_num,
-                            );
-                        }
-
-                        elements.push(PreProcessedElement::Suggestion((
-                            suggestion,
-                            sm,
-                            (complete, patches, highlights, replaced_highlights),
-                            display_suggestion,
-                        )));
-                    }
-                }
-                Element::Origin(origin) => {
-                    if primary_path.is_none() {
-                        primary_path = Some(Some(&origin.path));
-                    }
-                    elements.push(PreProcessedElement::Origin(origin));
-                }
-                Element::Padding(padding) => {
-                    elements.push(PreProcessedElement::Padding(padding.clone()));
-                }
-            }
-        }
-        let group = PreProcessedGroup {
-            group,
-            elements,
-            primary_path: primary_path.unwrap_or_default(),
-            max_depth,
+impl<D: fmt::Display> fmt::Display for Hyperlink<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(url) = self.url.as_ref() else {
+            return Ok(());
         };
-        if og_primary_path.is_none() && group.primary_path.is_some() {
-            og_primary_path = group.primary_path;
+        if f.alternate() {
+            write!(f, "\x1B]8;;\x1B\\")
+        } else {
+            write!(f, "\x1B]8;;{url}\x1B\\")
         }
-        out.push(group);
-    }
-
-    (max_line_num, og_primary_path, out)
-}
-
-fn newline_count(body: &str) -> usize {
-    #[cfg(feature = "simd")]
-    {
-        memchr::memchr_iter(b'\n', body.as_bytes()).count()
-    }
-    #[cfg(not(feature = "simd"))]
-    {
-        body.lines().count().saturating_sub(1)
     }
 }
 
 #[cfg(test)]
 mod test {
-    use super::{newline_count, OUTPUT_REPLACEMENTS};
+    use super::OUTPUT_REPLACEMENTS;
     use snapbox::IntoData;
 
     fn format_replacements(replacements: Vec<(char, &str)>) -> String {
@@ -2755,22 +2723,105 @@ mod test {
         snapbox::assert_data_eq!(actual, expected.into_data().raw());
     }
 
+    /// A small layout limit must refuse a short message before the primary
+    /// label is copied. The recorder flags an allocation at least as large as
+    /// that label.
     #[test]
-    fn ensure_newline_count_correct() {
-        let source = r#"
-                cargo-features = ["path-bases"]
-
-                [package]
-                name = "foo"
-                version = "0.5.0"
-                authors = ["wycats@example.com"]
-
-                [dependencies]
-                bar = { base = '^^not-valid^^', path = 'bar' }
-            "#;
-        let actual_count = newline_count(source);
-        let expected_count = 10;
-
-        assert_eq!(expected_count, actual_count);
+    fn a_short_message_refuses_a_large_primary_label_under_a_small_layout_limit() {
+        let label = "L".repeat(1 << 20);
+        let report = [crate::Level::ERROR.primary_title("t").element(
+            crate::Snippet::source("ab").annotation(
+                crate::AnnotationKind::Primary
+                    .span(0..1)
+                    .label(label.as_str()),
+            ),
+        )];
+        let renderer = super::Renderer::plain().short_message(true);
+        let mut output = String::new();
+        super::alloc_probe::arm(label.len());
+        let result = renderer.render_into(report.as_slice(), &mut output, 16);
+        let probe = super::alloc_probe::disarm();
+        assert!(result.is_err());
+        assert!(probe.saw_allocation);
+        assert!(!probe.saw_label_sized);
     }
+}
+
+#[cfg(test)]
+mod alloc_probe {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static IN_RECORDER: Cell<bool> = const { Cell::new(false) };
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+        static LABEL_LEN: Cell<usize> = const { Cell::new(usize::MAX) };
+        static SAW_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+        static SAW_LABEL_SIZED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) struct Probe {
+        pub(super) saw_allocation: bool,
+        pub(super) saw_label_sized: bool,
+    }
+
+    pub(super) fn arm(label_len: usize) {
+        ARMED.with(|armed| armed.set(true));
+        LABEL_LEN.with(|len| len.set(label_len));
+        SAW_ALLOCATION.with(|saw| saw.set(false));
+        SAW_LABEL_SIZED.with(|saw| saw.set(false));
+    }
+
+    pub(super) fn disarm() -> Probe {
+        ARMED.with(|armed| armed.set(false));
+        Probe {
+            saw_allocation: SAW_ALLOCATION.with(|saw| saw.get()),
+            saw_label_sized: SAW_LABEL_SIZED.with(|saw| saw.get()),
+        }
+    }
+
+    fn note(size: usize) {
+        IN_RECORDER.with(|in_recorder| {
+            if in_recorder.get() {
+                return;
+            }
+            in_recorder.set(true);
+            if ARMED.with(|armed| armed.get()) {
+                SAW_ALLOCATION.with(|saw| saw.set(true));
+                if size >= LABEL_LEN.with(|len| len.get()) {
+                    SAW_LABEL_SIZED.with(|saw| saw.set(true));
+                }
+            }
+            in_recorder.set(false);
+        });
+    }
+
+    struct Recorder;
+
+    // SAFETY: every method forwards to the system allocator after recording
+    // the requested size. Recording uses thread-local cells and does not
+    // allocate on the re-entrant path.
+    unsafe impl GlobalAlloc for Recorder {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            note(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static RECORDER: Recorder = Recorder;
 }

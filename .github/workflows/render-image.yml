@@ -158,7 +158,7 @@ jobs:
         run: |
           set -eux
           export PATH="${DIOXUS_CLI_ROOT}/bin:${PATH}"
-          python3 -m tools.cargo_inputs trace -- cargo run --release -p xtask -- dist-server \
+          python3 -m tools.cargo_inputs trace -- cargo run --release --locked -p xtask -- dist-server \
             --out-dir .jbotci-build/render \
             --base-path / \
             --skip-web-embeddings
@@ -168,7 +168,7 @@ jobs:
 
       - name: Run release wasm stack probe against deployment bundle
         run: |
-          python3 -m tools.cargo_inputs trace -- cargo run --release -p xtask-full -- wasm-stack-test \
+          python3 -m tools.cargo_inputs trace -- cargo run --release --locked -p xtask-full -- wasm-stack-test \
             --profile release \
             --no-build \
             --public-dir .jbotci-build/render/public
@@ -280,7 +280,7 @@ jobs:
       - name: Run only the 80m native golden suite
         run: |
           /usr/bin/time -f 'lavapipe 80m native goldens wall time: %E' \
-            cargo test -r -p jbotci-f2llm-runtime --features native \
+            cargo test -r --locked -p jbotci-f2llm-runtime --features native \
               --test native_goldens -- --nocapture
 
   publish-image:
