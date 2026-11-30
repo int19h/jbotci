@@ -6509,6 +6509,57 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn terminal_success_and_failure_report_the_same_full_token_span() {
+        // #1176: drive one terminal parser at an emphasized token and one
+        // at an indicated token, once matching and once not. Both outcomes
+        // must trace the token's full span, not its core-word span.
+        use super::parser_core::{Input, Parser};
+        use super::tokens::{cmavo, spanned_tokens};
+        // (source, terminal that matches, terminal that does not, full span)
+        for (source, matching, other, full) in [
+            ("ba'e mi", Cmavo::Mi, Cmavo::Ko, 0..7usize),
+            ("mi ui", Cmavo::Mi, Cmavo::Ko, 0..5usize),
+        ] {
+            let words = syntax_tokens(&segment_words_with_modifiers(source).unwrap());
+            let tokens = spanned_tokens(&words);
+            let eoi = SimpleSpan::from(
+                tokens.last().map_or(0, |token| token.span.end)
+                    ..tokens.last().map_or(0, |token| token.span.end),
+            );
+            let options = ParseOptions::default().with_trace_options(crate::TraceOptions::enabled(
+                TraceLevel::Primitives,
+                None,
+                jbotci_diagnostics::TracePhase::Syntax,
+                100,
+            ));
+            let mut spans = Vec::new();
+            for terminal in [matching, other] {
+                let mut state = ParserState::new(&words, &options);
+                let _ = cmavo(terminal)
+                    .parse_with_state(tokens.as_slice().split_spanned(eoi), &mut state)
+                    .into_result();
+                let trace = state.finish().trace.expect("traced parse reports events");
+                let event = trace
+                    .events
+                    .iter()
+                    .find(|event| {
+                        matches!(
+                            event.kind,
+                            TraceEventKind::TerminalSuccess | TraceEventKind::TerminalFailure
+                        )
+                    })
+                    .expect("the terminal parser traces its outcome");
+                spans.push(event.byte_start..event.byte_end);
+            }
+            assert_eq!(spans[0], full, "{source}: terminal success span");
+            assert_eq!(spans[1], full, "{source}: terminal failure span");
+            assert_eq!(spans[0], spans[1], "{source}: success and failure agree");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn syntax_location_offsets_use_full_token_spans() {
         // #1174: a location's byte offset is the full span start of its
         // token, including a leading `ba'e` and a trailing indicator, so it

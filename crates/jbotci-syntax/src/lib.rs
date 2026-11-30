@@ -4093,20 +4093,15 @@ mod tests {
                 "{source}: no terminal success reports the full token span \
                  {full_start}..{full_end}: {successes:?}"
             );
-            // A success and a failure on the same token report the same span.
-            let agreed = successes.iter().any(|success| {
+            // A failure on the same token starts at the same full-token
+            // boundary: failures never agreed with the old core-word
+            // successes, whose starts were inside the token.
+            assert!(
                 trace.events.iter().any(|failure| {
                     failure.kind == TraceEventKind::TerminalFailure
-                        && failure.label == success.label
-                        && failure.byte_start == success.byte_start
-                        && failure.byte_end == success.byte_end
-                        && success.byte_start == full_start
-                        && success.byte_end == full_end
-                })
-            });
-            assert!(
-                agreed,
-                "{source}: no terminal failure agrees with the full-span success"
+                        && failure.byte_start == full_start
+                }),
+                "{source}: no terminal failure starts at the full token span start {full_start}"
             );
         }
     }
