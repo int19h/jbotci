@@ -2370,7 +2370,8 @@ fn decompose_query<'a>(
             | JvozbaError::LujvoPartWithoutSource { .. }
             | JvozbaError::TooMuchWork { .. }
             | JvozbaError::CouldNotBuildLujvo
-            | JvozbaError::CouldNotBuildCompound),
+            | JvozbaError::CouldNotBuildCompound
+            | JvozbaError::NameStemAtLujvoEnd { .. }),
         ) => {
             unreachable!("vlacku lujvo decomposition failed without the cancellation flag: {error}")
         }
