@@ -418,7 +418,7 @@ impl<'de> Deserialize<'de> for GentufaBracketFragment {
                             children = Some(map.next_value()?);
                         }
                         _ => {
-                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            let _ = map.next_value::<jbotci_tree::GuardedIgnoredAny>()?;
                         }
                     }
                 }

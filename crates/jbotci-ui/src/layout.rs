@@ -3812,6 +3812,12 @@ pub(super) fn cancel_embedding_channel(channel: &str) {
     let _ = channel;
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
+fn decode_compute_response(response_json: &str) -> Result<WebComputeResponse, String> {
+    serde_json::from_str(response_json).map_err(|error| error.to_string())
+}
+
 #[requires(!channel.is_empty())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.is_empty()))]
 pub(super) async fn compute_request(
@@ -3820,9 +3826,7 @@ pub(super) async fn compute_request(
 ) -> Result<WebComputeResponse, String> {
     let request_json = serde_json::to_string(&request).map_err(|error| error.to_string())?;
     let response_json = compute_request_json(channel, &request_json).await?;
-    let mut deserializer = serde_json::Deserializer::from_str(&response_json);
-    deserializer.disable_recursion_limit();
-    serde::Deserialize::deserialize(&mut deserializer).map_err(|error| error.to_string())
+    decode_compute_response(&response_json)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -6779,4 +6783,77 @@ pub(super) fn measure_vlacku_jvozba_item_height(index: usize) -> Option<usize> {
 #[ensures(true)]
 pub(super) fn measure_vlacku_jvozba_item_height(_index: usize) -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod compute_response_tests {
+    use super::decode_compute_response;
+    use bityzba::{ensures, requires};
+    use jbotci_web_core::{
+        GentufaWebOptions, GentufaWebRequest, GentufaWebResult, GentufaWebState, WebComputeRequest,
+        WebComputeResponse, run_web_compute_request_json,
+    };
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn decode_compute_response_keeps_recursion_limit_and_accepts_deep_gentufa_response_on_2mib_stack()
+     {
+        let handle = std::thread::Builder::new()
+            .name("ui-compute-response-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // 1. A deeply nested Gentufa parse (> 128 levels) flattens its
+                // bracket fragments to depth 2, so decoding with serde_json's
+                // default recursion limit succeeds.
+                let depth = 300usize;
+                let mut text = String::from("mi klama");
+                for _ in 0..depth {
+                    text.push_str(" lo nu mi klama");
+                }
+                for _ in 0..depth {
+                    text.push_str(" ku");
+                }
+                let request = WebComputeRequest::GentufaPage {
+                    base_path: "/jbotci".to_owned(),
+                    state: GentufaWebState::default(),
+                    request: GentufaWebRequest {
+                        text,
+                        options: GentufaWebOptions::default(),
+                    },
+                };
+                let request_json =
+                    serde_json::to_string(&request).expect("request serializes cleanly");
+                let response_json = run_web_compute_request_json(&request_json)
+                    .expect("deep gentufa web compute succeeds");
+                let decoded = decode_compute_response(&response_json)
+                    .expect("flattened deep response decodes within default recursion limit");
+                assert!(matches!(
+                    decoded,
+                    WebComputeResponse::GentufaPage {
+                        result: GentufaWebResult::Success(_),
+                        ..
+                    }
+                ));
+
+                // 2. Deeply nested untrusted JSON must be rejected by serde_json's
+                // default recursion limit rather than overflowing the stack inside
+                // internally-tagged `WebComputeResponse` / `GentufaWebResult`.
+                let deep_nested = format!(
+                    "{{\"type\":\"gentufa-page\",\"result\":{}{}}}",
+                    "[".repeat(5_000),
+                    "]".repeat(5_000)
+                );
+                let error = decode_compute_response(&deep_nested)
+                    .expect_err("deep nested JSON must hit default recursion limit");
+                assert!(
+                    error.contains("recursion limit"),
+                    "expected recursion limit error, got: {error}"
+                );
+            })
+            .expect("spawn 2 MiB ui compute response thread");
+        handle
+            .join()
+            .expect("2 MiB ui compute response thread completed without stack overflow");
+    }
 }

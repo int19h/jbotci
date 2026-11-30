@@ -1792,13 +1792,17 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
+        let first_explicit_stress_byte = normalized
+            .prefix_text(normalized.end_boundary())
+            .find(is_explicit_brivla_stress_mark);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
             note_candidate_end();
             let end = start + boundary.relative_end();
-            if !self.post_word_ok_for_brivla(end, boundary, normalized) {
+            if !self.post_word_ok_for_brivla(end, boundary, normalized, first_explicit_stress_byte)
+            {
                 continue;
             }
             let Some((kind, phonemes)) =
@@ -1834,9 +1838,10 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        first_explicit_stress_byte: Option<usize>,
     ) -> bool {
         let prefix = normalized.prefix_text(boundary);
-        if has_explicit_brivla_stress(prefix) {
+        if first_explicit_stress_byte.is_some_and(|offset| offset < prefix.len()) {
             explicit_brivla_stress_is_valid(prefix)
                 && self.brivla_boundary_ok(end, boundary, normalized)
         } else {
@@ -1988,11 +1993,19 @@ impl<'a> Segmenter<'a> {
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
         let word_start = normalized.start_boundary();
+        let max_cmavo_end = crate::segment::max_cmavo_form_span_end(
+            &normalized.stripped_chars,
+            word_start.stripped_end(),
+            normalized.stripped_chars.len(),
+        );
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
             note_candidate_end();
+            if boundary.stripped_end() > max_cmavo_end {
+                continue;
+            }
             // The cluster after a stressed final nucleus can start in the next word.
             let Some(phonemes) = normalized.stripped_cmavo_phonemes(word_start, boundary) else {
                 continue;

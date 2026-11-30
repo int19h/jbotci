@@ -13620,13 +13620,9 @@ fn record_json_array_lengths(
                         }
                     }
                     serde_json::Value::Object(object) => {
-                        let entries: Vec<(&str, &serde_json::Value)> = object
-                            .iter()
-                            .map(|(key, item)| (key.as_str(), item))
-                            .collect();
-                        for (key, item) in entries.into_iter().rev() {
+                        for (key, item) in object.iter().rev() {
                             pending.push(ArrayLengthStep::Visit {
-                                segment: Some(key),
+                                segment: Some(key.as_str()),
                                 value: item,
                             });
                         }

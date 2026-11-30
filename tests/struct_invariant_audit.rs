@@ -36,12 +36,100 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "iterative traversal frame accumulating max numbered place indices over frame links",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:ChainSerde",
-        "private serde deserialization adapter for Chain whose fields carry no additional invariant",
+        "crates/jbotci-morphology/src/lib.rs:GuardedJsonMap",
+        "RAII wrapper that drops any serde_json::Map iteratively via drop_json_value on every return path",
     ),
     (
-        "crates/jbotci-tree/src/lib.rs:RecoveredPrefixSerde",
-        "private serde deserialization adapter for RecoveredPrefix whose non-empty invariant is enforced by Vec1",
+        "crates/jbotci-morphology/src/lib.rs:GuardedJsonValue",
+        "RAII wrapper that deserializes JSON with stack growth and drops any serde_json::Value iteratively",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:GuardedJsonValueVisitor",
+        "unit serde Visitor building a GuardedJsonValue with stack growth",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:EmphasizedVisitor",
+        "phantom-typed serde Visitor decoding WithIndicatorsData::Emphasized with GuardedIgnoredAny",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:SyntaxRecoveryItemVisitor",
+        "unit serde MapAccess visitor decoding tagged SyntaxRecoveryItemData without Content buffering",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:WithIndicatorVisitor",
+        "phantom-typed serde Visitor decoding WithIndicatorsData::WithIndicator with GuardedIgnoredAny",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataVisitor",
+        "phantom-typed serde EnumAccess visitor decoding WithIndicatorsData with stack growth",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:ChainVisitor",
+        "phantom-typed serde Visitor decoding Chain with GuardedIgnoredAny",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:DeepRecoveredLink",
+        "test-only recursive fixture node exercising deep Recovered serde on a 2 MiB stack",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:DeepRecoveredLinkVisitor",
+        "unit serde Visitor for the test-only DeepRecoveredLink fixture",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:RecoveredPrefixVisitor",
+        "phantom-typed serde Visitor decoding RecoveredPrefix with GuardedIgnoredAny",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:RecoveredVisitor",
+        "phantom-typed serde MapAccess/SeqAccess visitor decoding Recovered without Content buffering",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedMapAccess",
+        "private serde MapAccess iterator over buffered out-of-order map entries",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedMapEnumAccess",
+        "private serde EnumAccess adapter for a single-entry buffered map",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedSeqAccess",
+        "private serde SeqAccess iterator over buffered sequence elements",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedUnitEnumAccess",
+        "private serde EnumAccess adapter for a buffered unit variant identifier",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedUnitVariantAccess",
+        "phantom-typed serde VariantAccess adapter for a buffered unit variant",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueVariantAccess",
+        "private serde VariantAccess adapter replaying a buffered variant payload",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:FieldIndexSeed",
+        "non-generic serde DeserializeSeed mapping a field identifier to its index in a static name slice",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedBufferedValue",
+        "format-agnostic buffered serde value with stack-guarded decoding and iterative Drop",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedBufferedValueDeserializer",
+        "private serde Deserializer replaying a GuardedBufferedValue with stack growth",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedBufferedValueVisitor",
+        "unit serde Visitor building a GuardedBufferedValue with stack growth",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedIgnoredAny",
+        "unit serde Visitor skipping arbitrary unknown fields with stack growth",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:VariantIndexSeed",
+        "non-generic serde DeserializeSeed mapping a variant identifier to its index in a static name slice",
     ),
     (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",

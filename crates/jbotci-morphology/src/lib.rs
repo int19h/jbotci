@@ -1970,8 +1970,8 @@ impl<'de> Deserialize<'de> for WordLike {
     where
         D: serde::Deserializer<'de>,
     {
-        word_like_from_json(serde_json::Value::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
+        let value = jbotci_tree::with_tree_stack(|| GuardedJsonValue::deserialize(deserializer))?;
+        word_like_from_json(value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -3729,229 +3729,341 @@ fn drop_json_value(value: serde_json::Value) {
     }
 }
 
+#[invariant(true)]
+struct GuardedJsonValue(serde_json::Value);
+
+impl GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_inner(mut self) -> serde_json::Value {
+        std::mem::replace(&mut self.0, serde_json::Value::Null)
+    }
+}
+
+impl Drop for GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let value = std::mem::replace(&mut self.0, serde_json::Value::Null);
+        drop_json_value(value);
+    }
+}
+
+impl<'de> Deserialize<'de> for GuardedJsonValue {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[invariant(true)]
+        struct GuardedJsonValueVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for GuardedJsonValueVisitor {
+            type Value = GuardedJsonValue;
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("any valid JSON value")
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::Bool(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::Number(value.into())))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::Number(value.into())))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                let inner = serde_json::Number::from_f64(value)
+                    .map_or(serde_json::Value::Null, serde_json::Value::Number);
+                Ok(GuardedJsonValue(inner))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::String(
+                    value.to_owned(),
+                )))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::String(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::Null))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                GuardedJsonValue::deserialize(deserializer)
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(GuardedJsonValue(serde_json::Value::Null))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut guard = GuardedJsonValue(serde_json::Value::Array(Vec::new()));
+                while let Some(item) = seq.next_element::<GuardedJsonValue>()? {
+                    if let serde_json::Value::Array(items) = &mut guard.0 {
+                        items.push(item.into_inner());
+                    }
+                }
+                Ok(guard)
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut guard = GuardedJsonValue(serde_json::Value::Object(serde_json::Map::new()));
+                while let Some((key, value)) = map.next_entry::<String, GuardedJsonValue>()? {
+                    if let serde_json::Value::Object(entries) = &mut guard.0 {
+                        entries.insert(key, value.into_inner());
+                    }
+                }
+                Ok(guard)
+            }
+        }
+
+        jbotci_tree::with_tree_stack(|| deserializer.deserialize_any(GuardedJsonValueVisitor))
+    }
+}
+
+#[invariant(true)]
+struct GuardedJsonMap(serde_json::Map<String, serde_json::Value>);
+
+impl GuardedJsonMap {
+    #[requires(true)]
+    #[ensures(true)]
+    fn remove(&mut self, name: &str) -> Option<GuardedJsonValue> {
+        self.0.remove(name).map(GuardedJsonValue)
+    }
+}
+
+impl Drop for GuardedJsonMap {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let entries = std::mem::take(&mut self.0);
+        drop_json_value(serde_json::Value::Object(entries));
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn word_like_from_json(value: serde_json::Value) -> Result<WordLike, String> {
+fn word_like_from_json(value: GuardedJsonValue) -> Result<WordLike, String> {
     let mut suffix_frames: Vec<(Option<Word>, Word)> = Vec::new();
     let mut current = Some(value);
-    let result = (|| {
-        let mut word_like = loop {
-            let value = current.take().expect("current json value present");
-            let mut object = match json_object(value) {
-                Ok(object) => object,
-                Err((bad_value, message)) => {
-                    drop_json_value(bad_value);
-                    return Err(message);
-                }
-            };
-            if let Some(kind) = object.remove("kind") {
-                let kind = match json_string(kind) {
-                    Ok(kind) => kind,
-                    Err(message) => {
-                        drop_json_value(serde_json::Value::Object(object));
-                        return Err(message);
-                    }
-                };
-                match kind.as_str() {
-                    "bare" => break WordLike::bare(word_field(&mut object, "word")?),
-                    "zo-quote" => {
-                        break WordLike::zo_quote(
-                            word_field(&mut object, "zo")?,
-                            word_field(&mut object, "word")?,
-                        );
-                    }
-                    "zoi-quote" => {
-                        break WordLike::zoi_quote(
-                            word_field(&mut object, "zoi")?,
-                            word_field(&mut object, "opening_delimiter")?,
-                            verbatim_field(&mut object, "quoted_text")?,
-                            word_field(&mut object, "closing_delimiter")?,
-                        );
-                    }
-                    "lohu-quote" => {
-                        break WordLike::lohu_quote(
-                            word_field(&mut object, "lohu")?,
-                            words_field(&mut object, "quoted_words")?,
-                            word_field(&mut object, "lehu")?,
-                        );
-                    }
-                    "single-word-quote" => {
-                        break WordLike::single_word_quote(
-                            word_field(&mut object, "marker")?,
-                            verbatim_field(&mut object, "quoted_text")?,
-                        );
-                    }
-                    "letter" => {
-                        let base = required_field(&mut object, "base")?;
-                        current = Some(base);
-                        let bu = word_field(&mut object, "bu")?;
-                        suffix_frames.push((None, bu));
-                        continue;
-                    }
-                    "zei-lujvo" => {
-                        let left = required_field(&mut object, "left")?;
-                        current = Some(left);
-                        let zei = word_field(&mut object, "zei")?;
-                        let right = word_field(&mut object, "right")?;
-                        suffix_frames.push((Some(zei), right));
-                        continue;
-                    }
-                    other => {
-                        drop_json_value(serde_json::Value::Object(object));
-                        return Err(format!("unknown word-like kind `{other}`"));
-                    }
-                }
-            }
-            let (constructor, payload) = single_constructor(object)?;
-            let mut payload = match json_object(payload) {
-                Ok(payload) => payload,
-                Err((bad_value, message)) => {
-                    drop_json_value(bad_value);
-                    return Err(message);
-                }
-            };
-            match constructor.as_str() {
-                "Bare" | "PlainWord" => break WordLike::bare(word_payload(payload)?),
-                "QuotedWord" => {
+    let mut word_like = loop {
+        let value = current.take().expect("current json value present");
+        let mut object = json_object(value)?;
+        if let Some(kind) = object.remove("kind") {
+            let kind = json_string(kind)?;
+            match kind.as_str() {
+                "bare" => break WordLike::bare(word_field(&mut object, "word")?),
+                "zo-quote" => {
                     break WordLike::zo_quote(
-                        word_field(&mut payload, "zo")?,
-                        word_field(&mut payload, "word")?,
+                        word_field(&mut object, "zo")?,
+                        word_field(&mut object, "word")?,
                     );
                 }
-                "SelmahoQuotedWord" => {
-                    break WordLike::mahoi_quote(
-                        word_field(&mut payload, "mahoi")?,
-                        word_field(&mut payload, "word")?,
-                    );
-                }
-                "DelimitedNonLojbanQuote" => {
+                "zoi-quote" => {
                     break WordLike::zoi_quote(
-                        word_field(&mut payload, "zoi")?,
-                        word_field(&mut payload, "opening_delimiter")?,
-                        verbatim_field(&mut payload, "quoted_text")?,
-                        word_field(&mut payload, "closing_delimiter")?,
+                        word_field(&mut object, "zoi")?,
+                        word_field(&mut object, "opening_delimiter")?,
+                        verbatim_field(&mut object, "quoted_text")?,
+                        word_field(&mut object, "closing_delimiter")?,
                     );
                 }
-                "QuotedWords" => {
+                "lohu-quote" => {
                     break WordLike::lohu_quote(
-                        word_field(&mut payload, "lohu")?,
-                        words_field(&mut payload, "quoted_words")?,
-                        word_field(&mut payload, "lehu")?,
+                        word_field(&mut object, "lohu")?,
+                        words_field(&mut object, "quoted_words")?,
+                        word_field(&mut object, "lehu")?,
                     );
                 }
-                "ReplacementQuote" => {
-                    let runs_value = required_field(&mut payload, "runs")?;
-                    let runs = jbotci_tree::with_tree_stack(|| {
-                        serde_json::from_value(runs_value)
-                            .map_err(|error| format!("invalid replacement runs: {error}"))
-                    })?;
-                    let lehai = word_field(&mut payload, "lehai")?;
-                    break try_new!(WordLike::ReplacementQuote {
-                        runs,
-                        lehai: Box::new(lehai)
-                    })
-                    .map_err(|error| format!("invalid replacement quote: {error}"))?;
-                }
-                "DelimitedWordQuote" => {
+                "single-word-quote" => {
                     break WordLike::single_word_quote(
-                        word_field(&mut payload, "marker")?,
-                        verbatim_field(&mut payload, "quoted_text")?,
+                        word_field(&mut object, "marker")?,
+                        verbatim_field(&mut object, "quoted_text")?,
                     );
                 }
-                "Letter" => {
-                    let base = required_field(&mut payload, "base")?;
+                "letter" => {
+                    let base = required_field(&mut object, "base")?;
                     current = Some(base);
-                    let bu = word_field(&mut payload, "bu")?;
+                    let bu = word_field(&mut object, "bu")?;
                     suffix_frames.push((None, bu));
+                    continue;
                 }
-                "ZeiCompound" => {
-                    let left = required_field(&mut payload, "left")?;
+                "zei-lujvo" => {
+                    let left = required_field(&mut object, "left")?;
                     current = Some(left);
-                    let zei = word_field(&mut payload, "zei")?;
-                    let right = word_field(&mut payload, "right")?;
+                    let zei = word_field(&mut object, "zei")?;
+                    let right = word_field(&mut object, "right")?;
                     suffix_frames.push((Some(zei), right));
+                    continue;
                 }
-                other => {
-                    drop_json_value(serde_json::Value::Object(payload));
-                    return Err(format!("unknown word-like constructor `{other}`"));
-                }
+                other => return Err(format!("unknown word-like kind `{other}`")),
             }
-        };
-        for (zei, word) in suffix_frames.into_iter().rev() {
-            word_like = match zei {
-                None => WordLike::letter(word_like, word),
-                Some(zei) => WordLike::zei_lujvo(word_like, zei, word),
-            };
         }
-        Ok(word_like)
-    })();
-    if let Some(remaining) = current {
-        drop_json_value(remaining);
+        let (constructor, payload_value) = single_constructor(object)?;
+        let mut payload = json_object(payload_value)?;
+        match constructor.as_str() {
+            "Bare" | "PlainWord" => break WordLike::bare(word_payload(payload)?),
+            "QuotedWord" => {
+                break WordLike::zo_quote(
+                    word_field(&mut payload, "zo")?,
+                    word_field(&mut payload, "word")?,
+                );
+            }
+            "SelmahoQuotedWord" => {
+                break WordLike::mahoi_quote(
+                    word_field(&mut payload, "mahoi")?,
+                    word_field(&mut payload, "word")?,
+                );
+            }
+            "DelimitedNonLojbanQuote" => {
+                break WordLike::zoi_quote(
+                    word_field(&mut payload, "zoi")?,
+                    word_field(&mut payload, "opening_delimiter")?,
+                    verbatim_field(&mut payload, "quoted_text")?,
+                    word_field(&mut payload, "closing_delimiter")?,
+                );
+            }
+            "QuotedWords" => {
+                break WordLike::lohu_quote(
+                    word_field(&mut payload, "lohu")?,
+                    words_field(&mut payload, "quoted_words")?,
+                    word_field(&mut payload, "lehu")?,
+                );
+            }
+            "ReplacementQuote" => {
+                let runs_value = required_field(&mut payload, "runs")?;
+                let runs = jbotci_tree::with_tree_stack(|| {
+                    Vec::<ReplacementQuoteRun>::deserialize(&runs_value.0)
+                        .map_err(|error| format!("invalid replacement runs: {error}"))
+                })?;
+                let lehai = word_field(&mut payload, "lehai")?;
+                break try_new!(WordLike::ReplacementQuote {
+                    runs,
+                    lehai: Box::new(lehai)
+                })
+                .map_err(|error| format!("invalid replacement quote: {error}"))?;
+            }
+            "DelimitedWordQuote" => {
+                break WordLike::single_word_quote(
+                    word_field(&mut payload, "marker")?,
+                    verbatim_field(&mut payload, "quoted_text")?,
+                );
+            }
+            "Letter" | "LerfuWord" => {
+                let base = required_field(&mut payload, "base")?;
+                current = Some(base);
+                let bu = word_field(&mut payload, "bu")?;
+                suffix_frames.push((None, bu));
+            }
+            "ZeiCompound" => {
+                let left = required_field(&mut payload, "left")?;
+                current = Some(left);
+                let zei = word_field(&mut payload, "zei")?;
+                let right = word_field(&mut payload, "right")?;
+                suffix_frames.push((Some(zei), right));
+            }
+            other => return Err(format!("unknown word-like constructor `{other}`")),
+        }
+    };
+    for (zei, word) in suffix_frames.into_iter().rev() {
+        word_like = match zei {
+            None => WordLike::letter(word_like, word),
+            Some(zei) => WordLike::zei_lujvo(word_like, zei, word),
+        };
     }
-    result
+    Ok(word_like)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn word_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> Result<Word, String> {
-    serde_json::from_value(required_field(object, name)?)
-        .map_err(|error| format!("invalid word field `{name}`: {error}"))
+fn word_field(object: &mut GuardedJsonMap, name: &str) -> Result<Word, String> {
+    let field = required_field(object, name)?;
+    Word::deserialize(&field.0).map_err(|error| format!("invalid word field `{name}`: {error}"))
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn word_payload(mut object: serde_json::Map<String, serde_json::Value>) -> Result<Word, String> {
-    if object.contains_key("word") {
+fn word_payload(mut object: GuardedJsonMap) -> Result<Word, String> {
+    if object.0.contains_key("word") {
         return word_field(&mut object, "word");
     }
-    serde_json::from_value(serde_json::Value::Object(object))
-        .map_err(|error| format!("invalid word payload: {error}"))
+    let whole = GuardedJsonValue(serde_json::Value::Object(std::mem::take(&mut object.0)));
+    Word::deserialize(&whole.0).map_err(|error| format!("invalid word payload: {error}"))
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn words_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> Result<Vec<Word>, String> {
+fn words_field(object: &mut GuardedJsonMap, name: &str) -> Result<Vec<Word>, String> {
     let Some(value) = object.remove(name) else {
         return Ok(Vec::new());
     };
-    serde_json::from_value(value)
+    Vec::<Word>::deserialize(&value.0)
         .map_err(|error| format!("invalid word list field `{name}`: {error}"))
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn verbatim_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> Result<Verbatim, String> {
-    serde_json::from_value(required_field(object, name)?)
+fn verbatim_field(object: &mut GuardedJsonMap, name: &str) -> Result<Verbatim, String> {
+    let field = required_field(object, name)?;
+    Verbatim::deserialize(&field.0)
         .map_err(|error| format!("invalid verbatim field `{name}`: {error}"))
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn required_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> Result<serde_json::Value, String> {
+fn required_field(object: &mut GuardedJsonMap, name: &str) -> Result<GuardedJsonValue, String> {
     object
         .remove(name)
         .ok_or_else(|| format!("missing field `{name}`"))
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|(_, message)| !message.is_empty()))]
-fn json_object(
-    value: serde_json::Value,
-) -> Result<serde_json::Map<String, serde_json::Value>, (serde_json::Value, String)> {
-    match value {
-        serde_json::Value::Object(object) => Ok(object),
+#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+fn json_object(value: GuardedJsonValue) -> Result<GuardedJsonMap, String> {
+    match value.into_inner() {
+        serde_json::Value::Object(object) => Ok(GuardedJsonMap(object)),
         other => {
             let kind = match &other {
                 serde_json::Value::Null => "null",
@@ -3961,15 +4073,16 @@ fn json_object(
                 serde_json::Value::Array(_) => "array",
                 serde_json::Value::Object(_) => "object",
             };
-            Err((other, format!("expected object, got {kind}")))
+            drop_json_value(other);
+            Err(format!("expected object, got {kind}"))
         }
     }
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn json_string(value: serde_json::Value) -> Result<String, String> {
-    match value {
+fn json_string(value: GuardedJsonValue) -> Result<String, String> {
+    match value.into_inner() {
         serde_json::Value::String(text) => Ok(text),
         other => {
             let kind = match &other {
@@ -3988,15 +4101,16 @@ fn json_string(value: serde_json::Value) -> Result<String, String> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-fn single_constructor(
-    object: serde_json::Map<String, serde_json::Value>,
-) -> Result<(String, serde_json::Value), String> {
-    if object.len() != 1 {
-        let len = object.len();
-        drop_json_value(serde_json::Value::Object(object));
+fn single_constructor(mut object: GuardedJsonMap) -> Result<(String, GuardedJsonValue), String> {
+    if object.0.len() != 1 {
+        let len = object.0.len();
         return Err(format!("expected single constructor key, got {len}"));
     }
-    Ok(object.into_iter().next().expect("object has one item"))
+    let (key, value) = std::mem::take(&mut object.0)
+        .into_iter()
+        .next()
+        .expect("object has one item");
+    Ok((key, GuardedJsonValue(value)))
 }
 
 /// Return whether `value` is a canonical Lojban phoneme character: a letter
@@ -8062,5 +8176,92 @@ mod tests {
         handle
             .join()
             .expect("2 MiB thread completed deep bu/zei morphology checks without stack overflow");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_like_and_replacement_quote_serde_survive_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .name("morphology-serde-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // 1. Valid 5,000-deep LerfuWord round-trip through WordLike::serialize
+                // and WordLike::deserialize without serde_stacker.
+                let deep_bu_input = format!("a{}", " bu".repeat(5_000));
+                let words = segment_words_with_modifiers(&deep_bu_input)
+                    .expect("deep bu input segments");
+                assert_eq!(words.len(), 1);
+                let deep_word = &words[0];
+                let json = serde_json::to_string(deep_word).expect("deep WordLike serializes");
+                let mut de = serde_json::Deserializer::from_str(&json);
+                de.disable_recursion_limit();
+                let decoded = WordLike::deserialize(&mut de)
+                    .expect("deep WordLike deserializes on 2 MiB stack");
+                assert_eq!(&decoded, deep_word);
+                drop(decoded);
+
+                // 2. Malformed deep JSON on every WordLike error path: remaining
+                // deep Values must drop iteratively via drop_json_value.
+                let deep_nested = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+                let bad_inputs = [
+                    // Fails in word_field("bu") while object/current still owns deep "base".
+                    format!("{{\"kind\":\"letter\",\"base\":{json},\"bu\":123}}"),
+                    // Fails in word_field("bu") on constructor shape while payload owns deep "base".
+                    format!("{{\"LerfuWord\":{{\"base\":{json},\"bu\":123}}}}"),
+                    // Fails in word_field("zo") while object still owns deep "word".
+                    format!("{{\"kind\":\"zo-quote\",\"zo\":123,\"word\":{deep_nested}}}"),
+                    // Fails in ReplacementQuote runs decoding with a deep invalid runs tree
+                    // while payload still owns a deep "lehai".
+                    format!(
+                        "{{\"ReplacementQuote\":{{\"runs\":{deep_nested},\"lehai\":{deep_nested}}}}}"
+                    ),
+                    // Fails halfway through array decoding inside GuardedJsonValue.
+                    format!("{}123,{{bad", "[".repeat(5_000)),
+                ];
+                for bad in &bad_inputs {
+                    let mut de = serde_json::Deserializer::from_str(bad);
+                    de.disable_recursion_limit();
+                    assert!(
+                        WordLike::deserialize(&mut de).is_err(),
+                        "malformed WordLike JSON must return Err"
+                    );
+                }
+
+                // 3. Guarded Serialize + Deserialize on ReplacementQuoteRun and ReplacementQuoteWord,
+                // including skipping a 5,000-deep unknown field on a 2 MiB stack.
+                let quote_words = segment_words_with_modifiers("lo'ai broda sa'ai y bu le'ai")
+                    .expect("replacement quote segments");
+                assert_eq!(quote_words.len(), 1);
+                let data!(WordLike::ReplacementQuote { runs, .. }) = quote_words[0].as_data()
+                else {
+                    panic!("expected replacement quote");
+                };
+                let run_json =
+                    serde_json::to_string(&runs[0]).expect("ReplacementQuoteRun serializes");
+                let mut de = serde_json::Deserializer::from_str(&run_json);
+                de.disable_recursion_limit();
+                let decoded_run = ReplacementQuoteRun::deserialize(&mut de)
+                    .expect("ReplacementQuoteRun deserializes");
+                assert_eq!(decoded_run, runs[0]);
+
+                let word_json = serde_json::to_string(&runs[1].words[0])
+                    .expect("ReplacementQuoteWord serializes");
+                let with_unknown = format!(
+                    "{{\"unknown\":{deep_nested},{}",
+                    word_json.strip_prefix('{').expect("json object")
+                );
+                let mut de = serde_json::Deserializer::from_str(&with_unknown);
+                de.disable_recursion_limit();
+                let decoded_quote_word = ReplacementQuoteWord::deserialize(&mut de)
+                    .expect("ReplacementQuoteWord skips deep unknown field on 2 MiB stack");
+                assert_eq!(decoded_quote_word, runs[1].words[0]);
+
+                drop(words);
+            })
+            .expect("spawn 2 MiB morphology serde thread");
+        handle
+            .join()
+            .expect("2 MiB morphology serde thread completed without stack overflow");
     }
 }

@@ -820,6 +820,8 @@ impl SyntaxGrammar {
             let doc_attrs = attrs.iter().filter(|attr| attr.path().is_ident("doc"));
             let other_attrs = attrs.iter().filter(|attr| !attr.path().is_ident("doc"));
             let invariants = variants.iter().map(GeneratedVariantModel::invariant_attr);
+            // `jbotci_tree::tree_model!` intercepts this derive and emits
+            // stack-guarded `Serialize` for both the strict and recovered enums.
             quote! {
                 #(#doc_attrs)*
                 #[bityzba::invariant(true)]
@@ -1364,6 +1366,8 @@ impl GeneratedStructModel {
             .filter(|attr| !attr.path().is_ident("doc"));
         let visibility = &self.visibility;
         let ident = &self.ident;
+        // `jbotci_tree::tree_model!` intercepts `#[derive(::serde::Serialize)]`
+        // and emits stack-guarded `Serialize` for both the strict and recovered structs.
         if self.fields.len() == 1 {
             let fields = self
                 .fields

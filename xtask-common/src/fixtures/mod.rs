@@ -1382,7 +1382,6 @@ fn legacy_expectation_marker_in_value(value: &toml::Value) -> Option<String> {
                 pending.extend(items.iter().rev());
             }
             toml::Value::Table(table) => {
-                let mut children = Vec::with_capacity(table.len());
                 for (key, item) in table {
                     if key == "parse-tree" {
                         return Some("found legacy `parse-tree` key".to_owned());
@@ -1405,9 +1404,8 @@ fn legacy_expectation_marker_in_value(value: &toml::Value) -> Option<String> {
                             item.as_str().unwrap_or_default()
                         ));
                     }
-                    children.push(item);
                 }
-                pending.extend(children.into_iter().rev());
+                pending.extend(table.values().rev());
             }
             _ => {}
         }

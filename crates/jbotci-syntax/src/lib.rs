@@ -5423,4 +5423,87 @@ mod tests {
             .join()
             .expect("2 MiB thread completed deep WithIndicators/WithFreeModifiers test");
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn deep_generated_model_serde_survives_2_mib_stack() {
+        let handle = std::thread::Builder::new()
+            .name("syntax-serde-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // 1. Strict + recovered serde on 2,000 nested `lu ... li'u` quotes.
+                let depth = 2_000usize;
+                let mut input = String::with_capacity(depth * 8 + 8);
+                for _ in 0..depth {
+                    input.push_str("lu ");
+                }
+                input.push_str("mi klama");
+                for _ in 0..depth {
+                    input.push_str(" li'u");
+                }
+
+                let quote_words = jbotci_morphology::segment_words_with_modifiers(&input)
+                    .expect("2,000 nested lu...li'u quotes segment");
+                let strict = parse_syntax_tree_with_source_and_options(
+                    &quote_words,
+                    &input,
+                    &ParseOptions::default(),
+                )
+                .expect("2,000 nested lu...li'u quotes parse strictly");
+                let strict_json = serde_json::to_string(&strict.parse_tree)
+                    .expect("strict generated model serializes on 2 MiB stack");
+                assert!(!strict_json.is_empty());
+                drop(strict_json);
+                drop(strict);
+
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &quote_words,
+                    &input,
+                    &ParseOptions::default(),
+                )
+                .expect("2,000 nested lu...li'u quotes parse with recovery");
+                let recovered_json = serde_json::to_string(&recovered.parse_tree)
+                    .expect("recovered generated model serializes on 2 MiB stack");
+                let mut de = serde_json::Deserializer::from_str(&recovered_json);
+                de.disable_recursion_limit();
+                let decoded_recovered =
+                    crate::generated_model::recovered::TextSyntax::deserialize(&mut de)
+                        .expect("recovered generated model deserializes on 2 MiB stack");
+                assert_eq!(decoded_recovered, *recovered.parse_tree);
+                drop(decoded_recovered);
+                drop(recovered_json);
+                drop(recovered);
+                drop(quote_words);
+
+                // 2. Direct `SyntaxRecoveryItem::SkippedTokens` with deep `bu` and
+                // `ui` tokens round-trips without `#[serde(tag)]` Content buffering.
+                let deep_bu_input = format!("a{} ui", " bu".repeat(4_000));
+                let words = jbotci_morphology::segment_words_with_modifiers(&deep_bu_input)
+                    .expect("deep bu+ui segments");
+                let ui = words[1].bare_word().expect("ui word").clone();
+                let mut token = tree::Token::bare(words[0].clone());
+                for _ in 0..4_000 {
+                    token = tree::Token::with_indicator(token, ui.clone(), None);
+                }
+                let item = new!(tree::SyntaxRecoveryItem::SkippedTokens {
+                    error_index: 0,
+                    tokens: vec1::vec1![token],
+                });
+                let item_json = serde_json::to_string(&item)
+                    .expect("deep SyntaxRecoveryItem serializes on 2 MiB stack");
+                let mut de = serde_json::Deserializer::from_str(&item_json);
+                de.disable_recursion_limit();
+                let decoded_item = tree::SyntaxRecoveryItem::deserialize(&mut de)
+                    .expect("deep SyntaxRecoveryItem deserializes on 2 MiB stack");
+                assert_eq!(decoded_item, item);
+                drop(decoded_item);
+                drop(item);
+                drop(words);
+            })
+            .expect("spawn 2 MiB syntax serde thread");
+        handle
+            .join()
+            .expect("2 MiB syntax serde thread completed without stack overflow");
+    }
 }

@@ -2182,6 +2182,46 @@ fn parse_cmavo_form_chars_into(chars: &[char], output: &mut Option<&mut String>)
     parse_cmavo_form_span_into(chars, 0, chars.len(), chars.len(), output)
 }
 
+/// Sound upper bound on `end` for `parse_cmavo_form_with_lookahead(chars, start, end, lookahead_end)`.
+///
+/// Any `end` past this bound is guaranteed to return `None`, because a non-`y+`
+/// cmavo in comma-stripped text has at most 3 characters before its first `'`
+/// (optional single onset + 2-character diphthong) and at most 2 characters
+/// after each `'` (2-character diphthong).
+#[requires(start <= lookahead_end && lookahead_end <= chars.len())]
+#[ensures(ret >= start && ret <= lookahead_end)]
+pub(crate) fn max_cmavo_form_span_end(chars: &[char], start: usize, lookahead_end: usize) -> usize {
+    if start >= lookahead_end {
+        return start;
+    }
+    let mut y_run_end = start;
+    while y_run_end < lookahead_end && is_y(chars[y_run_end]) {
+        y_run_end += 1;
+    }
+    if chars[start] == '\'' {
+        return y_run_end;
+    }
+    let first_apostrophe_limit = (start + 4).min(lookahead_end);
+    let Some(first_rel) = chars[start + 1..first_apostrophe_limit]
+        .iter()
+        .position(|&ch| ch == '\'')
+    else {
+        return (start + 3).min(lookahead_end).max(y_run_end);
+    };
+    let mut cursor = start + 1 + first_rel + 1;
+    while cursor < lookahead_end {
+        let next_limit = (cursor + 3).min(lookahead_end);
+        let Some(rel) = chars[cursor + 1..next_limit]
+            .iter()
+            .position(|&ch| ch == '\'')
+        else {
+            return (cursor + 2).min(lookahead_end).max(y_run_end);
+        };
+        cursor = cursor + 1 + rel + 1;
+    }
+    lookahead_end
+}
+
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
 #[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
 pub(crate) fn parse_cmavo_form_with_lookahead(
@@ -2557,6 +2597,23 @@ fn has_parse_nucleus_end_at_or_before(chars: &[char], start: usize, limit: usize
         || parse_single_vowel_end(chars, start).is_some_and(|end| end <= limit)
 }
 
+#[requires(true)]
+#[ensures(ret == (is_vowel(value) || matches!(value, 'y' | 'ý' | 'ĭ' | 'ŭ')))]
+fn is_nucleus_char(value: char) -> bool {
+    is_vowel(value) || matches!(value, 'y' | 'ý' | 'ĭ' | 'ŭ')
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn diphthong_semivowel_pair(first: char, second: char) -> Option<char> {
+    let first = base_vowel(first)?;
+    match (first, second) {
+        ('a' | 'e' | 'o', 'i' | 'í' | 'ĭ') => Some('ĭ'),
+        ('a', 'u' | 'ú' | 'ŭ') => Some('ŭ'),
+        _ => None,
+    }
+}
+
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -2586,14 +2643,7 @@ pub(crate) fn matches_diphthong_semivowel(value: char, semivowel: char) -> bool 
 #[ensures(ret.is_none_or(|end| end == start + 1))]
 pub(crate) fn parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
     let value = *chars.get(start)?;
-    if value == 'y' || value == 'ý' {
-        let end = start + 1;
-        if starts_with_nucleus(chars, end) {
-            return None;
-        }
-        return Some(end);
-    }
-    if !is_vowel(value) && !matches!(value, 'ĭ' | 'ŭ') {
+    if !is_nucleus_char(value) {
         return None;
     }
     let end = start + 1;
@@ -2626,10 +2676,41 @@ fn parse_glide_end(chars: &[char], start: usize) -> Option<usize> {
 #[ensures(true)]
 pub(crate) fn starts_with_nucleus(chars: &[char], start: usize) -> bool {
     // Camxes starts every vowel with `comma*`, so `!nucleus` reads past a comma.
-    let Some(start) = next_non_comma_index(chars, start) else {
+    let Some(first) = next_non_comma_index(chars, start) else {
         return false;
     };
-    parse_diphthong_end(chars, start).is_some() || parse_single_vowel_end(chars, start).is_some()
+    if !is_nucleus_char(chars[first]) {
+        return false;
+    }
+    let mut run_end = first + 1;
+    while run_end < chars.len() && (chars[run_end] == ',' || is_nucleus_char(chars[run_end])) {
+        run_end += 1;
+    }
+    // Walk right-to-left over the contiguous run of nucleus characters (skipping
+    // commas) with two rolling slots for the next two non-comma characters and
+    // their `starts_with_nucleus` answers. Past `run_end`, the next character
+    // is neither a nucleus character nor a diphthong semivowel, so both slots
+    // start as `None`.
+    let mut next1: Option<(char, bool)> = None;
+    let mut next2: Option<(char, bool)> = None;
+    let mut current_is_nucleus = false;
+    for &value in chars[first..run_end].iter().rev() {
+        if value == ',' {
+            continue;
+        }
+        let single_ok = !next1.is_some_and(|(_, is_nucleus)| is_nucleus);
+        let diphthong_ok = next1.is_some_and(|(second, _)| {
+            diphthong_semivowel_pair(value, second).is_some_and(|semivowel| {
+                !next2.is_some_and(|(third, third_is_nucleus)| {
+                    matches_diphthong_semivowel(third, semivowel) || third_is_nucleus
+                })
+            })
+        });
+        current_is_nucleus = single_ok || diphthong_ok;
+        next2 = next1;
+        next1 = Some((value, current_is_nucleus));
+    }
+    current_is_nucleus
 }
 
 #[requires(limit <= chars.len())]
@@ -6792,18 +6873,15 @@ fn vowel_hiatus_range(chars: &[char]) -> Option<Range<usize>> {
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
-    let first = base_vowel(*chars.get(start)?)?;
+    let first = *chars.get(start)?;
+    base_vowel(first)?;
     // The PEG spells each vowel as `comma* [aA]` and so on, so a comma between
     // the two halves of a falling diphthong does not break it - it only marks
     // where the writer wants the syllable read. Glide detection already skips
     // commas; the two have to agree, or `zo,is.` would be rejected as hiatus
     // while `zoi,s.` is accepted.
     let second_index = next_non_comma_index(chars, start + 1)?;
-    let semivowel = match (first, chars[second_index]) {
-        ('a', 'i' | 'í' | 'ĭ') | ('e', 'i' | 'í' | 'ĭ') | ('o', 'i' | 'í' | 'ĭ') => 'ĭ',
-        ('a', 'u' | 'ú' | 'ŭ') => 'ŭ',
-        _ => return None,
-    };
+    let semivowel = diphthong_semivowel_pair(first, chars[second_index])?;
     Some((semivowel, second_index + 1))
 }
 
@@ -9971,5 +10049,211 @@ mod tests {
         ] {
             assert!(classify_word(word).is_none(), "{word}");
         }
+    }
+
+    #[requires(start <= chars.len() && chars.len() <= 24)]
+    #[ensures(true)]
+    fn reference_parse_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
+        let (semivowel, end) = raw_diphthong_end(chars, start)?;
+        if next_non_comma_index(chars, end)
+            .is_some_and(|next| matches_diphthong_semivowel(chars[next], semivowel))
+        {
+            return None;
+        }
+        if reference_starts_with_nucleus(chars, end) {
+            return None;
+        }
+        Some((semivowel, end))
+    }
+
+    #[requires(start <= chars.len() && chars.len() <= 24)]
+    #[ensures(true)]
+    fn reference_parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
+        let value = *chars.get(start)?;
+        if value == 'y' || value == 'ý' {
+            let end = start + 1;
+            if reference_starts_with_nucleus(chars, end) {
+                return None;
+            }
+            return Some(end);
+        }
+        if !is_vowel(value) && !matches!(value, 'ĭ' | 'ŭ') {
+            return None;
+        }
+        let end = start + 1;
+        if reference_starts_with_nucleus(chars, end) {
+            return None;
+        }
+        Some(end)
+    }
+
+    #[requires(start <= chars.len() && chars.len() <= 24)]
+    #[ensures(true)]
+    fn reference_starts_with_nucleus(chars: &[char], start: usize) -> bool {
+        let Some(start) = next_non_comma_index(chars, start) else {
+            return false;
+        };
+        reference_parse_diphthong_end(chars, start).is_some()
+            || reference_parse_single_vowel_end(chars, start).is_some()
+    }
+
+    #[requires(chars.len() <= 24 && start <= chars.len())]
+    #[ensures(true)]
+    fn assert_nucleus_matches_reference(chars: &[char], start: usize) {
+        assert_eq!(
+            starts_with_nucleus(chars, start),
+            reference_starts_with_nucleus(chars, start),
+            "starts_with_nucleus mismatch for {:?} at {}",
+            chars.iter().collect::<String>(),
+            start
+        );
+        assert_eq!(
+            parse_diphthong_end(chars, start),
+            reference_parse_diphthong_end(chars, start),
+            "parse_diphthong_end mismatch for {:?} at {}",
+            chars.iter().collect::<String>(),
+            start
+        );
+        assert_eq!(
+            parse_single_vowel_end(chars, start),
+            reference_parse_single_vowel_end(chars, start),
+            "parse_single_vowel_end mismatch for {:?} at {}",
+            chars.iter().collect::<String>(),
+            start
+        );
+    }
+
+    #[requires(!alphabet.is_empty() && max_len <= 12)]
+    #[ensures(true)]
+    fn verify_all_short_strings(alphabet: &[char], max_len: usize, all_starts: bool) {
+        let mut chars = Vec::with_capacity(max_len);
+        assert_nucleus_matches_reference(&chars, 0);
+        for len in 1..=max_len {
+            let mut digits = vec![0usize; len];
+            chars.clear();
+            chars.resize(len, alphabet[0]);
+            loop {
+                if all_starts {
+                    for start in 0..=len {
+                        assert_nucleus_matches_reference(&chars, start);
+                    }
+                } else {
+                    assert_nucleus_matches_reference(&chars, 0);
+                }
+                let mut pos = len;
+                while pos > 0 {
+                    pos -= 1;
+                    digits[pos] += 1;
+                    if digits[pos] < alphabet.len() {
+                        chars[pos] = alphabet[digits[pos]];
+                        break;
+                    }
+                    digits[pos] = 0;
+                    chars[pos] = alphabet[0];
+                    if pos == 0 {
+                        pos = usize::MAX;
+                        break;
+                    }
+                }
+                if pos == usize::MAX {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[test]
+    fn iterative_nucleus_matches_recursive_reference_exhaustively() {
+        // Exhaustive over every string up to length 10 of diphthongs, single
+        // vowels, and commas.
+        verify_all_short_strings(&['a', 'i', 'u', ','], 10, false);
+        // Exhaustive over vowels, `y`, commas, and a non-nucleus boundary up to length 7.
+        verify_all_short_strings(&['a', 'i', 'u', 'y', ',', 'b'], 7, false);
+        // Exhaustive over all 14 distinct character classes (vowels, stressed
+        // vowels, breves, `y`/`ý`, commas, consonant boundary) up to length 4,
+        // checking every start index.
+        let full_alphabet = [
+            'a', 'e', 'o', 'i', 'u', 'y', 'ĭ', 'ŭ', 'á', 'í', 'ú', 'ý', ',', 'b',
+        ];
+        verify_all_short_strings(&full_alphabet, 4, true);
+
+        // Deterministic pseudo-random longer runs (lengths 5..=18) across all
+        // 14 character classes, checking every start index.
+        let mut state = 0x51a7_9b3c_204e_f1d5u64;
+        let mut chars = Vec::with_capacity(18);
+        for case in 0..20_000usize {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = 5 + (case % 14);
+            chars.clear();
+            for _ in 0..len {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                chars.push(full_alphabet[(state as usize) % full_alphabet.len()]);
+            }
+            for start in 0..=len {
+                assert_nucleus_matches_reference(&chars, start);
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[test]
+    fn long_vowel_run_and_au_run_finish_quickly_on_2mib_stack() {
+        let handle = std::thread::Builder::new()
+            .name("morphology-nucleus-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let started = std::time::Instant::now();
+
+                // 60,000-character vowel run: direct helpers (even and odd) and
+                // public segmentation on `"mi klama " + "o"*60000`.
+                let even_o = vec!['o'; 60_000];
+                assert!(!starts_with_nucleus(&even_o, 0));
+                assert!(starts_with_nucleus(&even_o, 1));
+                assert_eq!(parse_single_vowel_end(&even_o, 0), None);
+                assert_eq!(parse_diphthong_end(&even_o, 0), None);
+
+                let odd_o = vec!['o'; 60_001];
+                assert!(starts_with_nucleus(&odd_o, 0));
+                assert_eq!(parse_single_vowel_end(&odd_o, 0), Some(1));
+
+                let mut long_input = String::with_capacity(9 + 60_000);
+                long_input.push_str("mi klama ");
+                long_input.extend(std::iter::repeat_n('o', 60_000));
+                let long_result = crate::segment_words_with_modifiers(&long_input);
+                assert!(long_result.is_err());
+
+                // Repeated `au`: 28 copies (exponential in the old recursion;
+                // segments as 28 cmavo `a`, 26×`ua`, `uau` and is not one word)
+                // plus 60,000 characters directly.
+                let au_28 = "au".repeat(28);
+                assert!(classify_word(&au_28).is_none());
+                let au_28_words = crate::segment_words_with_modifiers(&au_28)
+                    .expect("repeated au segments into cmavo");
+                assert_eq!(au_28_words.len(), 28);
+                let au_28_analysis = crate::analyze_valsi(&au_28);
+                assert!(au_28_analysis.result.classification.is_none());
+
+                let au_60k: Vec<char> = ['a', 'u'].into_iter().cycle().take(60_000).collect();
+                assert!(starts_with_nucleus(&au_60k, 0));
+                assert_eq!(parse_single_vowel_end(&au_60k, 0), Some(1));
+                assert_eq!(parse_diphthong_end(&au_60k, 0), None);
+
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed < std::time::Duration::from_secs(5),
+                    "long vowel run and au run took {elapsed:?}, expected < 5s"
+                );
+            })
+            .expect("spawn 2 MiB morphology thread");
+        handle
+            .join()
+            .expect("2 MiB morphology nucleus thread completed without stack overflow");
     }
 }

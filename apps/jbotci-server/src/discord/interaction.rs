@@ -1665,17 +1665,18 @@ fn message_fingerprint(message: &Value) -> Vec<String> {
                             into.push(format!("{key}={}", attachment_name_of(url)));
                         }
                     }
-                    let nested: Vec<&Value> = object
-                        .iter()
-                        .filter(|(key, _)| {
-                            matches!(
-                                key.as_str(),
-                                "components" | "component" | "accessory" | "items"
-                            )
-                        })
-                        .map(|(_, value)| value)
-                        .collect();
-                    pending.extend(nested.into_iter().rev());
+                    pending.extend(
+                        object
+                            .iter()
+                            .rev()
+                            .filter(|(key, _)| {
+                                matches!(
+                                    key.as_str(),
+                                    "components" | "component" | "accessory" | "items"
+                                )
+                            })
+                            .map(|(_, value)| value),
+                    );
                 }
                 Value::Array(items) => {
                     pending.extend(items.iter().rev());
@@ -1914,8 +1915,7 @@ fn input_block_of(message: &Value) -> Option<String> {
                     {
                         return Some(content.to_owned());
                     }
-                    let values: Vec<&Value> = object.values().collect();
-                    pending.extend(values.into_iter().rev());
+                    pending.extend(object.values().rev());
                 }
                 Value::Array(items) => pending.extend(items.iter().rev()),
                 _ => {}
@@ -1956,8 +1956,7 @@ impl RequestHeader {
                         {
                             return Some(header);
                         }
-                        let values: Vec<&Value> = object.values().collect();
-                        pending.extend(values.into_iter().rev());
+                        pending.extend(object.values().rev());
                     }
                     Value::Array(items) => pending.extend(items.iter().rev()),
                     _ => {}

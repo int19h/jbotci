@@ -160,16 +160,72 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "unit iterative max-place continuation merging child maxima directly",
     ),
     (
-        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::Emphasized",
-        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+        "crates/jbotci-tree/src/lib.rs:RecoveredKind::Error",
+        "unit tag variant naming Recovered::Error during MapAccess deserialization",
     ),
     (
-        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::Plain",
-        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+        "crates/jbotci-tree/src/lib.rs:RecoveredKind::Prefix",
+        "unit tag variant naming Recovered::Prefix during MapAccess deserialization",
     ),
     (
-        "crates/jbotci-syntax/src/tree.rs:WithIndicatorsDataSerde::WithIndicator",
-        "private serde deserialization adapter for WithIndicatorsData; wrapper validates invariants via try_from_data",
+        "crates/jbotci-tree/src/lib.rs:RecoveredKind::Valid",
+        "unit tag variant naming Recovered::Valid during MapAccess deserialization",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Bool",
+        "buffered serde boolean value for out-of-order tagged maps; every bool is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Bytes",
+        "buffered serde byte sequence for out-of-order tagged maps; any byte vector is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Char",
+        "buffered serde scalar char for out-of-order tagged maps; every char is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::F64",
+        "buffered serde floating-point value for out-of-order tagged maps; every f64 is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::I128",
+        "buffered serde signed 128-bit integer for out-of-order tagged maps; every i128 is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::I64",
+        "buffered serde signed 64-bit integer for out-of-order tagged maps; every i64 is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Map",
+        "buffered serde key-value pairs for out-of-order tagged maps; any entry sequence is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::None",
+        "unit buffered serde absent-option marker for out-of-order tagged maps",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Seq",
+        "buffered serde sequence for out-of-order tagged maps; any element sequence is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Some",
+        "buffered serde present-option wrapper for out-of-order tagged maps; any inner value is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::String",
+        "buffered serde string for out-of-order tagged maps; every string is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::U128",
+        "buffered serde unsigned 128-bit integer for out-of-order tagged maps; every u128 is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::U64",
+        "buffered serde unsigned 64-bit integer for out-of-order tagged maps; every u64 is valid",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:BufferedValueKind::Unit",
+        "unit buffered serde null/unit marker for out-of-order tagged maps",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",

@@ -546,21 +546,30 @@ pub(crate) fn insert_generated_model_elided_terminators(
                         current = next_value;
                         break;
                     }
+                    let needs_field_ends = matches!(
+                        stack.last(),
+                        Some(ElidedTerminatorFrame::Object {
+                            single_key: true,
+                            ..
+                        })
+                    );
                     let mut span_end = None;
                     let mut max_end = None;
                     let mut object = Map::with_capacity(done.len());
-                    let mut field_ends = Vec::with_capacity(done.len());
+                    let mut field_ends = needs_field_ends.then(|| Vec::with_capacity(done.len()));
                     for (key, child, child_end) in done {
                         if key == "span" {
                             span_end = span_field_char_end(&child);
                         }
                         max_end = max_option_usize(max_end, child_end);
-                        field_ends.push((key.clone(), child_end));
+                        if let Some(field_ends) = field_ends.as_mut() {
+                            field_ends.push((key.clone(), child_end));
+                        }
                         object.insert(key, child);
                     }
                     completed = Value::Object(object);
                     completed_end = span_end.or(max_end);
-                    completed_field_ends = Some(field_ends);
+                    completed_field_ends = field_ends;
                 }
             }
         }
