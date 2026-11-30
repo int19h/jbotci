@@ -18,7 +18,7 @@ use std::fmt;
 use std::sync::OnceLock;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 use jbotci_cll::{
     CllBlock, CllParagraphRole, CllSearchChunkKind, CuktaSearchMode, CuktaSearchWindow,
     CuktaTargetFilter, DEFAULT_CUKTA_SECTION_ID, DEFAULT_CUKTA_WEB_RESULT_COUNT,
@@ -5941,8 +5941,8 @@ fn parse_gentufa_view_mode(value: &str) -> Option<GentufaWebViewMode> {
 }
 
 #[requires(true)]
-#[ensures(ret.is_none_or(|output| output.query_value().eq_ignore_ascii_case(value.trim())))]
-#[ensures(
+#[expensive_ensures(ret.is_none_or(|output| output.query_value().eq_ignore_ascii_case(value.trim())))]
+#[expensive_ensures(
     ret.is_some()
         == (value.trim().eq_ignore_ascii_case("groups")
             || value.trim().eq_ignore_ascii_case("plain")

@@ -6,7 +6,10 @@
 use std::io::{self, Write};
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 
 /// Byte-counting `Write` sink with an optional upper bound.
 ///
@@ -510,7 +513,7 @@ impl StyledBuilder {
         }))
     }
 
-    #[requires(!text.contains('\n') && !text.contains('\r'))]
+    #[expensive_requires(!text.contains('\n') && !text.contains('\r'))]
     #[ensures(self.current.len() < 2 || self.current[self.current.len() - 2].style != self.current[self.current.len() - 1].style)]
     #[ensures(
         old(self.error.is_some())
@@ -612,7 +615,7 @@ pub(crate) fn write_twice_into_string(
 /// otherwise write once more into an exact-capacity `String`.
 #[requires(true)]
 #[ensures(
-    matches!(&ret, std::borrow::Cow::Borrowed(borrowed) if *borrowed == text)
+    matches!(&ret, std::borrow::Cow::Borrowed(borrowed) if std::ptr::eq(*borrowed, text))
         || matches!(&ret, std::borrow::Cow::Owned(_))
 )]
 fn write_twice_into_cow<'a>(
@@ -641,7 +644,7 @@ fn is_raw_terminal_control(character: char) -> bool {
 
 /// Replace C0 controls other than CR, LF, and horizontal tab with `\u{hex}`.
 #[requires(true)]
-#[ensures(!ret.chars().any(is_raw_terminal_control))]
+#[expensive_ensures(!ret.chars().any(is_raw_terminal_control))]
 pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> {
     escape_to_cow(text, is_raw_terminal_control)
 }
@@ -650,7 +653,7 @@ pub(crate) fn escape_terminal_controls(text: &str) -> std::borrow::Cow<'_, str> 
 ///
 /// Styled text keeps those bytes as line breaks. A single-line field does not.
 #[requires(true)]
-#[ensures(!ret.chars().any(is_single_line_control))]
+#[expensive_ensures(!ret.chars().any(is_single_line_control))]
 pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
     escape_to_cow(text, is_single_line_control)
 }
@@ -659,8 +662,8 @@ pub(crate) fn escape_terminal_field(text: &str) -> std::borrow::Cow<'_, str> {
 ///
 /// Use this for a plain note. A styled note already has color bytes.
 #[requires(true)]
-#[ensures(!ret.contains('\r') && !ret.chars().any(is_raw_terminal_control))]
-#[ensures(match &ret {
+#[expensive_ensures(!ret.contains('\r') && !ret.chars().any(is_raw_terminal_control))]
+#[expensive_ensures(match &ret {
     std::borrow::Cow::Borrowed(borrowed) => {
         *borrowed == text && !text.contains('\r') && !text.chars().any(is_raw_terminal_control)
     }
@@ -676,8 +679,8 @@ pub(crate) fn escape_terminal_note(text: &str) -> std::borrow::Cow<'_, str> {
 ///
 /// A styled note already escaped its controls. This pass keeps the color bytes.
 #[requires(true)]
-#[ensures(!ret.contains('\r'))]
-#[ensures(match &ret {
+#[expensive_ensures(!ret.contains('\r'))]
+#[expensive_ensures(match &ret {
     std::borrow::Cow::Borrowed(borrowed) => *borrowed == text && !text.contains('\r'),
     std::borrow::Cow::Owned(_) => text.contains('\r'),
 })]
@@ -698,7 +701,7 @@ fn is_single_line_control(character: char) -> bool {
 }
 
 #[requires(true)]
-#[ensures(match &ret {
+#[expensive_ensures(match &ret {
     std::borrow::Cow::Borrowed(borrowed) => *borrowed == text && !text.chars().any(&should_escape),
     std::borrow::Cow::Owned(_) => text.chars().any(&should_escape),
 })]
@@ -727,7 +730,7 @@ fn write_normalized_breaks(writer: &mut (impl Write + ?Sized), text: &str) -> io
 }
 
 #[requires(true)]
-#[ensures(
+#[expensive_ensures(
     ret.as_ref().is_ok_and(|changed| {
         *changed == (text.contains('\r') || text.chars().any(is_raw_terminal_control))
     }) || ret.is_err()
@@ -791,12 +794,13 @@ pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> 
 }
 
 #[requires(true)]
-#[ensures(ret.is_some() == (text.contains('\n') || text.contains('\r')))]
 #[ensures(ret.is_none_or(|(before, kind, after)| {
     !before.contains('\n')
         && !before.contains('\r')
         && before.len() + kind.as_str().len() + after.len() == text.len()
+        && text.as_bytes()[before.len()..].starts_with(kind.as_str().as_bytes())
 }))]
+#[expensive_ensures(ret.is_some() || (!text.contains('\n') && !text.contains('\r')))]
 fn split_first_line_break(text: &str) -> Option<(&str, LineBreak, &str)> {
     for (index, character) in text.char_indices() {
         match character {
@@ -872,7 +876,7 @@ fn write_escaped(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|escaped| *escaped == text.chars().any(&should_escape)) || ret.is_err())]
+#[expensive_ensures(ret.as_ref().is_ok_and(|escaped| *escaped == text.chars().any(&should_escape)) || ret.is_err())]
 fn write_escaped_with(
     writer: &mut (impl Write + ?Sized),
     text: &str,
@@ -923,7 +927,7 @@ fn output_too_large() -> io::Error {
 }
 
 #[requires(true)]
-#[ensures(!ret.chars().any(is_raw_terminal_control))]
+#[expensive_ensures(!ret.chars().any(is_raw_terminal_control))]
 fn escaped_visible_text(text: &StyledText) -> String {
     let mut output = String::new();
     for line in &text.lines {

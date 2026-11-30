@@ -2786,6 +2786,83 @@ mod tests {
             Err(OutputError::Limit { .. })
         ));
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_render_of_many_lone_cr_lines_is_linear() {
+        let build_cr_quote = |lines: usize| {
+            let mut source = String::with_capacity(32 + lines * 9);
+            source.push_str("mi cusku zoi gy. ");
+            for index in 0..lines {
+                if index > 0 {
+                    source.push('\r');
+                }
+                source.push_str("abcdefgh");
+            }
+            source.push_str(" .gy");
+            source
+        };
+        let small_lines = 25_000usize;
+        let large_lines = small_lines * 4;
+        let small_source = build_cr_quote(small_lines);
+        let large_source = build_cr_quote(large_lines);
+        let small_tree = parse_generated_syntax(&small_source);
+        let large_tree = parse_generated_syntax(&large_source);
+        let options = BracketRenderOptions::default();
+        let unlimited = ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+        let cancel = jbotci_interrupt::CancellationToken::never();
+
+        let render = |tree, source: &str| {
+            crate::pretty_generated_model_text_with_limit(
+                tree,
+                source,
+                sexpr::TextLayout::Plain,
+                options,
+                unlimited,
+                &cancel,
+            )
+            .expect("plain render of lone-CR quote")
+        };
+
+        // Warm up once and verify both outputs preserve every lone CR line break.
+        let small_out = render(&small_tree, &small_source);
+        let large_out = render(&large_tree, &large_source);
+        assert_eq!(
+            small_out.bytes().filter(|&byte| byte == b'\r').count(),
+            small_lines - 1
+        );
+        assert_eq!(
+            large_out.bytes().filter(|&byte| byte == b'\r').count(),
+            large_lines - 1
+        );
+
+        let mut small_min = std::time::Duration::MAX;
+        let mut large_min = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let rendered = render(&small_tree, &small_source);
+            let elapsed = started.elapsed();
+            assert_eq!(rendered.len(), small_out.len());
+            small_min = small_min.min(elapsed);
+
+            let started = std::time::Instant::now();
+            let rendered = render(&large_tree, &large_source);
+            let elapsed = started.elapsed();
+            assert_eq!(rendered.len(), large_out.len());
+            large_min = large_min.min(elapsed);
+        }
+
+        // Linear scaling for 4N / N is ~4x; quadratic scaling is ~16x.
+        // Keep a generous 10x ceiling so slow or noisy runners stay stable.
+        let small_ns = small_min.as_nanos().max(1);
+        let large_ns = large_min.as_nanos();
+        assert!(
+            large_ns <= small_ns.saturating_mul(10),
+            "plain render of lone-CR lines grew super-linearly: N={small_lines} took {small_min:?}, 4N={large_lines} took {large_min:?} (ratio {:.2}x)",
+            large_ns as f64 / small_ns as f64
+        );
+    }
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]

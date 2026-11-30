@@ -1,5 +1,6 @@
 //! Byte budgets checked before output buffers grow.
-use bityzba::{invariant, new, requires};
+#[allow(unused_imports)]
+use bityzba::{ensures, expensive_ensures, invariant, new, requires};
 use std::io::{self, Write};
 use std::sync::{
     Arc,
@@ -77,7 +78,8 @@ impl OutputBudget {
     /// That size is the escaped length when the renderer escapes `text`.
     /// The charge is at most the remaining budget.
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text && bytes <= old(self.remaining())) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() == text.len() && bytes <= old(self.remaining())) || ret.is_err())]
+    #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied.as_str() == text) || ret.is_err())]
     pub fn copy_accounted(&self, text: &str, bytes: usize) -> Result<String, OutputLimitError> {
         self.charge(bytes)?;
         Ok(text.to_owned())

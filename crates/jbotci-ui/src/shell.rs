@@ -41,7 +41,8 @@ pub(super) fn apply_document_meta(mut document_meta: Signal<PageMeta>, meta: Pag
 /// compute worker land the same way, and a route change that outruns its result
 /// falls back to the route's own metadata instead of keeping a stale page's.
 #[requires(true)]
-#[ensures(ret.canonical_url == route_document_meta(base_path, location).canonical_url)]
+#[ensures(!ret.canonical_url.is_empty())]
+#[expensive_ensures(ret.canonical_url == route_document_meta(base_path, location).canonical_url)]
 pub(super) fn document_meta_for_route(
     base_path: &str,
     location: &JbotciRoute,

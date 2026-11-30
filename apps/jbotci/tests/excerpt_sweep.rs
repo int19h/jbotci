@@ -7,7 +7,7 @@
 //! Any byte mismatch or raw C0 control leak fails the sweep.
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_invariant, invariant, new, requires};
 use jbotci_cli::test_harness::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,8 +20,8 @@ struct SweepCase {
     text: String,
 }
 
-#[invariant(failed.iter().all(|tag| !tag.is_empty()))]
-#[invariant(notes.iter().all(|note| !note.is_empty()))]
+#[expensive_invariant(failed.iter().all(|tag| !tag.is_empty()))]
+#[expensive_invariant(notes.iter().all(|note| !note.is_empty()))]
 struct SweepTotals {
     inputs: usize,
     byte_equal: usize,

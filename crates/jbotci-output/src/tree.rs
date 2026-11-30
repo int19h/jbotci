@@ -3266,7 +3266,8 @@ impl<'source> MorphologyTreeBuilder<'source> {
 
     /// Copy trimmed quote text and charge its JSON string body.
     #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|copied| copied == text.trim()) || ret.is_err())]
+    #[ensures(ret.as_ref().is_ok_and(|copied| copied.len() <= text.len()) || ret.is_err())]
+    #[expensive_ensures(ret.as_ref().is_ok_and(|copied| copied == text.trim()) || ret.is_err())]
     fn copy_quote(&mut self, text: &str) -> Result<String, OutputError> {
         let trimmed = text.trim();
         let Some(bytes) =
