@@ -4032,27 +4032,88 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn rule_context_stays_a_context_when_first_token_is_emphasized() {
-        // #1174: when a rule fails and its first token carries `ba'e`, the
-        // full error start precedes the core-word start. The rule must still
-        // report a span context ("while parsing description"), not drop to a
-        // plain start label.
-        let source = "mi klama ba'e le ku";
+    fn rule_context_errors_match_with_and_without_bahe() {
+        // #1174, second effect: a rule context must stay a span context,
+        // not drop to a plain start label, when the rule's first token
+        // carries `ba'e`. A plain start label rewrites the expected list,
+        // so comparing the whole error for each text with and without
+        // `ba'e`, after mapping every byte to its token location, pins
+        // both effects and any later mix of position kinds.
+        for (plain, emphasized) in [
+            ("mi klama .i ku", "mi klama .i ba'e ku"),
+            ("mi viska le ku", "mi viska ba'e le ku"),
+            ("mi klama le ku", "mi klama ba'e le ku"),
+        ] {
+            assert_eq!(
+                error_mapped_to_token_locations(emphasized),
+                error_mapped_to_token_locations(plain),
+                "{emphasized:?} must report the same error as {plain:?}"
+            );
+        }
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn error_mapped_to_token_locations(source: &str) -> String {
         let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
         let error =
             parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
                 .expect_err("source should have a syntax error");
-        let SyntaxError::Parse { contexts, .. } = &error else {
-            panic!("expected syntax parse error");
+        let SyntaxError::Parse {
+            kind,
+            byte_start,
+            byte_end,
+            reason,
+            expected,
+            expectations,
+            contexts,
+        } = &error
+        else {
+            panic!("expected syntax parse error for {source:?}");
         };
-        let bahe_start = source.find("ba'e").expect("source has ba'e");
-        let description = contexts
+        let tokens = grammar::syntax_tokens(&words);
+        let spans: Vec<(usize, usize)> = tokens
             .iter()
-            .find(|context| context.construct == "description")
-            .unwrap_or_else(|| panic!("{source}: description context missing: {contexts:?}"));
-        assert_eq!(description.byte_start, bahe_start, "{source}");
+            .map(|token| {
+                let source_spans = token.source_spans();
+                (
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_start)
+                        .min()
+                        .expect("syntax tokens have source spans"),
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_end)
+                        .max()
+                        .expect("syntax tokens have source spans"),
+                )
+            })
+            .collect();
+        let location = |byte: usize| {
+            spans
+                .iter()
+                .position(|(_start, end)| byte < *end)
+                .unwrap_or(spans.len())
+        };
+        let mapped_contexts: Vec<String> = contexts
+            .iter()
+            .map(|context| {
+                format!(
+                    "{}@{}..{}",
+                    context.construct,
+                    location(context.byte_start),
+                    location(context.byte_end)
+                )
+            })
+            .collect();
+        format!(
+            "kind={kind:?} span={}..{} reason={reason} expected={expected:?} \
+             expectations={expectations:?} contexts={mapped_contexts:?}",
+            location(*byte_start),
+            location(*byte_end)
+        )
     }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -4148,9 +4209,53 @@ mod tests {
             emphasized_probe.valid_tokens, plain_probe.valid_tokens,
             "same valid tokens in order"
         );
+        // The ordered sequence of recovered items (valid tokens, skipped
+        // runs and missing items, in tree order) is the same too: a
+        // missing item's full-token span places it before the emphasized
+        // token it belongs to, not after it (round-2 Medium 2).
+        assert_eq!(
+            emphasized_probe.ordered_kinds, plain_probe.ordered_kinds,
+            "same recovered items in tree order"
+        );
         assert!(
             format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
             "the ba'e is kept in the recovered tree"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn missing_item_spans_use_full_token_boundaries() {
+        // Round-2 Medium 2 (#1174): a missing recovery item's zero-width
+        // span is the full start of the token it belongs to (including a
+        // leading `ba'e`), or the full end of the last token at the end of
+        // input (including a trailing indicator) — never a byte inside the
+        // token. These pins fail on the core-start offsets of main.
+        for (source, missing) in [
+            ("lo ba'e ku", vec![(3usize, 3usize)]),
+            ("lo ui", vec![(5, 5)]),
+            ("mi klama le ui", vec![(14, 14)]),
+        ] {
+            let probe = recovered_syntax_probe(source);
+            assert_eq!(probe.missing_spans, missing, "{source}: missing item spans");
+        }
+        // The missing item in `lo ba'e ku` also orders before the skipped
+        // `ku` run, exactly as in `lo ku`.
+        let emphasized = recovered_syntax_probe("lo ba'e ku");
+        let plain = recovered_syntax_probe("lo ku");
+        assert_eq!(
+            emphasized.ordered_kinds, plain.ordered_kinds,
+            "same recovered items in tree order"
+        );
+        assert_eq!(
+            emphasized.ordered_kinds,
+            vec![
+                "token:lo".to_owned(),
+                "missing".to_owned(),
+                "token:ku".to_owned()
+            ],
+            "the missing item precedes the skipped ku token"
         );
     }
 
@@ -5629,6 +5734,8 @@ mod tests {
         valid_spans: Vec<(usize, usize)>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
     }
 
     #[invariant(valid_tokens.iter().all(|token| !token.is_empty()))]
@@ -5640,6 +5747,8 @@ mod tests {
         valid_tokens: Vec<String>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
     }
 
     #[requires(true)]
@@ -5667,6 +5776,8 @@ mod tests {
             valid_tokens: visitor.valid_tokens,
             recovery_spans: visitor.recovery_spans,
             missing_count: visitor.missing_count,
+            ordered_kinds: visitor.ordered_kinds,
+            missing_spans: visitor.missing_spans,
         })
     }
 
@@ -5686,6 +5797,7 @@ mod tests {
                 .split_once(':')
                 .map_or(token.as_str(), |(_kind, text)| text)
                 .to_owned();
+            self.ordered_kinds.push(format!("token:{token}"));
             self.valid_tokens.push(token);
         }
 
@@ -5695,12 +5807,22 @@ mod tests {
         where
             E: jbotci_tree::RecoveryItemState + serde::Serialize,
         {
-            if item.recovery_item_kind() == jbotci_tree::RecoveryItemKind::Missing {
+            let kind = item.recovery_item_kind();
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
                 self.missing_count += 1;
             }
+            let mut spans = Vec::new();
             item.visit_source_spans(&mut |span| {
-                self.recovery_spans.push((span.byte_start, span.byte_end));
+                spans.push((span.byte_start, span.byte_end));
             });
+            self.ordered_kinds.push(match kind {
+                jbotci_tree::RecoveryItemKind::Missing => "missing".to_owned(),
+                jbotci_tree::RecoveryItemKind::Invalid => "invalid".to_owned(),
+            });
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
+                self.missing_spans.extend(spans.iter().copied());
+            }
+            self.recovery_spans.extend(spans);
         }
     }
 
