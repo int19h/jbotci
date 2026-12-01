@@ -108,10 +108,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The probe returns its bytes and then stays pending. The started flag and the sent flag are test controls.",
     ),
     (
-        "apps/jbotci-server/src/delivery.rs:LateBody",
-        "The body sleeps once and then returns one chunk. The pause is a test control.",
-    ),
-    (
         "apps/jbotci-server/src/execution.rs:AdmissionCancellation",
         "The source and the deadline sleeper are one admission. A clear flag and a set flag are both valid, and dropping the value does not change the flag.",
     ),
@@ -462,6 +458,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/lib.rs:GimfihiSchemaProperties",
         "typed schema test aggregate delegates constraints to each typed property projection",
+    ),
+    (
+        "apps/jbotci-server/src/lib.rs:PausedClockHold",
+        "Test RAII guard holding an optional release channel and optional blocking task handle; either or both may be absent after release or drop.",
     ),
     (
         "apps/jbotci-server/src/lib.rs:Probe",
