@@ -518,7 +518,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     /// parser state's location offset table, so the two cannot drift
     /// apart (round-2 Low 2).
     #[requires(true)]
-    #[ensures(ret == self.state.byte_offset_for_location(location))]
+    #[ensures(ret == self.input.tokens.get(location).map_or(self.input.eoi.end, |token| token.span.start))]
     pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
         self.state.byte_offset_for_location(location)
     }

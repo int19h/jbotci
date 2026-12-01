@@ -3904,9 +3904,8 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             return;
         }
         // The span that `next` read this token with: the full `SpannedToken`
-        // span, the same span the terminal events report, not the first
-        // source word of the token (#1176).
-        let span = span.start.min(span.end)..span.start.max(span.end);
+        // span (already ordered), the same span the terminal events
+        // report, not the first source word of the token (#1176).
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Token,

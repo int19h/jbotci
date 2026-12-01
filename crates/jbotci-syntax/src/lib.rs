@@ -4033,12 +4033,17 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn rule_context_errors_match_with_and_without_bahe() {
-        // #1174, second effect: a rule context must stay a span context,
-        // not drop to a plain start label, when the rule's first token
-        // carries `ba'e`. A plain start label rewrites the expected list,
-        // so comparing the whole error for each text with and without
-        // `ba'e`, after mapping every byte to its token location, pins
-        // both effects and any later mix of position kinds.
+        // #1174: comparing the whole error for each text with and without
+        // `ba'e`, after mapping every byte at an exact token boundary to
+        // its token location, pins the rule-context positions. A byte
+        // inside a token keeps its own `inside(k)` value, so a core-word
+        // start does not look like the token's full start — on main the
+        // emphasized texts report exactly such inside bytes, and this
+        // test fails there (round-3 Medium 1). No public input is known
+        // where main instead drops to the plain start label: an error at
+        // a rule's first token comes from a terminal that rewound to the
+        // rule start, so the exit cursor has not advanced and the
+        // no-progress plain label is the intended branch there.
         for (plain, emphasized) in [
             ("mi klama .i ku", "mi klama .i ba'e ku"),
             ("mi viska le ku", "mi viska ba'e le ku"),
@@ -4090,11 +4095,25 @@ mod tests {
                 )
             })
             .collect();
-        let location = |byte: usize| {
-            spans
+        // Only an exact token boundary maps to a location: a full span
+        // start, or the full end of the last token. Any other byte keeps
+        // its own value, `inside(k)` for the token that contains it, so
+        // a core-word start inside a token cannot pass for its full
+        // start (round-3 Medium 1).
+        let location = |byte: usize| -> String {
+            if let Some(index) = spans.iter().position(|(start, _end)| byte == *start) {
+                return index.to_string();
+            }
+            if byte == spans.last().map(|(_start, end)| *end).unwrap_or(0) {
+                return spans.len().to_string();
+            }
+            match spans
                 .iter()
-                .position(|(_start, end)| byte < *end)
-                .unwrap_or(spans.len())
+                .position(|(start, end)| *start < byte && byte < *end)
+            {
+                Some(index) => format!("inside({index})"),
+                None => format!("between({byte})"),
+            }
         };
         let mapped_contexts: Vec<String> = contexts
             .iter()
@@ -4210,12 +4229,21 @@ mod tests {
             "same valid tokens in order"
         );
         // The ordered sequence of recovered items (valid tokens, skipped
-        // runs and missing items, in tree order) is the same too: a
-        // missing item's full-token span places it before the emphasized
-        // token it belongs to, not after it (round-2 Medium 2).
+        // runs and missing items, in tree order) is the same too, and the
+        // start bytes in tree order never decrease — the property the
+        // renderers' span sort relies on. A missing item's core-start
+        // span on main breaks it (round-3 Medium 1).
         assert_eq!(
             emphasized_probe.ordered_kinds, plain_probe.ordered_kinds,
             "same recovered items in tree order"
+        );
+        assert!(
+            emphasized_probe
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized_probe.ordered_starts
         );
         assert!(
             format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
@@ -4241,7 +4269,9 @@ mod tests {
             assert_eq!(probe.missing_spans, missing, "{source}: missing item spans");
         }
         // The missing item in `lo ba'e ku` also orders before the skipped
-        // `ku` run, exactly as in `lo ku`.
+        // `ku` token, exactly as in `lo ku`, and the item start bytes in
+        // tree order never decrease — the property the renderers' span
+        // sort relies on. On main this is `0, 8, 3` (round-3 Medium 1).
         let emphasized = recovered_syntax_probe("lo ba'e ku");
         let plain = recovered_syntax_probe("lo ku");
         assert_eq!(
@@ -4256,6 +4286,19 @@ mod tests {
                 "token:ku".to_owned()
             ],
             "the missing item precedes the skipped ku token"
+        );
+        assert_eq!(
+            emphasized.ordered_starts,
+            vec![0, 3, 3],
+            "item starts in tree order"
+        );
+        assert!(
+            emphasized
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized.ordered_starts
         );
     }
 
@@ -5736,6 +5779,7 @@ mod tests {
         missing_count: usize,
         ordered_kinds: Vec<String>,
         missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[invariant(valid_tokens.iter().all(|token| !token.is_empty()))]
@@ -5749,6 +5793,7 @@ mod tests {
         missing_count: usize,
         ordered_kinds: Vec<String>,
         missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[requires(true)]
@@ -5778,6 +5823,7 @@ mod tests {
             missing_count: visitor.missing_count,
             ordered_kinds: visitor.ordered_kinds,
             missing_spans: visitor.missing_spans,
+            ordered_starts: visitor.ordered_starts,
         })
     }
 
@@ -5792,12 +5838,22 @@ mod tests {
             if let Some(span) = token.core_word().byte_range() {
                 self.valid_spans.push((span.start, span.end));
             }
+            // The token's full span start, in tree order: this is the byte
+            // a renderer sorts this item by, so a core-start position on a
+            // neighbouring recovery item shows up here as a decrease.
+            let full_start = token
+                .source_spans()
+                .iter()
+                .map(|span| span.byte_start)
+                .min()
+                .unwrap_or_default();
             let token = token.core_word().to_string();
             let token = token
                 .split_once(':')
                 .map_or(token.as_str(), |(_kind, text)| text)
                 .to_owned();
             self.ordered_kinds.push(format!("token:{token}"));
+            self.ordered_starts.push(full_start);
             self.valid_tokens.push(token);
         }
 
@@ -5819,6 +5875,12 @@ mod tests {
                 jbotci_tree::RecoveryItemKind::Missing => "missing".to_owned(),
                 jbotci_tree::RecoveryItemKind::Invalid => "invalid".to_owned(),
             });
+            self.ordered_starts.push(
+                spans
+                    .first()
+                    .map(|(start, _end)| *start)
+                    .unwrap_or_default(),
+            );
             if kind == jbotci_tree::RecoveryItemKind::Missing {
                 self.missing_spans.extend(spans.iter().copied());
             }
