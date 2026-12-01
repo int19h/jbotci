@@ -22,7 +22,7 @@ use bityzba::{ensures, invariant, requires};
 /// Its process id does not change.
 #[invariant(true)]
 pub(crate) struct TestProcess {
-    child: Child,
+    child: xtask_common::stub_io::StopOnceChild,
     readers: Vec<JoinHandle<()>>,
     /// Set only after `join` returns for the readers owned at cleanup.
     joined: Arc<AtomicBool>,
@@ -35,7 +35,7 @@ impl TestProcess {
     #[ensures(true)]
     pub(crate) fn new(child: Child) -> Self {
         Self {
-            child,
+            child: xtask_common::stub_io::StopOnceChild::new(child),
             readers: Vec::new(),
             joined: Arc::new(AtomicBool::new(false)),
             reaped: Arc::new(AtomicBool::new(false)),
@@ -84,16 +84,31 @@ impl TestProcess {
         Ok(status)
     }
 
-    /// Kill the child and wait for it.
+    /// Stop the child once and report a stop error.
     ///
     /// The caller uses this when the test is finished with a live server.
+    /// The reap stops at the drain bound.
+    /// An unreaped child stays unreaped.
+    /// A second call does not kill.
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn kill_and_wait(&mut self) {
-        self.child.kill().expect("kill server");
-        if self.child.wait().is_ok() {
+        if let Some(error) = self.stop_once() {
+            panic!("kill server: {error}");
+        }
+    }
+
+    /// One bounded stop.
+    /// The text is a group-kill error, a process-kill error, or one poll error.
+    /// The caller leaves an unreaped child unreaped.
+    #[requires(true)]
+    #[ensures(self.child.is_settled())]
+    pub(crate) fn stop_once(&mut self) -> Option<String> {
+        let reap = self.child.stop_once()?;
+        if reap.is_reaped() {
             self.reaped.store(true, Ordering::SeqCst);
         }
+        reap.failure_text()
     }
 
     /// Join every reader.
@@ -121,35 +136,15 @@ impl TestProcess {
 
     /// Reap the child when this owner has not reaped it, then join the readers.
     ///
-    /// `try_wait` stores the status after the first reap.
-    /// A kill after that reap can hit a pid that the OS reused.
-    /// Join after the reap.
-    /// A join before the reap can wait forever on a blocked read.
+    /// Uses the same bounded stop as `kill_and_wait`.
+    /// Join after the stop.
+    /// A join before the stop can wait forever on a blocked read.
     /// Errors are ignored so cleanup during unwind does not panic again.
     #[requires(true)]
     #[ensures(self.readers.is_empty())]
     pub(crate) fn finish_quiet(&mut self) {
-        self.reap_quiet();
+        let _ = self.stop_once();
         self.join_readers_quiet();
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn reap_quiet(&mut self) {
-        match self.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let _ = self.child.kill();
-                if self.child.wait().is_ok() {
-                    self.reaped.store(true, Ordering::SeqCst);
-                }
-            }
-            Err(_) => {
-                if self.child.wait().is_ok() {
-                    self.reaped.store(true, Ordering::SeqCst);
-                }
-            }
-        }
     }
 }
 

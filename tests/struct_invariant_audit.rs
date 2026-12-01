@@ -20,12 +20,48 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Each optional path selects an explicit location or the environment default. Missing locations are reported by the loader.",
     ),
     (
+        "apps/jbotci-server/src/stub_failure.rs:StubFailures",
+        "The slot is a shared list of handler failure texts. Any list is valid.",
+    ),
+    (
         "crates/jbotci-embeddings/src/client_corpus.rs:VerifiedCorpus",
         "LoadedCorpus enforces vector shape and item counts. The private constructor supplies identity and byte proofs, with no additional field relation.",
     ),
     (
         "crates/jbotci-embeddings/src/setup_tests.rs:PackServer",
         "The fixture owns socket and thread resources. A missing worker is a valid stopped state, and cleanup accepts it.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/setup_tests.rs:PackProgress",
+        "The fixture stores accept readiness, requests, response start, write stalls, and the worker result in one record. Any combination is a valid test observation.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/setup_tests.rs:AlwaysInterrupt",
+        "The reader returns an interrupt on every read. The call count accepts any usize and has no second field.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/setup_tests.rs:ResetOnce",
+        "The reader returns a connection reset on every read. The call count accepts any usize and has no second field.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:StopThenInterrupt",
+        "The reader/writer sets the stop flag and returns an interrupt. The call count accepts any usize and has no relation to the flag.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:StopOnceChild",
+        "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:HangFlag",
+        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:HangWatch",
+        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
+    ),
+    (
+        "crates/jbotci-embeddings/src/setup_tests.rs:LatePackBytes",
+        "The reader or writer pauses once and then returns one scripted result. The pause and the payload are test controls.",
     ),
     (
         "apps/jbotci-server/src/discord/components.rs:AttachmentText",
@@ -62,6 +98,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/delivery.rs:DegradedRouteOnlyPage",
         "A route-only page served after a failed computation is a degraded answer and carries no extra state.",
+    ),
+    (
+        "apps/jbotci-server/src/delivery.rs:ScriptedProbeRead",
+        "The read script, the part cursor, and the interrupt flag are test controls. The test checks the bytes that the probe kept.",
+    ),
+    (
+        "apps/jbotci-server/src/delivery.rs:ScriptedProbeWrite",
+        "The write script, the step cursor, and the captured bytes are test controls. The test checks the captured bytes after the probe.",
+    ),
+    (
+        "apps/jbotci-server/src/delivery.rs:PendingAfterByte",
+        "The probe writes one byte into the shared buffer and then stays pending. The test checks that buffer after the time limit.",
+    ),
+    (
+        "apps/jbotci-server/src/delivery.rs:PendingAfterRead",
+        "The probe returns its bytes and then stays pending. The started flag and the sent flag are test controls.",
     ),
     (
         "apps/jbotci-server/src/execution.rs:AdmissionCancellation",
@@ -390,14 +442,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/work.rs:GatedJob",
         "Every start receiver and task handle is a valid submitted test job.",
-    ),
-    (
-        "apps/jbotci-server/src/work.rs:HangFlag",
-        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
-    ),
-    (
-        "apps/jbotci-server/src/work.rs:HangWatch",
-        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
     ),
     (
         "apps/jbotci-server/src/work.rs:QueueSlot",
@@ -1168,6 +1212,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Both states of the shared flag are valid. The owner decides when the flag becomes set.",
     ),
     (
+        "crates/jbotci-interrupt/src/process.rs:StuckChild",
+        "The model stores a kill error, a kill count, a poll count, an optional status, a group id, a group-signal count, and an optional group argument. Any combination is a valid test control.",
+    ),
+    (
         "crates/jbotci-interrupt/src/lib.rs:CancellationSource",
         "The source is the owner of one flag. A clear flag and a set flag are both valid owners.",
     ),
@@ -1562,10 +1610,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-semantics/src/references.rs:PlaceAnalysis",
         "place-analysis map consistency is produced by PlaceAnalysisBuilder and exposed through typed lookup APIs",
-    ),
-    (
-        "crates/jbotci-semantics/src/references.rs:PlaceBoundaryProbe",
-        "place-boundary probe reaps its child in Drop when the wait loop does not",
     ),
     (
         "crates/jbotci-semantics/src/references.rs:PlaceCursor",

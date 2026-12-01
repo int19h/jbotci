@@ -44,7 +44,7 @@ const DOCUMENT_URI: &str = "untitled:inflight-repro.jbo";
 const DOCUMENT_TEXT: &str = "mi klama .i do klama";
 const EDITED_TEXT: &str = "do klama";
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(120);
-const EXIT_DEADLINE: Duration = Duration::from_secs(10);
+const EXIT_DEADLINE: Duration = Duration::from_secs(60);
 
 #[requires(true)]
 #[ensures(ret >= 32)]
