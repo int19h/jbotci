@@ -2145,6 +2145,7 @@ mod tests {
         patch_applied: tokio::sync::Notify,
         release_stalled_patch: tokio::sync::Notify,
         followup_started: tokio::sync::Notify,
+        release_stalled_followup: tokio::sync::Notify,
     }
 
     /// A route that panics inside the handler.
@@ -2595,7 +2596,12 @@ mod tests {
             .stall_followup
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            return std::future::pending().await;
+            state.release_stalled_followup.notified().await;
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "stall released",
+            )
+                .into_response();
         }
         axum::Json(json!({ "id": "1" })).into_response()
     }
@@ -3060,9 +3066,14 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn stalled_patch_reports_only_a_coded_error_inside_the_original_window() {
+        // `stalled_patch_reports_only_a_coded_error_inside_the_original_window`
+        // uses far test deadlines so `ureq` never races a 1 s `timeout_global`;
+        // product `RECEIVE_TIMEOUT` (15 s) in `transport.rs` still applies on
+        // the real clock until the Discord transport seam is added (#1184).
         let mut discord = FakeDiscord::start().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
-            deadline: Duration::from_secs(1),
+            deadline: Duration::from_secs(3600),
+            error_delivery: Duration::from_secs(60),
         });
         let operation_time = policy.deadline;
         let delivery_time = policy.error_delivery;
@@ -3128,6 +3139,8 @@ mod tests {
             "the expired window cannot start a new follow-up"
         );
         assert!(discord.private_details().is_empty());
+        discord.state.release_stalled_patch.notify_one();
+        discord.state.release_stalled_followup.notify_one();
         discord.shutdown().await;
     }
 

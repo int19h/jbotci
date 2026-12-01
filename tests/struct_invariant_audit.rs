@@ -60,10 +60,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
     ),
     (
-        "xtask-common/src/stub_io.rs:PausedClockHold",
-        "Test RAII guard holding an optional release channel and optional blocking task handle; either or both may be absent after release or drop.",
-    ),
-    (
         "crates/jbotci-embeddings/src/setup_tests.rs:LatePackBytes",
         "The reader or writer pauses once and then returns one scripted result. The pause and the payload are test controls.",
     ),

@@ -679,7 +679,7 @@ pub async fn wait_for_worker<T>(future: impl Future<Output = T>) -> T {
 /// task is alive. Call [`PausedClockHold::acquire`] before starting the
 /// external work and [`PausedClockHold::release`] (or drop) when done.
 #[cfg(not(target_arch = "wasm32"))]
-#[invariant(true)]
+#[invariant(release.is_some() == task.is_some())]
 #[derive(Debug)]
 pub struct PausedClockHold {
     release: Option<std::sync::mpsc::Sender<()>>,
@@ -690,7 +690,7 @@ pub struct PausedClockHold {
 impl PausedClockHold {
     /// Start a live `spawn_blocking` task and wait until it is running.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.release.is_some() && ret.task.is_some())]
     pub async fn acquire() -> Self {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -701,35 +701,29 @@ impl PausedClockHold {
         wait_for_worker(started_rx)
             .await
             .expect("clock hold blocking task started");
-        Self {
+        new!(Self {
             release: Some(release_tx),
             task: Some(task),
-        }
+        })
     }
 
     /// Release the blocking task and wait for it to exit.
     #[requires(true)]
     #[ensures(true)]
-    pub async fn release(mut self) {
-        if let Some(release) = self.release.take() {
+    pub async fn release(self) {
+        let data!(PausedClockHold { release, task }) = self.into_data();
+        if let Some(release) = release {
             let _ = release.send(());
         }
-        if let Some(task) = self.task.take() {
+        if let Some(task) = task {
             let _ = wait_for_worker(task).await;
         }
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for PausedClockHold {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        if let Some(release) = self.release.take() {
-            let _ = release.send(());
-        }
-    }
-}
+// No manual `Drop` impl is needed (and `bityzba`'s `#[invariant]` generates
+// `into_data(self)`, which forbids `Drop`): dropping `release` disconnects
+// the `mpsc` channel and unblocks `release_rx.recv()`, while dropping `task`
+// detaches the `JoinHandle`.
 
 #[cfg(test)]
 mod tests {
