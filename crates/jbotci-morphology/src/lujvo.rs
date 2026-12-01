@@ -410,7 +410,9 @@ fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> 
     // the two hyphens cannot both stand.
     if first_part.prescribed_hyphen().is_none()
         && !first_part.is_brivla_core()
-        && !parts.get(1).is_some_and(|next| part_is_extended_rafsi(next, parts.len() == 2))
+        && !parts
+            .get(1)
+            .is_some_and(|next| part_is_extended_rafsi(next, parts.len() == 2))
         && should_insert_cvv_hyphen(first, second, parts.len())
     {
         bonded.push(if second.starts_with('r') {
@@ -423,13 +425,9 @@ fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> 
         let previous = pair[0];
         let next = pair[1];
         // A prescribed hyphen wins over the pair rules for its joint.
-        let hyphen = previous
-            .prescribed_hyphen()
-            .map(str::to_owned)
-            .or_else(|| {
-                hyphen_for_build_part_pair(previous, next, index + 2 == parts.len())
-                    .map(str::to_owned)
-            });
+        let hyphen = previous.prescribed_hyphen().map(str::to_owned).or_else(|| {
+            hyphen_for_build_part_pair(previous, next, index + 2 == parts.len()).map(str::to_owned)
+        });
         if let Some(hyphen) = hyphen {
             bonded.push(hyphen);
         }
@@ -834,9 +832,7 @@ fn y_hyphen_for_pair(previous: &str, next: &str) -> Option<&'static str> {
 pub(crate) fn part_is_extended_rafsi(part: &LujvoBuildPart, is_final: bool) -> bool {
     match part.as_data() {
         data!(LujvoBuildPart::FuhivlaStem(_)) => true,
-        data!(LujvoBuildPart::BrivlaCore(text)) => {
-            !is_final || crate::is_fuhivla_rafsi_form(text)
-        }
+        data!(LujvoBuildPart::BrivlaCore(text)) => !is_final || crate::is_fuhivla_rafsi_form(text),
         data!(LujvoBuildPart::Rafsi(text)) => {
             crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
         }
@@ -1142,8 +1138,8 @@ mod tests {
                 part_is_extended_rafsi(&parts[1], parts.len() == 2),
                 "{parts:?} is an extended rafsi"
             );
-            let bonded = bond_lujvo_build_parts(&parts)
-                .unwrap_or_else(|| panic!("{parts:?} bonds"));
+            let bonded =
+                bond_lujvo_build_parts(&parts).unwrap_or_else(|| panic!("{parts:?} bonds"));
             let hyphen = &bonded[1];
             assert!(
                 is_y_bonding_hyphen(hyphen),

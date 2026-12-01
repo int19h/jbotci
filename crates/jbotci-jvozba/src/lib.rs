@@ -3929,7 +3929,11 @@ mod tests {
                     .word
                     .strip_suffix('s')
                     .unwrap_or_else(|| panic!("{} is not an added-s name", result.word));
-                assert!(!ends_with_consonant(base), "{} base ends in a consonant", result.word);
+                assert!(
+                    !ends_with_consonant(base),
+                    "{} base ends in a consonant",
+                    result.word
+                );
                 assert!(
                     !is_cmevla_word(base, &token).expect("segmenting is not interrupted"),
                     "{base} is already a cmevla"
@@ -3965,8 +3969,7 @@ mod tests {
                     vec![word("klama"), word(&check_word)],
                 ] {
                     assert!(
-                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token)
-                            .is_ok(),
+                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token).is_ok(),
                         "{check_word} does not work again as an input in {reuse:?}"
                     );
                 }
