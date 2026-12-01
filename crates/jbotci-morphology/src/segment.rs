@@ -3351,12 +3351,20 @@ fn cmevla_lujvo_range_candidates(
         candidates.push(ranges);
     }
 
-    // The lujvo reader's rule at a joint from a rafsi to a fu'ivla:
-    // the two divide only at a `y`-family hyphen or at the start of
-    // the word, because an ordinary rafsi written directly before a
-    // fu'ivla reads as one fu'ivla with it (CLL 4.16 rule 1). The
-    // fu'ivla ranges below therefore only follow a `y`-family hyphen
-    // or begin the word.
+    // The BPFK joint rule at a joint from a rafsi to a fu'ivla: the
+    // two divide only at a `y`-family hyphen or at the start of the
+    // word, because a short rafsi written directly before an extended
+    // rafsi or a borrowing reads as one fu'ivla with it. The authority
+    // is the gencmu BPFK grammar's `initial-rafsi` rule
+    // (grammars/lojban/bpfk/morphology.md, from camxes.peg at
+    // ilmentufa 778ea138f7, printed in CLL 1.3.4 appendix A2):
+    // `initial_rafsi <- extended_rafsi / y_rafsi / !any_extended_rafsi
+    // y_less_rafsi !any_extended_rafsi`, with `any_extended_rafsi <-
+    // fuhivla / extended_rafsi / stressed_extended_rafsi`. Bonding in
+    // `lujvo.rs` is the same rule read forwards: it writes a
+    // `y`-family hyphen before an extended rafsi, classified by the
+    // same predicates this reader uses. The fu'ivla ranges below
+    // therefore only follow a `y`-family hyphen or begin the word.
     let after_y_hyphen = acc.is_empty()
         || acc.last().is_some_and(|range| {
             range.kind == LujvoPartRangeKind::Hyphen

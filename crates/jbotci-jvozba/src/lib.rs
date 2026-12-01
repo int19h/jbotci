@@ -3483,7 +3483,7 @@ mod tests {
             "lefmybajykla"
         );
         // An unlisted fu'ivla stands as itself in the final position.
-        assert_eq!(build(&[word("kukte"), word("tciile")]), "kuktytciile");
+        assert_eq!(build(&[word("kukte"), word("tciile")]), "kukytciile");
     }
 
     #[test]
@@ -3514,7 +3514,7 @@ mod tests {
         // The final position stays, plain and inside an input lujvo.
         assert_eq!(built(&[word("bajra"), word("aktyiismu")]), "bajy'aktyiismu");
         assert_eq!(built(&[word("klama"), word("iismu")]), "klamyiismu");
-        assert_eq!(built(&[word("kukte"), word("tciile")]), "kuktytciile");
+        assert_eq!(built(&[word("kukte"), word("tciile")]), "kukytciile");
         // Plain and final-part pieces in a non-final position name the
         // word. `actce` and `barbekei` are also dictionary stems (of
         // `actce'o` and `barbekeiu`), and they get the same named error,
@@ -3801,15 +3801,14 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn lefmybaj_with_a_dictionary_fuivla_builds_in_both_positions_and_modes() {
-        // `lefmybaj` ends in the kept name rafsi `baj`, written directly
-        // before a fu'ivla: that joint cannot join, because the reader
-        // reads `bajba'alto` as one fu'ivla. At that one joint the
-        // build switches to the long rafsi `bajr` of the same source
-        // (`bajra`), and bonding writes its `y` hyphen. Every built
-        // word decomposes back into the parts and sources that built
-        // it and works again as an input; a cmevla that needs the
-        // added `s` is the one exception, and its base is checked
-        // instead, exactly as the sweep checks it.
+        // `lefmybaj` ends in the kept name rafsi `baj`, a short rafsi
+        // directly before a fu'ivla: bonding writes the `y` hyphen
+        // the BPFK joint rule requires there (`bajyba'alto`), because
+        // `bajba'alto` reads as one fu'ivla. Every built word
+        // decomposes back into the parts and sources that built it
+        // and works again as an input; a cmevla that needs the added
+        // `s` is the one exception, and its base is checked instead,
+        // exactly as the sweep checks it.
         let dictionary = jbotci_dictionary_data::english();
         let token = CancellationToken::never();
         let word = |text: &str| JvozbaInput::Word(text.to_owned());
@@ -3817,7 +3816,7 @@ mod tests {
             (
                 JvozbaMode::Lujvo,
                 vec![word("lefmybaj"), word("ba'alto")],
-                "lefmybajryba'alto",
+                "lefmybajyba'alto",
             ),
             (
                 JvozbaMode::Lujvo,
@@ -3827,7 +3826,7 @@ mod tests {
             (
                 JvozbaMode::Cmevla,
                 vec![word("lefmybaj"), word("ba'alto")],
-                "lefmybajryba'altos",
+                "lefmybajyba'altos",
             ),
             (
                 JvozbaMode::Cmevla,
@@ -3898,6 +3897,121 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn fuivla_final_input_lujvo_build_in_both_positions_and_modes() {
+        // An input lujvo ending in a full fu'ivla (`dutyku'arka`,
+        // `gosymantodi`) keeps its internal joint when it moves: the
+        // short rafsi before the fu'ivla piece takes the `y` hyphen
+        // the BPFK joint rule requires (`dutyku'arkykla`, not
+        // `dutku'arkykla`, which the reader reads as one fu'ivla).
+        // Every built word decomposes back into the parts and sources
+        // that built it and works again as an input; a cmevla that
+        // needs the added `s` is checked through its base, exactly as
+        // the sweep checks it.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = |text: &str| JvozbaInput::Word(text.to_owned());
+        let check = |mode: JvozbaMode, inputs: &[JvozbaInput], expected: &str| {
+            let result = build_best_jvozba_detailed(mode, dictionary, inputs, &token)
+                .unwrap_or_else(|error| panic!("{inputs:?} in {mode:?} builds: {error}"));
+            assert_eq!(result.word, expected, "{inputs:?} in {mode:?}");
+            let added_s = mode == JvozbaMode::Cmevla
+                && result
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.text == "s");
+            let check_word = if added_s {
+                let base = result
+                    .word
+                    .strip_suffix('s')
+                    .unwrap_or_else(|| panic!("{} is not an added-s name", result.word));
+                assert!(!ends_with_consonant(base), "{} base ends in a consonant", result.word);
+                assert!(
+                    !is_cmevla_word(base, &token).expect("segmenting is not interrupted"),
+                    "{base} is already a cmevla"
+                );
+                base.to_owned()
+            } else {
+                result.word.clone()
+            };
+            let decomposition = decompose_lujvo_like(dictionary, &check_word, &token)
+                .expect("a built word decomposes without interruption")
+                .unwrap_or_else(|| panic!("{check_word} does not decompose"));
+            let pieces = decomposition_pieces(dictionary, &check_word, &decomposition, &token)
+                .unwrap_or_else(|error| panic!("{check_word} has no pieces: {error}"));
+            let mut expanded = Vec::new();
+            for input in inputs {
+                plan_expansion(dictionary, input, &token)
+                    .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
+                    .append_to(&mut expanded);
+            }
+            let parsed = decomposition
+                .segments
+                .iter()
+                .map(|segment| segment.segment.clone())
+                .collect::<Vec<_>>();
+            assert!(
+                sources_match(dictionary, &expanded, &parsed),
+                "{check_word} does not decompose into the parts and sources that built it"
+            );
+            assert_eq!(pieces.len(), expanded.len(), "{check_word}");
+            for reuse_mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+                for reuse in [
+                    vec![word(&check_word), word("klama")],
+                    vec![word("klama"), word(&check_word)],
+                ] {
+                    assert!(
+                        build_best_jvozba_detailed(reuse_mode, dictionary, &reuse, &token)
+                            .is_ok(),
+                        "{check_word} does not work again as an input in {reuse:?}"
+                    );
+                }
+            }
+        };
+        check(
+            JvozbaMode::Lujvo,
+            &[word("dutyku'arka"), word("klama")],
+            "dutyku'arkykla",
+        );
+        check(
+            JvozbaMode::Lujvo,
+            &[word("klama"), word("dutyku'arka")],
+            "kladutyku'arka",
+        );
+        check(
+            JvozbaMode::Cmevla,
+            &[word("dutyku'arka"), word("klama")],
+            "dutyku'arkyklam",
+        );
+        check(
+            JvozbaMode::Cmevla,
+            &[word("klama"), word("dutyku'arka")],
+            "kladutyku'arkas",
+        );
+        check(
+            JvozbaMode::Lujvo,
+            &[word("gosymantodi"), word("klama")],
+            "gosymantodi'ykla",
+        );
+        check(
+            JvozbaMode::Lujvo,
+            &[word("klama"), word("gosymantodi")],
+            "klagosymantodi",
+        );
+        check(
+            JvozbaMode::Cmevla,
+            &[word("gosymantodi"), word("klama")],
+            "gosymantodi'yklam",
+        );
+        check(
+            JvozbaMode::Cmevla,
+            &[word("klama"), word("gosymantodi")],
+            "klagosymantodis",
+        );
     }
 
     #[test]

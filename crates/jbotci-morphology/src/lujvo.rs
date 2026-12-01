@@ -404,9 +404,13 @@ fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> 
     let mut bonded = Vec::with_capacity(parts.len() * 2);
     bonded.push(first.to_owned());
     // A prescribed hyphen is the joint the parts already carry, so the
-    // first-pair CVV rule does not also fire for that joint.
+    // first-pair CVV rule does not also fire for that joint. Nor does
+    // it fire before an extended rafsi: the BPFK joint rule requires
+    // a `y`-family hyphen there, which the pair rule below writes, and
+    // the two hyphens cannot both stand.
     if first_part.prescribed_hyphen().is_none()
         && !first_part.is_brivla_core()
+        && !parts.get(1).is_some_and(|next| part_is_extended_rafsi(next, parts.len() == 2))
         && should_insert_cvv_hyphen(first, second, parts.len())
     {
         bonded.push(if second.starts_with('r') {
@@ -415,14 +419,17 @@ fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> 
             "r".to_owned()
         });
     }
-    for pair in parts.windows(2) {
+    for (index, pair) in parts.windows(2).enumerate() {
         let previous = pair[0];
         let next = pair[1];
         // A prescribed hyphen wins over the pair rules for its joint.
         let hyphen = previous
             .prescribed_hyphen()
             .map(str::to_owned)
-            .or_else(|| hyphen_for_build_part_pair(previous, next).map(str::to_owned));
+            .or_else(|| {
+                hyphen_for_build_part_pair(previous, next, index + 2 == parts.len())
+                    .map(str::to_owned)
+            });
         if let Some(hyphen) = hyphen {
             bonded.push(hyphen);
         }
@@ -806,26 +813,89 @@ fn y_hyphen_for_pair(previous: &str, next: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a build part is an extended rafsi or a borrowing in the
+/// BPFK sense: a fu'ivla stem, a final fu'ivla, a fu'ivla rafsi, or an
+/// extended brivla rafsi (a brivla head that will stand before `'y`).
+/// A stem is an extended rafsi by kind. A brivla core is an extended
+/// brivla rafsi where it does not end the word (it stands before its
+/// own `'y`), and a fu'ivla where it does end the word: a final gismu
+/// or lujvo core is a plain brivla core, not an extended rafsi, which
+/// the fu'ivla rafsi form test on its text decides. A plain rafsi
+/// is an extended rafsi only when the same predicate the readers use
+/// (`is_fuhivla_rafsi_form`, over `is_fuhivla_rafsi_stem` and
+/// `is_fuhivla_rafsi_head_before_apostrophe_y`) reads it as a fu'ivla
+/// rafsi and its shape is no ordinary rafsi shape: an extended rafsi
+/// is never CVC, CCV, CVV, CV'V or a long rafsi, so an ordinary rafsi
+/// like `bang` is not one even though a fu'ivla could share its
+/// letters. Bonding and the readers therefore cannot classify the
+/// same joint differently.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn part_is_extended_rafsi(part: &LujvoBuildPart, is_final: bool) -> bool {
+    match part.as_data() {
+        data!(LujvoBuildPart::FuhivlaStem(_)) => true,
+        data!(LujvoBuildPart::BrivlaCore(text)) => {
+            !is_final || crate::is_fuhivla_rafsi_form(text)
+        }
+        data!(LujvoBuildPart::Rafsi(text)) => {
+            crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
+        }
+        data!(LujvoBuildPart::RafsiWithHyphen { text, .. }) => {
+            crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
+        }
+    }
+}
+
+/// Whether a build part is a short rafsi (CVC, CCV, CVV or CV'V):
+/// the `y-less-rafsi` body of the BPFK grammar, a rafsi that carries
+/// no `y` hyphen of its own.
+#[requires(true)]
+#[ensures(true)]
+fn part_is_short_rafsi(part: &LujvoBuildPart) -> bool {
+    matches!(
+        part.as_data(),
+        data!(LujvoBuildPart::Rafsi(_)) | data!(LujvoBuildPart::RafsiWithHyphen { .. })
+    ) && matches!(
+        rafsi_shape(part.as_text()),
+        RafsiShape::Cvc | RafsiShape::Ccv | RafsiShape::Cvv | RafsiShape::CvhV
+    )
+}
+
 /// The hyphen between two built parts.
 ///
 /// First the left part chooses its hyphen: a consonant-final fu'ivla stem
 /// takes `y`, and a vowel-final stem or full brivla core takes `'y`
-/// (CLL 4.16). Other parts follow the rafsi pair rules. Then one rule
-/// applies to every hyphen that ends in `y`: when the next part starts with a
-/// vowel nucleus, an apostrophe follows the `y` (`spageti'y'enri`). A glide
-/// does not start a nucleus, so `nel` + `y` + `iismu` takes none.
+/// (CLL 4.16). Then the BPFK joint rule: a short rafsi directly before
+/// an extended rafsi or a borrowing takes a `y`-family hyphen. The
+/// authority is the gencmu BPFK grammar's `initial-rafsi` rule
+/// (grammars/lojban/bpfk/morphology.md, from camxes.peg at ilmentufa
+/// 778ea138f7, printed in CLL 1.3.4 appendix A2):
+/// `initial_rafsi <- extended_rafsi / y_rafsi / !any_extended_rafsi
+/// y_less_rafsi !any_extended_rafsi`, with `any_extended_rafsi <-
+/// fuhivla / extended_rafsi / stressed_extended_rafsi` — a short
+/// unhyphenated rafsi cannot start or directly precede an extended
+/// rafsi or borrowing. The cmevla reader's gate in `segment.rs` is
+/// the same rule read backwards: a fu'ivla piece starts only at the
+/// word start or after a `y`-family hyphen. Other parts follow the
+/// rafsi pair rules. Then one rule applies to every hyphen that ends
+/// in `y`: when the next part starts with a vowel nucleus, an
+/// apostrophe follows the `y` (`spageti'y'enri`). A glide does not
+/// start a nucleus, so `nel` + `y` + `iismu` takes none.
 #[requires(true)]
 #[ensures(ret.is_none_or(|hyphen| is_bonding_hyphen(hyphen)))]
 #[ensures(ret.is_some_and(|hyphen| hyphen.ends_with('y')) -> !starts_with_vowel_nucleus_after_y(next.as_text()))]
 fn hyphen_for_build_part_pair(
     previous: &LujvoBuildPart,
     next: &LujvoBuildPart,
+    next_is_final: bool,
 ) -> Option<&'static str> {
     let previous_ends_with_vowel = previous.as_text().chars().last().is_some_and(is_vowel);
     let hyphen = if matches!(previous.as_data(), data!(LujvoBuildPart::FuhivlaStem(_))) {
         Some(if previous_ends_with_vowel { "'y" } else { "y" })
     } else if previous.is_brivla_core() && previous_ends_with_vowel {
         Some("'y")
+    } else if part_is_short_rafsi(previous) && part_is_extended_rafsi(next, next_is_final) {
+        Some(if previous_ends_with_vowel { "'y" } else { "y" })
     } else {
         y_hyphen_for_pair(previous.as_text(), next.as_text())
     };
@@ -1004,6 +1074,124 @@ mod tests {
         assert_eq!(
             bond_lujvo_build_parts(&parts),
             Some(vec!["dut".to_owned(), "y".to_owned(), "kla".to_owned()])
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bonding_and_the_reader_agree_before_an_extended_rafsi() {
+        // The BPFK joint rule (gencmu initial-rafsi, from camxes.peg):
+        // a short rafsi directly before an extended rafsi or a
+        // borrowing takes a `y`-family hyphen. For each kind in
+        // `any_extended_rafsi`, bonding writes that hyphen and the
+        // readers split the bonded word at exactly that joint: the
+        // lujvo reader's parts and the cmevla reader's candidates
+        // both keep the two pieces apart.
+        let rafsi = |text: &str| new!(LujvoBuildPart::Rafsi(text.to_owned()));
+        let cases: Vec<(Vec<LujvoBuildPart>, Vec<String>, bool)> = vec![
+            // A fu'ivla stem: `dut` before `ku'ark`.
+            (
+                vec![
+                    rafsi("dut"),
+                    new!(LujvoBuildPart::FuhivlaStem("ku'ark".to_owned())),
+                    rafsi("kla"),
+                ],
+                vec!["dut".to_owned(), "ku'ark".to_owned(), "kla".to_owned()],
+                true,
+            ),
+            // A final fu'ivla: `baj` before `ba'alto`.
+            (
+                vec![
+                    rafsi("baj"),
+                    new!(LujvoBuildPart::BrivlaCore("ba'alto".to_owned())),
+                ],
+                vec!["baj".to_owned(), "ba'alto".to_owned()],
+                true,
+            ),
+            // A fu'ivla rafsi in plain rafsi form: `dut` before
+            // `ku'ark` offered as a rafsi.
+            (
+                vec![rafsi("dut"), rafsi("ku'ark"), rafsi("kla")],
+                vec!["dut".to_owned(), "ku'ark".to_owned(), "kla".to_owned()],
+                true,
+            ),
+            // An extended brivla rafsi: `dut` before the brivla head
+            // `klama`, which stands before its own `'y`.
+            (
+                vec![
+                    rafsi("dut"),
+                    new!(LujvoBuildPart::BrivlaCore("klama".to_owned())),
+                    rafsi("baj"),
+                    rafsi("kla"),
+                ],
+                vec![
+                    "dut".to_owned(),
+                    "klama".to_owned(),
+                    "baj".to_owned(),
+                    "kla".to_owned(),
+                ],
+                // The cmevla reader has no medial full-gismu piece:
+                // a name never contains one, so only the lujvo
+                // reader agreement applies to this kind.
+                false,
+            ),
+        ];
+        for (parts, expected_texts, cmevla_agrees) in cases {
+            assert!(
+                part_is_extended_rafsi(&parts[1], parts.len() == 2),
+                "{parts:?} is an extended rafsi"
+            );
+            let bonded = bond_lujvo_build_parts(&parts)
+                .unwrap_or_else(|| panic!("{parts:?} bonds"));
+            let hyphen = &bonded[1];
+            assert!(
+                is_y_bonding_hyphen(hyphen),
+                "{bonded:?} takes a y-family hyphen at the joint"
+            );
+            let word = bonded.concat();
+            // The lujvo reader splits the bonded word into the built
+            // pieces with that hyphen between the first two.
+            let parsed = crate::parse_lujvo_word_parts(&word)
+                .unwrap_or_else(|| panic!("{word} parses as a lujvo"));
+            let parsed_texts = parsed
+                .iter()
+                .filter(|part| matches!(part, crate::LujvoPart::Rafsi(_)))
+                .map(|part| crate::canonicalize_text(part.phonemes().as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(parsed_texts, expected_texts, "{word}");
+            // The cmevla reader agrees: one of its candidate splits
+            // has the same pieces.
+            let cmevla_texts = crate::parse_cmevla_lujvo_word_part_candidates(&word)
+                .iter()
+                .map(|candidate| {
+                    candidate
+                        .iter()
+                        .filter(|part| matches!(part, crate::LujvoPart::Rafsi(_)))
+                        .map(|part| crate::canonicalize_text(part.phonemes().as_str()))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                !cmevla_agrees || cmevla_texts.contains(&expected_texts),
+                "{word} splits as {expected_texts:?} in the cmevla reader: {cmevla_texts:?}"
+            );
+        }
+        // An ordinary rafsi after a short rafsi takes no `y` hyphen
+        // at this joint: the rule is only before an extended rafsi.
+        // `bang` is an ordinary CVC rafsi, not a fu'ivla rafsi, even
+        // though a fu'ivla could share its letters.
+        let ordinary = vec![rafsi("dut"), rafsi("kla")];
+        assert!(!part_is_extended_rafsi(&ordinary[1], true));
+        assert_eq!(
+            bond_lujvo_build_parts(&ordinary),
+            Some(vec!["dut".to_owned(), "kla".to_owned()])
+        );
+        let ordinary = vec![rafsi("loj"), rafsi("bang")];
+        assert!(!part_is_extended_rafsi(&ordinary[1], true));
+        assert_eq!(
+            bond_lujvo_build_parts(&ordinary),
+            Some(vec!["loj".to_owned(), "bang".to_owned()])
         );
     }
 
