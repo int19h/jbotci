@@ -12,6 +12,7 @@ publish = false
 [features]
 default = []
 expensive_contracts = []
+stub_io = ["dep:jbotci-interrupt", "dep:tokio"]
 fixtures = [
     "dep:jbotci-dialect",
     "dep:jbotci-diagnostics",
@@ -34,6 +35,7 @@ fixtures = [
 bityzba.workspace = true
 jbotci-dialect = { workspace = true, optional = true }
 jbotci-diagnostics = { workspace = true, optional = true }
+jbotci-interrupt = { workspace = true, optional = true }
 jbotci-jvozba = { workspace = true, optional = true }
 jbotci-morphology = { workspace = true, optional = true }
 jbotci-orthography = { workspace = true, optional = true }
@@ -45,6 +47,7 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 serde_stacker = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["macros", "rt", "sync"] }
 toml = { workspace = true, optional = true }
 toml_edit = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }

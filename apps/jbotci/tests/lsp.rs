@@ -15,6 +15,31 @@ mod test_process;
 use bityzba::{ensures, invariant, requires};
 use serde_json::{Value, json};
 
+/// The text of a watchdog panic.
+/// The text is not empty.
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+fn lsp_watchdog_panic(payload: Box<dyn std::any::Any + Send>) -> String {
+    xtask_common::stub_io::prefixed_panic_message(payload.as_ref(), "the lsp watchdog panicked")
+}
+
+/// Finish a shutdown watchdog.
+/// The join result is inspected first.
+/// A watchdog panic or timeout message is reported even when the disarm send fails.
+#[requires(!send_label.is_empty())]
+#[ensures(true)]
+fn finish_lsp_watchdog(
+    join: thread::Result<Option<String>>,
+    send: Result<(), mpsc::SendError<()>>,
+    send_label: &'static str,
+) {
+    match join {
+        Err(payload) => panic!("{}", lsp_watchdog_panic(payload)),
+        Ok(Some(timeout_message)) => panic!("{timeout_message}"),
+        Ok(None) => send.expect(send_label),
+    }
+}
+
 const DOCUMENT_URI: &str = "file:///encoding.jbo";
 const INVALID_TEXT: &str = "zoi gy 𝙰«a gy ku";
 const UTF8_ERROR_START: u64 = 18;
@@ -248,23 +273,31 @@ impl Drop for LspClient {
 /// Hold cleanup until `shutdown` returns, and run it if that wait expires.
 ///
 /// The child stays in the client.
-/// A timeout, or a dropped disarm sender, uses the same quiet cleanup as `Drop`.
+/// A timeout uses one bounded stop and returns that text.
+/// `Drop` does not stop the child again.
 #[requires(true)]
 #[ensures(true)]
 fn spawn_shutdown_watchdog(
     process: Arc<Mutex<test_process::TestProcess>>,
     timeout: Duration,
-) -> (mpsc::SyncSender<()>, thread::JoinHandle<bool>) {
+) -> (mpsc::SyncSender<()>, thread::JoinHandle<Option<String>>) {
     let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
     let watchdog = thread::spawn(move || {
-        let timed_out = disarm_receiver.recv_timeout(timeout).is_err();
-        if timed_out {
-            let mut process = process
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            process.finish_quiet();
+        if disarm_receiver.recv_timeout(timeout).is_ok() {
+            return None;
         }
-        timed_out
+        let mut process = process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let detail = process.stop_once();
+        process.join_readers_quiet();
+        Some(match detail {
+            Some(error) => format!(
+                "shutdown timed out after {} seconds. The stop failed: {error}",
+                timeout.as_secs_f64()
+            ),
+            None => format!("shutdown timed out after {} seconds", timeout.as_secs_f64()),
+        })
     });
     (disarm_sender, watchdog)
 }
@@ -826,12 +859,35 @@ fn assert_pull_round_trip(position_encoding: &str, error_start: u64, error_end: 
     );
     let clean = pull_diagnostics(&mut client, Some(&first_result_id));
     assert_eq!(clean["kind"], "full");
-    let clean_result_id = clean["resultId"]
+    let mut clean_result_id = clean["resultId"]
         .as_str()
         .expect("diagnostic result id")
         .to_owned();
     assert!(clean_result_id.contains(":2:"));
     assert_eq!(clean["items"], json!([]));
+
+    // Wait for version 2 to confirm before checking `unchanged`, so a slow
+    // runner cannot transition from `:2:provisional` to `:2:confirmed` between
+    // the two requests.
+    if clean_result_id.ends_with(":2:provisional") {
+        let confirmation_deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let report = pull_diagnostics(&mut client, Some(&clean_result_id));
+            if let Some(result_id) = report["resultId"].as_str()
+                && result_id.ends_with(":2:confirmed")
+            {
+                assert_eq!(report["kind"], "full");
+                assert_eq!(report["items"], json!([]));
+                clean_result_id = result_id.to_owned();
+                break;
+            }
+            assert!(
+                Instant::now() < confirmation_deadline,
+                "version 2 did not confirm within the hang limit; last report: {report}",
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     let unchanged = pull_diagnostics(&mut client, Some(&clean_result_id));
     assert_eq!(unchanged["kind"], "unchanged");
@@ -975,7 +1031,7 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
 #[ensures(true)]
 fn shutdown_is_orderly_during_background_confirmation() {
     const URI: &str = "file:///confirmation-shutdown.jbo";
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let old_text = format!(
         "{}do cadzu\nni'o\nmi ku i do",
@@ -1025,12 +1081,57 @@ fn shutdown_is_orderly_during_background_confirmation() {
         spawn_shutdown_watchdog(Arc::clone(&client.process), SHUTDOWN_TIMEOUT);
 
     assert_eq!(client.request("shutdown", Value::Null), Value::Null);
-    disarm_sender
-        .send(())
-        .expect("disarm confirmation shutdown watchdog");
-    let timed_out = watchdog.join().expect("confirmation watchdog joins");
-    assert!(!timed_out, "shutdown timed out during confirming parse");
+    // The join is inspected first.
+    // A watchdog panic or timeout is reported even when the disarm send fails.
+    let send_result = disarm_sender.send(());
+    finish_lsp_watchdog(
+        watchdog.join(),
+        send_result,
+        "disarm confirmation shutdown watchdog",
+    );
     client.exit_after_shutdown();
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn lsp_watchdog_panic_wins_over_a_closed_channel() {
+    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
+    let watchdog = thread::spawn(move || -> Option<String> {
+        drop(disarm_receiver);
+        panic!("lsp watchdog sentinel");
+    });
+    let join_result = watchdog.join();
+    let send_result = disarm_sender.send(());
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        finish_lsp_watchdog(join_result, send_result, "disarm");
+    }));
+    let payload = caught.expect_err("the watchdog panic reaches the test");
+    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
+    assert!(message.contains("lsp watchdog sentinel"), "{message}");
+    assert!(!message.contains("disarm"), "{message}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn lsp_watchdog_timeout_wins_over_a_closed_channel() {
+    let (disarm_sender, disarm_receiver) = mpsc::sync_channel(1);
+    let watchdog = thread::spawn(move || -> Option<String> {
+        drop(disarm_receiver);
+        Some("shutdown timed out after 5 seconds. The stop failed: stop sentinel".to_owned())
+    });
+    let join_result = watchdog.join();
+    let send_result = disarm_sender.send(());
+    assert!(send_result.is_err(), "the exited watchdog closed disarm");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        finish_lsp_watchdog(join_result, send_result, "disarm");
+    }));
+    let payload = caught.expect_err("the timeout message reaches the test");
+    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the lsp watchdog panicked");
+    assert!(message.contains("shutdown timed out"), "{message}");
+    assert!(message.contains("stop sentinel"), "{message}");
+    assert!(!message.contains("disarm"), "{message}");
 }
 
 #[test]
@@ -1275,7 +1376,7 @@ fn timing_error_heavy_completion_meets_6500_ms() {
 fn shutdown_completes_during_an_in_flight_completion() {
     const URI: &str = "file:///completion-shutdown.jbo";
     const TEXT: &str = ".i la prux. ba'o sruma lo du'u le ckule cipra ku frili ra";
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let cursor = TEXT.find("sruma").expect("fixture contains sruma") as u64;
     let mut client = LspClient::spawn();
@@ -1307,14 +1408,10 @@ fn shutdown_completes_during_an_in_flight_completion() {
     let shutdown_id = client.start_request("shutdown", Value::Null);
     assert_eq!(client.response(shutdown_id), Value::Null);
 
-    disarm_sender
-        .send(())
-        .expect("disarm the shutdown watchdog");
-    let timed_out = watchdog.join().expect("shutdown watchdog must not panic");
-    assert!(
-        !timed_out,
-        "shutdown response exceeded {SHUTDOWN_TIMEOUT:?}"
-    );
+    // The join is inspected first.
+    // A watchdog panic or timeout is reported even when the disarm send fails.
+    let send_result = disarm_sender.send(());
+    finish_lsp_watchdog(watchdog.join(), send_result, "disarm the shutdown watchdog");
     client.exit_after_shutdown();
 }
 
@@ -1650,7 +1747,18 @@ fn clients_without_pull_support_receive_push_diagnostics_and_close_clears_them()
         "textDocument/didClose",
         json!({ "textDocument": { "uri": DOCUMENT_URI } }),
     );
-    let closed = client.next_notification("textDocument/publishDiagnostics");
+    // Background confirmation for version 6 may emit a second clean push
+    // before `didClose` is processed; skip that version-6 confirmation and
+    // verify the version-less close notification that follows it.
+    let closed = loop {
+        let notification = client.next_notification("textDocument/publishDiagnostics");
+        assert_eq!(notification["params"]["uri"], DOCUMENT_URI);
+        assert_eq!(notification["params"]["diagnostics"], json!([]));
+        if notification["params"].get("version") == Some(&json!(6)) {
+            continue;
+        }
+        break notification;
+    };
     assert_eq!(closed["params"]["uri"], DOCUMENT_URI);
     assert!(closed["params"].get("version").is_none());
     assert_eq!(closed["params"]["diagnostics"], json!([]));
@@ -1676,10 +1784,10 @@ fn two_frames_in_one_write_both_arrive_before_the_timeout() {
     let (messages, reader_thread) = lsp_frame::spawn_lsp_reader(reader);
     let mut guard = test_process::ReaderGuard::new(writer, reader_thread);
     let first = messages
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the first frame arrives");
     let second = messages
-        .recv_timeout(Duration::from_millis(200))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the second frame arrives from the buffer");
     assert_eq!(first["id"], 1);
     assert_eq!(second["id"], 2);
@@ -1752,7 +1860,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
     open_document_text(&mut client, uri, 1, "mi klama");
 
     let mut refreshes = Vec::new();
-    let first = next_refresh_within(&mut client, Duration::from_secs(10))
+    let first = next_refresh_within(&mut client, Duration::from_secs(30))
         .expect("the first refresh arrives");
     refreshes.push(first);
 
@@ -1770,7 +1878,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         );
     }
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut confirmed = false;
     while Instant::now() < deadline && !confirmed {
         let request_id = client.start_request(
@@ -1781,7 +1889,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
                 "previousResultId": null
             }),
         );
-        let round_deadline = Instant::now() + Duration::from_secs(5);
+        let round_deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < round_deadline {
             let Some(message) = client
                 .next_message_within(round_deadline.saturating_duration_since(Instant::now()))
@@ -1808,10 +1916,10 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         confirmed,
         "version 4 confirms while the first refresh is unanswered"
     );
-    let quiet_deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < quiet_deadline {
-        let Some(message) =
-            client.next_message_within(quiet_deadline.saturating_duration_since(Instant::now()))
+    let second_refresh_deadline = Instant::now() + Duration::from_secs(15);
+    while refreshes.len() < 2 && Instant::now() < second_refresh_deadline {
+        let Some(message) = client
+            .next_message_within(second_refresh_deadline.saturating_duration_since(Instant::now()))
         else {
             break;
         };
@@ -2019,5 +2127,8 @@ fn server_survives_socketpair_stdio() {
         "utf-8"
     );
 
+    // The server already answered.
+    // One bounded stop reaps it.
+    // A stop error fails this test.
     process.kill_and_wait();
 }

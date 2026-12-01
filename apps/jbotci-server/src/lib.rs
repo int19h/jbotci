@@ -15,6 +15,8 @@ mod discord;
 #[cfg(test)]
 mod embedding_tests;
 mod mcp;
+#[cfg(test)]
+mod stub_failure;
 
 pub use discord::register_discord_commands_from_env;
 
@@ -739,8 +741,13 @@ impl ToolServices {
         let not_running = || SemanticSearchError::lane(WorkError::Panicked { lane });
         let permit = match deadline {
             Some(deadline) => {
+                // The clock is read after the reserve returns.
+                // A permit at the deadline or later is a timeout.
                 match tokio::time::timeout_at(deadline, self.embedding_worker.reserve()).await {
-                    Ok(Ok(permit)) => permit,
+                    Ok(Ok(permit)) if Instant::now() < deadline => permit,
+                    Ok(Ok(_permit)) => {
+                        return Err(SemanticSearchError::lane(WorkError::TimedOut { lane }));
+                    }
                     Ok(Err(_closed)) => return Err(not_running()),
                     Err(_elapsed) => {
                         return Err(SemanticSearchError::lane(WorkError::TimedOut { lane }));
@@ -767,18 +774,23 @@ async fn await_rendered_reply(
     received: oneshot::Receiver<Result<ToolRenderedOutput>>,
     deadline: Instant,
 ) -> Result<ToolRenderedOutput> {
-    tokio::time::timeout_at(deadline, received)
-        .await
-        .map_err(|_| {
-            anyhow!(WorkError::TimedOut {
-                lane: WorkLane::Compute
-            })
-        })?
-        .map_err(|_| {
-            anyhow!(WorkError::Panicked {
-                lane: WorkLane::Embedding
-            })
-        })?
+    // The clock is read after the reply arrives.
+    // A rendered result at the deadline or later is a timeout.
+    // A closed channel stays a panic.
+    // A job error stays that error.
+    match tokio::time::timeout_at(deadline, received).await {
+        Err(_) => Err(anyhow!(WorkError::TimedOut {
+            lane: WorkLane::Compute
+        })),
+        Ok(Err(_)) => Err(anyhow!(WorkError::Panicked {
+            lane: WorkLane::Embedding
+        })),
+        Ok(Ok(Ok(value))) if Instant::now() < deadline => Ok(value),
+        Ok(Ok(Ok(_value))) => Err(anyhow!(WorkError::TimedOut {
+            lane: WorkLane::Compute
+        })),
+        Ok(Ok(Err(error))) => Err(error),
+    }
 }
 
 /// Await a typed reply; past the deadline the caller gives up (the job is
@@ -789,6 +801,10 @@ async fn await_typed_reply<T>(
     received: oneshot::Receiver<std::result::Result<T, SemanticSearchError>>,
     deadline: Option<Instant>,
 ) -> std::result::Result<T, SemanticSearchError> {
+    // The clock is read after the reply arrives.
+    // A value at the deadline or later is a timeout.
+    // A search error stays that error.
+    // A closed channel stays a panic.
     let outcome = match deadline {
         Some(deadline) => match tokio::time::timeout_at(deadline, received).await {
             Ok(outcome) => outcome,
@@ -800,11 +816,111 @@ async fn await_typed_reply<T>(
         },
         None => received.await,
     };
-    outcome.map_err(|_stopped| {
+    let value = outcome.map_err(|_stopped| {
         SemanticSearchError::lane(WorkError::Panicked {
             lane: WorkLane::Embedding,
         })
-    })?
+    })?;
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if value.is_err() {
+            return value;
+        }
+        return Err(SemanticSearchError::lane(WorkError::TimedOut {
+            lane: WorkLane::Embedding,
+        }));
+    }
+    value
+}
+
+#[cfg(test)]
+mod deadline_reply_tests {
+    use super::*;
+    use jbotci_cli::{ToolRenderedOutput, ToolStatus};
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_rendered_reply_at_the_deadline_is_a_timeout() {
+        // The reply is already waiting.
+        // The deadline is already due.
+        // The rendered result is a timeout.
+        let (sender, receiver) = oneshot::channel();
+        sender
+            .send(Ok(ToolRenderedOutput {
+                status: ToolStatus::Success,
+                stdout: b"late".to_vec(),
+                stderr: String::new(),
+                content_type: None,
+            }))
+            .expect("the test sends the reply");
+        let error = await_rendered_reply(receiver, Instant::now())
+            .await
+            .expect_err("a late rendered reply is a timeout");
+        assert!(
+            error
+                .to_string()
+                .contains("The operation did not finish before its deadline."),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_closed_rendered_reply_at_the_deadline_stays_a_panic() {
+        let (sender, receiver) = oneshot::channel();
+        drop(sender);
+        let error = await_rendered_reply(receiver, Instant::now())
+            .await
+            .expect_err("a closed reply is a panic");
+        assert!(
+            error.to_string().contains("The operation failed."),
+            "{error}"
+        );
+        assert!(
+            !error
+                .to_string()
+                .contains("The operation did not finish before its deadline."),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_typed_value_at_the_deadline_is_a_timeout() {
+        let (sender, receiver) = oneshot::channel();
+        sender.send(Ok(7_u8)).expect("the test sends the value");
+        let error = await_typed_reply(receiver, Some(Instant::now()))
+            .await
+            .expect_err("a late value is a timeout");
+        assert!(
+            error
+                .to_string()
+                .contains("The operation did not finish before its deadline."),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn a_typed_search_error_at_the_deadline_stays_that_error() {
+        let (sender, receiver) = oneshot::channel();
+        sender
+            .send(Err(SemanticSearchError::failed("index offline".to_owned())))
+            .expect("the test sends the search error");
+        let error = await_typed_reply::<u8>(receiver, Some(Instant::now()))
+            .await
+            .expect_err("a late search error stays a search error");
+        assert!(error.to_string().contains("index offline"), "{error}");
+        assert!(
+            !error
+                .to_string()
+                .contains("The operation did not finish before its deadline."),
+            "{error}"
+        );
+    }
 }
 
 /// The production job handler: owns the embedding cache for the worker's
@@ -2778,198 +2894,245 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    use xtask_common::stub_io::PausedClockHold;
+
     #[requires(true)]
     #[ensures(true)]
-    async fn native_work_shares_admission_and_cancelled_waiters_do_not_run() {
+    fn paused_embedding_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .max_blocking_threads(4)
+            .build()
+            .expect("runtime")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn native_work_shares_admission_and_cancelled_waiters_do_not_run() {
+        use crate::work::paused_blocking::{block_on_hang_guard, join_ready, wait_for_worker};
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let processed = Arc::new(AtomicUsize::new(0));
-        let (started_tx, started_rx) = oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let execution = ServerExecution::new(ServerPolicy::default());
-        let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), {
-            let processed = Arc::clone(&processed);
-            move || {
-                let mut started_tx = Some(started_tx);
-                move |job| {
-                    processed.fetch_add(1, Ordering::SeqCst);
-                    if let Some(started_tx) = started_tx.take() {
-                        let _ = started_tx.send(());
-                        let _ = release_rx.recv();
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let clock_hold = PausedClockHold::acquire().await;
+            let processed = Arc::new(AtomicUsize::new(0));
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), {
+                let processed = Arc::clone(&processed);
+                move || {
+                    let mut started_tx = Some(started_tx);
+                    move |job| {
+                        processed.fetch_add(1, Ordering::SeqCst);
+                        if let Some(started_tx) = started_tx.take() {
+                            let _ = started_tx.send(());
+                            let _ = release_rx.recv();
+                        }
+                        reply_empty_hits(job);
                     }
-                    reply_empty_hits(job);
                 }
+            });
+            let far = Duration::from_secs(3600);
+            let first_services = services.clone();
+            let first = tokio::spawn(async move { hits_with_deadline(&first_services, far).await });
+            wait_for_worker(started_rx).await.unwrap();
+            let mut queued = Vec::new();
+            for expected in 1..=8 {
+                let services = services.clone();
+                queued.push(tokio::spawn(async move {
+                    hits_with_deadline(&services, far).await
+                }));
+                wait_for_compute_waiters(&execution, expected).await;
             }
+            assert_eq!(
+                hits_with_deadline(&services, far).await,
+                Err(SemanticSearchError::lane(WorkError::Overloaded {
+                    lane: WorkLane::Compute
+                }))
+            );
+            assert_eq!(processed.load(Ordering::SeqCst), 1);
+            queued.pop().unwrap().abort();
+            wait_for_compute_waiters(&execution, 7).await;
+            let timed_out = {
+                let execution = Arc::clone(&execution);
+                tokio::spawn(async move {
+                    execution
+                        .admit(Some(Instant::now() + Duration::from_secs(1)))
+                        .await
+                })
+            };
+            wait_for_compute_waiters(&execution, 8).await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let context = join_ready(timed_out, "queued admission timed out").await;
+            assert!(matches!(
+                context,
+                Err(WorkError::WaitTimedOut {
+                    lane: WorkLane::Compute
+                })
+            ));
+            assert_eq!(execution.governor.snapshot().compute_waiting, 7);
+            for caller in queued {
+                caller.abort();
+            }
+            wait_for_compute_waiters(&execution, 0).await;
+            assert_eq!(processed.load(Ordering::SeqCst), 1);
+            release_tx.send(()).unwrap();
+            assert_eq!(wait_for_worker(first).await.unwrap(), Ok(Vec::new()));
+            assert_eq!(
+                wait_for_worker(hits_with_deadline(&services, far)).await,
+                Ok(Vec::new())
+            );
+            assert_eq!(processed.load(Ordering::SeqCst), 2);
+            clock_hold.release().await;
         });
-        let first_services = services.clone();
-        let first = tokio::spawn(async move {
-            hits_with_deadline(&first_services, Duration::from_secs(10)).await
-        });
-        started_rx.await.unwrap();
-        let mut queued = Vec::new();
-        for expected in 1..=8 {
-            let services = services.clone();
-            queued.push(tokio::spawn(async move {
-                hits_with_deadline(&services, Duration::from_secs(10)).await
-            }));
-            wait_for_compute_waiters(&execution, expected).await;
-        }
-        assert_eq!(
-            hits_with_deadline(&services, Duration::from_secs(1)).await,
-            Err(SemanticSearchError::lane(WorkError::Overloaded {
-                lane: WorkLane::Compute
-            }))
-        );
-        assert_eq!(processed.load(Ordering::SeqCst), 1);
-        queued.pop().unwrap().abort();
-        wait_for_compute_waiters(&execution, 7).await;
-        let context = execution
-            .admit(Some(Instant::now() + Duration::from_millis(20)))
-            .await;
-        assert!(matches!(
-            context,
-            Err(WorkError::WaitTimedOut {
-                lane: WorkLane::Compute
-            })
-        ));
-        assert_eq!(execution.governor.snapshot().compute_waiting, 7);
-        for caller in queued {
-            caller.abort();
-        }
-        wait_for_compute_waiters(&execution, 0).await;
-        assert_eq!(processed.load(Ordering::SeqCst), 1);
-        release_tx.send(()).unwrap();
-        assert_eq!(first.await.unwrap(), Ok(Vec::new()));
-        assert_eq!(
-            hits_with_deadline(&services, Duration::from_secs(10)).await,
-            Ok(Vec::new())
-        );
-        assert_eq!(processed.load(Ordering::SeqCst), 2);
     }
 
     #[requires(expected <= 8)]
     #[ensures(execution.governor.snapshot().compute_waiting == expected)]
     async fn wait_for_compute_waiters(execution: &ServerExecution, expected: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        use crate::work::paused_blocking::wait_for_worker;
+
+        wait_for_worker(async {
             while execution.governor.snapshot().compute_waiting != expected {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .expect("admission reached the expected queue count");
+        .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn native_reply_does_not_release_the_worker_lease_before_the_handler_exits() {
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let policy = ServerPolicy::default();
-        let work = policy.work.with_data(bityzba::data! {compute_queue: 0});
-        let execution = ServerExecution::new(policy.with_data(bityzba::data! { work: work }));
-        let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
-            move |job| {
-                reply_empty_hits(job);
-                let _ = release_rx.recv();
+    fn native_reply_does_not_release_the_worker_lease_before_the_handler_exits() {
+        use crate::work::paused_blocking::{block_on_hang_guard, wait_for_worker};
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let clock_hold = PausedClockHold::acquire().await;
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let policy = ServerPolicy::default();
+            let work = policy.work.with_data(bityzba::data! {compute_queue: 0});
+            let execution = ServerExecution::new(policy.with_data(bityzba::data! { work: work }));
+            let services =
+                ToolServices::with_worker_and_execution(Arc::clone(&execution), move || {
+                    move |job| {
+                        reply_empty_hits(job);
+                        let _ = release_rx.recv();
+                    }
+                });
+            assert_eq!(
+                wait_for_worker(hits_with_deadline(&services, Duration::from_secs(3600))).await,
+                Ok(Vec::new())
+            );
+            assert_eq!(execution.governor.snapshot().compute_active, 1);
+            let state = AppState::new(
+                test_config(test_static_dir()),
+                production_page_meta_builder,
+                execution.policy.clone(),
+            )
+            .with_data(bityzba::data! {tool_services: services, discord: None});
+            let app = router_with_state(Arc::new(state));
+            for uri in ["/jbotci/gentufa.png?text=mi+klama"] {
+                let response = app
+                    .clone()
+                    .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+                assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
+                assert_eq!(
+                    response_text(response).await,
+                    "The server is busy. Try again later."
+                );
             }
-        });
-        assert_eq!(
-            hits_with_deadline(&services, Duration::from_secs(2)).await,
-            Ok(Vec::new())
-        );
-        assert_eq!(execution.governor.snapshot().compute_active, 1);
-        let state = AppState::new(
-            test_config(test_static_dir()),
-            production_page_meta_builder,
-            execution.policy.clone(),
-        )
-        .with_data(bityzba::data! {tool_services: services, discord: None});
-        let app = router_with_state(Arc::new(state));
-        for uri in ["/jbotci/gentufa.png?text=mi+klama"] {
+            // The dictionary page's computed metadata cannot get a permit. The
+            // SPA still answers, with the route-only head, and the stuck job
+            // keeps the only permit.
             let response = app
                 .clone()
-                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .uri("/jbotci/vlacku?query=klama")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
-            assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
-            assert_eq!(
-                response_text(response).await,
-                "The server is busy. Try again later."
-            );
-        }
-        // The dictionary page's computed metadata cannot get a permit. The
-        // SPA still answers, with the route-only head, and the stuck job
-        // keeps the only permit.
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/jbotci/vlacku?query=klama")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_text(response).await;
-        assert!(body.contains("<title>klama - jbotci vlacku</title>"));
-        assert!(body.contains("Exact lookup for"));
-        assert!(!body.contains("comes/goes"));
-        assert_eq!(execution.governor.snapshot().compute_active, 1);
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/gentufa")
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        serde_json::to_vec(&GentufaWebRequest {
-                            text: "mi klama".into(),
-                            options: Default::default(),
-                        })
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_text(response).await;
+            assert!(body.contains("<title>klama - jbotci vlacku</title>"));
+            assert!(body.contains("Exact lookup for"));
+            assert!(!body.contains("comes/goes"));
+            assert_eq!(execution.governor.snapshot().compute_active, 1);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/gentufa")
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&GentufaWebRequest {
+                                text: "mi klama".into(),
+                                options: Default::default(),
+                            })
+                            .unwrap(),
+                        ))
                         .unwrap(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let response = app.oneshot(Request::builder().method("POST").uri("/mcp").body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlasei","arguments":{"text":"klama"}}}"#)).unwrap()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let value: serde_json::Value =
-            serde_json::from_str(&response_text(response).await).unwrap();
-        assert_eq!(value["result"]["isError"], true);
-        assert_eq!(
-            value["result"]["structuredContent"]["error"]["code"],
-            "server_busy"
-        );
-        assert_eq!(execution.governor.snapshot().compute_active, 1);
-        release_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while execution.governor.snapshot().compute_active != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .body(Body::from(
+                            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlasei","arguments":{"text":"klama"}}}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let value: serde_json::Value =
+                serde_json::from_str(&response_text(response).await).unwrap();
+            assert_eq!(value["result"]["isError"], true);
+            assert_eq!(
+                value["result"]["structuredContent"]["error"]["code"],
+                "server_busy"
+            );
+            assert_eq!(execution.governor.snapshot().compute_active, 1);
+            release_tx.send(()).unwrap();
+            wait_for_worker(async {
+                while execution.governor.snapshot().compute_active != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            clock_hold.release().await;
+        });
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_started_meaning_search_holds_its_delivery_until_it_ends() {
+    fn a_started_meaning_search_holds_its_delivery_until_it_ends() {
         // The embedding lane runs its own worker thread, so a caller that
         // gives up (a cold model load outlasting a Discord deadline, say)
         // must not release what the running search stands for: the same
         // interaction could then be admitted and run a second time.
+        use crate::work::paused_blocking::{block_on_hang_guard, join_ready, wait_for_worker};
+        use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         /// Stands in for a delivery: records the moment it is let go.
         #[invariant(true)]
         struct Probe {
             released: Arc<AtomicBool>,
+            released_tx: Mutex<Option<oneshot::Sender<()>>>,
         }
 
         impl Drop for Probe {
@@ -2977,100 +3140,149 @@ mod tests {
             #[ensures(true)]
             fn drop(&mut self) {
                 self.released.store(true, Ordering::Release);
+                if let Some(tx) = self.released_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
             }
         }
 
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let started = Arc::new(AtomicBool::new(false));
-        let services = ToolServices::with_worker_and_execution(
-            ServerExecution::new(ServerPolicy::default()),
-            {
-                let started = Arc::clone(&started);
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let clock_hold = PausedClockHold::acquire().await;
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let services = ToolServices::with_worker_and_execution(
+                ServerExecution::new(ServerPolicy::default()),
                 move || {
+                    let mut started_tx = Some(started_tx);
                     move |job| {
-                        started.store(true, Ordering::Release);
+                        if let Some(tx) = started_tx.take() {
+                            let _ = tx.send(());
+                        }
                         // However long this takes, it is work that has begun.
                         let _ = release_rx.recv();
                         reply_empty_hits(job);
                     }
-                }
-            },
-        );
+                },
+            );
 
-        let released = Arc::new(AtomicBool::new(false));
-        let keepalive: WorkKeepalive = Arc::new(Probe {
-            released: Arc::clone(&released),
+            let released = Arc::new(AtomicBool::new(false));
+            let (released_tx, released_rx) = oneshot::channel::<()>();
+            let keepalive: WorkKeepalive = Arc::new(Probe {
+                released: Arc::clone(&released),
+                released_tx: Mutex::new(Some(released_tx)),
+            });
+            // `a_started_meaning_search_holds_its_delivery_until_it_ends` uses
+            // a 1-hour paused deadline because the embedding worker runs on a
+            // plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
+            // Advancing the paused clock by the same duration after start
+            // triggers the timeout instantaneously.
+            let timeout = Duration::from_secs(3600);
+            let deadline = Instant::now() + timeout;
+            let search = {
+                let services = services.clone();
+                let keepalive = Arc::clone(&keepalive);
+                tokio::spawn(async move {
+                    services
+                        .semantic_vlacku_hits(
+                            search_query(),
+                            NonZeroUsize::new(5).expect("count"),
+                            VlackuSearchOptions::default(),
+                            Some(deadline),
+                            Some(keepalive),
+                        )
+                        .await
+                })
+            };
+            wait_for_worker(started_rx)
+                .await
+                .expect("the search had started");
+            tokio::time::advance(timeout).await;
+            let outcome = join_ready(search, "the caller stopped waiting").await;
+            assert_eq!(
+                outcome,
+                Err(SemanticSearchError::lane(WorkError::TimedOut {
+                    lane: WorkLane::Embedding
+                })),
+                "the caller stopped waiting"
+            );
+            // The caller lets go of everything it held; the search has not.
+            drop(keepalive);
+            tokio::task::yield_now().await;
+            assert!(
+                !released.load(Ordering::Acquire),
+                "the running search still stands for its delivery"
+            );
+
+            release_tx.send(()).expect("the worker is waiting");
+            wait_for_worker(released_rx)
+                .await
+                .expect("and lets it go once the work really ends");
+            assert!(
+                released.load(Ordering::Acquire),
+                "and lets it go once the work really ends"
+            );
+            clock_hold.release().await;
         });
-        let outcome = services
-            .semantic_vlacku_hits(
-                search_query(),
-                NonZeroUsize::new(5).expect("count"),
-                VlackuSearchOptions::default(),
-                Some(Instant::now() + Duration::from_millis(80)),
-                Some(Arc::clone(&keepalive)),
-            )
-            .await;
-        assert_eq!(
-            outcome,
-            Err(SemanticSearchError::lane(WorkError::TimedOut {
-                lane: WorkLane::Embedding
-            })),
-            "the caller stopped waiting"
-        );
-        assert!(started.load(Ordering::Acquire), "the search had started");
-        // The caller lets go of everything it held; the search has not.
-        drop(keepalive);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(
-            !released.load(Ordering::Acquire),
-            "the running search still stands for its delivery"
-        );
-
-        release_tx.send(()).expect("the worker is waiting");
-        for _ in 0..400 {
-            if released.load(Ordering::Acquire) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert!(
-            released.load(Ordering::Acquire),
-            "and lets it go once the work really ends"
-        );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_cold_model_load_times_out_callers_without_claiming_unavailability() {
-        let services = ToolServices::with_worker_and_execution(
-            ServerExecution::new(ServerPolicy::default()),
-            || {
-                let mut loaded = false;
-                move |job| {
-                    if !loaded {
-                        // The first job pays the model load.
-                        thread::sleep(Duration::from_millis(300));
-                        loaded = true;
+    fn a_cold_model_load_times_out_callers_without_claiming_unavailability() {
+        use crate::work::paused_blocking::{block_on_hang_guard, join_ready, wait_for_worker};
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let clock_hold = PausedClockHold::acquire().await;
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let services = ToolServices::with_worker_and_execution(
+                ServerExecution::new(ServerPolicy::default()),
+                move || {
+                    let mut started_tx = Some(started_tx);
+                    move |job| {
+                        if let Some(tx) = started_tx.take() {
+                            // The first job pays the model load.
+                            let _ = tx.send(());
+                            let _ = release_rx.recv();
+                        }
+                        reply_empty_hits(job);
                     }
-                    reply_empty_hits(job);
-                }
-            },
-        );
-        let during_load = hits_with_deadline(&services, Duration::from_millis(50)).await;
-        assert_eq!(
-            during_load,
-            Err(SemanticSearchError::lane(WorkError::TimedOut {
-                lane: WorkLane::Embedding
-            }))
-        );
-        let message = during_load.unwrap_err().to_string();
-        assert!(
-            !message.contains("unavailable") && !message.contains("not running"),
-            "{message}"
-        );
-        let after_load = hits_with_deadline(&services, Duration::from_secs(10)).await;
-        assert_eq!(after_load, Ok(Vec::new()));
+                },
+            );
+            // `a_cold_model_load_times_out_callers_without_claiming_unavailability`
+            // uses a 1-hour paused deadline because the embedding worker runs
+            // on a plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
+            // Advancing the paused clock by the same duration after start
+            // triggers the timeout instantaneously.
+            let timeout = Duration::from_secs(3600);
+            let during_load = {
+                let services = services.clone();
+                tokio::spawn(async move { hits_with_deadline(&services, timeout).await })
+            };
+            wait_for_worker(started_rx)
+                .await
+                .expect("the cold model load started");
+            tokio::time::advance(timeout).await;
+            let during_load = join_ready(during_load, "caller timed out during cold load").await;
+            assert_eq!(
+                during_load,
+                Err(SemanticSearchError::lane(WorkError::TimedOut {
+                    lane: WorkLane::Embedding
+                }))
+            );
+            let message = during_load.unwrap_err().to_string();
+            assert!(
+                !message.contains("unavailable") && !message.contains("not running"),
+                "{message}"
+            );
+            release_tx.send(()).expect("release the cold load");
+            let after_load =
+                wait_for_worker(hits_with_deadline(&services, Duration::from_secs(3600))).await;
+            assert_eq!(after_load, Ok(Vec::new()));
+            clock_hold.release().await;
+        });
     }
 
     #[tokio::test]
@@ -3347,6 +3559,10 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn discord_route_remains_outside_public_cors() {
+        let _env_guard = lock_test_env();
+        let key = test_discord_signing_key();
+        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        configure_discord_test_env(&public_key);
         let response = router(test_config(test_static_dir()))
             .oneshot(
                 Request::builder()
@@ -4978,10 +5194,12 @@ mod tests {
         assert!(!body.contains(crate::error::ServerErrorCode::Failed.message()));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn browser_navigation_skips_the_metadata_builder_and_permit() {
+        use crate::work::paused_blocking::wait_for_worker;
+
         let _guard = PAGE_META_BUILDER_TEST.lock().await;
         BLOCKING_PAGE_META_CALLS.store(0, Ordering::SeqCst);
         let state = Arc::new(AppState::new(
@@ -4990,8 +5208,7 @@ mod tests {
             single_compute_permit_policy(),
         ));
         let app = router_with_state(Arc::clone(&state));
-        let response = tokio::time::timeout(
-            Duration::from_secs(1),
+        let response = wait_for_worker(
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5003,7 +5220,6 @@ mod tests {
             ),
         )
         .await
-        .expect("browser navigation waited on metadata")
         .expect("response");
 
         assert_eq!(response.status(), StatusCode::OK);
@@ -5022,10 +5238,12 @@ mod tests {
         assert_route_only_gentufa(&body);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn route_only_pages_do_not_admit_compute_work() {
+        use crate::work::paused_blocking::wait_for_worker;
+
         let _guard = PAGE_META_BUILDER_TEST.lock().await;
         BLOCKING_PAGE_META_CALLS.store(0, Ordering::SeqCst);
         let state = Arc::new(AppState::new(
@@ -5035,8 +5253,7 @@ mod tests {
         ));
         let app = router_with_state(Arc::clone(&state));
         for uri in ["/jbotci/cukta/index", "/jbotci/settings"] {
-            let response = tokio::time::timeout(
-                Duration::from_secs(1),
+            let response = wait_for_worker(
                 app.clone().oneshot(
                     Request::builder()
                         .uri(uri)
@@ -5045,7 +5262,6 @@ mod tests {
                 ),
             )
             .await
-            .expect("route-only page waited on metadata")
             .expect("response");
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
             assert_spa_index_vary(&response);
@@ -5101,10 +5317,12 @@ mod tests {
         assert!(body.contains("gentufa.png?text=mi+klama"));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn stuck_compute_permit_still_serves_navigation_and_gentufa_fallback() {
+        use crate::work::paused_blocking::wait_for_worker;
+
         let _guard = PAGE_META_BUILDER_TEST.lock().await;
         BLOCKING_PAGE_META_CALLS.store(0, Ordering::SeqCst);
         let state = Arc::new(AppState::new(
@@ -5121,13 +5339,12 @@ mod tests {
                     .expect("request"),
             ),
         );
-        tokio::time::timeout(Duration::from_secs(2), async {
+        wait_for_worker(async {
             while BLOCKING_PAGE_META_CALLS.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .expect("stuck metadata builder was not called");
+        .await;
         assert_eq!(
             state
                 .tool_services
@@ -5138,8 +5355,8 @@ mod tests {
             1
         );
 
-        let navigated = tokio::time::timeout(
-            Duration::from_secs(1),
+        let started = Instant::now();
+        let navigated = wait_for_worker(
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/settings")
@@ -5150,14 +5367,17 @@ mod tests {
             ),
         )
         .await
-        .expect("browser navigation waited behind the stuck job")
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "browser navigation must not wait on any timer"
+        );
         assert_eq!(navigated.status(), StatusCode::OK);
         assert_spa_index_vary(&navigated);
         let navigated_body = response_text(navigated).await;
         assert!(navigated_body.contains("<title>Settings</title>"));
-        let gentufa_navigation = tokio::time::timeout(
-            Duration::from_secs(1),
+        let gentufa_navigation = wait_for_worker(
             app.clone().oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5168,8 +5388,12 @@ mod tests {
             ),
         )
         .await
-        .expect("browser gentufa navigation waited behind the stuck job")
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "browser gentufa navigation must not wait on any timer"
+        );
         assert_eq!(gentufa_navigation.status(), StatusCode::OK);
         assert_spa_index_vary(&gentufa_navigation);
         let gentufa_body = response_text(gentufa_navigation).await;
@@ -5185,8 +5409,7 @@ mod tests {
             1
         );
 
-        let fallback = tokio::time::timeout(
-            Duration::from_secs(1),
+        let fallback = wait_for_worker(
             app.oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5196,8 +5419,12 @@ mod tests {
             ),
         )
         .await
-        .expect("non-browser gentufa waited behind the stuck job")
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "non-browser gentufa fallback must not wait on any timer"
+        );
         assert_eq!(fallback.status(), StatusCode::OK);
         assert_spa_index_vary(&fallback);
         let fallback_body = response_text(fallback).await;
@@ -5215,10 +5442,12 @@ mod tests {
         stuck.abort();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn queued_compute_deadline_serves_degraded_route_only_page() {
+        use crate::work::paused_blocking::wait_for_worker;
+
         let _guard = PAGE_META_BUILDER_TEST.lock().await;
         BLOCKING_PAGE_META_CALLS.store(0, Ordering::SeqCst);
         let state = Arc::new(AppState::new(
@@ -5235,7 +5464,7 @@ mod tests {
                     .expect("request"),
             ),
         );
-        tokio::time::timeout(Duration::from_secs(2), async {
+        wait_for_worker(async {
             while BLOCKING_PAGE_META_CALLS.load(Ordering::SeqCst) == 0
                 || state
                     .tool_services
@@ -5248,12 +5477,10 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .expect("stuck metadata builder did not take the compute permit");
+        .await;
 
-        let started = std::time::Instant::now();
-        let response = tokio::time::timeout(
-            Duration::from_secs(2),
+        let started = Instant::now();
+        let queued = tokio::spawn(
             app.oneshot(
                 Request::builder()
                     .uri("/jbotci/gentufa?text=mi+klama")
@@ -5261,10 +5488,17 @@ mod tests {
                     .body(Body::empty())
                     .expect("request"),
             ),
-        )
-        .await
-        .expect("queued gentufa did not return after the deadline")
-        .expect("response");
+        );
+        wait_for_compute_waiters(&state.tool_services.execution, 1).await;
+        assert!(
+            !queued.is_finished(),
+            "queued request must wait until the deadline"
+        );
+        tokio::time::advance(Duration::from_millis(200)).await;
+        let response = wait_for_worker(queued)
+            .await
+            .expect("queued gentufa task finished")
+            .expect("response");
         let elapsed = started.elapsed();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(
@@ -5559,35 +5793,41 @@ mod tests {
         }
         std::fs::remove_dir_all(public_dir).unwrap();
     }
-    #[tokio::test]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_native_worker_panic_releases_its_lease_and_returns_the_stable_failure() {
-        let execution = ServerExecution::new(ServerPolicy::default());
-        let services = ToolServices::with_worker_and_execution(execution.clone(), || {
-            |_job| panic!("deterministic native worker failure")
+    fn a_native_worker_panic_releases_its_lease_and_returns_the_stable_failure() {
+        use crate::work::paused_blocking::{block_on_hang_guard, wait_for_worker};
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let clock_hold = PausedClockHold::acquire().await;
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let services = ToolServices::with_worker_and_execution(execution.clone(), || {
+                |_job| panic!("deterministic native worker failure")
+            });
+            let expected = SemanticSearchError::lane(WorkError::Panicked {
+                lane: WorkLane::Embedding,
+            });
+            let far = Duration::from_secs(3600);
+            assert_eq!(
+                wait_for_worker(hits_with_deadline(&services, far)).await,
+                Err(SemanticSearchError::lane(WorkError::Panicked {
+                    lane: WorkLane::Embedding
+                }))
+            );
+            wait_for_worker(async {
+                while execution.governor.snapshot().compute_active != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert_eq!(
+                wait_for_worker(hits_with_deadline(&services, far)).await,
+                Err(expected)
+            );
+            assert_eq!(execution.governor.snapshot().compute_active, 0);
+            clock_hold.release().await;
         });
-        let expected = SemanticSearchError::lane(WorkError::Panicked {
-            lane: WorkLane::Embedding,
-        });
-        assert_eq!(
-            hits_with_deadline(&services, Duration::from_secs(2)).await,
-            Err(SemanticSearchError::lane(WorkError::Panicked {
-                lane: WorkLane::Embedding
-            }))
-        );
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while execution.governor.snapshot().compute_active != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            hits_with_deadline(&services, Duration::from_secs(2)).await,
-            Err(expected)
-        );
-        assert_eq!(execution.governor.snapshot().compute_active, 0);
     }
     #[tokio::test]
     #[requires(true)]
