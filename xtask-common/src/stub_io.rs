@@ -463,6 +463,14 @@ impl StopOnceChild {
         self.child.id()
     }
 
+    /// True once the child has been observed to exit, hit a non-interrupt wait
+    /// error, or been stopped.
+    #[requires(true)]
+    #[ensures(ret == self.settled)]
+    pub fn is_settled(&self) -> bool {
+        self.settled
+    }
+
     /// Poll the child once without blocking.
     /// An exit or a non-interrupt poll error marks the child settled.
     #[requires(true)]

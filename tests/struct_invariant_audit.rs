@@ -1000,10 +1000,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test fake backend is constrained by test construction and used only for fixture packs",
     ),
     (
-        "crates/jbotci-embeddings/src/lib.rs:InterruptBeforeBytes",
-        "The model returns one interrupt, then the payload, then one interrupt, then the end. Any step order is a test control.",
-    ),
-    (
         "crates/jbotci-embeddings/src/lib.rs:LoadedCorpusCacheKey",
         "loaded corpus cache keys are assembled from validated manifest and shard metadata before lookup",
     ),

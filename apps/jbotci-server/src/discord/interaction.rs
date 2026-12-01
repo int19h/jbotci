@@ -2278,21 +2278,21 @@ mod tests {
         let mut stream = tokio::net::TcpStream::connect(address)
             .await
             .expect("the peer connects");
-        tokio::io::AsyncWriteExt::write_all(
+        let deadline = Instant::now() + Duration::from_secs(60);
+        crate::delivery::tests::write_keeping_offset(
             &mut stream,
             b"GET /panic HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            deadline,
         )
         .await
         .expect("the peer writes");
-        let response = wait_for_worker(async {
-            let mut buffer = [0_u8; 1024];
-            let count = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer)
-                .await
-                .expect("the peer reads");
-            String::from_utf8_lossy(&buffer[..count]).into_owned()
-        })
-        .await;
-        assert!(response.contains("500"), "{response}");
+        let mut bytes = Vec::new();
+        crate::delivery::tests::read_status_line_keeping_bytes(&mut stream, &mut bytes, deadline)
+            .await
+            .expect("the stub answers");
+        let response = String::from_utf8_lossy(&bytes);
+        let status_line = response.split("\r\n").next().expect("a status line");
+        assert!(status_line.starts_with("HTTP/1.1 500"), "{response}");
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(discord)));
         let message = caught.expect_err("the handler panic reaches drop");
         let reported =

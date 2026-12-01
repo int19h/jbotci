@@ -401,7 +401,7 @@ async fn limit_api_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::SocketAddr;
     use tokio::net::{TcpListener, TcpStream};
@@ -602,7 +602,7 @@ mod tests {
     /// A result at the deadline or later is a timeout.
     #[requires(true)]
     #[ensures(true)]
-    async fn write_keeping_offset(
+    pub(crate) async fn write_keeping_offset(
         stream: &mut (impl AsyncWrite + Unpin),
         bytes: &[u8],
         deadline: Instant,
@@ -662,6 +662,49 @@ mod tests {
                 &buf,
                 result,
                 |_| ControlFlow::Continue(()),
+                |_| Ok(()),
+                |error| ControlFlow::Break(Err(error)),
+            ) {
+                return outcome;
+            }
+        }
+    }
+
+    /// Read until a full CRLF-terminated status line arrives or the socket closes.
+    /// Each attempt uses the same absolute deadline.
+    /// An interrupt keeps the bytes already read.
+    /// A result at the deadline or later is a timeout.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) async fn read_status_line_keeping_bytes(
+        stream: &mut (impl AsyncRead + Unpin),
+        bytes: &mut Vec<u8>,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        use std::ops::ControlFlow;
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0_u8; 1024];
+        loop {
+            if bytes.windows(2).any(|window| window == b"\r\n") {
+                return Ok(());
+            }
+            let result = within_probe_deadline(
+                deadline,
+                "the socket read reached its time limit",
+                stream.read(&mut buf),
+            )
+            .await;
+            if let ControlFlow::Break(outcome) = xtask_common::stub_io::step_read_bytes(
+                bytes,
+                &buf,
+                result,
+                |bytes| {
+                    if bytes.windows(2).any(|window| window == b"\r\n") {
+                        ControlFlow::Break(Ok(()))
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
                 |_| Ok(()),
                 |error| ControlFlow::Break(Err(error)),
             ) {
@@ -1129,6 +1172,27 @@ mod tests {
         .await
         .expect("the probe read finishes");
         assert_eq!(bytes, b"abcd");
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn probe_status_line_read_keeps_bytes_across_partial_reads_and_interrupts() {
+        let mut reader = ScriptedProbeRead {
+            parts: vec![b"HTTP/1.1 ", b"500 Internal", b"\r\nX-Ignored: 1\r\n\r\n"],
+            cursor: 0,
+            interrupt_next: true,
+        };
+        let mut bytes = Vec::new();
+        read_status_line_keeping_bytes(
+            &mut reader,
+            &mut bytes,
+            Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .await
+        .expect("the status line read finishes");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert_eq!(text.split("\r\n").next(), Some("HTTP/1.1 500 Internal"));
     }
 
     #[tokio::test(start_paused = true)]

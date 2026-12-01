@@ -102,7 +102,7 @@ impl TestProcess {
     /// The text is a group-kill error, a process-kill error, or one poll error.
     /// The caller leaves an unreaped child unreaped.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.child.is_settled())]
     pub(crate) fn stop_once(&mut self) -> Option<String> {
         let reap = self.child.stop_once()?;
         if reap.is_reaped() {
