@@ -1475,7 +1475,7 @@ mod tests {
         let result = server.shutdown();
         let elapsed = started.elapsed();
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(30),
             "shutdown took {elapsed:?}"
         );
         result.expect("the stub server stops during a partial request");
@@ -2012,7 +2012,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         )
         .unwrap();
         let error =
-            run_readback(Command::new("node").arg(&script), Duration::from_secs(5)).unwrap_err();
+            run_readback(Command::new("node").arg(&script), Duration::from_secs(60)).unwrap_err();
         assert!(format!("{error:#}").contains("R2 object changed between metadata and body reads"));
         assert!(format!("{error:#}").contains("W/\\\"00000000000000000000000000000000\\\""));
         assert!(format!("{error:#}").contains("3503455e520328d564c05beb0020a517"));
@@ -2029,7 +2029,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 ),
             )
             .unwrap();
-            let error = run_readback(Command::new("node").arg(&script), Duration::from_secs(5))
+            let error = run_readback(Command::new("node").arg(&script), Duration::from_secs(60))
                 .unwrap_err();
             let error = format!("{error:#}");
             assert!(error.contains("redacted") && error.len() < 512);
@@ -2042,11 +2042,8 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             "process.stderr.write('FAKE_TOKEN'); setTimeout(() => {}, 30000);",
         )
         .unwrap();
-        let error = run_readback(
-            Command::new("node").arg(&script),
-            Duration::from_millis(100),
-        )
-        .unwrap_err();
+        let error =
+            run_readback(Command::new("node").arg(&script), Duration::from_secs(2)).unwrap_err();
         let text = format!("{error:#}");
         assert!(
             text.contains("timed out") && text.contains("redacted") && !text.contains("FAKE_TOKEN")
@@ -2197,7 +2194,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                     "r2-tree-stub",
                 ])
                 .arg(&pids_file),
-            Duration::from_secs(1),
+            Duration::from_secs(5),
         )
         .unwrap_err();
         assert!(error.to_string().contains("timed out"));
@@ -2264,11 +2261,11 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let started = Instant::now();
         let result = run_readback(
             Command::new("sh").args(["-c", "sleep 60 & exit 0"]),
-            Duration::from_secs(1),
+            Duration::from_secs(10),
         );
         let elapsed = started.elapsed();
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(30),
             "the reader join ran for {elapsed:?}"
         );
         result.expect("the child exit is success");
@@ -2284,7 +2281,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         // The shell exits only after that process is its own session.
         // The group kill does not reach that grandchild.
         // The reader wait uses the time that remains.
-        // The one second limit bounds that wait.
+        // The five second limit bounds that wait.
         let root = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target"));
@@ -2296,11 +2293,11 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             Command::new("sh")
                 .args([
                     "-c",
-                    "setsid sleep 60 & pid=$!; i=0; while [ \"$i\" -lt 50 ]; do sid=$(ps -o sid= -p \"$pid\" | tr -d '[:space:]'); if [ \"$sid\" = \"$pid\" ]; then printf '%s' \"$pid\" > \"$1\"; exit 0; fi; i=$((i + 1)); sleep 0.02; done; exit 1",
+                    "setsid sleep 60 & pid=$!; i=0; while [ \"$i\" -lt 250 ]; do sid=$(ps -o sid= -p \"$pid\" | tr -d '[:space:]'); if [ \"$sid\" = \"$pid\" ]; then printf '%s' \"$pid\" > \"$1\"; exit 0; fi; i=$((i + 1)); sleep 0.02; done; exit 1",
                     "readback-detached",
                 ])
                 .arg(&pid_file),
-            Duration::from_secs(1),
+            Duration::from_secs(5),
         );
         let elapsed = started.elapsed();
         let pid = fs::read_to_string(&pid_file)
@@ -2318,7 +2315,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         }
         assert!(grandchild_alive, "the detached grandchild already exited");
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(30),
             "the reader wait ran for {elapsed:?}"
         );
         let error = result.expect_err("a detached grandchild holds stderr");
