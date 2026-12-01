@@ -152,6 +152,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
     ),
     (
+        "xtask-common/src/stub_io.rs:HangFlag",
+        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:HangWatch",
+        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
+    ),
+    (
         "crates/jbotci-embeddings/src/setup_tests.rs:LatePackBytes",
         "The reader or writer pauses once and then returns one scripted result. The pause and the payload are test controls.",
     ),
@@ -206,10 +214,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/delivery.rs:PendingAfterRead",
         "The probe returns its bytes and then stays pending. The started flag and the sent flag are test controls.",
-    ),
-    (
-        "apps/jbotci-server/src/delivery.rs:LateBody",
-        "The body sleeps once and then returns one chunk. The pause is a test control.",
     ),
     (
         "apps/jbotci-server/src/execution.rs:AdmissionCancellation",
@@ -538,14 +542,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/work.rs:GatedJob",
         "Every start receiver and task handle is a valid submitted test job.",
-    ),
-    (
-        "apps/jbotci-server/src/work.rs:HangFlag",
-        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
-    ),
-    (
-        "apps/jbotci-server/src/work.rs:HangWatch",
-        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
     ),
     (
         "apps/jbotci-server/src/work.rs:QueueSlot",
@@ -1094,10 +1090,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-embeddings/src/lib.rs:FakeBackend",
         "test fake backend is constrained by test construction and used only for fixture packs",
-    ),
-    (
-        "crates/jbotci-embeddings/src/lib.rs:InterruptBeforeBytes",
-        "The model returns one interrupt, then the payload, then one interrupt, then the end. Any step order is a test control.",
     ),
     (
         "crates/jbotci-embeddings/src/lib.rs:LoadedCorpusCacheKey",

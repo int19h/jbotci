@@ -257,23 +257,28 @@ where
 
 /// A reader that returns `ErrorKind::Interrupted` before each byte.
 /// The index is never past the end of the byte slice.
+/// `exhausted` becomes true only after `read` returns `Ok(0)` at the end of `bytes`.
 #[invariant(*index <= bytes.len())]
+#[invariant(!*exhausted || *index == bytes.len())]
 #[derive(Debug, Clone)]
 pub struct InterruptBeforeEachByte {
     bytes: &'static [u8],
     index: usize,
     interrupt: bool,
+    exhausted: bool,
 }
 
 impl InterruptBeforeEachByte {
     /// Start at the beginning of `bytes` with an interrupt before the first byte.
     #[requires(true)]
     #[ensures(ret.index() == 0)]
+    #[ensures(!ret.is_exhausted())]
     pub fn new(bytes: &'static [u8]) -> Self {
         new!(Self {
             bytes,
             index: 0,
             interrupt: true,
+            exhausted: false,
         })
     }
 
@@ -282,6 +287,13 @@ impl InterruptBeforeEachByte {
     #[ensures(ret <= self.bytes.len())]
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// True once `read` has returned `Ok(0)` at end-of-stream.
+    #[requires(true)]
+    #[ensures(ret == self.exhausted)]
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted
     }
 }
 
@@ -304,6 +316,7 @@ impl io::Read for InterruptBeforeEachByte {
             ));
         }
         if self.index >= self.bytes.len() {
+            *self = self.clone().with_data(data! { exhausted: true });
             return Ok(0);
         }
         let byte = self.bytes[self.index];
@@ -463,6 +476,14 @@ impl StopOnceChild {
         self.child.id()
     }
 
+    /// True once the child has been observed to exit, hit a non-interrupt wait
+    /// error, or been stopped.
+    #[requires(true)]
+    #[ensures(ret == self.settled)]
+    pub fn is_settled(&self) -> bool {
+        self.settled
+    }
+
     /// Poll the child once without blocking.
     /// An exit or a non-interrupt poll error marks the child settled.
     #[requires(true)]
@@ -543,6 +564,166 @@ impl Drop for StopOnceChild {
         let _ = self.stop_once();
     }
 }
+
+/// Wall-clock bound for a wait on a blocking worker or background task.
+/// `std::time` is the operating-system clock.
+/// A paused Tokio runtime clock does not move it.
+#[cfg(not(target_arch = "wasm32"))]
+const HANG_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stop flag for the wall-clock hang-guard thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[invariant(true)]
+struct HangFlag {
+    stop: std::sync::Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+/// The wall-clock thread for one hang-guarded wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[invariant(true)]
+struct HangWatch {
+    flag: Arc<HangFlag>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for HangWatch {
+    #[requires(true)]
+    #[ensures(self.thread.is_none())]
+    fn drop(&mut self) {
+        if let Ok(mut stop) = self.flag.stop.lock() {
+            *stop = true;
+            self.flag.wake.notify_one();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Wait until `future` is ready, returning an error text if the 60-second
+/// wall-clock hang guard fires first.
+///
+/// Under a paused clock, this is a hang guard, not a promptness check.
+/// The wall clock runs on its own OS thread outside the Tokio runtime.
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(true)]
+pub async fn try_wait_for_worker<T>(future: impl Future<Output = T>) -> Result<T, &'static str> {
+    let (timeout_tx, timeout_rx) = tokio::sync::oneshot::channel();
+    let flag = Arc::new(HangFlag {
+        stop: std::sync::Mutex::new(false),
+        wake: std::sync::Condvar::new(),
+    });
+    let flag_for_thread = Arc::clone(&flag);
+    let thread = std::thread::spawn(move || {
+        let Ok(mut stop) = flag_for_thread.stop.lock() else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + HANG_LIMIT;
+        loop {
+            if *stop {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                drop(stop);
+                let _ = timeout_tx.send(());
+                return;
+            }
+            match flag_for_thread.wake.wait_timeout(stop, deadline - now) {
+                Ok((next, _)) => stop = next,
+                Err(_) => return,
+            }
+        }
+    });
+    let _watch = HangWatch {
+        flag,
+        thread: Some(thread),
+    };
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        value = &mut future => Ok(value),
+        result = timeout_rx => {
+            match result {
+                Ok(()) => Err("this limit only stops a hang"),
+                Err(_) => Err("the hang limit thread stopped"),
+            }
+        }
+    }
+}
+
+/// Wait until `future` is ready.
+///
+/// A wall clock of 60 seconds runs on its own OS thread outside the paused
+/// runtime. Under a paused clock, this is a hang guard, not a promptness
+/// check: a live blocking task keeps the paused clock still, whereas an idle
+/// paused runtime jumps straight to its next timer. When `future` is still
+/// pending after 60 seconds, panic with a message stating that this limit
+/// only stops a hang.
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(true)]
+pub async fn wait_for_worker<T>(future: impl Future<Output = T>) -> T {
+    try_wait_for_worker(future)
+        .await
+        .unwrap_or_else(|message| panic!("{message}"))
+}
+
+/// Keeps a paused Tokio clock from auto-advancing while work runs outside
+/// the Tokio blocking pool (such as an external OS thread).
+///
+/// Tokio inhibits paused-clock auto-advance while at least one `spawn_blocking`
+/// task is alive. Call [`PausedClockHold::acquire`] before starting the
+/// external work and [`PausedClockHold::release`] (or drop) when done.
+#[cfg(not(target_arch = "wasm32"))]
+#[invariant(release.is_some() == task.is_some())]
+#[derive(Debug)]
+pub struct PausedClockHold {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PausedClockHold {
+    /// Start a live `spawn_blocking` task and wait until it is running.
+    #[requires(true)]
+    #[ensures(ret.release.is_some() && ret.task.is_some())]
+    pub async fn acquire() -> Self {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        wait_for_worker(started_rx)
+            .await
+            .expect("clock hold blocking task started");
+        new!(Self {
+            release: Some(release_tx),
+            task: Some(task),
+        })
+    }
+
+    /// Release the blocking task and wait for it to exit.
+    #[requires(true)]
+    #[ensures(true)]
+    pub async fn release(self) {
+        let data!(PausedClockHold { release, task }) = self.into_data();
+        if let Some(release) = release {
+            let _ = release.send(());
+        }
+        if let Some(task) = task {
+            let _ = wait_for_worker(task).await;
+        }
+    }
+}
+// No manual `Drop` impl is needed (and `bityzba`'s `#[invariant]` generates
+// `into_data(self)`, which forbids `Drop`): dropping `release` disconnects
+// the `mpsc` channel and unblocks `release_rx.recv()`, while dropping `task`
+// detaches the `JoinHandle`.
 
 #[cfg(test)]
 mod tests {
@@ -821,14 +1002,24 @@ mod tests {
         assert_eq!(msg, "worker panicked: boom");
 
         let mut reader = InterruptBeforeEachByte::new(b"x");
+        assert!(!reader.is_exhausted());
         assert_eq!(
             io::Read::read(&mut reader, &mut [0; 1]).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
         assert_eq!(reader.index(), 0);
+        assert!(!reader.is_exhausted());
         let mut buf = [0; 1];
         assert_eq!(io::Read::read(&mut reader, &mut buf).unwrap(), 1);
         assert_eq!(buf, *b"x");
         assert_eq!(reader.index(), 1);
+        assert!(!reader.is_exhausted());
+        assert_eq!(
+            io::Read::read(&mut reader, &mut buf).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(!reader.is_exhausted());
+        assert_eq!(io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+        assert!(reader.is_exhausted());
     }
 }

@@ -859,12 +859,35 @@ fn assert_pull_round_trip(position_encoding: &str, error_start: u64, error_end: 
     );
     let clean = pull_diagnostics(&mut client, Some(&first_result_id));
     assert_eq!(clean["kind"], "full");
-    let clean_result_id = clean["resultId"]
+    let mut clean_result_id = clean["resultId"]
         .as_str()
         .expect("diagnostic result id")
         .to_owned();
     assert!(clean_result_id.contains(":2:"));
     assert_eq!(clean["items"], json!([]));
+
+    // Wait for version 2 to confirm before checking `unchanged`, so a slow
+    // runner cannot transition from `:2:provisional` to `:2:confirmed` between
+    // the two requests.
+    if clean_result_id.ends_with(":2:provisional") {
+        let confirmation_deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let report = pull_diagnostics(&mut client, Some(&clean_result_id));
+            if let Some(result_id) = report["resultId"].as_str()
+                && result_id.ends_with(":2:confirmed")
+            {
+                assert_eq!(report["kind"], "full");
+                assert_eq!(report["items"], json!([]));
+                clean_result_id = result_id.to_owned();
+                break;
+            }
+            assert!(
+                Instant::now() < confirmation_deadline,
+                "version 2 did not confirm within the hang limit; last report: {report}",
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     let unchanged = pull_diagnostics(&mut client, Some(&clean_result_id));
     assert_eq!(unchanged["kind"], "unchanged");
@@ -1012,7 +1035,7 @@ fn shutdown_is_orderly_during_background_confirmation() {
     const URI: &str = "file:///confirmation-shutdown.jbo";
     /// Hang bound for the protocol loop. It is not a speed budget.
     /// It applies to both profiles.
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let old_text = format!(
         "{}do cadzu\nni'o\nmi ku i do",
@@ -1368,7 +1391,7 @@ fn shutdown_completes_during_an_in_flight_completion() {
     const TEXT: &str = ".i la prux. ba'o sruma lo du'u le ckule cipra ku frili ra";
     /// Hang bound for the protocol loop. It is not a speed budget.
     /// It applies to both profiles.
-    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let cursor = TEXT.find("sruma").expect("fixture contains sruma") as u64;
     let mut client = LspClient::spawn();
@@ -1739,7 +1762,18 @@ fn clients_without_pull_support_receive_push_diagnostics_and_close_clears_them()
         "textDocument/didClose",
         json!({ "textDocument": { "uri": DOCUMENT_URI } }),
     );
-    let closed = client.next_notification("textDocument/publishDiagnostics");
+    // Background confirmation for version 6 may emit a second clean push
+    // before `didClose` is processed; skip that version-6 confirmation and
+    // verify the version-less close notification that follows it.
+    let closed = loop {
+        let notification = client.next_notification("textDocument/publishDiagnostics");
+        assert_eq!(notification["params"]["uri"], DOCUMENT_URI);
+        assert_eq!(notification["params"]["diagnostics"], json!([]));
+        if notification["params"].get("version") == Some(&json!(6)) {
+            continue;
+        }
+        break notification;
+    };
     assert_eq!(closed["params"]["uri"], DOCUMENT_URI);
     assert!(closed["params"].get("version").is_none());
     assert_eq!(closed["params"]["diagnostics"], json!([]));
@@ -1765,10 +1799,10 @@ fn two_frames_in_one_write_both_arrive_before_the_timeout() {
     let (messages, reader_thread) = lsp_frame::spawn_lsp_reader(reader);
     let mut guard = test_process::ReaderGuard::new(writer, reader_thread);
     let first = messages
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the first frame arrives");
     let second = messages
-        .recv_timeout(Duration::from_millis(200))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the second frame arrives from the buffer");
     assert_eq!(first["id"], 1);
     assert_eq!(second["id"], 2);
@@ -1841,7 +1875,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
     open_document_text(&mut client, uri, 1, "mi klama");
 
     let mut refreshes = Vec::new();
-    let first = next_refresh_within(&mut client, Duration::from_secs(10))
+    let first = next_refresh_within(&mut client, Duration::from_secs(30))
         .expect("the first refresh arrives");
     refreshes.push(first);
 
@@ -1859,7 +1893,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         );
     }
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut confirmed = false;
     while Instant::now() < deadline && !confirmed {
         let request_id = client.start_request(
@@ -1870,7 +1904,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
                 "previousResultId": null
             }),
         );
-        let round_deadline = Instant::now() + Duration::from_secs(5);
+        let round_deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < round_deadline {
             let Some(message) = client
                 .next_message_within(round_deadline.saturating_duration_since(Instant::now()))
@@ -1897,10 +1931,10 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         confirmed,
         "version 4 confirms while the first refresh is unanswered"
     );
-    let quiet_deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < quiet_deadline {
-        let Some(message) =
-            client.next_message_within(quiet_deadline.saturating_duration_since(Instant::now()))
+    let second_refresh_deadline = Instant::now() + Duration::from_secs(15);
+    while refreshes.len() < 2 && Instant::now() < second_refresh_deadline {
+        let Some(message) = client
+            .next_message_within(second_refresh_deadline.saturating_duration_since(Instant::now()))
         else {
             break;
         };

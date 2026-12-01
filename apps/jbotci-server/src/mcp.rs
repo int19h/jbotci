@@ -1190,7 +1190,7 @@ mod budget_integration_tests {
         })
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn mcp_admission_keeps_the_deadline_from_the_http_boundary() {
