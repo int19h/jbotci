@@ -1245,10 +1245,10 @@ fn append_generated_text_body_entries(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // On a NIhO paragraph, `set_generated_paragraph_statement_connective` replaces any
-    // earlier marker's connective as the reverse loop folds toward index 0, so only the
-    // first leading-I marker's connective survives into the final tree. Skipping the
-    // overwritten connectives avoids charging leaf budget for discarded text.
+    // Known defect (#1183): on a NIhO paragraph, `set_generated_paragraph_statement_connective`
+    // overwrites any connective from later leading-I markers as the reverse loop folds toward
+    // index 0, losing those connectives from the tree output. Skipping overwritten connectives
+    // here only avoids charging leaf budget for text that the tree does not keep.
     let first_paragraph_is_niho = matches!(
         paragraphs,
         Some(generated_model::TextParagraphsSyntax::TextNihoParagraphs(_))
@@ -4279,12 +4279,7 @@ mod tests {
             "a".repeat(1_000)
         );
         for source in [top_level, text_body] {
-            let full = assert_generated_tree_exact_fit_and_short(&source);
-            assert!(
-                full.len() < 300,
-                "discarded connective should not appear in output (len {})",
-                full.len()
-            );
+            assert_generated_tree_exact_fit_and_short(&source);
         }
     }
 
