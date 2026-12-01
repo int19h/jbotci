@@ -24,6 +24,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "iterative worklist step borrowing one validated PlainWordClassification for CLI text formatting",
     ),
     (
+        "crates/jbotci-interrupt/src/process.rs:ChildPoll::Exited",
+        "The variant carries the child's own exit status.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/process.rs:WaitStep::Finished",
+        "The variant carries the status observed before the deadline.",
+    ),
+    (
         "crates/jbotci-output/src/json.rs:ElidedTerminatorFrame::Array",
         "iterative JSON traversal frame accumulating rewritten array elements and max char_end",
     ),

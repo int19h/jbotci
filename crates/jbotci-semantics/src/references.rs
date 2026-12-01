@@ -8344,50 +8344,6 @@ mod tests {
     use jbotci_morphology::segment_words_with_modifiers;
     use jbotci_syntax::{ParseOptions, parse_syntax_tree_generated_model_with_source_and_options};
 
-    /// The place-boundary probe process.
-    ///
-    /// `Drop` reaps it when an assertion fails before the wait loop does.
-    #[invariant(true)]
-    struct PlaceBoundaryProbe {
-        child: std::process::Child,
-    }
-
-    impl PlaceBoundaryProbe {
-        #[requires(true)]
-        #[ensures(true)]
-        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-            self.child.try_wait()
-        }
-
-        #[requires(true)]
-        #[ensures(true)]
-        fn kill_and_wait(&mut self) {
-            self.child
-                .kill()
-                .expect("stop the stalled place-boundary probe");
-            self.child.wait().expect("reap the place-boundary probe");
-        }
-    }
-
-    impl Drop for PlaceBoundaryProbe {
-        #[requires(true)]
-        #[ensures(true)]
-        fn drop(&mut self) {
-            // A panic in the test skips the wait loop.
-            // Reap here, and ignore a second error.
-            match self.child.try_wait() {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                }
-                Err(_) => {
-                    let _ = self.child.wait();
-                }
-            }
-        }
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -8403,8 +8359,11 @@ mod tests {
         // A broken progression loop must not hang the workspace test process.
         // The 30 s figure detects that hang. It is not a speed budget.
         // It applies to both profiles.
-        let mut probe = PlaceBoundaryProbe {
-            child: std::process::Command::new(std::env::current_exe().unwrap())
+        // The child runs both probes in this process and then exits.
+        // There is no grandchild, so the stop signals this one process.
+        // The test proves the probes finish within 30 seconds.
+        let mut probe = xtask_common::stub_io::StopOnceChild::new(
+            std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "references::tests::numbered_place_boundary_probes_finish_within_the_deadline",
@@ -8414,24 +8373,44 @@ mod tests {
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .expect("start the place-boundary probe"),
-        };
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            if let Some(status) = probe.try_wait().expect("read the probe status") {
-                // An empty test filter exits zero. Require proof that both probes ran.
-                assert_eq!(
-                    status.code(),
-                    Some(PROBE_PASSED),
-                    "place-boundary probe failed: {status}"
-                );
-                break;
+        // A signal can interrupt try_wait.
+        // The clock is read after that call returns.
+        // That pass uses the same deadline as a running child.
+        // Any other error fails this test.
+        let status = loop {
+            let poll = probe.poll();
+            let now = std::time::Instant::now();
+            match jbotci_interrupt::wait_step(poll, now, deadline).into_data() {
+                jbotci_interrupt::WaitStepData::Finished(status) => break status,
+                jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
+                jbotci_interrupt::WaitStepData::TimedOut => {
+                    match probe.stop_once().and_then(|reap| reap.failure_text()) {
+                        Some(error) => panic!(
+                            "The place-boundary probe did not finish within 30 seconds. The stop failed: {error}"
+                        ),
+                        None => {
+                            panic!("The place-boundary probe did not finish within 30 seconds.")
+                        }
+                    }
+                }
+                jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
+                    // The late poll already reaped the child and marked `probe` settled.
+                    panic!("The place-boundary probe did not finish within 30 seconds.")
+                }
+                jbotci_interrupt::WaitStepData::Failed(poll_error) => {
+                    // The failed poll already marked `probe` settled so Drop will not kill a possibly reused pid.
+                    panic!("the place-boundary probe status failed: {poll_error}")
+                }
             }
-            if std::time::Instant::now() >= deadline {
-                probe.kill_and_wait();
-                panic!("The place-boundary probe did not finish within 30 seconds.");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        };
+        // An empty test filter exits zero. Require proof that both probes ran.
+        assert_eq!(
+            status.code(),
+            Some(PROBE_PASSED),
+            "place-boundary probe failed: {status}"
+        );
     }
 
     #[requires(true)]
