@@ -3219,7 +3219,13 @@ mod tests {
                 released: Arc::clone(&released),
                 released_tx: Mutex::new(Some(released_tx)),
             });
-            let deadline = Instant::now() + Duration::from_secs(1);
+            // Use a far deadline (1 hour) because the embedding worker runs on
+            // a plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock. Advancing
+            // the paused clock by the same duration after start triggers the
+            // timeout instantaneously.
+            let timeout = Duration::from_secs(3600);
+            let deadline = Instant::now() + timeout;
             let search = {
                 let services = services.clone();
                 let keepalive = Arc::clone(&keepalive);
@@ -3238,7 +3244,7 @@ mod tests {
             wait_for_worker(started_rx)
                 .await
                 .expect("the search had started");
-            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::advance(timeout).await;
             let outcome = join_ready(search, "the caller stopped waiting").await;
             assert_eq!(
                 outcome,
@@ -3291,16 +3297,20 @@ mod tests {
                     }
                 },
             );
+            // Use a far deadline (1 hour) because the embedding worker runs on
+            // a plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock. Advancing
+            // the paused clock by the same duration after start triggers the
+            // timeout instantaneously.
+            let timeout = Duration::from_secs(3600);
             let during_load = {
                 let services = services.clone();
-                tokio::spawn(
-                    async move { hits_with_deadline(&services, Duration::from_secs(1)).await },
-                )
+                tokio::spawn(async move { hits_with_deadline(&services, timeout).await })
             };
             wait_for_worker(started_rx)
                 .await
                 .expect("the cold model load started");
-            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::advance(timeout).await;
             let during_load = join_ready(during_load, "caller timed out during cold load").await;
             assert_eq!(
                 during_load,
