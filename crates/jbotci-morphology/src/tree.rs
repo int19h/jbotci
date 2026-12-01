@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bityzba::{data, invariant};
 use jbotci_source::SourceSpan;
 use jbotci_tree::tree_model;
+use serde::Deserialize;
 use vec1::Vec1;
 
 use crate::{Cmavo, Phonemes, Selmaho};

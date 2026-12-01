@@ -13197,9 +13197,7 @@ mod tests {
                 assert!(debug_text.starts_with("Span {"));
                 let encoded = serde_json::to_string(&web_fragment)
                     .expect("deep GentufaBracketFragment encodes");
-                let mut deserializer = serde_json::Deserializer::from_str(&encoded);
-                deserializer.disable_recursion_limit();
-                let decoded = GentufaBracketFragment::deserialize(&mut deserializer)
+                let decoded: GentufaBracketFragment = jbotci_tree::deserialize_json_str(&encoded)
                     .expect("deep GentufaBracketFragment decodes");
                 assert_eq!(web_fragment, decoded);
                 drop(decoded);

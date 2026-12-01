@@ -27,7 +27,11 @@ pub mod serde_support;
 pub mod view;
 
 #[doc(hidden)]
-pub use serde_support::{FieldIndexSeed, GuardedIgnoredAny, VariantIndexSeed};
+pub use serde_support::GuardedIgnoredAny;
+pub use serde_support::{
+    GuardedJsonValue, deserialize_json_slice, deserialize_json_str, deserialize_json_value_ref,
+    drop_json_value,
+};
 
 /// Run one tree step on a stack that can hold the next frame.
 ///
@@ -132,6 +136,7 @@ pub fn with_tree_stack_unit(mut body: impl FnMut()) {
 }
 
 #[invariant(true)]
+#[derive(Deserialize)]
 pub struct Chain<E, Links> {
     pub first: E,
     pub links: Links,
@@ -147,81 +152,6 @@ impl<E: Serialize, Links: Serialize> Serialize for Chain<E, Links> {
             state.serialize_field("first", &self.first)?;
             state.serialize_field("links", &self.links)?;
             state.end()
-        })
-    }
-}
-
-impl<'de, E: Deserialize<'de>, Links: Deserialize<'de>> Deserialize<'de> for Chain<E, Links> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        const FIELDS: &[&str] = &["first", "links"];
-
-        #[invariant(true)]
-        struct ChainVisitor<E, Links>(std::marker::PhantomData<fn() -> Chain<E, Links>>);
-
-        impl<'de, E: Deserialize<'de>, Links: Deserialize<'de>> serde::de::Visitor<'de>
-            for ChainVisitor<E, Links>
-        {
-            type Value = Chain<E, Links>;
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("struct Chain")
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let first = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-                let links = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                Ok(Chain { first, links })
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut first: Option<E> = None;
-                let mut links: Option<Links> = None;
-                while let Some(field) = map.next_key_seed(FieldIndexSeed { names: FIELDS })? {
-                    match field {
-                        Some(0) => {
-                            if first.is_some() {
-                                return Err(serde::de::Error::duplicate_field("first"));
-                            }
-                            first = Some(map.next_value()?);
-                        }
-                        Some(1) => {
-                            if links.is_some() {
-                                return Err(serde::de::Error::duplicate_field("links"));
-                            }
-                            links = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<GuardedIgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(Chain {
-                    first: first.ok_or_else(|| serde::de::Error::missing_field("first"))?,
-                    links: links.ok_or_else(|| serde::de::Error::missing_field("links"))?,
-                })
-            }
-        }
-
-        with_tree_stack(|| {
-            deserializer.deserialize_struct("Chain", FIELDS, ChainVisitor(std::marker::PhantomData))
         })
     }
 }
@@ -468,33 +398,17 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
     #[ensures(true)]
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         const FIELDS: &[&str] = &["kind", "value"];
-        const VARIANTS: &[&str] = &["valid", "error", "prefix"];
 
         #[invariant(true)]
         #[invariant(::Valid => true)]
         #[invariant(::Error => true)]
         #[invariant(::Prefix => true)]
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
         enum RecoveredKind {
             Valid,
             Error,
             Prefix,
-        }
-
-        impl<'de> Deserialize<'de> for RecoveredKind {
-            #[requires(true)]
-            #[ensures(true)]
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                match serde::de::DeserializeSeed::deserialize(
-                    VariantIndexSeed { names: VARIANTS },
-                    deserializer,
-                )? {
-                    0 => Ok(Self::Valid),
-                    1 => Ok(Self::Error),
-                    2 => Ok(Self::Prefix),
-                    _ => unreachable!(),
-                }
-            }
         }
 
         #[invariant(true)]
@@ -547,11 +461,11 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
             ) -> Result<Self::Value, A::Error> {
                 let mut kind: Option<RecoveredKind> = None;
                 let mut decoded: Option<Recovered<T, E>> = None;
-                let mut buffered: Option<serde_support::GuardedBufferedValue> = None;
+                let mut buffered: Option<GuardedJsonValue> = None;
 
-                while let Some(field) = map.next_key_seed(FieldIndexSeed { names: FIELDS })? {
-                    match field {
-                        Some(0) => {
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "kind" => {
                             if kind.is_some() {
                                 return Err(serde::de::Error::duplicate_field("kind"));
                             }
@@ -559,7 +473,7 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
                             kind = Some(parsed_kind);
                             if let Some(raw_value) = buffered.take() {
                                 let de =
-                                    serde_support::GuardedBufferedValueDeserializer::new(raw_value);
+                                    serde_support::GuardedJsonValueDeserializer::new(raw_value);
                                 decoded = Some(match parsed_kind {
                                     RecoveredKind::Valid => {
                                         Recovered::Valid(Box::<T>::deserialize(de)?)
@@ -571,7 +485,7 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
                                 });
                             }
                         }
-                        Some(1) => {
+                        "value" => {
                             if decoded.is_some() || buffered.is_some() {
                                 return Err(serde::de::Error::duplicate_field("value"));
                             }
@@ -658,6 +572,7 @@ impl<T: fmt::Debug, E: fmt::Debug> fmt::Debug for Recovered<T, E> {
 ///
 /// The non-empty error-list invariant is encoded by `Vec1`.
 #[invariant(true)]
+#[derive(Deserialize)]
 pub struct RecoveredPrefix<T, E> {
     pub errors: Vec1<E>,
     pub value: Box<T>,
@@ -673,87 +588,6 @@ impl<T: Serialize, E: Serialize> Serialize for RecoveredPrefix<T, E> {
             state.serialize_field("errors", &self.errors)?;
             state.serialize_field("value", &self.value)?;
             state.end()
-        })
-    }
-}
-
-impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for RecoveredPrefix<T, E> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        const FIELDS: &[&str] = &["errors", "value"];
-
-        #[invariant(true)]
-        struct RecoveredPrefixVisitor<T, E>(
-            std::marker::PhantomData<fn() -> RecoveredPrefix<T, E>>,
-        );
-
-        impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> serde::de::Visitor<'de>
-            for RecoveredPrefixVisitor<T, E>
-        {
-            type Value = RecoveredPrefix<T, E>;
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("struct RecoveredPrefix")
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let errors = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-                let value = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                Ok(RecoveredPrefix { errors, value })
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut errors: Option<Vec1<E>> = None;
-                let mut value: Option<Box<T>> = None;
-                while let Some(field) = map.next_key_seed(FieldIndexSeed { names: FIELDS })? {
-                    match field {
-                        Some(0) => {
-                            if errors.is_some() {
-                                return Err(serde::de::Error::duplicate_field("errors"));
-                            }
-                            errors = Some(map.next_value()?);
-                        }
-                        Some(1) => {
-                            if value.is_some() {
-                                return Err(serde::de::Error::duplicate_field("value"));
-                            }
-                            value = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<GuardedIgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(RecoveredPrefix {
-                    errors: errors.ok_or_else(|| serde::de::Error::missing_field("errors"))?,
-                    value: value.ok_or_else(|| serde::de::Error::missing_field("value"))?,
-                })
-            }
-        }
-
-        with_tree_stack(|| {
-            deserializer.deserialize_struct(
-                "RecoveredPrefix",
-                FIELDS,
-                RecoveredPrefixVisitor(std::marker::PhantomData),
-            )
         })
     }
 }
@@ -2297,7 +2131,8 @@ mod tests {
             })
         );
 
-        let round_trip: TreePath = serde_json::from_value(value).expect("path deserializes");
+        let round_trip: TreePath =
+            crate::deserialize_json_value_ref(&value).expect("path deserializes");
         assert_eq!(round_trip, path);
     }
 
@@ -2436,9 +2271,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn released_variant_is_rejected_by_serde() {
-        assert!(serde_json::from_str::<Recovered<u8, u8>>(r#"{"kind":"released"}"#).is_err());
         assert!(
-            serde_json::from_str::<Recovered<u8, u8>>(r#"{"kind":"released","value":null}"#)
+            crate::deserialize_json_str::<Recovered<u8, u8>>(r#"{"kind":"released"}"#).is_err()
+        );
+        assert!(
+            crate::deserialize_json_str::<Recovered<u8, u8>>(r#"{"kind":"released","value":null}"#)
                 .is_err()
         );
         let released = Recovered::<u8, u8>::Released(ReleasedSlot::new());
@@ -2922,12 +2759,10 @@ mod deep_drop {
     #[bityzba::requires(true)]
     #[bityzba::ensures(true)]
     fn recovered_deserialize_handles_deep_trees_both_key_orders_and_unknown_fields_on_2mib_stack() {
-        use std::fmt;
-
-        use crate::{FieldIndexSeed, GuardedIgnoredAny, Recovered, with_tree_stack};
+        use crate::{Recovered, deserialize_json_str, with_tree_stack};
 
         #[invariant(true)]
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
         struct DeepRecoveredLink {
             next: Option<Recovered<DeepRecoveredLink, String>>,
         }
@@ -2941,62 +2776,6 @@ mod deep_drop {
                     let mut state = serializer.serialize_struct("DeepRecoveredLink", 1)?;
                     state.serialize_field("next", &self.next)?;
                     state.end()
-                })
-            }
-        }
-
-        impl<'de> Deserialize<'de> for DeepRecoveredLink {
-            #[requires(true)]
-            #[ensures(true)]
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                const FIELDS: &[&str] = &["next"];
-
-                #[invariant(true)]
-                struct DeepRecoveredLinkVisitor;
-
-                impl<'de> serde::de::Visitor<'de> for DeepRecoveredLinkVisitor {
-                    type Value = DeepRecoveredLink;
-
-                    #[requires(true)]
-                    #[ensures(true)]
-                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                        formatter.write_str("struct DeepRecoveredLink")
-                    }
-
-                    #[requires(true)]
-                    #[ensures(true)]
-                    fn visit_map<A: serde::de::MapAccess<'de>>(
-                        self,
-                        mut map: A,
-                    ) -> Result<Self::Value, A::Error> {
-                        let mut next = None;
-                        while let Some(field) =
-                            map.next_key_seed(FieldIndexSeed { names: FIELDS })?
-                        {
-                            match field {
-                                Some(0) => {
-                                    if next.is_some() {
-                                        return Err(serde::de::Error::duplicate_field("next"));
-                                    }
-                                    next = Some(map.next_value()?);
-                                }
-                                _ => {
-                                    let _ = map.next_value::<GuardedIgnoredAny>()?;
-                                }
-                            }
-                        }
-                        Ok(DeepRecoveredLink {
-                            next: next.ok_or_else(|| serde::de::Error::missing_field("next"))?,
-                        })
-                    }
-                }
-
-                with_tree_stack(|| {
-                    deserializer.deserialize_struct(
-                        "DeepRecoveredLink",
-                        FIELDS,
-                        DeepRecoveredLinkVisitor,
-                    )
                 })
             }
         }
@@ -3017,27 +2796,24 @@ mod deep_drop {
             .stack_size(2 * 1024 * 1024)
             .spawn(|| {
                 let depth = 4_000usize;
-                // 1. Standard key order: `"kind"` before `"value"`.
-                let mut kind_first = String::from("{\"next\":null}");
+                // 1. Standard key order: `"kind"` before `"value"`, with an omitted
+                // `Option` field `{}` at the leaf matching derived `Deserialize`.
+                let mut kind_first = String::from("{}");
                 for _ in 0..depth {
                     kind_first =
                         format!("{{\"next\":{{\"kind\":\"valid\",\"value\":{kind_first}}}}}");
                 }
-                let mut de = serde_json::Deserializer::from_str(&kind_first);
-                de.disable_recursion_limit();
-                let decoded_kind_first = DeepRecoveredLink::deserialize(&mut de)
+                let decoded_kind_first: DeepRecoveredLink = deserialize_json_str(&kind_first)
                     .expect("deep Recovered kind-first decodes on 2 MiB stack");
 
                 // 2. Reversed key order: `"value"` before `"kind"`, exercising
-                // `GuardedBufferedValue` without `serde::__private::de::Content`.
+                // `GuardedJsonValueDeserializer` without `serde::__private::de::Content`.
                 let mut value_first = String::from("{\"next\":null}");
                 for _ in 0..depth {
                     value_first =
                         format!("{{\"next\":{{\"value\":{value_first},\"kind\":\"valid\"}}}}");
                 }
-                let mut de = serde_json::Deserializer::from_str(&value_first);
-                de.disable_recursion_limit();
-                let decoded_value_first = DeepRecoveredLink::deserialize(&mut de)
+                let decoded_value_first: DeepRecoveredLink = deserialize_json_str(&value_first)
                     .expect("deep Recovered value-first decodes on 2 MiB stack");
                 assert_eq!(decoded_kind_first, decoded_value_first);
 
@@ -3046,10 +2822,9 @@ mod deep_drop {
                 let with_unknown = format!(
                     "{{\"kind\":\"valid\",\"unknown\":{deep_unknown},\"value\":{{\"next\":null}}}}"
                 );
-                let mut de = serde_json::Deserializer::from_str(&with_unknown);
-                de.disable_recursion_limit();
-                let decoded_unknown = Recovered::<DeepRecoveredLink, String>::deserialize(&mut de)
-                    .expect("Recovered skips deep unknown field on 2 MiB stack");
+                let decoded_unknown: Recovered<DeepRecoveredLink, String> =
+                    deserialize_json_str(&with_unknown)
+                        .expect("Recovered skips deep unknown field on 2 MiB stack");
                 assert_eq!(
                     decoded_unknown,
                     Recovered::Valid(Box::new(DeepRecoveredLink { next: None }))
@@ -3057,9 +2832,10 @@ mod deep_drop {
 
                 // 4. `"released"` must still be rejected (including when `"value"` precedes `"kind"`).
                 let released_json = format!("{{\"value\":{deep_unknown},\"kind\":\"released\"}}");
-                let mut de = serde_json::Deserializer::from_str(&released_json);
-                de.disable_recursion_limit();
-                assert!(Recovered::<DeepRecoveredLink, String>::deserialize(&mut de).is_err());
+                assert!(
+                    deserialize_json_str::<Recovered<DeepRecoveredLink, String>>(&released_json)
+                        .is_err()
+                );
 
                 drop(decoded_kind_first);
                 drop(decoded_value_first);

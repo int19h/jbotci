@@ -86,8 +86,6 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
         // Deserialize directly via MapAccess instead of `#[serde(tag = "kind")]`
         // so deep `Token` payloads inside `SkippedTokens` do not buffer through
         // `serde::__private::de::Content` without stack growth.
-        const FIELDS: &[&str] = &["kind", "error_index", "tokens", "span", "expected"];
-
         #[invariant(true)]
         struct SyntaxRecoveryItemVisitor;
 
@@ -112,35 +110,33 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
                 let mut span: Option<Arc<jbotci_source::SourceSpan>> = None;
                 let mut expected: Option<String> = None;
 
-                while let Some(field) =
-                    map.next_key_seed(jbotci_tree::FieldIndexSeed { names: FIELDS })?
-                {
-                    match field {
-                        Some(0) => {
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "kind" => {
                             if kind.is_some() {
                                 return Err(serde::de::Error::duplicate_field("kind"));
                             }
                             kind = Some(map.next_value()?);
                         }
-                        Some(1) => {
+                        "error_index" => {
                             if error_index.is_some() {
                                 return Err(serde::de::Error::duplicate_field("error_index"));
                             }
                             error_index = Some(map.next_value()?);
                         }
-                        Some(2) => {
+                        "tokens" => {
                             if tokens.is_some() {
                                 return Err(serde::de::Error::duplicate_field("tokens"));
                             }
                             tokens = Some(map.next_value()?);
                         }
-                        Some(3) => {
+                        "span" => {
                             if span.is_some() {
                                 return Err(serde::de::Error::duplicate_field("span"));
                             }
                             span = Some(map.next_value()?);
                         }
-                        Some(4) => {
+                        "expected" => {
                             if expected.is_some() {
                                 return Err(serde::de::Error::duplicate_field("expected"));
                             }
@@ -561,6 +557,7 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
         && crate::is_indicator_word(indicator)
         && nai_bahe.iter().all(is_bahe_modifier_word)
         && nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
+#[derive(Deserialize)]
 pub enum WithIndicators<T> {
     Plain(T),
     Emphasized {
@@ -637,266 +634,6 @@ impl<T: Serialize> Serialize for WithIndicators<T> {
         S: Serializer,
     {
         self.as_data().serialize(serializer)
-    }
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for WithIndicatorsData<T> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        const VARIANTS: &[&str] = &["Plain", "Emphasized", "WithIndicator"];
-        const EMPHASIZED_FIELDS: &[&str] = &["bahe", "extra_bahe", "word_like"];
-        const WITH_INDICATOR_FIELDS: &[&str] =
-            &["base", "indicator_bahe", "indicator", "nai_bahe", "nai"];
-
-        #[invariant(true)]
-        struct EmphasizedVisitor<T>(std::marker::PhantomData<fn() -> WithIndicatorsData<T>>);
-
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for EmphasizedVisitor<T> {
-            type Value = WithIndicatorsData<T>;
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("struct variant WithIndicatorsData::Emphasized")
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let bahe = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-                let extra_bahe = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                let word_like = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
-                Ok(WithIndicatorsData::Emphasized {
-                    bahe,
-                    extra_bahe,
-                    word_like,
-                })
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut bahe = None;
-                let mut extra_bahe = None;
-                let mut word_like = None;
-                while let Some(field) = map.next_key_seed(jbotci_tree::FieldIndexSeed {
-                    names: EMPHASIZED_FIELDS,
-                })? {
-                    match field {
-                        Some(0) => {
-                            if bahe.is_some() {
-                                return Err(serde::de::Error::duplicate_field("bahe"));
-                            }
-                            bahe = Some(map.next_value()?);
-                        }
-                        Some(1) => {
-                            if extra_bahe.is_some() {
-                                return Err(serde::de::Error::duplicate_field("extra_bahe"));
-                            }
-                            extra_bahe = Some(map.next_value()?);
-                        }
-                        Some(2) => {
-                            if word_like.is_some() {
-                                return Err(serde::de::Error::duplicate_field("word_like"));
-                            }
-                            word_like = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<jbotci_tree::GuardedIgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(WithIndicatorsData::Emphasized {
-                    bahe: bahe.ok_or_else(|| serde::de::Error::missing_field("bahe"))?,
-                    extra_bahe: extra_bahe
-                        .ok_or_else(|| serde::de::Error::missing_field("extra_bahe"))?,
-                    word_like: word_like
-                        .ok_or_else(|| serde::de::Error::missing_field("word_like"))?,
-                })
-            }
-        }
-
-        #[invariant(true)]
-        struct WithIndicatorVisitor<T>(std::marker::PhantomData<fn() -> WithIndicatorsData<T>>);
-
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for WithIndicatorVisitor<T> {
-            type Value = WithIndicatorsData<T>;
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("struct variant WithIndicatorsData::WithIndicator")
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let base = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-                let indicator_bahe = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                let indicator = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
-                let nai_bahe = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(3, &self))?;
-                let nai = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(4, &self))?;
-                Ok(WithIndicatorsData::WithIndicator {
-                    base,
-                    indicator_bahe,
-                    indicator,
-                    nai_bahe,
-                    nai,
-                })
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut base = None;
-                let mut indicator_bahe = None;
-                let mut indicator = None;
-                let mut nai_bahe = None;
-                let mut nai = None;
-                while let Some(field) = map.next_key_seed(jbotci_tree::FieldIndexSeed {
-                    names: WITH_INDICATOR_FIELDS,
-                })? {
-                    match field {
-                        Some(0) => {
-                            if base.is_some() {
-                                return Err(serde::de::Error::duplicate_field("base"));
-                            }
-                            base = Some(map.next_value()?);
-                        }
-                        Some(1) => {
-                            if indicator_bahe.is_some() {
-                                return Err(serde::de::Error::duplicate_field("indicator_bahe"));
-                            }
-                            indicator_bahe = Some(map.next_value()?);
-                        }
-                        Some(2) => {
-                            if indicator.is_some() {
-                                return Err(serde::de::Error::duplicate_field("indicator"));
-                            }
-                            indicator = Some(map.next_value()?);
-                        }
-                        Some(3) => {
-                            if nai_bahe.is_some() {
-                                return Err(serde::de::Error::duplicate_field("nai_bahe"));
-                            }
-                            nai_bahe = Some(map.next_value()?);
-                        }
-                        Some(4) => {
-                            if nai.is_some() {
-                                return Err(serde::de::Error::duplicate_field("nai"));
-                            }
-                            nai = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<jbotci_tree::GuardedIgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(WithIndicatorsData::WithIndicator {
-                    base: base.ok_or_else(|| serde::de::Error::missing_field("base"))?,
-                    indicator_bahe: indicator_bahe
-                        .ok_or_else(|| serde::de::Error::missing_field("indicator_bahe"))?,
-                    indicator: indicator
-                        .ok_or_else(|| serde::de::Error::missing_field("indicator"))?,
-                    nai_bahe: nai_bahe
-                        .ok_or_else(|| serde::de::Error::missing_field("nai_bahe"))?,
-                    nai: nai.ok_or_else(|| serde::de::Error::missing_field("nai"))?,
-                })
-            }
-        }
-
-        #[invariant(true)]
-        struct WithIndicatorsDataVisitor<T>(
-            std::marker::PhantomData<fn() -> WithIndicatorsData<T>>,
-        );
-
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for WithIndicatorsDataVisitor<T> {
-            type Value = WithIndicatorsData<T>;
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("enum WithIndicatorsData")
-            }
-
-            #[requires(true)]
-            #[ensures(true)]
-            fn visit_enum<A: serde::de::EnumAccess<'de>>(
-                self,
-                data: A,
-            ) -> Result<Self::Value, A::Error> {
-                let (variant_index, variant) =
-                    data.variant_seed(jbotci_tree::VariantIndexSeed { names: VARIANTS })?;
-                match variant_index {
-                    0 => Ok(WithIndicatorsData::Plain(
-                        serde::de::VariantAccess::newtype_variant(variant)?,
-                    )),
-                    1 => serde::de::VariantAccess::struct_variant(
-                        variant,
-                        EMPHASIZED_FIELDS,
-                        EmphasizedVisitor(std::marker::PhantomData),
-                    ),
-                    2 => serde::de::VariantAccess::struct_variant(
-                        variant,
-                        WITH_INDICATOR_FIELDS,
-                        WithIndicatorVisitor(std::marker::PhantomData),
-                    ),
-                    _ => unreachable!(),
-                }
-            }
-        }
-
-        jbotci_tree::with_tree_stack(|| {
-            deserializer.deserialize_enum(
-                "WithIndicatorsData",
-                VARIANTS,
-                WithIndicatorsDataVisitor(std::marker::PhantomData),
-            )
-        })
-    }
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for WithIndicators<T> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let data = WithIndicatorsData::<T>::deserialize(deserializer)?;
-        Self::try_from_data(data).map_err(serde::de::Error::custom)
     }
 }
 

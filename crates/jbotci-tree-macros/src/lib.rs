@@ -867,6 +867,7 @@ fn recovered_with_free_modifiers(emit: bool) -> proc_macro2::TokenStream {
         // its nodes has to be able to share this sequence too; it is carried by
         // every word in the tree. The default keeps every existing
         // single-argument use compiling unchanged.
+        #[derive(::serde::Deserialize)]
         pub struct WithFreeModifiers<T, F = Recovered<FreeModifierSyntax>> {
             pub value: T,
             pub free_modifiers: Vec<F>,
@@ -880,69 +881,6 @@ fn recovered_with_free_modifiers(emit: bool) -> proc_macro2::TokenStream {
                     state.serialize_field("value", &self.value)?;
                     state.serialize_field("free_modifiers", &self.free_modifiers)?;
                     state.end()
-                })
-            }
-        }
-
-        impl<'de, T: ::serde::Deserialize<'de>, F: ::serde::Deserialize<'de>> ::serde::Deserialize<'de> for WithFreeModifiers<T, F> {
-            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> ::core::result::Result<Self, D::Error> {
-                const FIELDS: &[&str] = &["value", "free_modifiers"];
-                struct WithFreeModifiersVisitor<T, F>(::core::marker::PhantomData<fn() -> WithFreeModifiers<T, F>>);
-                impl<'de, T: ::serde::Deserialize<'de>, F: ::serde::Deserialize<'de>> ::serde::de::Visitor<'de> for WithFreeModifiersVisitor<T, F> {
-                    type Value = WithFreeModifiers<T, F>;
-
-                    fn expecting(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        formatter.write_str("struct WithFreeModifiers")
-                    }
-
-                    fn visit_seq<A: ::serde::de::SeqAccess<'de>>(self, mut seq: A) -> ::core::result::Result<Self::Value, A::Error> {
-                        let value = ::serde::de::SeqAccess::next_element(&mut seq)?
-                            .ok_or_else(|| ::serde::de::Error::invalid_length(0, &self))?;
-                        let free_modifiers = ::serde::de::SeqAccess::next_element(&mut seq)?
-                            .ok_or_else(|| ::serde::de::Error::invalid_length(1, &self))?;
-                        ::core::result::Result::Ok(WithFreeModifiers { value, free_modifiers })
-                    }
-
-                    fn visit_map<A: ::serde::de::MapAccess<'de>>(self, mut map: A) -> ::core::result::Result<Self::Value, A::Error> {
-                        let mut value = ::core::option::Option::None;
-                        let mut free_modifiers = ::core::option::Option::None;
-                        while let ::core::option::Option::Some(field) =
-                            ::serde::de::MapAccess::next_key_seed(
-                                &mut map,
-                                ::jbotci_tree::FieldIndexSeed { names: FIELDS },
-                            )?
-                        {
-                            match field {
-                                ::core::option::Option::Some(0) => {
-                                    if value.is_some() {
-                                        return ::core::result::Result::Err(::serde::de::Error::duplicate_field("value"));
-                                    }
-                                    value = ::core::option::Option::Some(::serde::de::MapAccess::next_value(&mut map)?);
-                                }
-                                ::core::option::Option::Some(1) => {
-                                    if free_modifiers.is_some() {
-                                        return ::core::result::Result::Err(::serde::de::Error::duplicate_field("free_modifiers"));
-                                    }
-                                    free_modifiers = ::core::option::Option::Some(::serde::de::MapAccess::next_value(&mut map)?);
-                                }
-                                _ => {
-                                    let _ = ::serde::de::MapAccess::next_value::<::jbotci_tree::GuardedIgnoredAny>(&mut map)?;
-                                }
-                            }
-                        }
-                        ::core::result::Result::Ok(WithFreeModifiers {
-                            value: value.ok_or_else(|| ::serde::de::Error::missing_field("value"))?,
-                            free_modifiers: free_modifiers.ok_or_else(|| ::serde::de::Error::missing_field("free_modifiers"))?,
-                        })
-                    }
-                }
-                ::jbotci_tree::with_tree_stack(|| {
-                    ::serde::Deserializer::deserialize_struct(
-                        deserializer,
-                        "WithFreeModifiers",
-                        FIELDS,
-                        WithFreeModifiersVisitor(::core::marker::PhantomData),
-                    )
                 })
             }
         }

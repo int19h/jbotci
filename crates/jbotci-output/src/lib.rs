@@ -591,24 +591,8 @@ impl Default for TreeRenderOptions {
     }
 }
 
-/// Tears down a `serde_json::Value` iteratively so deeply nested JSON trees
-/// cannot overflow the thread stack on drop.
-#[requires(true)]
-#[ensures(true)]
-pub fn drop_json_value(value: Value) {
-    let mut pending = vec![value];
-    while let Some(current) = pending.pop() {
-        match current {
-            Value::Array(items) => pending.extend(items),
-            Value::Object(entries) => {
-                for (_, child) in entries {
-                    pending.push(child);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-        }
-    }
-}
+pub(crate) use jbotci_tree::GuardedJsonValue;
+pub use jbotci_tree::drop_json_value;
 
 /// Compares two `serde_json::Value` trees iteratively so deeply nested JSON
 /// trees cannot overflow the thread stack during equality checks.
@@ -644,10 +628,7 @@ pub fn json_values_eq(left: &Value, right: &Value) -> bool {
 #[requires(true)]
 #[ensures(true)]
 pub fn deserialize_json_value_from_slice(bytes: &[u8]) -> Result<Value, OutputError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    deserializer.disable_recursion_limit();
-    Value::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
-        .map_err(|error| OutputError::Json(error.to_string()))
+    jbotci_tree::deserialize_json_slice(bytes).map_err(|error| OutputError::Json(error.to_string()))
 }
 
 /// Serializes any `Serialize` value into a `serde_json::Value` using dynamic
@@ -662,44 +643,6 @@ pub fn serialize_to_json_value<T: Serialize>(value: &T) -> Result<Value, OutputE
         .serialize(serializer)
         .map_err(|source| OutputError::Json(source.to_string()))?;
     deserialize_json_value_from_slice(&bytes)
-}
-
-#[invariant(true)]
-pub(crate) struct GuardedJsonValue(Value);
-
-impl GuardedJsonValue {
-    #[requires(true)]
-    #[ensures(true)]
-    pub(crate) fn new(value: Value) -> Self {
-        Self(value)
-    }
-}
-
-impl std::ops::Deref for GuardedJsonValue {
-    type Target = Value;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for GuardedJsonValue {
-    #[requires(true)]
-    #[ensures(true)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl Drop for GuardedJsonValue {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        let value = std::mem::replace(&mut self.0, Value::Null);
-        drop_json_value(value);
-    }
 }
 
 /// Serialize a projection before its JSON buffer can exceed the limit.
@@ -2553,9 +2496,7 @@ mod bounded_output_tests {
                 }
                 let encoded =
                     serde_json::to_string(&fragment).expect("deep BracketSourceFragment encodes");
-                let mut deserializer = serde_json::Deserializer::from_str(&encoded);
-                deserializer.disable_recursion_limit();
-                let decoded = BracketSourceFragment::deserialize(&mut deserializer)
+                let decoded: BracketSourceFragment = jbotci_tree::deserialize_json_str(&encoded)
                     .expect("deep BracketSourceFragment decodes");
                 assert_eq!(fragment, decoded);
                 drop(decoded);

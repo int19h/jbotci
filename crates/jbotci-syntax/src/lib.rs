@@ -6089,10 +6089,8 @@ mod tests {
                 );
                 let recovered_json = serde_json::to_string(&recovered_tree)
                     .expect("recovered generated model serializes on 2 MiB stack");
-                let mut de = serde_json::Deserializer::from_str(&recovered_json);
-                de.disable_recursion_limit();
-                let decoded_recovered =
-                    crate::generated_model::recovered::TextSyntax::deserialize(&mut de)
+                let decoded_recovered: crate::generated_model::recovered::TextSyntax =
+                    jbotci_tree::deserialize_json_str(&recovered_json)
                         .expect("recovered generated model deserializes on 2 MiB stack");
                 assert_eq!(decoded_recovered, recovered_tree);
                 drop(decoded_recovered);
@@ -6118,10 +6116,9 @@ mod tests {
                 });
                 let item_json = serde_json::to_string(&item)
                     .expect("deep SyntaxRecoveryItem serializes on 2 MiB stack");
-                let mut de = serde_json::Deserializer::from_str(&item_json);
-                de.disable_recursion_limit();
-                let decoded_item = tree::SyntaxRecoveryItem::deserialize(&mut de)
-                    .expect("deep SyntaxRecoveryItem deserializes on 2 MiB stack");
+                let decoded_item: tree::SyntaxRecoveryItem =
+                    jbotci_tree::deserialize_json_str(&item_json)
+                        .expect("deep SyntaxRecoveryItem deserializes on 2 MiB stack");
                 assert_eq!(decoded_item, item);
                 drop(decoded_item);
                 drop(item);
@@ -6131,5 +6128,59 @@ mod tests {
         handle
             .join()
             .expect("2 MiB syntax serde thread completed without stack overflow");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn omitted_option_fields_decode_as_none_for_with_indicator_and_recovered_models() {
+        // 1. A `WithIndicator` object with no `"nai"` key decodes with `nai: None`,
+        // matching serde's derived `Deserialize` on main.
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi ui").expect("mi ui segments");
+        assert_eq!(words.len(), 2);
+        let ui = words[1].bare_word().expect("ui word").clone();
+        let token = tree::Token::with_indicator(tree::Token::bare(words[0].clone()), ui, None);
+        let mut value = serde_json::to_value(token.as_indicators()).expect("serialize indicator");
+        let indicator_obj = value
+            .as_object_mut()
+            .and_then(|map| map.get_mut("WithIndicator"))
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("WithIndicator object");
+        assert!(indicator_obj.remove("nai").is_some());
+        let without_nai = serde_json::to_string(&value).expect("serialize without nai");
+        let decoded_indicator: tree::WithIndicators<jbotci_morphology::WordLike> =
+            jbotci_tree::deserialize_json_str(&without_nai)
+                .expect("WithIndicator without nai key decodes as None");
+        assert_eq!(&decoded_indicator, token.as_indicators());
+
+        // 2. A generated recovered syntax node with an omitted `Option` field decodes
+        // with `None`, matching derived `Deserialize` on main.
+        let sentence_words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("mi klama segments");
+        let parsed = parse_syntax_tree(&sentence_words).expect("mi klama parses");
+        let recovered = crate::generated_model::recovered::TextSyntax::from_valid(
+            *parsed.into_data().parse_tree,
+        );
+        let mut tree_value = serde_json::to_value(&recovered).expect("serialize recovered tree");
+        let obj = tree_value.as_object_mut().expect("TextSyntax JSON object");
+        let mut removed_null_field = false;
+        let null_keys: Vec<String> = obj
+            .iter()
+            .filter_map(|(key, value)| value.is_null().then(|| key.clone()))
+            .collect();
+        for key in null_keys {
+            obj.remove(&key);
+            removed_null_field = true;
+        }
+        assert!(
+            removed_null_field,
+            "TextSyntax should have at least one None Option field to omit"
+        );
+        let omitted_json = serde_json::to_string(&tree_value).expect("serialize omitted fields");
+        let decoded_tree: crate::generated_model::recovered::TextSyntax =
+            jbotci_tree::deserialize_json_str(&omitted_json)
+                .expect("recovered TextSyntax with omitted Option fields decodes as None");
+        assert_eq!(decoded_tree, recovered);
     }
 }

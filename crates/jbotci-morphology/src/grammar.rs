@@ -4563,10 +4563,10 @@ mod tests {
         let mut wrong_close = original.clone();
         wrong_close["ReplacementQuote"]["lehai"] =
             original["ReplacementQuote"]["runs"][0]["marker"].clone();
-        assert!(serde_json::from_value::<WordLike>(wrong_close).is_err());
+        assert!(jbotci_tree::deserialize_json_value_ref::<WordLike>(&wrong_close).is_err());
         let mut nested_quote = original.clone();
         nested_quote["ReplacementQuote"]["runs"][0]["words"][0]["word"] = original;
-        assert!(serde_json::from_value::<WordLike>(nested_quote).is_err());
+        assert!(jbotci_tree::deserialize_json_value_ref::<WordLike>(&nested_quote).is_err());
     }
 
     #[test]
@@ -4621,7 +4621,7 @@ mod tests {
         assert_eq!(words.len(), 1);
         let word = words.into_iter().next().expect("one quote");
         let json = serde_json::to_string(&word).expect("serialize");
-        let roundtrip: WordLike = serde_json::from_str(&json).expect("deserialize");
+        let roundtrip: WordLike = jbotci_tree::deserialize_json_str(&json).expect("deserialize");
         assert_eq!(word, roundtrip);
         let mapped = crate::map_word_like_spans(word.clone(), &|span| {
             Ok(span.with_data(data! { source_id: Some(SourceId("mapped".to_owned())) }))

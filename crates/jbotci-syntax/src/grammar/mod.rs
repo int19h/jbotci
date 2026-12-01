@@ -9523,7 +9523,8 @@ mod tests {
                 let json = serde_json::to_string(&recovered)
                     .expect("recovered valid tree should serialize");
                 let decoded: generated::generated_model::recovered::TextSyntax =
-                    serde_json::from_str(&json).expect("recovered valid tree should deserialize");
+                    jbotci_tree::deserialize_json_str(&json)
+                        .expect("recovered valid tree should deserialize");
                 assert_eq!(decoded, recovered);
             }
         });
@@ -9575,7 +9576,8 @@ mod tests {
             let json =
                 serde_json::to_string(&tree).expect("recovered tree with errors should serialize");
             let decoded: generated::generated_model::recovered::TextSyntax =
-                serde_json::from_str(&json).expect("recovered tree with errors should deserialize");
+                jbotci_tree::deserialize_json_str(&json)
+                    .expect("recovered tree with errors should deserialize");
 
             assert_eq!(decoded, tree);
         });
