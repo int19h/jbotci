@@ -2143,6 +2143,7 @@ mod tests {
         held_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
         patch_started: tokio::sync::Notify,
         patch_applied: tokio::sync::Notify,
+        release_stalled_patch: tokio::sync::Notify,
         followup_started: tokio::sync::Notify,
     }
 
@@ -2522,7 +2523,14 @@ mod tests {
         let planned = state.writes.lock().expect("state").pop_front();
         let message = discord_message(&payload);
         match planned {
-            Some(Reply::Stall) => std::future::pending().await,
+            Some(Reply::Stall) => {
+                state.release_stalled_patch.notified().await;
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "stall released",
+                )
+                    .into_response()
+            }
             Some(Reply::Failed) => {
                 (axum::http::StatusCode::BAD_REQUEST, "rejected").into_response()
             }
@@ -2752,6 +2760,7 @@ mod tests {
         let error = ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
             lane: WorkLane::Compute,
         }));
+        let started = Instant::now();
         wait_for_worker(service.publish_failure(
             &failure_target(),
             &malformed_jvozba_request(),
@@ -2761,6 +2770,11 @@ mod tests {
             None,
         ))
         .await;
+        assert_eq!(
+            Instant::now(),
+            started,
+            "an overload refusal must not wait on compute or any timer"
+        );
         let text = discord.original().unwrap().to_string();
         assert!(
             text.contains(crate::error::ServerErrorCode::Busy.message()),
@@ -2819,8 +2833,8 @@ mod tests {
                 .with_data(data! {compute_workers: 1, compute_queue: 0});
             let policy = policy.with_data(data! {
                 work: work,
-                deadline: Duration::from_secs(2),
-                error_delivery: Duration::from_millis(100),
+                deadline: Duration::from_secs(3600),
+                error_delivery: Duration::from_secs(60),
             });
             let service = service_with_policy(&discord, policy);
             discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
@@ -2892,7 +2906,8 @@ mod tests {
             );
             assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
             drop(response);
-            tokio::time::advance(Duration::from_secs(3)).await;
+            tokio::time::advance(Duration::from_secs(3661)).await;
+            discord.state.release_stalled_patch.notify_one();
             wait_for_worker(async {
                 while service.tools.execution.governor.snapshot().compute_active != 0 {
                     tokio::task::yield_now().await;
@@ -2991,6 +3006,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn read_failures_extend_delivery_only_for_typed_work_errors() {
+        // `read_failures_extend_delivery_only_for_typed_work_errors` still
+        // passes the remaining window (~9 s) to `ureq` as a real-time
+        // `timeout_global` until the Discord transport seam is added (#1184).
         let discord = FakeDiscord::start().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
             error_delivery: Duration::from_secs(10),
@@ -3355,8 +3373,19 @@ mod tests {
     /// Wait for delivery completion before inspecting the fake.
     #[requires(true)]
     #[ensures(true)]
-    async fn quiet(_discord: &FakeDiscord, service: &DiscordService) {
-        wait_for_worker(service.recent.wait_until_idle()).await;
+    async fn quiet(discord: &FakeDiscord, service: &DiscordService) {
+        xtask_common::stub_io::try_wait_for_worker(service.recent.wait_until_idle())
+            .await
+            .unwrap_or_else(|message| {
+                panic!(
+                    "{message}; deliveries did not finish: {:?}",
+                    discord
+                        .requests()
+                        .iter()
+                        .map(|(what, _)| what)
+                        .collect::<Vec<_>>()
+                )
+            });
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

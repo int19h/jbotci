@@ -2894,55 +2894,7 @@ mod tests {
         }
     }
 
-    /// Keeps a paused Tokio clock from auto-advancing while an external OS
-    /// thread (the embedding worker) is running.
-    #[invariant(true)]
-    struct PausedClockHold {
-        release: Option<std::sync::mpsc::Sender<()>>,
-        task: Option<tokio::task::JoinHandle<()>>,
-    }
-
-    impl PausedClockHold {
-        #[requires(true)]
-        #[ensures(true)]
-        async fn acquire() -> Self {
-            use crate::work::paused_blocking::wait_for_worker;
-            let (started_tx, started_rx) = oneshot::channel();
-            let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let task = tokio::task::spawn_blocking(move || {
-                let _ = started_tx.send(());
-                let _ = release_rx.recv();
-            });
-            wait_for_worker(started_rx)
-                .await
-                .expect("clock hold blocking task started");
-            Self {
-                release: Some(release_tx),
-                task: Some(task),
-            }
-        }
-
-        #[requires(true)]
-        #[ensures(true)]
-        async fn release(mut self) {
-            if let Some(release) = self.release.take() {
-                let _ = release.send(());
-            }
-            if let Some(task) = self.task.take() {
-                let _ = crate::work::paused_blocking::wait_for_worker(task).await;
-            }
-        }
-    }
-
-    impl Drop for PausedClockHold {
-        #[requires(true)]
-        #[ensures(true)]
-        fn drop(&mut self) {
-            if let Some(release) = self.release.take() {
-                let _ = release.send(());
-            }
-        }
-    }
+    use xtask_common::stub_io::PausedClockHold;
 
     #[requires(true)]
     #[ensures(true)]
@@ -3219,11 +3171,12 @@ mod tests {
                 released: Arc::clone(&released),
                 released_tx: Mutex::new(Some(released_tx)),
             });
-            // Use a far deadline (1 hour) because the embedding worker runs on
-            // a plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock. Advancing
-            // the paused clock by the same duration after start triggers the
-            // timeout instantaneously.
+            // `a_started_meaning_search_holds_its_delivery_until_it_ends` uses
+            // a 1-hour paused deadline because the embedding worker runs on a
+            // plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
+            // Advancing the paused clock by the same duration after start
+            // triggers the timeout instantaneously.
             let timeout = Duration::from_secs(3600);
             let deadline = Instant::now() + timeout;
             let search = {
@@ -3297,11 +3250,12 @@ mod tests {
                     }
                 },
             );
-            // Use a far deadline (1 hour) because the embedding worker runs on
-            // a plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock. Advancing
-            // the paused clock by the same duration after start triggers the
-            // timeout instantaneously.
+            // `a_cold_model_load_times_out_callers_without_claiming_unavailability`
+            // uses a 1-hour paused deadline because the embedding worker runs
+            // on a plain `std::thread` outside the Tokio runtime context, where
+            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
+            // Advancing the paused clock by the same duration after start
+            // triggers the timeout instantaneously.
             let timeout = Duration::from_secs(3600);
             let during_load = {
                 let services = services.clone();
@@ -3605,6 +3559,10 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn discord_route_remains_outside_public_cors() {
+        let _env_guard = lock_test_env();
+        let key = test_discord_signing_key();
+        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        configure_discord_test_env(&public_key);
         let response = router(test_config(test_static_dir()))
             .oneshot(
                 Request::builder()
@@ -5397,6 +5355,7 @@ mod tests {
             1
         );
 
+        let started = Instant::now();
         let navigated = wait_for_worker(
             app.clone().oneshot(
                 Request::builder()
@@ -5409,6 +5368,11 @@ mod tests {
         )
         .await
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "browser navigation must not wait on any timer"
+        );
         assert_eq!(navigated.status(), StatusCode::OK);
         assert_spa_index_vary(&navigated);
         let navigated_body = response_text(navigated).await;
@@ -5425,6 +5389,11 @@ mod tests {
         )
         .await
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "browser gentufa navigation must not wait on any timer"
+        );
         assert_eq!(gentufa_navigation.status(), StatusCode::OK);
         assert_spa_index_vary(&gentufa_navigation);
         let gentufa_body = response_text(gentufa_navigation).await;
@@ -5451,6 +5420,11 @@ mod tests {
         )
         .await
         .expect("response");
+        assert_eq!(
+            Instant::now(),
+            started,
+            "non-browser gentufa fallback must not wait on any timer"
+        );
         assert_eq!(fallback.status(), StatusCode::OK);
         assert_spa_index_vary(&fallback);
         let fallback_body = response_text(fallback).await;

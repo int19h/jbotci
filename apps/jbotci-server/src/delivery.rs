@@ -404,7 +404,6 @@ async fn limit_api_response(
 pub(crate) mod tests {
     use super::*;
     use std::net::SocketAddr;
-    use tokio::net::{TcpListener, TcpStream};
     #[invariant(true)]
     struct BlockedWrite {
         stream: tokio::io::DuplexStream,
@@ -471,9 +470,12 @@ pub(crate) mod tests {
         }
     }
     #[invariant(true)]
-    struct OneConnection(Option<BlockedWrite>);
-    impl Listener for OneConnection {
-        type Io = BlockedWrite;
+    struct OneConnection<S>(Option<S>);
+    impl<S> Listener for OneConnection<S>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        type Io = S;
         type Addr = SocketAddr;
         #[requires(true)]
         #[ensures(true)]
@@ -828,8 +830,8 @@ pub(crate) mod tests {
                 .layer(tower_http::catch_panic::CatchPanicLayer::custom(
                     failures.on_panic(),
                 ));
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
+            let (mut client, stream) = tokio::io::duplex(4096);
+            let listener = OneConnection(Some(stream));
             let server = tokio::spawn(async move {
                 let _ = axum::serve(
                     DeadlineListener(listener),
@@ -838,7 +840,6 @@ pub(crate) mod tests {
                 .await;
             });
             let client_task = tokio::spawn(async move {
-                let mut client = TcpStream::connect(address).await?;
                 let far = Instant::now() + std::time::Duration::from_secs(3600);
                 write_keeping_offset(
                     &mut client,
@@ -954,13 +955,7 @@ pub(crate) mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn an_expired_response_stops_socket_writes() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let connect = TcpStream::connect(listener.local_addr().unwrap());
-        let accept_deadline = Instant::now() + std::time::Duration::from_secs(2);
-        let accept = accept_within_limit(|| listener.accept(), accept_deadline);
-        let (client, server) = tokio::join!(connect, accept);
-        let _client = client.unwrap();
-        let (stream, _) = server.unwrap();
+        let (_client, stream) = tokio::io::duplex(64);
         let connection = Connection::new();
         let _registration =
             connection.register(Instant::now() + std::time::Duration::from_secs(20));

@@ -52,6 +52,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test child owner records whether the child has already exited, failed a non-interrupt poll/wait, or been stopped once.",
     ),
     (
+        "xtask-common/src/stub_io.rs:HangFlag",
+        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:HangWatch",
+        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
+    ),
+    (
+        "xtask-common/src/stub_io.rs:PausedClockHold",
+        "Test RAII guard holding an optional release channel and optional blocking task handle; either or both may be absent after release or drop.",
+    ),
+    (
         "crates/jbotci-embeddings/src/setup_tests.rs:LatePackBytes",
         "The reader or writer pauses once and then returns one scripted result. The pause and the payload are test controls.",
     ),
@@ -436,14 +448,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Every start receiver and task handle is a valid submitted test job.",
     ),
     (
-        "apps/jbotci-server/src/work.rs:HangFlag",
-        "The stop flag and the wake condvar have no further relation. Either stop value is a valid state.",
-    ),
-    (
-        "apps/jbotci-server/src/work.rs:HangWatch",
-        "The watch holds the stop flag and an optional wall-clock thread. A missing thread is a valid stopped state.",
-    ),
-    (
         "apps/jbotci-server/src/work.rs:QueueSlot",
         "RAII handle over a lane's waiting counter; it carries no data of its own",
     ),
@@ -458,10 +462,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci-server/src/lib.rs:GimfihiSchemaProperties",
         "typed schema test aggregate delegates constraints to each typed property projection",
-    ),
-    (
-        "apps/jbotci-server/src/lib.rs:PausedClockHold",
-        "Test RAII guard holding an optional release channel and optional blocking task handle; either or both may be absent after release or drop.",
     ),
     (
         "apps/jbotci-server/src/lib.rs:Probe",

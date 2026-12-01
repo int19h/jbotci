@@ -5220,6 +5220,7 @@ mod tests {
         assert_eq!(loaded, 1);
         assert_eq!(std::fs::read(&destination).expect("the file"), b"Z");
         assert!(!partial.exists());
+        assert!(reader.is_exhausted());
         assert_eq!(reader.index(), 1);
     }
 

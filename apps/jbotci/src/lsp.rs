@@ -3537,25 +3537,28 @@ mod tests {
                 .subscribe()
         };
         tokio::time::advance(DEBOUNCE_DELAY).await;
-        loop {
-            let confirmed = {
-                let table = store.documents.lock().expect("document store poisoned");
-                table
-                    .documents
-                    .get(&uri)
-                    .expect("open document")
-                    .confirmed_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.version == 2)
-            };
-            if confirmed {
-                break;
+        xtask_common::stub_io::wait_for_worker(async {
+            loop {
+                let confirmed = {
+                    let table = store.documents.lock().expect("document store poisoned");
+                    table
+                        .documents
+                        .get(&uri)
+                        .expect("open document")
+                        .confirmed_snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.version == 2)
+                };
+                if confirmed {
+                    break;
+                }
+                confirmations
+                    .changed()
+                    .await
+                    .expect("document remains open while confirmation runs");
             }
-            confirmations
-                .changed()
-                .await
-                .expect("document remains open while confirmation runs");
-        }
+        })
+        .await;
         let confirmed = expect_ready(
             store.diagnostics_for_current(&uri).await,
             "confirming diagnostics",

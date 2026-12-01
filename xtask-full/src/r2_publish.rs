@@ -2037,6 +2037,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 assert!(!error.contains(forbidden));
             }
         }
+        // `r4_stderr_surfaces_known_errors_and_redacts_untrusted_text`
+        // (FAKE_TOKEN timeout case) still relies on `node` writing stderr
+        // before the 2 s real-time `run_readback` timeout until a product
+        // stop trigger is added (#1184).
         fs::write(
             &script,
             "process.stderr.write('FAKE_TOKEN'); setTimeout(() => {}, 30000);",
@@ -2180,6 +2184,9 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn timeout_stops_the_child_and_its_grandchild() {
+        // `timeout_stops_the_child_and_its_grandchild` still relies on `sh`
+        // writing `pids_file` before the 5 s real-time `run_bounded` timeout
+        // until a product stop trigger is added (#1184).
         let root = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target"));
@@ -2254,6 +2261,9 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_stops_a_grandchild_that_inherits_stderr() {
+        // `readback_stops_a_grandchild_that_inherits_stderr` still relies on
+        // `sh` exiting before the 10 s real-time `run_readback` timeout until
+        // a product stop trigger is added (#1184).
         // The shell exits 0.
         // The grandchild inherits stderr and sleeps.
         // The group kill runs before the reader joins.
@@ -2276,6 +2286,9 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_times_out_when_a_grandchild_leaves_the_group() {
+        // `readback_times_out_when_a_grandchild_leaves_the_group` still relies
+        // on `sh` writing `pid_file` before the 5 s real-time `run_readback`
+        // timeout until a product stop trigger is added (#1184).
         // The shell exits 0.
         // setsid moves the grandchild to a new session.
         // The shell exits only after that process is its own session.
