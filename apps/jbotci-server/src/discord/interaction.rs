@@ -2141,7 +2141,9 @@ mod tests {
         stall_followup: std::sync::atomic::AtomicBool,
         replacement: Mutex<Option<Value>>,
         held_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
+        patch_started: tokio::sync::Notify,
         patch_applied: tokio::sync::Notify,
+        followup_started: tokio::sync::Notify,
     }
 
     /// A route that panics inside the handler.
@@ -2266,7 +2268,13 @@ mod tests {
     #[ensures(true)]
     async fn discord_drop_reports_a_handler_panic_on_a_current_thread_runtime() {
         let discord = FakeDiscord::start().await;
-        let address = discord.base_url.trim_start_matches("http://").to_owned();
+        let address = discord
+            .base_url
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .expect("host:port")
+            .to_owned();
         let mut stream = tokio::net::TcpStream::connect(address)
             .await
             .expect("the peer connects");
@@ -2276,15 +2284,14 @@ mod tests {
         )
         .await
         .expect("the peer writes");
-        let response = tokio::time::timeout(Duration::from_secs(2), async {
+        let response = wait_for_worker(async {
             let mut buffer = [0_u8; 1024];
             let count = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer)
                 .await
                 .expect("the peer reads");
             String::from_utf8_lossy(&buffer[..count]).into_owned()
         })
-        .await
-        .expect("the stub answers");
+        .await;
         assert!(response.contains("500"), "{response}");
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(discord)));
         let message = caught.expect_err("the handler panic reaches drop");
@@ -2356,15 +2363,19 @@ mod tests {
         #[requires(true)]
         #[ensures(true)]
         async fn start() -> Self {
+            static NEXT_STUB_ID: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let stub_id = NEXT_STUB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let prefix = format!("/stub-{stub_id}");
             let state = Arc::new(FakeState::default());
             let failures = crate::stub_failure::StubFailures::new();
             let router = Router::new()
                 .route(
-                    "/webhooks/{application}/{token}/messages/@original",
+                    &format!("{prefix}/webhooks/{{application}}/{{token}}/messages/@original"),
                     get(read_original).patch(write_original),
                 )
                 .route(
-                    "/webhooks/{application}/{token}",
+                    &format!("{prefix}/webhooks/{{application}}/{{token}}"),
                     axum::routing::post(followup),
                 )
                 .route("/panic", get(discord_stub_panic))
@@ -2382,7 +2393,7 @@ mod tests {
                 let _ = axum::serve(listener, router).await;
             });
             Self {
-                base_url: format!("http://{address}"),
+                base_url: format!("http://{address}{prefix}"),
                 state,
                 server: Some(server),
                 failures,
@@ -2507,6 +2518,7 @@ mod tests {
             .lock()
             .expect("state")
             .push(("PATCH @original".to_owned(), payload.clone()));
+        state.patch_started.notify_one();
         let planned = state.writes.lock().expect("state").pop_front();
         let message = discord_message(&payload);
         match planned {
@@ -2570,6 +2582,7 @@ mod tests {
             .lock()
             .expect("state")
             .push(("POST followup".to_owned(), payload));
+        state.followup_started.notify_one();
         if state
             .stall_followup
             .load(std::sync::atomic::Ordering::Acquire)
@@ -2728,7 +2741,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn preflight_overload_uses_reserved_delivery_without_compute_admission() {
@@ -2739,19 +2752,15 @@ mod tests {
         let error = ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
             lane: WorkLane::Compute,
         }));
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            service.publish_failure(
-                &failure_target(),
-                &malformed_jvozba_request(),
-                &error,
-                Instant::now() + Duration::from_secs(5),
-                None,
-                None,
-            ),
-        )
-        .await
-        .expect("an overload refusal needs no compute slot");
+        wait_for_worker(service.publish_failure(
+            &failure_target(),
+            &malformed_jvozba_request(),
+            &error,
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
         let text = discord.original().unwrap().to_string();
         assert!(
             text.contains(crate::error::ServerErrorCode::Busy.message()),
@@ -2768,7 +2777,7 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn editable_worker_failure_retains_admission() {
@@ -2797,23 +2806,27 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn failure_patch_keeps_compute_admission_across_adapters() {
         use crate::AppState;
         for ordinary in [false, true] {
-            let discord = FakeDiscord::start().await;
+            let mut discord = FakeDiscord::start().await;
             let policy = crate::ServerPolicy::default();
             let work = policy
                 .work
                 .with_data(data! {compute_workers: 1, compute_queue: 0});
-            let policy = policy.with_data(data! { work: work, deadline: Duration::from_secs(2),
-            error_delivery: Duration::from_millis(100) });
+            let policy = policy.with_data(data! {
+                work: work,
+                deadline: Duration::from_secs(2),
+                error_delivery: Duration::from_millis(100),
+            });
             let service = service_with_policy(&discord, policy);
             discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
             discord.plan_writes(&[Reply::Stall]);
             let published = malformed_jvozba_request();
+            let patch_started = discord.state.patch_started.notified();
             let delivery = if ordinary {
                 let context = service.tools.execution.admit(None).await.unwrap();
                 let deadline = context.deadline;
@@ -2852,13 +2865,8 @@ mod tests {
                     .await;
                 None
             };
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while discord.count("PATCH") == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("the failure PATCH starts");
+            wait_for_worker(patch_started).await;
+            assert_eq!(discord.count("PATCH"), 1);
             let state = Arc::new(new!(AppState {
                 base_path: "/".to_owned(),
                 public_dir: std::path::PathBuf::from("/build/jbotci/scratch/issue-945"),
@@ -2870,11 +2878,10 @@ mod tests {
                 text: "mi klama".to_owned(),
                 options: Default::default(),
             };
+            let far = Duration::from_secs(3600);
             let response = crate::gentufa(
                 axum::Extension(state.clone()),
-                axum::Extension(crate::delivery::OperationDeadline(
-                    Instant::now() + Duration::from_secs(2),
-                )),
+                axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
                 axum::Json(rest_request()),
             )
             .await;
@@ -2885,25 +2892,26 @@ mod tests {
             );
             assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
             drop(response);
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::advance(Duration::from_secs(3)).await;
+            wait_for_worker(async {
                 while service.tools.execution.governor.snapshot().compute_active != 0 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::task::yield_now().await;
                 }
             })
-            .await
-            .expect("delivery expiry releases admission");
+            .await;
             if let Some(delivery) = delivery {
-                delivery.await.unwrap();
+                wait_for_worker(delivery).await.unwrap();
+            } else {
+                quiet(&discord, &service).await;
             }
             let response = crate::gentufa(
                 axum::Extension(state),
-                axum::Extension(crate::delivery::OperationDeadline(
-                    Instant::now() + Duration::from_secs(2),
-                )),
+                axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
                 axum::Json(rest_request()),
             )
             .await;
             assert_eq!(response.status(), axum::http::StatusCode::OK);
+            discord.shutdown().await;
         }
     }
 
@@ -2930,7 +2938,7 @@ mod tests {
         assert!(message["attachments"].as_array().unwrap().is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn operation_failure_counts_its_reason_and_text_attachment() {
@@ -2963,7 +2971,7 @@ mod tests {
                     &failure_target(),
                     &request,
                     &error,
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + Duration::from_secs(3600),
                     None,
                     None,
                 )
@@ -2979,16 +2987,17 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn read_failures_extend_delivery_only_for_typed_work_errors() {
         let discord = FakeDiscord::start().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
-            error_delivery: Duration::from_millis(500),
+            error_delivery: Duration::from_secs(10),
         });
         let service = service_with_policy(&discord, policy);
-        let original = Instant::now() - Duration::from_millis(10);
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let original = Instant::now() - Duration::from_secs(1);
         service
             .report_rest_error(
                 &failure_target(),
@@ -3001,17 +3010,16 @@ mod tests {
             )
             .await;
         assert!(discord.private_messages().is_empty());
-        service
-            .report_rest_error(
-                &failure_target(),
-                "typed read failure",
-                &RestError::Lane(WorkError::TimedOut {
-                    lane: WorkLane::Fetch,
-                }),
-                original,
-                None,
-            )
-            .await;
+        wait_for_worker(service.report_rest_error(
+            &failure_target(),
+            "typed read failure",
+            &RestError::Lane(WorkError::TimedOut {
+                lane: WorkLane::Fetch,
+            }),
+            original,
+            None,
+        ))
+        .await;
         assert_eq!(
             discord.private_messages(),
             [crate::error::ServerErrorCode::Deadline.message()]
@@ -3023,18 +3031,18 @@ mod tests {
                 &RestError::Lane(WorkError::Overloaded {
                     lane: WorkLane::Fetch,
                 }),
-                original - Duration::from_secs(1),
+                original - Duration::from_secs(10),
                 None,
             )
             .await;
         assert_eq!(discord.private_messages().len(), 1);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn stalled_patch_reports_only_a_coded_error_inside_the_original_window() {
-        let discord = FakeDiscord::start().await;
+        let mut discord = FakeDiscord::start().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
             deadline: Duration::from_secs(1),
         });
@@ -3049,17 +3057,26 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Release);
         let original = Instant::now() + operation_time;
         let window_end = original + delivery_time;
-        tokio::time::timeout(
-            operation_time + delivery_time + Duration::from_secs(1),
-            service.write_and_confirm(
-                &failure_target(),
-                &text_only_payload("normal result").unwrap(),
-                original,
-                None,
-            ),
-        )
-        .await
-        .unwrap();
+        let patch_started = discord.state.patch_started.notified();
+        let followup_started = discord.state.followup_started.notified();
+        let write_task = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .write_and_confirm(
+                        &failure_target(),
+                        &text_only_payload("normal result").unwrap(),
+                        original,
+                        None,
+                    )
+                    .await;
+            })
+        };
+        wait_for_worker(patch_started).await;
+        tokio::time::advance(operation_time).await;
+        wait_for_worker(followup_started).await;
+        tokio::time::advance(delivery_time).await;
+        wait_for_worker(write_task).await.unwrap();
         assert_eq!(discord.count("PATCH"), 1);
         let messages = discord.private_messages();
         assert_eq!(messages.len(), 1, "{messages:?}");
@@ -3075,7 +3092,7 @@ mod tests {
                 .iter()
                 .all(|time| *time <= window_end)
         );
-        tokio::time::sleep_until(window_end + Duration::from_millis(30)).await;
+        tokio::time::advance(Duration::from_millis(30)).await;
         service
             .report_privately(&failure_target(), "ordinary failure", None, original, None)
             .await;
@@ -3093,6 +3110,7 @@ mod tests {
             "the expired window cannot start a new follow-up"
         );
         assert!(discord.private_details().is_empty());
+        discord.shutdown().await;
     }
 
     #[requires(!subcommand.is_empty())]
@@ -3337,19 +3355,8 @@ mod tests {
     /// Wait for delivery completion before inspecting the fake.
     #[requires(true)]
     #[ensures(true)]
-    async fn quiet(discord: &FakeDiscord, service: &DiscordService) {
-        tokio::time::timeout(Duration::from_secs(6), service.recent.wait_until_idle())
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "deliveries did not finish: {:?}",
-                    discord
-                        .requests()
-                        .iter()
-                        .map(|(what, _)| what)
-                        .collect::<Vec<_>>()
-                )
-            });
+    async fn quiet(_discord: &FakeDiscord, service: &DiscordService) {
+        wait_for_worker(service.recent.wait_until_idle()).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3880,7 +3887,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn an_initial_failure_becomes_the_message_it_promised() {
@@ -3904,21 +3911,20 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let admission = service.tools.execution.admit(None).await.unwrap();
-        service
-            .publish_failure(
-                &target,
-                &published,
-                &ResultError::Operation {
-                    error: OperationError::Internal {
-                        message: "operation failed".to_owned(),
-                    },
-                    context: admission,
+        wait_for_worker(service.publish_failure(
+            &target,
+            &published,
+            &ResultError::Operation {
+                error: OperationError::Internal {
+                    message: "operation failed".to_owned(),
                 },
-                Instant::now() + Duration::from_secs(1),
-                None,
-                None,
-            )
-            .await;
+                context: admission,
+            },
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
         settle(&discord, &service, 1).await;
 
         let message = discord.original().expect("a message");
@@ -3947,7 +3953,7 @@ mod tests {
         assert_eq!(source, "mi klama", "the failed request reopens as it was");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_failure_never_replaces_a_result_that_was_already_published() {
@@ -3977,18 +3983,17 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let writes = discord.count("PATCH");
-        service
-            .publish_failure(
-                &target,
-                &state,
-                &ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
-                    lane: WorkLane::Compute,
-                })),
-                Instant::now() + Duration::from_secs(1),
-                None,
-                None,
-            )
-            .await;
+        wait_for_worker(service.publish_failure(
+            &target,
+            &state,
+            &ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
+                lane: WorkLane::Compute,
+            })),
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
         quiet(&discord, &service).await;
         assert_eq!(discord.count("PATCH"), writes, "nothing was written");
         assert_eq!(
@@ -4509,15 +4514,11 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         *discord.state.held_reply.lock().expect("state") = Some(release.clone());
         discord.plan_writes(&[Reply::AppliedThenHeld]);
+        let patch_applied = discord.state.patch_applied.notified();
         service
             .handle(&command("500", "vlacku", vec![option("query", "kla*")]))
             .await;
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            discord.state.patch_applied.notified(),
-        )
-        .await
-        .unwrap();
+        wait_for_worker(patch_applied).await;
         let first = discord.original().expect("the visible page");
         assert_eq!(
             service.tools.execution.governor.snapshot().compute_active,

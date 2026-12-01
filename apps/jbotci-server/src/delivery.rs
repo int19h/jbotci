@@ -709,100 +709,140 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    async fn local_client_response(late_normal: bool) -> String {
-        let policy = crate::ServerPolicy::default().with_data(bityzba::data! {
-            deadline: std::time::Duration::from_millis(20),
-            error_delivery: std::time::Duration::from_secs(1),
-        });
-        let failures = crate::stub_failure::StubFailures::new();
-        let state = Arc::new(crate::AppState::new(
-            crate::ServerConfig::new(
-                "127.0.0.1:0".parse().unwrap(),
-                "/",
-                std::path::PathBuf::new(),
-            ),
-            crate::production_page_meta_builder,
-            policy,
-        ));
-        let app = axum::Router::new()
-            .route(
-                "/api/probe",
-                axum::routing::get(
-                    move |Extension(state): Extension<Arc<crate::AppState>>,
-                          Extension(deadline): Extension<OperationDeadline>| async move {
-                        if late_normal {
-                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                            Response::new(Body::from("LATE NORMAL RESULT"))
-                        } else {
-                            let context = state
-                                .tool_services
-                                .execution
-                                .admit(Some(deadline.0))
-                                .await
-                                .unwrap();
-                            match context
-                                .run(|| {
-                                    std::thread::sleep(std::time::Duration::from_millis(60));
-                                    "LATE NORMAL RESULT"
-                                })
-                                .await
-                            {
-                                Ok(text) => Response::new(Body::from(text)),
-                                Err(error) => crate::execution::work_error_response(error),
-                            }
-                        }
-                    },
+    fn local_client_response(late_normal: bool) -> String {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+
+        block_on_hang_guard(paused_runtime(), async {
+            let operation_deadline = std::time::Duration::from_secs(20);
+            let policy = crate::ServerPolicy::default().with_data(bityzba::data! {
+                deadline: operation_deadline,
+                error_delivery: std::time::Duration::from_secs(1),
+            });
+            let failures = crate::stub_failure::StubFailures::new();
+            let state = Arc::new(crate::AppState::new(
+                crate::ServerConfig::new(
+                    "127.0.0.1:0".parse().unwrap(),
+                    "/",
+                    std::path::PathBuf::new(),
                 ),
-            )
-            .layer(axum::middleware::from_fn(enforce))
-            .layer(Extension(state))
-            .layer(tower_http::catch_panic::CatchPanicLayer::custom(
-                failures.on_panic(),
+                crate::production_page_meta_builder,
+                policy,
             ));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(
-                DeadlineListener(listener),
-                app.into_make_service_with_connect_info::<Connection>(),
-            )
-            .await;
-        });
-        let client_result: io::Result<Vec<u8>> = async {
-            let mut client = TcpStream::connect(address).await?;
-            let write_deadline = Instant::now() + std::time::Duration::from_secs(2);
-            write_keeping_offset(
-                &mut client,
-                b"GET /api/probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                write_deadline,
-            )
-            .await?;
-            let mut bytes = Vec::new();
-            let read_deadline = Instant::now() + std::time::Duration::from_secs(2);
-            read_keeping_bytes(&mut client, &mut bytes, read_deadline).await?;
-            Ok(bytes)
-        }
-        .await;
-        finish_probe_server(server, &failures).await;
-        let bytes = client_result.expect("the probe client finishes");
-        String::from_utf8(bytes).unwrap()
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+            let async_release = Arc::new(tokio::sync::Notify::new());
+            let (blocking_release_tx, blocking_release_rx) = std::sync::mpsc::channel();
+            let blocking_release_rx = Arc::new(Mutex::new(Some(blocking_release_rx)));
+
+            let handler_started = Arc::clone(&started_tx);
+            let handler_async_release = Arc::clone(&async_release);
+            let handler_blocking_release = Arc::clone(&blocking_release_rx);
+            let app = axum::Router::new()
+                .route(
+                    "/api/probe",
+                    axum::routing::get(
+                        move |Extension(state): Extension<Arc<crate::AppState>>,
+                              Extension(deadline): Extension<OperationDeadline>| {
+                            let started_tx = Arc::clone(&handler_started);
+                            let async_release = Arc::clone(&handler_async_release);
+                            let blocking_release = Arc::clone(&handler_blocking_release);
+                            async move {
+                                if late_normal {
+                                    if let Some(tx) = started_tx.lock().unwrap().take() {
+                                        let _ = tx.send(());
+                                    }
+                                    async_release.notified().await;
+                                    Response::new(Body::from("LATE NORMAL RESULT"))
+                                } else {
+                                    let context = state
+                                        .tool_services
+                                        .execution
+                                        .admit(Some(deadline.0))
+                                        .await
+                                        .unwrap();
+                                    let started = started_tx.lock().unwrap().take().unwrap();
+                                    let release = blocking_release.lock().unwrap().take().unwrap();
+                                    match context
+                                        .run(move || {
+                                            let _ = started.send(());
+                                            let _ = release.recv();
+                                            "LATE NORMAL RESULT"
+                                        })
+                                        .await
+                                    {
+                                        Ok(text) => Response::new(Body::from(text)),
+                                        Err(error) => crate::execution::work_error_response(error),
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                )
+                .layer(axum::middleware::from_fn(enforce))
+                .layer(Extension(state))
+                .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                    failures.on_panic(),
+                ));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(
+                    DeadlineListener(listener),
+                    app.into_make_service_with_connect_info::<Connection>(),
+                )
+                .await;
+            });
+            let client_task = tokio::spawn(async move {
+                let mut client = TcpStream::connect(address).await?;
+                let far = Instant::now() + std::time::Duration::from_secs(3600);
+                write_keeping_offset(
+                    &mut client,
+                    b"GET /api/probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    far,
+                )
+                .await?;
+                let mut bytes = Vec::new();
+                read_keeping_bytes(&mut client, &mut bytes, far).await?;
+                io::Result::Ok(bytes)
+            });
+
+            wait_for_worker(started_rx)
+                .await
+                .expect("the probe handler started");
+            tokio::time::advance(operation_deadline).await;
+            if late_normal {
+                async_release.notify_one();
+            }
+            let client_result = wait_for_worker(client_task)
+                .await
+                .expect("the probe client task finished");
+            if !late_normal {
+                let _ = blocking_release_tx.send(());
+                drain_blocking_thread().await;
+            }
+            finish_probe_server(server, &failures).await;
+            let bytes = client_result.expect("the probe client finishes");
+            String::from_utf8(bytes).unwrap()
+        })
     }
 
-    #[tokio::test]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn local_client_receives_the_coded_timeout_after_the_operation_deadline() {
-        let response = local_client_response(false).await;
+    fn local_client_receives_the_coded_timeout_after_the_operation_deadline() {
+        let response = local_client_response(false);
         assert!(response.starts_with("HTTP/1.1 504"), "{response}");
         assert!(response.contains("x-jbotci-error: work_deadline_exceeded"));
         assert!(response.contains(crate::error::ServerErrorCode::Deadline.message()));
     }
 
-    #[tokio::test]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn error_delivery_window_never_delivers_a_late_normal_result() {
-        let response = local_client_response(true).await;
+    fn error_delivery_window_never_delivers_a_late_normal_result() {
+        let response = local_client_response(true);
         assert!(response.starts_with("HTTP/1.1 504"), "{response}");
         assert!(response.contains("x-jbotci-error: work_deadline_exceeded"));
         assert!(!response.contains("LATE NORMAL RESULT"));
@@ -1046,7 +1086,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn probe_write_keeps_the_offset_across_interrupts() {
@@ -1071,7 +1111,7 @@ mod tests {
         assert_eq!(writer.written, b"abc");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn probe_read_keeps_bytes_across_interrupts() {
@@ -1289,7 +1329,7 @@ mod tests {
         crate::stub_failure::await_stub_server(task, "the delivery probe server").await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn api_body_limits_count_utf8_and_keep_the_reserved_error_complete() {
@@ -1396,52 +1436,34 @@ mod tests {
         assert!(sender.is_closed());
     }
 
-    /// A body that sleeps once inside the read and then returns one chunk.
-    /// The pause is a test control.
-    #[invariant(true)]
-    struct LateBody {
-        delay: std::time::Duration,
-        slept: bool,
-    }
-
-    impl HttpBody for LateBody {
-        type Data = Bytes;
-        type Error = axum::Error;
-
-        #[requires(true)]
-        #[ensures(true)]
-        fn poll_frame(
-            mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
-            if self.slept {
-                return Poll::Ready(None);
-            }
-            self.slept = true;
-            std::thread::sleep(self.delay);
-            Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from_static(
-                b"late",
-            )))))
-        }
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn api_collection_rejects_a_body_after_the_deadline() {
         // The collection starts inside the limit.
         // The body becomes ready after the limit.
         // That body is a timeout.
-        let limit = std::time::Duration::from_millis(40);
-        let response = limit_api_response(
-            Response::new(Body::new(LateBody {
-                delay: limit + std::time::Duration::from_millis(80),
-                slept: false,
-            })),
+        use std::future::Future;
+
+        let limit = std::time::Duration::from_secs(1);
+        let (sender, receiver) =
+            futures_channel::mpsc::unbounded::<Result<Bytes, std::convert::Infallible>>();
+        let mut response = Box::pin(limit_api_response(
+            Response::new(Body::from_stream(receiver)),
             jbotci_output::budget::ByteLimit::new(128).unwrap(),
             Instant::now() + limit,
-        )
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(response.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
         .await;
+        sender
+            .unbounded_send(Ok(Bytes::from_static(b"late")))
+            .unwrap();
+        drop(sender);
+        tokio::time::advance(limit).await;
+        let response = response.await;
         assert_eq!(response.status(), axum::http::StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(
             response.headers()["x-jbotci-error"],

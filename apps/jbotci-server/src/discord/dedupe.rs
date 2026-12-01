@@ -194,7 +194,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn idle_waits_for_every_ticket_and_accepts_already_settled_work() {
@@ -208,10 +208,8 @@ mod tests {
             drop(first_ticket);
             assert!(std::future::Future::poll(idle.as_mut(), &mut context).is_pending());
             drop(second_ticket);
+            assert!(std::future::Future::poll(idle.as_mut(), &mut context).is_ready());
         }
-        tokio::time::timeout(std::time::Duration::from_secs(1), idle)
-            .await
-            .unwrap();
         recent.wait_until_idle().await;
     }
 

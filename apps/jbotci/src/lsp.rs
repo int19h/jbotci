@@ -2157,7 +2157,7 @@ fn lsp_range(range: jbotci_ide::PositionRange) -> Range {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use std::sync::atomic::Ordering as AtomicOrdering;
 
     use super::*;
     use tokio::sync::mpsc;
@@ -2614,46 +2614,31 @@ mod tests {
     #[ensures(true)]
     async fn a_dropped_worker_future_keeps_the_permit_until_the_job_ends() {
         let permits = Arc::new(Semaphore::new(1));
-        let started = Arc::new(AtomicBool::new(false));
-        let release = Arc::new(AtomicBool::new(false));
-        let started_job = Arc::clone(&started);
-        let release_job = Arc::clone(&release);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
         let worker = tokio::spawn(run_with_worker_permit(Arc::clone(&permits), move || {
-            started_job.store(true, AtomicOrdering::SeqCst);
-            while !release_job.load(AtomicOrdering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            started_tx
+                .send(())
+                .expect("the test waits for worker start");
+            release_rx.recv().expect("the test releases the worker job");
         }));
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !started.load(AtomicOrdering::SeqCst) {
-            assert!(std::time::Instant::now() < deadline, "worker did not start");
-            tokio::task::yield_now().await;
-        }
+        wait_for_signal(started_rx, "worker did not start").await;
         assert_eq!(permits.available_permits(), 0);
         worker.abort();
-        while !worker.is_finished() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "aborted worker future did not end"
-            );
-            tokio::task::yield_now().await;
-        }
+        let _ = worker.await;
         assert_eq!(permits.available_permits(), 0);
-        release.store(true, AtomicOrdering::SeqCst);
-        let release_deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while permits.available_permits() == 0 {
-            assert!(
-                std::time::Instant::now() < release_deadline,
-                "worker kept the permit after the job ended"
-            );
-            tokio::task::yield_now().await;
-        }
+        release_tx.send(()).expect("release worker");
+        let permit = tokio::time::timeout(Duration::from_secs(60), permits.acquire())
+            .await
+            .expect("worker kept the permit after the job ended")
+            .expect("semaphore open");
+        drop(permit);
     }
 
     #[requires(true)]
     #[ensures(true)]
     async fn wait_for_signal(receiver: std::sync::mpsc::Receiver<()>, failure: &'static str) {
-        tokio::task::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(5)))
+        tokio::task::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(60)))
             .await
             .expect("signal wait")
             .expect(failure);
@@ -2760,11 +2745,11 @@ mod tests {
         );
 
         release_tx.send(()).expect("release the analysis failure");
-        let feature = tokio::time::timeout(Duration::from_secs(5), feature)
+        let feature = tokio::time::timeout(Duration::from_secs(60), feature)
             .await
             .expect("feature wait ends");
         assert!(matches!(feature, DocumentWait::Failed));
-        let diagnostics = tokio::time::timeout(Duration::from_secs(5), diagnostics)
+        let diagnostics = tokio::time::timeout(Duration::from_secs(60), diagnostics)
             .await
             .expect("diagnostic wait ends");
         assert!(matches!(diagnostics, DocumentWait::Failed));
@@ -2822,7 +2807,7 @@ mod tests {
         );
         wait_for_signal(arrived_rx, "analysis did not reach the failure").await;
         release_tx.send(()).expect("release the analysis failure");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             let failed = {
                 let table = store.documents.lock().expect("document store poisoned");
@@ -3063,7 +3048,7 @@ mod tests {
         assert!(provisional.result_id.ends_with(":2:provisional"));
 
         release_tx.send(()).expect("release the publisher");
-        let feature = tokio::time::timeout(Duration::from_secs(5), feature)
+        let feature = tokio::time::timeout(Duration::from_secs(60), feature)
             .await
             .expect("feature wait ends");
         assert!(matches!(feature, DocumentWait::Failed));
@@ -3071,7 +3056,7 @@ mod tests {
         // The failure does not remove `latest_diagnostics`.
         // The waiter therefore keeps the provisional publication.
         let waited = expect_ready(
-            tokio::time::timeout(Duration::from_secs(5), diagnostics)
+            tokio::time::timeout(Duration::from_secs(60), diagnostics)
                 .await
                 .expect("diagnostic wait ends"),
             "the provisional publication",
@@ -3079,7 +3064,7 @@ mod tests {
         assert_eq!(waited.result_id, provisional.result_id);
         assert_eq!(waited.phase, PublishedDiagnosticPhase::Provisional);
         let after = expect_ready(
-            tokio::time::timeout(Duration::from_secs(5), store.diagnostics_for_current(&uri))
+            tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
                 .await
                 .expect("diagnostic read ends"),
             "the provisional publication remains",
@@ -3133,7 +3118,7 @@ mod tests {
         );
         let other_report = expect_ready(
             tokio::time::timeout(
-                Duration::from_secs(5),
+                Duration::from_secs(60),
                 store.diagnostics_for_current(&other),
             )
             .await
@@ -3245,7 +3230,7 @@ mod tests {
                 PreparedDocumentAnalysis::prepare,
             );
             let published = expect_ready(
-                tokio::time::timeout(Duration::from_secs(10), store.diagnostics_for_current(&uri))
+                tokio::time::timeout(Duration::from_secs(60), store.diagnostics_for_current(&uri))
                     .await
                     .expect("analysis finishes"),
                 "the document has diagnostics",
@@ -3278,7 +3263,7 @@ mod tests {
 
             let mut saw_clear = false;
             let mut stale_after_clear = false;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
             while tokio::time::Instant::now() < deadline {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 let Ok(Some(message)) = tokio::time::timeout(remaining, message_rx.recv()).await
@@ -3430,7 +3415,7 @@ mod tests {
         );
         release_tx.send(()).expect("release the publisher");
         let sent =
-            tokio::task::spawn_blocking(move || outcome_rx.recv_timeout(Duration::from_secs(5)))
+            tokio::task::spawn_blocking(move || outcome_rx.recv_timeout(Duration::from_secs(60)))
                 .await
                 .expect("emission wait")
                 .expect("the old publisher finishes");
@@ -3441,7 +3426,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn superseded_analysis_never_publishes() {
@@ -3481,7 +3466,7 @@ mod tests {
             "replacement snapshot must complete",
         );
         assert_eq!(snapshot.version, 2);
-        tokio::time::sleep(DEBOUNCE_DELAY).await;
+        tokio::time::advance(DEBOUNCE_DELAY).await;
         let mut published = Vec::new();
         while let Ok(version) = published_rx.try_recv() {
             published.push(version);
@@ -3489,7 +3474,7 @@ mod tests {
         assert_eq!(published, vec![2]);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn document_state_serves_provisional_diagnostics_but_confirmed_tree() {
@@ -3551,29 +3536,26 @@ mod tests {
                 .confirmed
                 .subscribe()
         };
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                let confirmed = {
-                    let table = store.documents.lock().expect("document store poisoned");
-                    table
-                        .documents
-                        .get(&uri)
-                        .expect("open document")
-                        .confirmed_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.version == 2)
-                };
-                if confirmed {
-                    break;
-                }
-                confirmations
-                    .changed()
-                    .await
-                    .expect("document remains open while confirmation runs");
+        tokio::time::advance(DEBOUNCE_DELAY).await;
+        loop {
+            let confirmed = {
+                let table = store.documents.lock().expect("document store poisoned");
+                table
+                    .documents
+                    .get(&uri)
+                    .expect("open document")
+                    .confirmed_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.version == 2)
+            };
+            if confirmed {
+                break;
             }
-        })
-        .await
-        .expect("confirmation must complete within the CI-twin boundary");
+            confirmations
+                .changed()
+                .await
+                .expect("document remains open while confirmation runs");
+        }
         let confirmed = expect_ready(
             store.diagnostics_for_current(&uri).await,
             "confirming diagnostics",

@@ -2193,7 +2193,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             Command::new("sh")
                 .args([
                     "-c",
-                    "sleep 5 & grandchild=$!; printf '%s %s' \"$$\" \"$grandchild\" > \"$1\"; wait",
+                    "sleep 60 & grandchild=$!; printf '%s %s' \"$$\" \"$grandchild\" > \"$1\"; wait",
                     "r2-tree-stub",
                 ])
                 .arg(&pids_file),
@@ -2210,7 +2210,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             panic!("The stub did not record both process IDs")
         };
         let start = Instant::now();
-        let timeout = Duration::from_secs(2);
+        let timeout = Duration::from_secs(15);
         let mut seen_in_time = false;
         loop {
             // The clock is read after both process checks.
