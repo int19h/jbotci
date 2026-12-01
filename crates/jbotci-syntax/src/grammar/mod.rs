@@ -1685,6 +1685,7 @@ pub(super) struct ParserState<'tokens> {
     syntax_recovery_memo_in_progress: HashSet<RecoverySyntaxMemoInProgressKey>,
     recovery_trial: Option<RecoveryTrialState<'tokens>>,
     syntax_memo_rule_frames: Vec<SyntaxMemoRuleFrame<'tokens>>,
+    directive_sensitive_memo_frames: usize,
     next_syntax_diagnostic_observation_frame_id: NonZeroUsize,
     replayed_syntax_diagnostic_observations: HashSet<SyntaxDiagnosticObservationId>,
     // Applied means offered to report merging, not necessarily retained: the
@@ -1733,8 +1734,7 @@ pub(super) struct ParserState<'tokens> {
     "abandoned recovery ranges are ordered and disjoint"
 )]
 #[expensive_invariant(
-    self.recovery_trial.is_some()
-        || self.syntax_memo_rule_frames.iter().all(|frame| frame.sensitivity != SyntaxMemoSensitivity::RecoveryDirective),
+    self.recovery_trial.is_some() || self.directive_sensitive_memo_frames == 0,
     "a directive-sensitive memo frame exists only inside a recovery trial"
 )]
 impl<'tokens> ParserState<'tokens> {
@@ -1793,6 +1793,7 @@ impl<'tokens> ParserState<'tokens> {
             syntax_recovery_memo_in_progress: HashSet::new(),
             recovery_trial: None,
             syntax_memo_rule_frames: Vec::new(),
+            directive_sensitive_memo_frames: 0,
             next_syntax_diagnostic_observation_frame_id: NonZeroUsize::MIN,
             replayed_syntax_diagnostic_observations: HashSet::new(),
             applied_syntax_diagnostic_log: Vec::new(),
@@ -2078,11 +2079,16 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(self.syntax_memo_rule_frames.last().is_some_and(|frame| frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective))]
+    #[expensive_ensures(self.directive_sensitive_memo_frames == self.syntax_memo_rule_frames.iter().filter(|frame| frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective).count())]
     pub(super) fn mark_syntax_memo_rule_directive_sensitive(&mut self) {
-        self.syntax_memo_rule_frames
+        let frame = self
+            .syntax_memo_rule_frames
             .last_mut()
-            .expect("syntax memo rule frame is active")
-            .sensitivity = SyntaxMemoSensitivity::RecoveryDirective;
+            .expect("syntax memo rule frame is active");
+        if frame.sensitivity != SyntaxMemoSensitivity::RecoveryDirective {
+            frame.sensitivity = SyntaxMemoSensitivity::RecoveryDirective;
+            self.directive_sensitive_memo_frames += 1;
+        }
     }
 
     /// Mark the frame as traced: it must actually run so that its trace
@@ -2112,11 +2118,15 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(self.syntax_memo_rule_frames.len() + 1 == old(self.syntax_memo_rule_frames.len()))]
+    #[expensive_ensures(self.syntax_memo_rule_frames.is_empty() -> self.directive_sensitive_memo_frames == 0)]
     pub(super) fn finish_syntax_memo_rule_frame(&mut self) -> bool {
         let mut frame = self
             .syntax_memo_rule_frames
             .pop()
             .expect("syntax memo rule frame is active");
+        if frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective {
+            self.directive_sensitive_memo_frames -= 1;
+        }
         let recovery_checkpoint_observation_end = self
             .recovery_checkpoint_collection
             .as_ref()
@@ -2162,8 +2172,11 @@ impl<'tokens> ParserState<'tokens> {
             self.mark_syntax_diagnostic_observation_applied(replay.observations.id);
         }
         if let Some(parent) = self.syntax_memo_rule_frames.last_mut() {
-            if frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective {
+            if frame.sensitivity == SyntaxMemoSensitivity::RecoveryDirective
+                && parent.sensitivity != SyntaxMemoSensitivity::RecoveryDirective
+            {
                 parent.sensitivity = SyntaxMemoSensitivity::RecoveryDirective;
+                self.directive_sensitive_memo_frames += 1;
             }
             if let Some(node) = rule_observation_node {
                 parent.child_rule_observation_nodes.push(node);

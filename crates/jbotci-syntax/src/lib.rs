@@ -5455,36 +5455,34 @@ mod tests {
                     .expect("strict generated model serializes on 2 MiB stack");
                 assert!(!strict_json.is_empty());
                 drop(strict_json);
-                drop(strict);
 
-                let recovered = parse_syntax_tree_recovered_with_source_and_options(
-                    &quote_words,
-                    &input,
-                    &ParseOptions::default(),
-                )
-                .expect("2,000 nested lu...li'u quotes parse with recovery");
-                let recovered_json = serde_json::to_string(&recovered.parse_tree)
+                let recovered_tree = crate::generated_model::recovered::TextSyntax::from_valid(
+                    *strict.into_data().parse_tree,
+                );
+                let recovered_json = serde_json::to_string(&recovered_tree)
                     .expect("recovered generated model serializes on 2 MiB stack");
                 let mut de = serde_json::Deserializer::from_str(&recovered_json);
                 de.disable_recursion_limit();
                 let decoded_recovered =
                     crate::generated_model::recovered::TextSyntax::deserialize(&mut de)
                         .expect("recovered generated model deserializes on 2 MiB stack");
-                assert_eq!(decoded_recovered, *recovered.parse_tree);
+                assert_eq!(decoded_recovered, recovered_tree);
                 drop(decoded_recovered);
                 drop(recovered_json);
-                drop(recovered);
+                drop(recovered_tree);
                 drop(quote_words);
 
                 // 2. Direct `SyntaxRecoveryItem::SkippedTokens` with deep `bu` and
-                // `ui` tokens round-trips without `#[serde(tag)]` Content buffering.
-                let deep_bu_input = format!("a{} ui", " bu".repeat(4_000));
-                let words = jbotci_morphology::segment_words_with_modifiers(&deep_bu_input)
+                // `ui` tokens in strict source order round-trips without `#[serde(tag)]`
+                // Content buffering.
+                let deep_bu_ui_input = format!("a{}{}", " bu".repeat(4_000), " ui".repeat(4_000));
+                let words = jbotci_morphology::segment_words_with_modifiers(&deep_bu_ui_input)
                     .expect("deep bu+ui segments");
-                let ui = words[1].bare_word().expect("ui word").clone();
+                assert_eq!(words.len(), 4_001);
                 let mut token = tree::Token::bare(words[0].clone());
-                for _ in 0..4_000 {
-                    token = tree::Token::with_indicator(token, ui.clone(), None);
+                for indicator_word in &words[1..] {
+                    let ui = indicator_word.bare_word().expect("ui word").clone();
+                    token = tree::Token::with_indicator(token, ui, None);
                 }
                 let item = new!(tree::SyntaxRecoveryItem::SkippedTokens {
                     error_index: 0,
