@@ -374,36 +374,36 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn a_ready_normal_result_is_dropped_if_the_caller_resumes_after_its_deadline() {
-        use std::{
-            future::Future,
-            sync::atomic::{AtomicBool, Ordering},
-            task::Poll,
+    fn a_ready_normal_result_is_dropped_if_the_caller_resumes_after_its_deadline() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
         };
-        let execution = ServerExecution::new(ServerPolicy::default());
-        let context = execution.admit(None).await.unwrap();
-        let finished = Arc::new(AtomicBool::new(false));
-        let worker_finished = Arc::clone(&finished);
-        let (release, wait) = std::sync::mpsc::channel();
-        let mut result = Box::pin(context.run(move || {
-            wait.recv().unwrap();
-            worker_finished.store(true, Ordering::Release);
-            "late normal result"
-        }));
-        std::future::poll_fn(|cx| {
-            assert!(result.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
-        release.send(()).unwrap();
-        while !finished.load(Ordering::Acquire) {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(execution.policy.deadline).await;
-        assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
+        use std::{future::Future, task::Poll};
+
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let context = execution.admit(None).await.unwrap();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let mut result = Box::pin(context.run(move || {
+                started_tx.send(()).unwrap();
+                wait.recv().unwrap();
+                "late normal result"
+            }));
+            std::future::poll_fn(|cx| {
+                assert!(result.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            wait_for_worker(started_rx).await.unwrap();
+            release.send(()).unwrap();
+            drain_blocking_thread().await;
+            tokio::time::advance(execution.policy.deadline).await;
+            assert!(matches!(result.await, Err(WorkError::TimedOut { .. })));
+        });
     }
 
     #[tokio::test]
@@ -444,37 +444,35 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[requires(true)]
     #[ensures(true)]
-    async fn dropping_an_admitted_caller_keeps_its_running_worker_in_the_slot() {
-        let execution = ServerExecution::new(ServerPolicy::default());
-        let context = execution.admit(None).await.unwrap();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
-        let caller = tokio::spawn(async move {
-            context
-                .run(move || {
-                    started_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    let _ = finished_tx.send(());
-                })
-                .await
+    fn dropping_an_admitted_caller_keeps_its_running_worker_in_the_slot() {
+        use crate::work::paused_blocking::{
+            block_on_hang_guard, drain_blocking_thread, paused_runtime, wait_for_worker,
+        };
+
+        block_on_hang_guard(paused_runtime(), async {
+            let execution = ServerExecution::new(ServerPolicy::default());
+            let context = execution.admit(None).await.unwrap();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let caller = tokio::spawn(async move {
+                context
+                    .run(move || {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                    })
+                    .await
+            });
+            wait_for_worker(started_rx).await.unwrap();
+            caller.abort();
+            let _ = caller.await;
+            assert_eq!(execution.governor.snapshot().compute_active, 1);
+            release_tx.send(()).unwrap();
+            drain_blocking_thread().await;
+            assert_eq!(execution.governor.snapshot().compute_active, 0);
         });
-        started_rx.await.unwrap();
-        caller.abort();
-        let _ = caller.await;
-        assert_eq!(execution.governor.snapshot().compute_active, 1);
-        release_tx.send(()).unwrap();
-        finished_rx.await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while execution.governor.snapshot().compute_active != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
     }
 
     #[tokio::test]

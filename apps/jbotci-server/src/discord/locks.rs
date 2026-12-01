@@ -203,7 +203,13 @@ mod tests {
         Snowflake::parse(id).expect("snowflake")
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn far_deadline() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
+    }
+
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn three_overlapping_submissions_serialize_on_one_identity() {
@@ -217,7 +223,7 @@ mod tests {
             let peak = Arc::clone(&peak);
             tasks.push(tokio::spawn(async move {
                 let guard = locks
-                    .acquire(&message("42"), Instant::now() + Duration::from_secs(5))
+                    .acquire(&message("42"), far_deadline())
                     .await
                     .expect("lock acquired");
                 let now = concurrent.fetch_add(1, Ordering::AcqRel) + 1;
@@ -243,13 +249,13 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_waiter_that_times_out_leaves_the_holder_and_entry_intact() {
         let locks = Arc::new(MessageLocks::new(16, 4));
         let holder = locks
-            .acquire(&message("7"), Instant::now() + Duration::from_secs(5))
+            .acquire(&message("7"), far_deadline())
             .await
             .expect("holder");
         let waiter = locks
@@ -262,24 +268,28 @@ mod tests {
             let locks = Arc::clone(&locks);
             tokio::spawn(async move {
                 locks
-                    .acquire(&message("7"), Instant::now() + Duration::from_secs(5))
+                    .acquire(&message("7"), far_deadline())
                     .await
                     .map(|_guard| ())
             })
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !later.is_finished(),
+            "later arrival is queued behind holder"
+        );
         drop(holder);
         assert_eq!(later.await.expect("task"), Ok(()));
         assert_eq!(locks.live_entries(), 0);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn admission_is_bounded_per_message_and_overall() {
         let locks = Arc::new(MessageLocks::new(2, 1));
         let _holder = locks
-            .acquire(&message("1"), Instant::now() + Duration::from_secs(5))
+            .acquire(&message("1"), far_deadline())
             .await
             .expect("holder");
         let waiting = {
@@ -291,66 +301,61 @@ mod tests {
                     .map(|_| ())
             })
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "waiter is queued behind holder");
         // One waiter is allowed; a second is refused immediately.
         assert_eq!(
-            locks
-                .acquire(&message("1"), Instant::now() + Duration::from_secs(5))
-                .await
-                .err(),
+            locks.acquire(&message("1"), far_deadline()).await.err(),
             Some(LockError::Busy)
         );
         let _other = locks
-            .acquire(&message("2"), Instant::now() + Duration::from_secs(5))
+            .acquire(&message("2"), far_deadline())
             .await
             .expect("second message");
         assert_eq!(
-            locks
-                .acquire(&message("3"), Instant::now() + Duration::from_secs(5))
-                .await
-                .err(),
+            locks.acquire(&message("3"), far_deadline()).await.err(),
             Some(LockError::Overloaded)
         );
+        tokio::time::advance(Duration::from_millis(200)).await;
         assert_eq!(waiting.await.expect("task"), Err(LockError::WaitTimedOut));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn aborting_a_blocked_waiter_reclaims_the_entry_after_the_holder_exits() {
         let locks = Arc::new(MessageLocks::new(16, 4));
         let holder = locks
-            .acquire(&message("11"), Instant::now() + Duration::from_secs(5))
+            .acquire(&message("11"), far_deadline())
             .await
             .expect("holder");
         let waiter = {
             let locks = Arc::clone(&locks);
             tokio::spawn(async move {
                 locks
-                    .acquire(&message("11"), Instant::now() + Duration::from_secs(5))
+                    .acquire(&message("11"), far_deadline())
                     .await
                     .map(|_| ())
             })
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "waiter is blocked behind holder");
         waiter.abort();
         assert!(waiter.await.is_err());
         assert_eq!(locks.live_entries(), 1, "the holder still owns the entry");
         drop(holder);
         assert_eq!(locks.live_entries(), 0, "aborted interest was released");
-        let again = locks
-            .acquire(&message("11"), Instant::now() + Duration::from_secs(5))
-            .await;
+        let again = locks.acquire(&message("11"), far_deadline()).await;
         assert!(again.is_ok(), "the message is admitted again");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn cancelling_a_waiter_releases_its_interest() {
         let locks = Arc::new(MessageLocks::new(16, 4));
         let holder = locks
-            .acquire(&message("9"), Instant::now() + Duration::from_secs(5))
+            .acquire(&message("9"), far_deadline())
             .await
             .expect("holder");
         let waiter = {
@@ -361,12 +366,14 @@ mod tests {
                     .await;
             })
         };
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(30)).await;
         waiter.await.expect("waiter finished by its own deadline");
         drop(holder);
         assert_eq!(locks.live_entries(), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_free_lock_at_the_deadline_is_a_timeout() {
