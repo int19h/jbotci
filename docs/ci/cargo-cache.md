@@ -88,7 +88,8 @@ A deliberate undeclared read fails the regression fixture.
 An unreadable input record for a workspace or vendored unit fails the contract check.
 The trace parser retains file paths, unit metadata, and process identities.
 It records the executable, parent PID, and argument count without argument values or environment values.
-When the executable is inside the traced target, a rejected operation also records that path.
+The path of an executed program (`exe`) is not an argument or an environment value, so it can appear in process identities in the journal and on stderr even when it lies outside the traced target.
+When the executable is inside the traced target, a rejected operation also records its target-relative path.
 The trace decides a candidate from the operation position in the traced target.
 Cargo 1.100.0 runs a build script as `build_script_<stem>`.
 An executable with that name under a profile `build` directory is a build-script candidate.
@@ -264,12 +265,117 @@ When `TARGET` differs from that directory, the trace rejects the script.
 The trace records the run unit next to `OUT_DIR`.
 When the executable matches the Cargo 1.100.0 build-script place, a missing compile fingerprint is an error.
 
+## Strace line forms
+
+The parser reads each strace line as one change to process state.
+A line that contradicts this model fails the run.
+
+Our CI build runs strace, so the trace producer is trusted.
+The parser's job is to interpret every trace that real strace prints accurately.
+It does not defend against crafted traces or crafted filesystem layouts.
+
+A complete call has its arguments and its result on one line.
+The parser applies that result to the current generation.
+A `clone`, `fork`, `vfork`, or `clone3` call on that line starts a new clone record.
+The record stays in flight until the result is known.
+
+Strace writes a `clone`, `fork`, `vfork`, or `clone3` entry at syscall entry, before the kernel creates the child.
+Therefore, a creator's clone entry line always precedes its child's first line.
+If another process prints before that clone returns, strace closes the entry line with ` <unfinished ...>` and later prints `<... NAME resumed>` with the result.
+A clone result whose entry line does not precede a live unowned child's first line contradicts this rule and fails the run.
+
+An unfinished call ends with the marker ` <unfinished ...>`.
+The marker counts at the end of the line.
+The same words inside a quoted path or a quoted argument do not start an unfinished call.
+The parser saves the call text and waits for the matching resume line.
+A clone call in this form stays in flight.
+
+A resume line starts with `<... NAME resumed>`.
+NAME is the syscall that the resume finishes.
+When strace does not know the syscall, NAME is `???`.
+The parser joins the saved call text to the resume text.
+The joined text is then one complete call.
+A resume whose NAME differs from the saved call fails the run.
+
+The parser records the path from the `-yy` result.
+That path is the file the kernel opened.
+The parser does not record the path argument in its place.
+The parser decodes strace escapes (`\NNN`, `\xHH`, `\\`, `\"`, `\t`, and the other C escapes strace emits) in every `-yy` path and path argument before it compares or records that path.
+When the decoded `-yy` path is absolute, the parser records that path.
+A result such as `pipe:[inode]` is not absolute, so the parser records no open.
+
+Strace can add a file-type note after the resolved path.
+The note sits inside the same brackets, as in `</dev/null<char 1:3>>`.
+The parser removes that note before it records the path.
+Strace can also add `(deleted)` after the closing bracket, as in `</path/file>(deleted)`, or ` (deleted)` at the end of the path inside the brackets.
+The parser removes those marks before it records the path.
+
+A resume with no saved call fails the run for a success result.
+A success result is `= 0` or `= N`.
+N stands for a numeric pid or a file descriptor.
+A result of `= ?` or `= -1` with no saved call is dropped.
+
+One resume form is `<... NAME resumed> <unfinished ...>) = ?`.
+This form is a resume with an unknown result.
+It is not a new unfinished call.
+For a clone, the child pid stays unknown.
+The clone record becomes an unknown child.
+
+A result `= -1 E...` means the call failed.
+A result `= ? ERESTART...` also means the call failed.
+A failed clone creates no child.
+The parser drops that clone record.
+The parser also clears the in-flight marker on that parent.
+
+A bare result `= ?` means strace did not read the return value.
+For a clone, a child can still exist.
+The parser keeps that clone as an unknown child.
+The parser does not record that clone as a failure.
+
+`+++ exited with N +++` ends the current generation.
+`+++ killed by SIG +++` ends the current generation.
+An in-flight clone on that process becomes an unknown child.
+The next event for that pid starts a new generation.
+The new generation does not keep the old unit.
+
+`<pid changed to L ...>` saves the call text on the current pid.
+The call continues on pid L after the switch line.
+This line does not finish the call.
+
+`L +++ superseded by execve in pid T +++` ends generation T.
+When T and L share one known owner, the parser moves the saved `execve` text from T to L.
+When T and L do not share an owner, the line fails the run.
+A later `<... execve resumed>` on L must end with `= 0`.
+Any other result on that resume fails the run.
+
 ## Process diagnostics
 
 Strace's `-Y` option supplies process names, including names for short-lived threads.
 For an unknown PID, the reader also attempts a live `/proc` snapshot for diagnostics.
 Unavailable identity fields remain null. These snapshots never determine a Cargo unit's ownership.
 Only reported fork results supply the parent context for input accounting.
+
+When one buffered generation has a certain owner, the clone result adopts that generation.
+The clone entry is before that generation's first event.
+No exit of that generation is before the clone entry.
+When those bounds hold for a live generation, that result adopts the generation and replays its opens.
+A second result for that same generation fails the run.
+A clone result whose entry does not precede a live unowned generation's first event contradicts strace's line order, fails the run, and records no open for that generation.
+
+For an exited generation whose clone entry precedes its first event, the result adopts the generation immediately when this clone is the sole eligible creator.
+When another in-flight clone can still create that exited generation, the result waits.
+The trace records no open until every other in-flight clone is ruled out.
+When a second result names the waited generation, or another eligible creator becomes an unknown child, the trace fails and records no open for that generation.
+
+A clone whose result is a bare `= ?`, or whose parent exits while the clone is in flight, remains an unknown-child candidate for later generations.
+If a later child exits before its own clone result appears, that earlier unknown child prevents adoption and fails the run with `unbound-clone`.
+That refusal fails safe rather than guessing ownership.
+
+When that generation has no cache input, the result does not fail the run.
+Every other result retires the buffer and fails the run.
+An adoption records the unit on that generation.
+A later generation of the same pid keeps its own unit.
+
 An incomplete-process error prints these identities and any interrupted parent forks from the journal.
 
 A process-wide exit can interrupt a clone before strace reports the new thread ID.
@@ -278,6 +384,21 @@ If every buffered event matches those exact forms, the parser closes that PID.
 Its journal records the accepted placeholders and the explicit termination as `unattributed-exit`.
 It never discards an exec, directory change, file open, or other unknown operation through this rule.
 Those events remain buffered until the reported parent context arrives.
+
+An exit ends that process generation.
+A later event for the same PID starts a new generation.
+The new generation does not keep the old unit, the old working directory, the old identity, or the old buffered events.
+
+The trace does not fail for one unknown generation.
+That generation has no known owner.
+It exits with no file open, no directory change, and no completed exec.
+The killed child of `sh -c sleep` is in this group.
+Strace shows an unfinished exec and a kill.
+
+The same child can resume that exec with an unknown result.
+That result is not a completed exec.
+The child reads no build input.
+When a resumed file read has no saved call, the trace fails.
 
 An abbreviated or genuinely incomplete trace still fails CI and prevents a cache save.
 When the tests pass, an undeclared read must still fail the input contract.

@@ -25,6 +25,7 @@ CARGO_COMMAND = (
 )
 COMBINED_TEST_COMMAND = (
     "python3 -m unittest tools.tests.test_ci_workflow_split "
+    "tools.tests.test_vendored_locks "
     "tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity "
     "tools.tests.test_cli_release "
     "tools.tests.test_release_compiler "

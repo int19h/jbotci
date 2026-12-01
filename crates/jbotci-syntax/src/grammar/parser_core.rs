@@ -482,6 +482,47 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         self.input.span_between(before.inner, self.cursor)
     }
 
+    /// The full source byte span of the tokens at locations
+    /// `start_location..end_location`, read from the token spans themselves
+    /// (not from token-start offsets), so it includes emphasis and
+    /// indicators attached to the boundary tokens and always has ordered
+    /// bounds — even when a caller built the word slice from pieces whose
+    /// spans are not monotonic. An empty range reports the start of the
+    /// token at `start_location`, or the end of input past the last token.
+    /// Live construct exits compute the same span for the same tokens, so a
+    /// replayed construct and a run construct report one span (#1168).
+    #[requires(start_location <= end_location)]
+    #[requires(end_location <= self.input.tokens.len())]
+    #[ensures(ret.start <= ret.end)]
+    pub(crate) fn byte_span_for_locations(
+        &self,
+        start_location: usize,
+        end_location: usize,
+    ) -> Range<usize> {
+        let (start, end) = if start_location < end_location {
+            (
+                self.input.tokens[start_location].span.start,
+                self.input.tokens[end_location - 1].span.end,
+            )
+        } else {
+            let at = self.byte_start_for_location(start_location);
+            (at, at)
+        };
+        start.min(end)..start.max(end)
+    }
+
+    /// The full span start of the token at `location` (including emphasis
+    /// and indicators attached to it), or the end of input past the last
+    /// token. For callers that need a boundary byte, not a span.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
+        self.input
+            .tokens
+            .get(location)
+            .map_or(self.input.eoi.end, |token| token.span.start)
+    }
+
     #[requires(true)]
     #[ensures(true)]
     #[inline(always)]

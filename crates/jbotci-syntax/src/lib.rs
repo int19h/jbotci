@@ -28,7 +28,10 @@ use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticNoteMode, DiagnosticPhase, DiagnosticSeverity,
     DiagnosticStyledNote, DiagnosticTextRole, DiagnosticTextSegment, source_span_from_byte_offsets,
 };
-pub use jbotci_diagnostics::{TraceFilter, TraceLevel, TraceOptions, TracePhase, TraceReport};
+pub use jbotci_diagnostics::{
+    TraceEventKind, TraceFilter, TraceLevel, TraceOptions, TracePhase, TraceReplayOutcome,
+    TraceReport,
+};
 use jbotci_dialect::DialectDefinition;
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
@@ -3445,10 +3448,14 @@ mod tests {
             .events
             .iter()
             .map(|event| {
-                format!(
+                let line = format!(
                     "{:?} {} {} {} {}",
                     event.kind, event.depth, event.byte_start, event.byte_end, event.label
-                )
+                );
+                match &event.replay {
+                    Some(replay) => format!("{} {}", line, replay.outcome.name()),
+                    None => line,
+                }
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -3505,8 +3512,9 @@ mod tests {
             format!("{:?}", untraced_strict.parse_tree),
         );
 
-        // The complete event streams, recorded from main: a traced parse
-        // must store and replay memo entries exactly as main does.
+        // The complete event streams: a traced parse must store and replay
+        // memo entries exactly as recorded, and every replay is marked with
+        // a `ConstructReplayed` event (#1168).
         let strict_attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
             &words,
             Some("mi klama"),
@@ -3594,6 +3602,626 @@ mod tests {
                 "{source}",
             );
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn replay_events_of(
+        trace: &TraceReport,
+    ) -> Vec<(String, String, TraceReplayOutcome, usize, usize)> {
+        trace
+            .events
+            .iter()
+            .filter(|event| event.kind == TraceEventKind::ConstructReplayed)
+            .map(|event| {
+                (
+                    event.label.clone(),
+                    event
+                        .replay
+                        .as_ref()
+                        .expect("a replayed event carries its replay")
+                        .rule
+                        .clone(),
+                    event
+                        .replay
+                        .as_ref()
+                        .expect("a replayed event carries its replay")
+                        .outcome,
+                    event.byte_start,
+                    event.byte_end,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_memo_replays_are_marked_exactly() {
+        // #1168: every `rule_enter` return that does not run the rule body
+        // (a memoized success, a memoized failure, or the in-progress guard)
+        // must produce exactly one `ConstructReplayed` event with the same
+        // rule, span, and outcome, in order. The test-only return counter is
+        // the ground truth; a memo-free parse is not, since it does not
+        // finish in reasonable time even for one word.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut in_progress_total = 0usize;
+        for source in [
+            "mi klama",
+            "mi klama klama klama klama le zarci",
+            "mi ke ke klama ke'e ke'e le zarci",
+            "mi djica nu nu klama kei kei",
+            "ga ga mi klama gi gi do bajra",
+            "mi klama le broda be be le zarci be'o be'o",
+            "mi klama zei klama zei klama le zarci",
+            "li pa su'i pa su'i pa du li pa",
+            "mi klama le broda .e le broda .e le broda",
+        ] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            grammar::reset_rule_enter_returns();
+            let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+                &words,
+                Some(source),
+                &traced_options,
+            );
+            let records = grammar::take_rule_enter_returns();
+            assert!(!records.is_empty(), "{source}");
+            in_progress_total += records
+                .iter()
+                .filter(|record| record.outcome == TraceReplayOutcome::InProgress)
+                .count();
+            let expected: Vec<(String, String, TraceReplayOutcome, usize, usize)> = records
+                .iter()
+                .map(|record| {
+                    (
+                        record.label.clone(),
+                        record.rule.clone(),
+                        record.outcome,
+                        record.byte_start,
+                        record.byte_end,
+                    )
+                })
+                .collect();
+            let trace = attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events");
+            let actual = replay_events_of(trace);
+            assert_eq!(
+                actual.len(),
+                expected.len(),
+                "{source}: replay event count differs from rule_enter return count"
+            );
+            for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(actual, expected, "{source}: replay event {index}");
+            }
+            if source == "mi klama" {
+                // The hit counts measured in #1168 round 1 by instrumenting
+                // the replay branches directly, restricted to returns on the
+                // traced state itself: 15 successes and 231 failures. (The
+                // round-1 total of 249 failures also counted 18 hits inside
+                // isolated warning probes, which run untraced and produce no
+                // events in this attempt's trace.)
+                let successes = records
+                    .iter()
+                    .filter(|record| record.outcome == TraceReplayOutcome::Success)
+                    .count();
+                let failures = records
+                    .iter()
+                    .filter(|record| record.outcome == TraceReplayOutcome::Failure)
+                    .count();
+                let in_progress = records
+                    .iter()
+                    .filter(|record| record.outcome == TraceReplayOutcome::InProgress)
+                    .count();
+                eprintln!(
+                    "mi klama rule_enter returns: {successes} memo successes, \
+                     {failures} memo failures, {in_progress} in-progress"
+                );
+                assert_eq!(successes, 15, "{source}");
+                assert_eq!(failures, 231, "{source}");
+            }
+        }
+        // No in-progress returns: entering the same rule at the same
+        // location while it is still running needs a zero-consumption cycle
+        // in the grammar, and every recursive rule occurrence in the
+        // generated grammar is preceded by a consumed terminal, so the
+        // recursion guard cannot fire through a public parse. That was
+        // confirmed over these inputs, 29 further sentences, two long
+        // fixture texts, and recovered parses (all zero). The guard itself
+        // is covered directly by the grammar unit tests
+        // `syntax_memo_rule_entry_names_enter_recursion_and_stop` and
+        // `rule_enter_marks_prepopulated_in_progress_key`, and if a future
+        // grammar change makes it reachable, `in_progress_total` becomes
+        // positive and this comment must be revisited.
+        assert_eq!(in_progress_total, 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn suppressed_replay_event_breaks_exactness() {
+        // Negative control for `traced_memo_replays_are_marked_exactly`
+        // (#1168): the branch counter records a return even when the
+        // emitter is told to drop that rule's event, so the exactness
+        // comparison must detect the missing events.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        grammar::reset_rule_enter_returns();
+        grammar::set_replay_event_suppression(Some("sumti_term".to_owned()));
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced_options,
+        );
+        grammar::set_replay_event_suppression(None);
+        let records = grammar::take_rule_enter_returns();
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let actual = replay_events_of(trace);
+        let suppressed = records
+            .iter()
+            .filter(|record| record.rule == "sumti_term")
+            .count();
+        assert!(suppressed > 0, "mi klama replays sumti_term");
+        assert_eq!(actual.len() + suppressed, records.len());
+        let remaining: Vec<(String, String, TraceReplayOutcome, usize, usize)> = records
+            .iter()
+            .filter(|record| record.rule != "sumti_term")
+            .map(|record| {
+                (
+                    record.label.clone(),
+                    record.rule.clone(),
+                    record.outcome,
+                    record.byte_start,
+                    record.byte_end,
+                )
+            })
+            .collect();
+        assert_eq!(actual, remaining);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_cancelled_parse_marks_no_in_progress_replay() {
+        // #1168: a parse stopped by cancellation must not report any rule
+        // entry as an in-progress replay; the entry result is `Stopped`,
+        // and a stopped entry produces no replay event at all.
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        let traced = |token: &CancellationToken| {
+            ParseOptions::default()
+                .with_cancellation(token)
+                .with_trace_options(TraceOptions::enabled(
+                    TraceLevel::Top,
+                    None,
+                    TracePhase::Syntax,
+                    100_000,
+                ))
+        };
+        let (counting, seen) = CancellationToken::counting();
+        let finished = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced(&counting),
+        );
+        assert!(finished.result.is_ok());
+        let total = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(total > 4, "the parse consults the token: {total}");
+        let tripped = CancellationToken::trip_after_checks(total / 2);
+        grammar::reset_rule_enter_stopped_returns();
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &traced(&tripped),
+        );
+        let stopped = grammar::take_rule_enter_stopped_returns();
+        assert!(
+            stopped > 0,
+            "the cancelled parse must exercise the Stopped arm in rule_enter"
+        );
+        assert!(
+            matches!(attempt.result, Err(SyntaxError::Interrupted)),
+            "the tripped parse stops as interrupted"
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced stopped parse still reports its events");
+        assert!(!trace.events.is_empty(), "events precede the stop");
+        assert!(
+            !trace.events.iter().any(|event| {
+                event.kind == TraceEventKind::ConstructReplayed
+                    && event.replay.as_ref().map(|replay| replay.outcome)
+                        == Some(TraceReplayOutcome::InProgress)
+            }),
+            "a stopped entry is not an in-progress replay"
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|&matched| matched > 0) || ret.is_err())]
+    fn verify_replay_spans_agree_with_live_exit_spans(
+        source: &str,
+        events: &[jbotci_diagnostics::TraceEvent],
+    ) -> Result<usize, String> {
+        // One rule instance, one span: every replay must match a live exit
+        // with the same label, start, end, and outcome (#1168). There are
+        // no exemptions: a success replay matches a ConstructSuccess, a
+        // failure replay matches a ConstructFailure, empty exits included.
+        let mut exits: std::collections::HashSet<(TraceReplayOutcome, &str, usize, usize)> =
+            std::collections::HashSet::new();
+        for event in events {
+            let outcome = match event.kind {
+                TraceEventKind::ConstructSuccess => Some(TraceReplayOutcome::Success),
+                TraceEventKind::ConstructFailure => Some(TraceReplayOutcome::Failure),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                exits.insert((
+                    outcome,
+                    event.label.as_str(),
+                    event.byte_start,
+                    event.byte_end,
+                ));
+            }
+        }
+        let mut matched = 0usize;
+        for event in events {
+            if event.kind != TraceEventKind::ConstructReplayed {
+                continue;
+            }
+            if event.byte_start > event.byte_end {
+                return Err(format!("{source}: inverted replay span {event:?}"));
+            }
+            let outcome = event
+                .replay
+                .as_ref()
+                .map(|replay| replay.outcome)
+                .expect("a replayed event carries its replay");
+            if !exits.contains(&(
+                outcome,
+                event.label.as_str(),
+                event.byte_start,
+                event.byte_end,
+            )) {
+                return Err(format!(
+                    "{source}: replay of {} at {}..{} ({}) has no matching live exit",
+                    event.label,
+                    event.byte_start,
+                    event.byte_end,
+                    outcome.name(),
+                ));
+            }
+            matched += 1;
+        }
+        if matched == 0 {
+            return Err(format!("{source}: no replay matched a live exit"));
+        }
+        Ok(matched)
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_replay_spans_agree_with_live_exit_spans() {
+        // #1168: a replayed construct reports the span of its tokens, the
+        // same span a live exit reports for the same construct at the same
+        // start — including emphasis (`ba'e`) and postposed indicators
+        // (`ui`) on the boundary tokens, which token-start offsets dropped.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        for source in ["mi klama", "ba'e mi klama", "mi klama ui"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+                &words,
+                Some(source),
+                &traced_options,
+            );
+            let trace = attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events");
+            verify_replay_spans_agree_with_live_exit_spans(source, &trace.events)
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn wrong_replay_byte_start_fails_live_exit_agreement() {
+        // Negative control for `traced_replay_spans_agree_with_live_exit_spans`
+        // (#1168): if a non-empty success replay's `byte_start` shifts (for
+        // example, dropping a leading `ba'e ` from `0` to `5`), the lookup in
+        // `exit_ends` must fail instead of skipping the replay.
+        let source = "ba'e mi klama";
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some(source),
+            &traced_options,
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let mut events = trace.events.clone();
+        assert!(
+            verify_replay_spans_agree_with_live_exit_spans(source, &events).is_ok(),
+            "unmodified trace events pass the agreement check"
+        );
+        let mut shifted = 0usize;
+        for event in &mut events {
+            if event.kind == TraceEventKind::ConstructReplayed
+                && event.replay.as_ref().map(|replay| replay.outcome)
+                    == Some(TraceReplayOutcome::Success)
+                && event.byte_start == 0
+                && event.byte_end > 5
+            {
+                *event = event.clone().with_data(data! { byte_start: 5 });
+                shifted += 1;
+            }
+        }
+        assert!(
+            shifted > 0,
+            "{source}: expected at least one non-empty success replay starting at 0"
+        );
+        let err = verify_replay_spans_agree_with_live_exit_spans(source, &events)
+            .expect_err("a wrong replay byte_start must fail the agreement check");
+        assert!(
+            err.contains("has no matching live exit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn too_wide_failure_replay_fails_live_exit_agreement() {
+        // Negative control for `traced_replay_spans_agree_with_live_exit_spans`
+        // (#1168): widening one failure replay by a token (`klama`, 3..8)
+        // must fail the agreement check, because the live failure of that
+        // instance stopped at the token it consumed.
+        let source = "mi klama";
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some(source),
+            &traced_options,
+        );
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        let mut events = trace.events.clone();
+        assert!(
+            verify_replay_spans_agree_with_live_exit_spans(source, &events).is_ok(),
+            "unmodified trace events pass the agreement check"
+        );
+        let mut widened = 0usize;
+        for event in &mut events {
+            if event.kind == TraceEventKind::ConstructReplayed
+                && event.replay.as_ref().map(|replay| replay.outcome)
+                    == Some(TraceReplayOutcome::Failure)
+                && event.byte_start == 0
+                && event.byte_end == 2
+            {
+                *event = event.clone().with_data(data! { byte_end: 8 });
+                widened += 1;
+                break;
+            }
+        }
+        assert_eq!(widened, 1, "{source}: a 0..2 failure replay exists");
+        let err = verify_replay_spans_agree_with_live_exit_spans(source, &events)
+            .expect_err("a too-wide failure replay must fail the agreement check");
+        assert!(
+            err.contains("has no matching live exit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bahe_moi_recovers_like_moi_with_bahe_kept() {
+        // #1168 (Low 1): `complete_before_boundary` now takes the boundary
+        // byte from the token's full span start, so an emphasized boundary
+        // token no longer changes recovery: `mi ba'e moi` must recover
+        // exactly like `mi moi`, with the `ba'e` kept in the tree.
+        let plain = parse_syntax_tree_recovered_with_source_and_options(
+            &jbotci_morphology::segment_words_with_modifiers("mi moi").expect("valid words"),
+            "mi moi",
+            &ParseOptions::default(),
+        )
+        .expect("recovered parse");
+        let emphasized = parse_syntax_tree_recovered_with_source_and_options(
+            &jbotci_morphology::segment_words_with_modifiers("mi ba'e moi").expect("valid words"),
+            "mi ba'e moi",
+            &ParseOptions::default(),
+        )
+        .expect("recovered parse");
+        assert_eq!(emphasized.errors.len(), plain.errors.len());
+        let warning_kinds = |parse: &RecoveredSyntaxParse| {
+            parse
+                .warnings
+                .iter()
+                .map(|warning| warning.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(warning_kinds(&emphasized), warning_kinds(&plain));
+        assert!(
+            !warning_kinds(&plain).is_empty(),
+            "the moi recovery produces its experimental warning"
+        );
+        // Same recovered shape: the same valid tokens in order and the
+        // same recovery slots; the emphasis rides on the `moi` token.
+        let plain_probe = recovered_syntax_probe("mi moi");
+        let emphasized_probe = recovered_syntax_probe("mi ba'e moi");
+        assert_eq!(emphasized_probe.missing_count, plain_probe.missing_count);
+        assert_eq!(
+            emphasized_probe.valid_tokens, plain_probe.valid_tokens,
+            "same valid tokens in order"
+        );
+        assert!(
+            format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
+            "the ba'e is kept in the recovered tree"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_statement_warn_if_probe_records_its_rule_visits() {
+        // #1168 (Low 2): a statement-level `warn_if` probe is not isolated;
+        // it runs on the live state, so the constructs it visits appear in
+        // the trace before it rewinds. Only inline isolated probes are
+        // untraced (see `TraceReport` docs).
+        let source = "mi panzi be ny ci mei";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let dialect = jbotci_dialect::parse_dialect_definition("(+split-number-lerfu)")
+            .expect("valid dialect");
+        let options = ParseOptions::default()
+            .with_dialect_definition(&dialect)
+            .with_trace_options(TraceOptions::enabled(
+                TraceLevel::Top,
+                None,
+                TracePhase::Syntax,
+                100_000,
+            ));
+        let attempt =
+            parse_syntax_tree_with_source_and_options_attempt_inner(&words, Some(source), &options);
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        assert!(
+            trace
+                .events
+                .iter()
+                .any(|event| event.label == "lerfu string continuation"),
+            "the warn_if probe's rule visits are recorded"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_parse_of_two_segmentation_slice_has_ordered_spans() {
+        // #1168: a word slice built from two segmentations has unordered
+        // token spans ([0..2, 3..8, 0..2] here). A replay span computed
+        // from token-start offsets could invert and panic on the trace
+        // contract; spans read from the tokens are ordered by construction.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        words.extend(jbotci_morphology::segment_words_with_modifiers("do").expect("valid words"));
+        // Drive the generated attempt directly: the public `SyntaxParse`
+        // wrapper's expensive invariant requires ordered source
+        // attribution, which an unordered slice cannot satisfy, while the
+        // trace itself is well-defined for it.
+        let tokens = grammar::syntax_tokens(&words);
+        let attempt =
+            generated_model::parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &traced_options);
+        let trace = attempt
+            .trace
+            .as_ref()
+            .expect("the traced strict parse reports its events");
+        assert!(
+            trace
+                .events
+                .iter()
+                .all(|event| event.byte_start <= event.byte_end),
+            "every event span is ordered"
+        );
+        assert!(
+            trace
+                .events
+                .iter()
+                .any(|event| event.kind == TraceEventKind::ConstructReplayed),
+            "the slice parse replays at least one memo entry"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn traced_replays_follow_the_trace_filter() {
+        // #1168: a replay event passes the same filter gate as any other
+        // single trace event. Under a filter, every replay of the filtered
+        // construct itself is recorded, in order, exactly as in the
+        // unfiltered trace.
+        let words =
+            jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
+        let unfiltered = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &ParseOptions::default().with_trace_options(TraceOptions::enabled(
+                TraceLevel::Top,
+                None,
+                TracePhase::Syntax,
+                100_000,
+            )),
+        );
+        let filtered = parse_syntax_tree_with_source_and_options_attempt_inner(
+            &words,
+            Some("mi klama"),
+            &ParseOptions::default().with_trace_options(TraceOptions::enabled(
+                TraceLevel::Top,
+                Some(TraceFilter::new("term".to_owned())),
+                TracePhase::Syntax,
+                100_000,
+            )),
+        );
+        let unfiltered_trace = unfiltered.trace.as_ref().expect("unfiltered trace");
+        let filtered_trace = filtered.trace.as_ref().expect("filtered trace");
+        let expected: Vec<_> = replay_events_of(unfiltered_trace)
+            .into_iter()
+            .filter(|(label, ..)| label == "term")
+            .collect();
+        assert!(!expected.is_empty());
+        let actual: Vec<_> = replay_events_of(filtered_trace)
+            .into_iter()
+            .filter(|(label, ..)| label == "term")
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Generic runtime primitives for declarative generated syntax parsers.
 
 use bityzba::{contract_trait, invariant, new, requires};
-use jbotci_diagnostics::{TraceEventKind, TraceLevel};
+use jbotci_diagnostics::{TraceEventKind, TraceLevel, TraceReplayOutcome};
 use jbotci_dialect::{DialectFeature, DialectFeatureCondition, DialectFeatureSet};
 use jbotci_morphology::{Cmavo, Selmaho};
 use std::{
@@ -11,7 +11,7 @@ use std::{
 
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
-    BoxedParser, ParserInput, RecoveryCheckpointKind, Span, SyntaxFound, SyntaxFoundData,
+    BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
     SyntaxMemoContext, SyntaxParseError,
     parser_core::{
         Checkpoint, InputRef, LabelError, MapExtra, Parser, ProbeFailure, custom,
@@ -215,6 +215,82 @@ enum RuleEntry<'tokens, 'parse> {
     Run(RuleRun<'tokens, 'parse>),
 }
 
+/// Mark a rule instance that returns without running (#1168): its result
+/// came from a memo entry, or the rule is already in progress at this
+/// location. The trace gets one replay event carrying the construct label,
+/// the rule, the span of the entry's tokens, and the outcome, so a traced
+/// parse still accounts for every construct it visits. A rule without a
+/// construct label emits nothing, exactly as when it runs.
+#[requires(!name.is_empty())]
+#[requires(context.is_none_or(|construct| !construct.is_empty()))]
+#[requires(start_location <= end_location)]
+#[ensures(true)]
+fn trace_rule_enter_replay<'tokens>(
+    input: &mut InputRef<'tokens, '_>,
+    name: &'static str,
+    context: Option<&'static str>,
+    outcome: TraceReplayOutcome,
+    start_location: usize,
+    end_location: usize,
+) {
+    // An untraced parse must not pay for the event: no label selection, no
+    // span conversion, no recorder call (#1168).
+    if !input.state().trace_enabled() {
+        return;
+    }
+    // A rule without a construct label emits no construct events when it
+    // runs, so it emits no replay event either (#1168).
+    let Some(label) = context else {
+        return;
+    };
+    #[cfg(test)]
+    if input.state().replay_event_suppressed(name) {
+        return;
+    }
+    let span = input.byte_span_for_locations(start_location, end_location);
+    input
+        .state()
+        .trace_replayed_construct(label, name, outcome, span.start, span.end);
+}
+
+/// Count one `rule_enter` early return for the exactness test (#1168). This
+/// is deliberately separate from [`trace_rule_enter_replay`]: the test must
+/// not share its ground truth with the emitter, so each branch records its
+/// return here whether or not the emitter then produces the event.
+#[cfg(test)]
+#[requires(!name.is_empty())]
+#[requires(context.is_none_or(|construct| !construct.is_empty()))]
+#[requires(start_location <= end_location)]
+#[ensures(true)]
+fn record_rule_enter_branch<'tokens>(
+    input: &mut InputRef<'tokens, '_>,
+    name: &'static str,
+    context: Option<&'static str>,
+    outcome: TraceReplayOutcome,
+    start_location: usize,
+    end_location: usize,
+) {
+    if !input.state().trace_enabled() {
+        return;
+    }
+    // No replay event, no return record: a construct-less rule is invisible
+    // to the trace on both paths (#1168).
+    let Some(label) = context else {
+        return;
+    };
+    let span = input.byte_span_for_locations(start_location, end_location);
+    let (byte_start, byte_end) = (span.start, span.end);
+    input
+        .state()
+        .record_rule_enter_return(new!(super::RuleEnterReturnRecord {
+            rule: name.to_owned(),
+            label: label.to_owned(),
+            byte_start,
+            byte_end,
+            outcome,
+        }));
+}
+
 /// Memo lookup and entry bookkeeping shared by every generated rule wrapper.
 ///
 /// `output_type` is the rule's output type; a memoized value of another type is ignored
@@ -245,6 +321,23 @@ fn rule_enter<'tokens, 'parse>(
         let value = hit.value();
         if (*value).type_id() == output_type {
             let replay = input.state().apply_syntax_memo_success(hit);
+            #[cfg(test)]
+            record_rule_enter_branch(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::Success,
+                start_location,
+                replay.end_location,
+            );
+            trace_rule_enter_replay(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::Success,
+                start_location,
+                replay.end_location,
+            );
             advance_to_location(input, replay.end_location);
             input
                 .state()
@@ -257,6 +350,23 @@ fn rule_enter<'tokens, 'parse>(
         .state()
         .syntax_memo_failure(name, start_location, memo_context.clone());
     if let Some(failure) = failure {
+        #[cfg(test)]
+        record_rule_enter_branch(
+            input,
+            name,
+            context,
+            TraceReplayOutcome::Failure,
+            start_location,
+            failure.exit_location,
+        );
+        trace_rule_enter_replay(
+            input,
+            name,
+            context,
+            TraceReplayOutcome::Failure,
+            start_location,
+            failure.exit_location,
+        );
         input.rewind(checkpoint);
         input.state().replay_syntax_diagnostic_observations(
             failure.diagnostic_observations.as_ref(),
@@ -266,13 +376,41 @@ fn rule_enter<'tokens, 'parse>(
         input.state().finish_syntax_memo_rule_frame();
         return RuleEntry::Fail(failure.into_error_for(&caller_rules));
     }
-    if !input
+    match input
         .state()
         .enter_syntax_memo_rule(name, start_location, memo_context.clone())
     {
-        input.rewind(checkpoint);
-        input.state().finish_syntax_memo_rule_frame();
-        return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        super::SyntaxMemoRuleEntry::Entered => {}
+        super::SyntaxMemoRuleEntry::AlreadyInProgress => {
+            #[cfg(test)]
+            record_rule_enter_branch(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::InProgress,
+                start_location,
+                start_location,
+            );
+            trace_rule_enter_replay(
+                input,
+                name,
+                context,
+                TraceReplayOutcome::InProgress,
+                start_location,
+                start_location,
+            );
+            input.rewind(checkpoint);
+            input.state().finish_syntax_memo_rule_frame();
+            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        }
+        super::SyntaxMemoRuleEntry::Stopped => {
+            #[cfg(test)]
+            input.state().record_rule_enter_stopped();
+            // The parse is stopping, not replaying anything: no event.
+            input.rewind(checkpoint);
+            input.state().finish_syntax_memo_rule_frame();
+            return RuleEntry::Fail(expected_found_named_at_current(input, name.to_owned()));
+        }
     }
     let warning_start = input.state().warning_count();
     let start_byte = input.state().byte_offset_for_location(start_location);
@@ -314,12 +452,12 @@ fn rule_exit_success<'tokens, 'parse>(
     run: &RuleRun<'tokens, 'parse>,
     memo_value: Rc<dyn Any>,
 ) {
+    let end_location = ParserInput::cursor_location(input.cursor().inner());
     if let Some(construct) = context {
-        let span = input.span_since(run.checkpoint.cursor());
+        let span = input.byte_span_for_locations(run.start_location, end_location);
         trace_rule_exit(input, construct, TraceEventKind::ConstructSuccess, span);
         input.state().pop_syntax_context();
     }
-    let end_location = ParserInput::cursor_location(input.cursor().inner());
     let warnings = input.state().warnings_since(run.warning_start);
     input.state().store_syntax_memo_success(
         name,
@@ -355,7 +493,7 @@ fn rule_exit_failure<'tokens, 'parse>(
 ) -> SyntaxParseError<'tokens> {
     let failure_location = ParserInput::cursor_location(input.cursor().inner());
     let error = if let Some(construct) = context {
-        let span = input.span_since(run.checkpoint.cursor());
+        let span = input.byte_span_for_locations(run.start_location, failure_location);
         trace_rule_exit(input, construct, TraceEventKind::ConstructFailure, span);
         let error = error.with_rule_context_from_progress(
             construct,
@@ -382,6 +520,7 @@ fn rule_exit_failure<'tokens, 'parse>(
         run.start_location,
         run.memo_context.clone(),
         error.clone(),
+        failure_location,
     );
     input
         .state()
@@ -429,21 +568,21 @@ where
 }
 
 #[requires(!construct.is_empty())]
+#[requires(kind != TraceEventKind::ConstructReplayed)]
+#[requires(span.start <= span.end)]
 #[ensures(true)]
 fn trace_rule_exit<'tokens>(
     input: &mut InputRef<'tokens, '_>,
     construct: &'static str,
     kind: TraceEventKind,
-    span: Span,
+    span: std::ops::Range<usize>,
 ) {
-    let byte_start = span.start.min(span.end);
-    let byte_end = span.start.max(span.end);
     input.state().trace_exit_construct(
         TraceLevel::Top,
         kind,
         construct,
-        byte_start,
-        byte_end,
+        span.start,
+        span.end,
         || None,
     );
 }
@@ -2239,7 +2378,10 @@ where
     custom::<_, _>(move |input| {
         let before = input.save();
         let start_location = ParserInput::cursor_location(before.cursor().inner());
-        let start_byte = input.state().byte_offset_for_location(start_location);
+        // Compared against error spans, which are built from full token
+        // spans, so the boundary byte is the token's full span start, not
+        // its core-word start (#1168).
+        let start_byte = input.byte_start_for_location(start_location);
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&inner) {
             Ok(value) => {
@@ -2712,4 +2854,165 @@ fn token_is_compound_quote(token: &Token) -> bool {
             | bityzba::data!(jbotci_morphology::WordLike::DelimitedNonLojbanQuote { .. })
             | bityzba::data!(jbotci_morphology::WordLike::QuotedWords { .. })
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+
+    use bityzba::requires;
+    use jbotci_diagnostics::{
+        TraceEventKind, TraceLevel, TraceOptions, TracePhase, TraceReplayOutcome,
+    };
+    use jbotci_morphology::segment_words_with_modifiers;
+
+    use super::{
+        super::{
+            ParserInput, ParserState, SyntaxMemoRuleEntry,
+            parser_core::{Input, Parser, SimpleSpan, custom, empty as parser_empty},
+            reset_rule_enter_returns, syntax_tokens, take_rule_enter_returns,
+            tokens::spanned_tokens,
+        },
+        RuleEntry, rule_enter, rule_wrapper,
+    };
+    use crate::ParseOptions;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rule_enter_marks_prepopulated_in_progress_key() {
+        // #1168: public parses cannot reach `AlreadyInProgress` because the
+        // grammar has no zero-consumption cycle, so drive `rule_enter`
+        // directly with a pre-populated in-progress key and verify the
+        // emitted `InProgress` event's rule, label, span, and outcome.
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+        let expected_byte = spanned[1].span.start;
+        assert!(
+            expected_byte > 0,
+            "second token starts at a nonzero byte offset"
+        );
+
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut state = ParserState::new(&tokens, &traced_options);
+
+        reset_rule_enter_returns();
+        let driver = custom::<_, _>(|input| {
+            // Advance past "mi" so the replayed span is at a nonzero offset.
+            let first = input.next();
+            assert!(first.is_some());
+            let location = ParserInput::cursor_location(input.cursor().inner());
+            assert_eq!(location, 1);
+
+            input.state().begin_syntax_memo_rule_frame();
+            let memo_context = input.state().syntax_memo_context();
+            assert_eq!(
+                input.state().enter_syntax_memo_rule(
+                    "example_rule",
+                    location,
+                    memo_context.clone()
+                ),
+                SyntaxMemoRuleEntry::Entered
+            );
+
+            let entry = rule_enter(
+                input,
+                "example_rule",
+                Some("example_construct"),
+                TypeId::of::<()>(),
+            );
+            assert!(
+                matches!(entry, RuleEntry::Fail(_)),
+                "an already-in-progress key must return RuleEntry::Fail"
+            );
+
+            input
+                .state()
+                .exit_syntax_memo_rule("example_rule", location, memo_context);
+            input.state().finish_syntax_memo_rule_frame();
+            Ok(())
+        });
+        let _ = driver.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+
+        let records = take_rule_enter_returns();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].rule, "example_rule");
+        assert_eq!(records[0].label, "example_construct");
+        assert_eq!(records[0].byte_start, expected_byte);
+        assert_eq!(records[0].byte_end, expected_byte);
+        assert_eq!(records[0].outcome, TraceReplayOutcome::InProgress);
+
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced state reports its events");
+        assert_eq!(
+            trace.events.len(),
+            1,
+            "rule_enter must emit exactly one event for the in-progress key"
+        );
+        let event = &trace.events[0];
+        assert_eq!(event.kind, TraceEventKind::ConstructReplayed);
+        assert_eq!(event.label, "example_construct");
+        let event_replay = event
+            .replay
+            .as_ref()
+            .expect("a replayed event carries its replay");
+        assert_eq!(event_replay.rule, "example_rule");
+        assert_eq!(event_replay.outcome, TraceReplayOutcome::InProgress);
+        assert_eq!(event.byte_start, expected_byte);
+        assert_eq!(event.byte_end, expected_byte);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn contextless_rule_emits_no_construct_or_replay_events() {
+        // #1168: a rule with no construct label emits no construct events
+        // when it runs, so a memo replay of it must emit none either. The
+        // wrapper is invoked twice at one location; the second call replays
+        // the first call's memoized success.
+        let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Top,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        let mut state = ParserState::new(&tokens, &traced_options);
+        reset_rule_enter_returns();
+        let driver = custom::<_, _>(|input| {
+            let first = rule_wrapper("contextless_example", None, parser_empty());
+            let second = rule_wrapper("contextless_example", None, parser_empty());
+            assert!(input.parse(&first).is_ok(), "first call runs the body");
+            assert!(input.parse(&second).is_ok(), "second call replays it");
+            Ok(())
+        });
+        let _ = driver.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+        assert!(
+            take_rule_enter_returns().is_empty(),
+            "no early return is recorded for a construct-less rule"
+        );
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced state reports its events");
+        assert!(
+            trace.events.is_empty(),
+            "no construct or replay events for a construct-less rule: {:?}",
+            trace.events
+        );
+    }
 }
