@@ -2144,19 +2144,220 @@ mod tests {
         patch_applied: tokio::sync::Notify,
     }
 
+    /// A route that panics inside the handler.
+    /// The catch-panic layer stores that panic.
+    #[allow(unreachable_code)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_stub_panic() {
+        panic!("discord handler sentinel");
+    }
+
     /// A Discord that answers on localhost and remembers what it was asked.
     #[invariant(true)]
     #[derive(Debug)]
     struct FakeDiscord {
         base_url: String,
         state: Arc<FakeState>,
+        server: Option<tokio::task::JoinHandle<()>>,
+        failures: crate::stub_failure::StubFailures,
+    }
+
+    impl Drop for FakeDiscord {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            // Drop does not enter the runtime.
+            // A current-thread runtime and a multi-thread runtime abort the task and report the same slot.
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+            self.failures.report();
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_port_scan_reports_permission_denied() {
+        let mut calls = 0_u32;
+        let error = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+            calls += 1;
+            async move {
+                assert_eq!(port, 18800);
+                Err::<(), _>(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected permission",
+                ))
+            }
+        })
+        .await
+        .expect_err("permission denied is not a missing port");
+        assert_eq!(calls, 1);
+        assert!(error.contains("127.0.0.1:18800"), "{error}");
+        assert!(error.contains("injected permission"), "{error}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_port_scan_retries_the_same_port_after_an_interrupt() {
+        let mut calls = 0_u32;
+        let port = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+            calls += 1;
+            async move {
+                if calls == 1 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "injected interrupt",
+                    ))
+                } else {
+                    Ok(port)
+                }
+            }
+        })
+        .await
+        .expect("an interrupt retries the same port");
+        assert_eq!(port, 18800);
+        assert_eq!(calls, 2);
+    }
+
+    const DISCORD_STUB_LABEL: &str = "the discord stub server";
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_cancellation_is_normal() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_shutdown_stops_the_stub() {
+        let mut discord = FakeDiscord::start().await;
+        discord.shutdown().await;
+        assert!(discord.server.is_none());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_shutdown_reports_a_server_panic() {
+        let task = tokio::spawn(async { panic!("discord stub sentinel") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_drop_on_a_current_thread_runtime_does_not_panic() {
+        let discord = FakeDiscord::start().await;
+        drop(discord);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_drop_reports_a_handler_panic_on_a_current_thread_runtime() {
+        let discord = FakeDiscord::start().await;
+        let address = discord.base_url.trim_start_matches("http://").to_owned();
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("the peer connects");
+        tokio::io::AsyncWriteExt::write_all(
+            &mut stream,
+            b"GET /panic HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("the peer writes");
+        let response = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut buffer = [0_u8; 1024];
+            let count = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer)
+                .await
+                .expect("the peer reads");
+            String::from_utf8_lossy(&buffer[..count]).into_owned()
+        })
+        .await
+        .expect("the stub answers");
+        assert!(response.contains("500"), "{response}");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(discord)));
+        let message = caught.expect_err("the handler panic reaches drop");
+        let reported =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
+        assert!(reported.contains("discord handler sentinel"), "{reported}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discord_drop_during_unwind_does_not_abort() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                let _discord = FakeDiscord::start().await;
+                panic!("discord drop unwind sentinel");
+            });
+        }));
+        let message = result.expect_err("the sentinel panic is caught");
+        let text =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
+        assert!(text.contains("discord drop unwind sentinel"), "{text}");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_panic_is_a_failure() {
+        let task = tokio::spawn(async { panic!("discord stub sentinel") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_teardown_awaits_a_running_task() {
+        let task = tokio::spawn(async {
+            tokio::task::yield_now().await;
+            panic!("discord stub sentinel");
+        });
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "the server task is still running");
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     impl FakeDiscord {
+        /// Stop the stub server.
+        /// A handler failure is reported here.
+        /// Drop reports the same failure when a test does not call this method.
+        #[requires(true)]
+        #[ensures(self.server.is_none())]
+        async fn shutdown(&mut self) {
+            if let Some(server) = self.server.take() {
+                crate::stub_failure::shutdown_stub_server(server, DISCORD_STUB_LABEL).await;
+            }
+            self.failures.report();
+        }
+
         #[requires(true)]
         #[ensures(true)]
         async fn start() -> Self {
             let state = Arc::new(FakeState::default());
+            let failures = crate::stub_failure::StubFailures::new();
             let router = Router::new()
                 .route(
                     "/webhooks/{application}/{token}/messages/@original",
@@ -2166,24 +2367,25 @@ mod tests {
                     "/webhooks/{application}/{token}",
                     axum::routing::post(followup),
                 )
-                .with_state(Arc::clone(&state));
-            let mut selected = None;
-            for port in 18800..=18899 {
-                if let Ok(listener) =
-                    tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await
-                {
-                    selected = Some(listener);
-                    break;
-                }
-            }
-            let listener = selected.expect("a free jbotci test port");
+                .route("/panic", get(discord_stub_panic))
+                .with_state(Arc::clone(&state))
+                .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                    failures.on_panic(),
+                ));
+            let listener = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
             let address = listener.local_addr().expect("an address");
-            tokio::spawn(async move {
+            let server = tokio::spawn(async move {
                 let _ = axum::serve(listener, router).await;
             });
             Self {
                 base_url: format!("http://{address}"),
                 state,
+                server: Some(server),
+                failures,
             }
         }
 

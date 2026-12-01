@@ -1,6 +1,6 @@
 [package]
 name = "jbotci-interrupt"
-description = "Cooperative cancellation for jbotci computations."
+description = "Cooperative cancellation and native process stops for jbotci."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ cancellation_test_hook = []
 
 [dependencies]
 bityzba.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }

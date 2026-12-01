@@ -8,6 +8,14 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-interrupt/src/process.rs:ChildPoll::Exited",
+        "The variant carries the child's own exit status.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/process.rs:WaitStep::Finished",
+        "The variant carries the status observed before the deadline.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",
         "The cause is an already typed continuation error with no further constraint.",
     ),
