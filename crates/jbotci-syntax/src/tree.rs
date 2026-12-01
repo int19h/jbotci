@@ -87,6 +87,138 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
         // so deep `Token` payloads inside `SkippedTokens` do not buffer through
         // `serde::__private::de::Content` without stack growth.
         #[invariant(true)]
+        #[invariant(::SkippedTokens { .. } => true)]
+        #[invariant(::MissingRequiredField { .. } => true)]
+        enum SyntaxRecoveryItemVariantState {
+            SkippedTokens {
+                error_index: Option<usize>,
+                tokens: Option<Vec1<Token>>,
+            },
+            MissingRequiredField {
+                error_index: Option<usize>,
+                span: Option<Arc<jbotci_source::SourceSpan>>,
+                expected: Option<String>,
+            },
+        }
+
+        impl SyntaxRecoveryItemVariantState {
+            #[requires(true)]
+            #[ensures(true)]
+            fn from_kind<E: serde::de::Error>(kind: &str) -> Result<Self, E> {
+                match kind {
+                    "skipped-tokens" => Ok(Self::SkippedTokens {
+                        error_index: None,
+                        tokens: None,
+                    }),
+                    "missing-required-field" => Ok(Self::MissingRequiredField {
+                        error_index: None,
+                        span: None,
+                        expected: None,
+                    }),
+                    other => Err(serde::de::Error::unknown_variant(
+                        other,
+                        &["skipped-tokens", "missing-required-field"],
+                    )),
+                }
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn finish<E: serde::de::Error>(self) -> Result<SyntaxRecoveryItemData, E> {
+                match self {
+                    Self::SkippedTokens {
+                        error_index,
+                        tokens,
+                    } => Ok(SyntaxRecoveryItemData::SkippedTokens {
+                        error_index: error_index
+                            .ok_or_else(|| serde::de::Error::missing_field("error_index"))?,
+                        tokens: tokens.ok_or_else(|| serde::de::Error::missing_field("tokens"))?,
+                    }),
+                    Self::MissingRequiredField {
+                        error_index,
+                        span,
+                        expected,
+                    } => Ok(SyntaxRecoveryItemData::MissingRequiredField {
+                        error_index: error_index
+                            .ok_or_else(|| serde::de::Error::missing_field("error_index"))?,
+                        span: span.ok_or_else(|| serde::de::Error::missing_field("span"))?,
+                        expected: expected
+                            .ok_or_else(|| serde::de::Error::missing_field("expected"))?,
+                    }),
+                }
+            }
+        }
+
+        #[invariant(true)]
+        struct SyntaxRecoveryItemFieldSeed<'a> {
+            state: &'a mut SyntaxRecoveryItemVariantState,
+            key: &'a str,
+        }
+
+        impl<'de> serde::de::DeserializeSeed<'de> for SyntaxRecoveryItemFieldSeed<'_> {
+            type Value = ();
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<(), D::Error> {
+                match self.state {
+                    SyntaxRecoveryItemVariantState::SkippedTokens {
+                        error_index,
+                        tokens,
+                    } => match self.key {
+                        "error_index" => {
+                            if error_index.is_some() {
+                                return Err(serde::de::Error::duplicate_field("error_index"));
+                            }
+                            *error_index = Some(usize::deserialize(deserializer)?);
+                        }
+                        "tokens" => {
+                            if tokens.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tokens"));
+                            }
+                            *tokens = Some(Vec1::<Token>::deserialize(deserializer)?);
+                        }
+                        _ => {
+                            let _ = jbotci_tree::GuardedIgnoredAny::deserialize(deserializer)?;
+                        }
+                    },
+                    SyntaxRecoveryItemVariantState::MissingRequiredField {
+                        error_index,
+                        span,
+                        expected,
+                    } => match self.key {
+                        "error_index" => {
+                            if error_index.is_some() {
+                                return Err(serde::de::Error::duplicate_field("error_index"));
+                            }
+                            *error_index = Some(usize::deserialize(deserializer)?);
+                        }
+                        "span" => {
+                            if span.is_some() {
+                                return Err(serde::de::Error::duplicate_field("span"));
+                            }
+                            *span =
+                                Some(Arc::<jbotci_source::SourceSpan>::deserialize(deserializer)?);
+                        }
+                        "expected" => {
+                            if expected.is_some() {
+                                return Err(serde::de::Error::duplicate_field("expected"));
+                            }
+                            *expected = Some(String::deserialize(deserializer)?);
+                        }
+                        _ => {
+                            let _ = jbotci_tree::GuardedIgnoredAny::deserialize(deserializer)?;
+                        }
+                    },
+                }
+                Ok(())
+            }
+        }
+
+        #[invariant(true)]
         struct SyntaxRecoveryItemVisitor;
 
         impl<'de> serde::de::Visitor<'de> for SyntaxRecoveryItemVisitor {
@@ -104,69 +236,40 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
                 self,
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
-                let mut kind: Option<String> = None;
-                let mut error_index: Option<usize> = None;
-                let mut tokens: Option<Vec1<Token>> = None;
-                let mut span: Option<Arc<jbotci_source::SourceSpan>> = None;
-                let mut expected: Option<String> = None;
+                use serde::de::DeserializeSeed as _;
+
+                let mut state: Option<SyntaxRecoveryItemVariantState> = None;
+                let mut buffered: Vec<(String, jbotci_tree::GuardedJsonValue)> = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "kind" => {
-                            if kind.is_some() {
-                                return Err(serde::de::Error::duplicate_field("kind"));
+                    if key == "kind" {
+                        if state.is_some() {
+                            return Err(serde::de::Error::duplicate_field("kind"));
+                        }
+                        let kind = map.next_value::<String>()?;
+                        let mut active = SyntaxRecoveryItemVariantState::from_kind(&kind)?;
+                        for (buffered_key, buffered_value) in buffered.drain(..) {
+                            SyntaxRecoveryItemFieldSeed {
+                                state: &mut active,
+                                key: &buffered_key,
                             }
-                            kind = Some(map.next_value()?);
+                            .deserialize(
+                                jbotci_tree::GuardedJsonValueDeserializer::new(buffered_value),
+                            )?;
                         }
-                        "error_index" => {
-                            if error_index.is_some() {
-                                return Err(serde::de::Error::duplicate_field("error_index"));
-                            }
-                            error_index = Some(map.next_value()?);
-                        }
-                        "tokens" => {
-                            if tokens.is_some() {
-                                return Err(serde::de::Error::duplicate_field("tokens"));
-                            }
-                            tokens = Some(map.next_value()?);
-                        }
-                        "span" => {
-                            if span.is_some() {
-                                return Err(serde::de::Error::duplicate_field("span"));
-                            }
-                            span = Some(map.next_value()?);
-                        }
-                        "expected" => {
-                            if expected.is_some() {
-                                return Err(serde::de::Error::duplicate_field("expected"));
-                            }
-                            expected = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<jbotci_tree::GuardedIgnoredAny>()?;
-                        }
+                        state = Some(active);
+                    } else if let Some(active) = state.as_mut() {
+                        map.next_value_seed(SyntaxRecoveryItemFieldSeed {
+                            state: active,
+                            key: &key,
+                        })?;
+                    } else {
+                        buffered.push((key, map.next_value::<jbotci_tree::GuardedJsonValue>()?));
                     }
                 }
 
-                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
-                match kind.as_str() {
-                    "skipped-tokens" => Ok(SyntaxRecoveryItemData::SkippedTokens {
-                        error_index: error_index
-                            .ok_or_else(|| serde::de::Error::missing_field("error_index"))?,
-                        tokens: tokens.ok_or_else(|| serde::de::Error::missing_field("tokens"))?,
-                    }),
-                    "missing-required-field" => Ok(SyntaxRecoveryItemData::MissingRequiredField {
-                        error_index: error_index
-                            .ok_or_else(|| serde::de::Error::missing_field("error_index"))?,
-                        span: span.ok_or_else(|| serde::de::Error::missing_field("span"))?,
-                        expected: expected
-                            .ok_or_else(|| serde::de::Error::missing_field("expected"))?,
-                    }),
-                    other => Err(serde::de::Error::unknown_variant(
-                        other,
-                        &["skipped-tokens", "missing-required-field"],
-                    )),
-                }
+                let active = state.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                active.finish()
             }
         }
 

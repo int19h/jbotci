@@ -2088,6 +2088,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "bracket source fragments preserve renderer output, including empty intermediate text",
     ),
     (
+        "crates/jbotci-output/src/lib.rs:BracketSourceFragmentVariantState::Span",
+        "in-progress serde variant builder collecting optional fields before BracketSourceFragment::Span finishes",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:BracketSourceFragmentVariantState::Text",
+        "in-progress serde variant builder collecting optional fields before BracketSourceFragment::Text finishes",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:MainDerivedBracketSourceFragment::Span",
+        "test-only derived serde reference enum mirroring main BracketSourceFragment::Span",
+    ),
+    (
+        "crates/jbotci-output/src/lib.rs:MainDerivedBracketSourceFragment::Text",
+        "test-only derived serde reference enum mirroring main BracketSourceFragment::Text",
+    ),
+    (
         "crates/jbotci-output/src/lib.rs:OutputError::Diagnostic",
         "error wrapper carries Ariadne renderer diagnostics",
     ),
@@ -2904,6 +2920,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "experimental cmavo context carries validated Selmaho values",
     ),
     (
+        "crates/jbotci-syntax/src/lib.rs:MainDerivedSyntaxRecoveryItemData::MissingRequiredField",
+        "test-only derived serde reference enum mirroring main SyntaxRecoveryItem::MissingRequiredField",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:MainDerivedSyntaxRecoveryItemData::SkippedTokens",
+        "test-only derived serde reference enum mirroring main SyntaxRecoveryItem::SkippedTokens",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:SyntaxError::Interrupted",
         "unit signal that the cancellation flag stopped the parser; it carries no syntax error",
     ),
@@ -2914,6 +2938,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::Interrupted",
         "unit signal that the cancellation flag stopped a recovery parse before any tree was kept",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:SyntaxRecoveryItemVariantState::MissingRequiredField",
+        "in-progress serde variant builder collecting optional fields before SyntaxRecoveryItemData::MissingRequiredField finishes",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:SyntaxRecoveryItemVariantState::SkippedTokens",
+        "in-progress serde variant builder collecting optional fields before SyntaxRecoveryItemData::SkippedTokens finishes",
     ),
     (
         "crates/jbotci-syntax/src/tree.rs:WithIndicators::Plain",
@@ -3150,6 +3182,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragment::Text",
         "web bracket fragments mirror renderer output, including empty fallback text",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragmentVariantState::Span",
+        "in-progress serde variant builder collecting optional fields before GentufaBracketFragment::Span finishes",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragmentVariantState::Text",
+        "in-progress serde variant builder collecting optional fields before GentufaBracketFragment::Text finishes",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:MainDerivedGentufaBracketFragment::Span",
+        "test-only derived serde reference enum mirroring main GentufaBracketFragment::Span",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:MainDerivedGentufaBracketFragment::Text",
+        "test-only derived serde reference enum mirroring main GentufaBracketFragment::Text",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaSyntaxStop::Failed",

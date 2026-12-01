@@ -205,8 +205,10 @@ impl<'de> Deserialize<'de> for GuardedJsonValue {
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut guard = GuardedJsonValue(Value::Object(serde_json::Map::new()));
                 while let Some((key, value)) = map.next_entry::<String, GuardedJsonValue>()? {
-                    if let Value::Object(entries) = &mut guard.0 {
-                        entries.insert(key, value.into_inner());
+                    if let Value::Object(entries) = &mut guard.0
+                        && let Some(previous) = entries.insert(key, value.into_inner())
+                    {
+                        drop_json_value(previous);
                     }
                 }
                 Ok(guard)
@@ -219,6 +221,10 @@ impl<'de> Deserialize<'de> for GuardedJsonValue {
 
 /// Deserializes any JSON string without `serde_json`'s fixed depth limit,
 /// growing the native stack through `serde_stacker::Deserializer`.
+///
+/// Callers decoding untyped JSON trees must decode [`GuardedJsonValue`] rather
+/// than bare `serde_json::Value` so errors after the root value (such as
+/// trailing tokens) drop the decoded value iteratively.
 #[requires(true)]
 #[ensures(true)]
 pub fn deserialize_json_str<T: de::DeserializeOwned>(input: &str) -> Result<T, serde_json::Error> {
@@ -231,6 +237,10 @@ pub fn deserialize_json_str<T: de::DeserializeOwned>(input: &str) -> Result<T, s
 
 /// Deserializes any JSON byte slice without `serde_json`'s fixed depth limit,
 /// growing the native stack through `serde_stacker::Deserializer`.
+///
+/// Callers decoding untyped JSON trees must decode [`GuardedJsonValue`] rather
+/// than bare `serde_json::Value` so errors after the root value (such as
+/// trailing tokens) drop the decoded value iteratively.
 #[requires(true)]
 #[ensures(true)]
 pub fn deserialize_json_slice<T: de::DeserializeOwned>(
@@ -409,10 +419,12 @@ fn unexpected_json_value(value: &Value) -> de::Unexpected<'_> {
 /// Owned deserializer over [`GuardedJsonValue`] with stack-guarded replay and
 /// iterative teardown of any unconsumed subtree on error.
 ///
-/// Used only by `Recovered::deserialize` when an input map delivers `"value"`
-/// before `"kind"`.
+/// Used by tagged-enum `MapAccess` visitors when input fields arrive before
+/// the `"kind"` tag.
+#[doc(hidden)]
 #[invariant(true)]
-pub(crate) struct GuardedJsonValueDeserializer<E> {
+#[derive(Debug)]
+pub struct GuardedJsonValueDeserializer<E> {
     value: GuardedJsonValue,
     _error: PhantomData<fn() -> E>,
 }
@@ -420,7 +432,7 @@ pub(crate) struct GuardedJsonValueDeserializer<E> {
 impl<E> GuardedJsonValueDeserializer<E> {
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn new(value: GuardedJsonValue) -> Self {
+    pub fn new(value: GuardedJsonValue) -> Self {
         Self {
             value,
             _error: PhantomData,

@@ -152,6 +152,138 @@ impl<'de> Deserialize<'de> for BracketSourceFragment {
         // so recursive `children` do not buffer the entire subtree through
         // `serde::private::de::Content` without stack growth.
         #[invariant(true)]
+        #[invariant(::Text { .. } => true)]
+        #[invariant(::Span { .. } => true)]
+        enum BracketSourceFragmentVariantState {
+            Text {
+                text: Option<String>,
+                range: Option<Option<BracketSourceRange>>,
+                role: Option<BracketSourceFragmentRole>,
+            },
+            Span {
+                range: Option<Option<BracketSourceRange>>,
+                constructs: Option<Vec<BracketSourceConstruct>>,
+                children: Option<Vec<BracketSourceFragment>>,
+            },
+        }
+
+        impl BracketSourceFragmentVariantState {
+            #[requires(true)]
+            #[ensures(true)]
+            fn from_kind<E: serde::de::Error>(kind: &str) -> Result<Self, E> {
+                match kind {
+                    "text" => Ok(Self::Text {
+                        text: None,
+                        range: None,
+                        role: None,
+                    }),
+                    "span" => Ok(Self::Span {
+                        range: None,
+                        constructs: None,
+                        children: None,
+                    }),
+                    other => Err(serde::de::Error::unknown_variant(other, &["text", "span"])),
+                }
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn finish<E: serde::de::Error>(self) -> Result<BracketSourceFragment, E> {
+                match self {
+                    Self::Text { text, range, role } => Ok(BracketSourceFragment::Text {
+                        text: text.ok_or_else(|| serde::de::Error::missing_field("text"))?,
+                        range: range.unwrap_or(None),
+                        role: role.ok_or_else(|| serde::de::Error::missing_field("role"))?,
+                    }),
+                    Self::Span {
+                        range,
+                        constructs,
+                        children,
+                    } => Ok(BracketSourceFragment::Span {
+                        range: range.unwrap_or(None),
+                        constructs: constructs.unwrap_or_default(),
+                        children: children
+                            .ok_or_else(|| serde::de::Error::missing_field("children"))?,
+                    }),
+                }
+            }
+        }
+
+        #[invariant(true)]
+        struct BracketSourceFragmentFieldSeed<'a> {
+            state: &'a mut BracketSourceFragmentVariantState,
+            key: &'a str,
+        }
+
+        impl<'de> serde::de::DeserializeSeed<'de> for BracketSourceFragmentFieldSeed<'_> {
+            type Value = ();
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<(), D::Error> {
+                match self.state {
+                    BracketSourceFragmentVariantState::Text { text, range, role } => match self.key
+                    {
+                        "text" => {
+                            if text.is_some() {
+                                return Err(serde::de::Error::duplicate_field("text"));
+                            }
+                            *text = Some(String::deserialize(deserializer)?);
+                        }
+                        "range" => {
+                            if range.is_some() {
+                                return Err(serde::de::Error::duplicate_field("range"));
+                            }
+                            *range = Some(Option::<BracketSourceRange>::deserialize(deserializer)?);
+                        }
+                        "role" => {
+                            if role.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            *role = Some(BracketSourceFragmentRole::deserialize(deserializer)?);
+                        }
+                        _ => {
+                            let _ = jbotci_tree::GuardedIgnoredAny::deserialize(deserializer)?;
+                        }
+                    },
+                    BracketSourceFragmentVariantState::Span {
+                        range,
+                        constructs,
+                        children,
+                    } => match self.key {
+                        "range" => {
+                            if range.is_some() {
+                                return Err(serde::de::Error::duplicate_field("range"));
+                            }
+                            *range = Some(Option::<BracketSourceRange>::deserialize(deserializer)?);
+                        }
+                        "constructs" => {
+                            if constructs.is_some() {
+                                return Err(serde::de::Error::duplicate_field("constructs"));
+                            }
+                            *constructs =
+                                Some(Vec::<BracketSourceConstruct>::deserialize(deserializer)?);
+                        }
+                        "children" => {
+                            if children.is_some() {
+                                return Err(serde::de::Error::duplicate_field("children"));
+                            }
+                            *children =
+                                Some(Vec::<BracketSourceFragment>::deserialize(deserializer)?);
+                        }
+                        _ => {
+                            let _ = jbotci_tree::GuardedIgnoredAny::deserialize(deserializer)?;
+                        }
+                    },
+                }
+                Ok(())
+            }
+        }
+
+        #[invariant(true)]
         struct BracketSourceFragmentVisitor;
 
         impl<'de> serde::de::Visitor<'de> for BracketSourceFragmentVisitor {
@@ -169,72 +301,40 @@ impl<'de> Deserialize<'de> for BracketSourceFragment {
             where
                 A: serde::de::MapAccess<'de>,
             {
-                let mut kind: Option<String> = None;
-                let mut text: Option<String> = None;
-                let mut range: Option<Option<BracketSourceRange>> = None;
-                let mut role: Option<BracketSourceFragmentRole> = None;
-                let mut constructs: Option<Vec<BracketSourceConstruct>> = None;
-                let mut children: Option<Vec<BracketSourceFragment>> = None;
+                use serde::de::DeserializeSeed as _;
+
+                let mut state: Option<BracketSourceFragmentVariantState> = None;
+                let mut buffered: Vec<(String, GuardedJsonValue)> = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "kind" => {
-                            if kind.is_some() {
-                                return Err(serde::de::Error::duplicate_field("kind"));
+                    if key == "kind" {
+                        if state.is_some() {
+                            return Err(serde::de::Error::duplicate_field("kind"));
+                        }
+                        let kind = map.next_value::<String>()?;
+                        let mut active = BracketSourceFragmentVariantState::from_kind(&kind)?;
+                        for (buffered_key, buffered_value) in buffered.drain(..) {
+                            BracketSourceFragmentFieldSeed {
+                                state: &mut active,
+                                key: &buffered_key,
                             }
-                            kind = Some(map.next_value()?);
+                            .deserialize(
+                                jbotci_tree::GuardedJsonValueDeserializer::new(buffered_value),
+                            )?;
                         }
-                        "text" => {
-                            if text.is_some() {
-                                return Err(serde::de::Error::duplicate_field("text"));
-                            }
-                            text = Some(map.next_value()?);
-                        }
-                        "range" => {
-                            if range.is_some() {
-                                return Err(serde::de::Error::duplicate_field("range"));
-                            }
-                            range = Some(map.next_value()?);
-                        }
-                        "role" => {
-                            if role.is_some() {
-                                return Err(serde::de::Error::duplicate_field("role"));
-                            }
-                            role = Some(map.next_value()?);
-                        }
-                        "constructs" => {
-                            if constructs.is_some() {
-                                return Err(serde::de::Error::duplicate_field("constructs"));
-                            }
-                            constructs = Some(map.next_value()?);
-                        }
-                        "children" => {
-                            if children.is_some() {
-                                return Err(serde::de::Error::duplicate_field("children"));
-                            }
-                            children = Some(map.next_value()?);
-                        }
-                        _ => {
-                            let _ = map.next_value::<jbotci_tree::GuardedIgnoredAny>()?;
-                        }
+                        state = Some(active);
+                    } else if let Some(active) = state.as_mut() {
+                        map.next_value_seed(BracketSourceFragmentFieldSeed {
+                            state: active,
+                            key: &key,
+                        })?;
+                    } else {
+                        buffered.push((key, map.next_value::<GuardedJsonValue>()?));
                     }
                 }
 
-                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
-                match kind.as_str() {
-                    "text" => Ok(BracketSourceFragment::Text {
-                        text: text.ok_or_else(|| serde::de::Error::missing_field("text"))?,
-                        range: range.unwrap_or(None),
-                        role: role.ok_or_else(|| serde::de::Error::missing_field("role"))?,
-                    }),
-                    "span" => Ok(BracketSourceFragment::Span {
-                        range: range.unwrap_or(None),
-                        constructs: constructs.unwrap_or_default(),
-                        children: children
-                            .ok_or_else(|| serde::de::Error::missing_field("children"))?,
-                    }),
-                    other => Err(serde::de::Error::unknown_variant(other, &["text", "span"])),
-                }
+                let active = state.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                active.finish()
             }
         }
 
@@ -628,7 +728,9 @@ pub fn json_values_eq(left: &Value, right: &Value) -> bool {
 #[requires(true)]
 #[ensures(true)]
 pub fn deserialize_json_value_from_slice(bytes: &[u8]) -> Result<Value, OutputError> {
-    jbotci_tree::deserialize_json_slice(bytes).map_err(|error| OutputError::Json(error.to_string()))
+    jbotci_tree::deserialize_json_slice::<GuardedJsonValue>(bytes)
+        .map(GuardedJsonValue::into_inner)
+        .map_err(|error| OutputError::Json(error.to_string()))
 }
 
 /// Serializes any `Serialize` value into a `serde_json::Value` using dynamic
@@ -2501,10 +2603,122 @@ mod bounded_output_tests {
                 assert_eq!(fragment, decoded);
                 drop(decoded);
                 drop(fragment);
+
+                // 6. Malformed deep JSON inputs drop partially decoded Values
+                // iteratively instead of overflowing the 2 MiB stack.
+                let deep_array = format!("{}null{}", "[".repeat(50_000), "]".repeat(50_000));
+                let trailing_bytes = format!("{deep_array} trailing");
+                assert!(
+                    deserialize_json_value_from_slice(trailing_bytes.as_bytes()).is_err(),
+                    "trailing bytes after deep JSON must fail without stack overflow"
+                );
+                let second_elem_err = format!("[{deep_array}, bad]");
+                assert!(
+                    deserialize_json_value_from_slice(second_elem_err.as_bytes()).is_err(),
+                    "syntax error after deep first element must fail without stack overflow"
+                );
             })
             .expect("spawn 2 MiB thread");
         handle
             .join()
             .expect("2 MiB thread completed deep JSON and tree output test");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bracket_source_fragment_decoder_matches_main_derived_tagged_enum() {
+        #[invariant(true)]
+        #[invariant(::Text { .. } => true)]
+        #[invariant(::Span { .. } => true)]
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(rename_all = "kebab-case", tag = "kind")]
+        enum MainDerivedBracketSourceFragment {
+            Text {
+                text: String,
+                range: Option<BracketSourceRange>,
+                role: BracketSourceFragmentRole,
+            },
+            Span {
+                range: Option<BracketSourceRange>,
+                #[serde(default)]
+                constructs: Vec<BracketSourceConstruct>,
+                children: Vec<MainDerivedBracketSourceFragment>,
+            },
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn into_fragment(value: MainDerivedBracketSourceFragment) -> BracketSourceFragment {
+            match value {
+                MainDerivedBracketSourceFragment::Text { text, range, role } => {
+                    BracketSourceFragment::Text { text, range, role }
+                }
+                MainDerivedBracketSourceFragment::Span {
+                    range,
+                    constructs,
+                    children,
+                } => BracketSourceFragment::Span {
+                    range,
+                    constructs,
+                    children: children.into_iter().map(into_fragment).collect(),
+                },
+            }
+        }
+
+        let cases = [
+            // Wrong-variant wrong-type field after tag (Astra finding 3).
+            r#"{"kind":"span","children":[],"text":0}"#,
+            // Wrong-variant wrong-type and duplicate fields before tag.
+            r#"{"text":0,"text":1,"role":99,"children":[],"kind":"span"}"#,
+            // Wrong-variant wrong-type fields on Text, tag last, missing optional `range`.
+            r#"{"children":0,"constructs":false,"constructs":1,"text":"mi","role":"normal","kind":"text"}"#,
+            // Missing optional/defaulted fields on Span.
+            r#"{"children":[{"text":"coi","role":"elided","kind":"text"}],"kind":"span"}"#,
+            // Duplicate selected-variant field before, straddling, and after tag -> Err.
+            r#"{"children":[],"children":[],"kind":"span"}"#,
+            r#"{"children":[],"kind":"span","children":[]}"#,
+            r#"{"kind":"span","children":[],"children":[]}"#,
+            r#"{"text":"a","text":"b","role":"normal","kind":"text"}"#,
+            // Duplicate or unknown tag -> Err.
+            r#"{"kind":"span","kind":"span","children":[]}"#,
+            r#"{"kind":"unknown","children":[]}"#,
+            r#"{"children":[]}"#,
+        ];
+
+        for json in cases {
+            let actual = jbotci_tree::deserialize_json_str::<BracketSourceFragment>(json);
+            let expected =
+                jbotci_tree::deserialize_json_str::<MainDerivedBracketSourceFragment>(json)
+                    .map(into_fragment);
+            assert_eq!(
+                actual.as_ref().ok(),
+                expected.as_ref().ok(),
+                "BracketSourceFragment decoder diverged from main derived serde on {json}: actual={actual:?} expected={expected:?}"
+            );
+        }
+
+        // Deep wrong-variant field buffered before `kind` drops iteratively on a 2 MiB stack.
+        let handle = std::thread::Builder::new()
+            .name("bracket-fragment-compat-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let deep = format!("{}null{}", "[".repeat(50_000), "]".repeat(50_000));
+                let json = format!("{{\"text\":{deep},\"children\":[],\"kind\":\"span\"}}");
+                let decoded: BracketSourceFragment = jbotci_tree::deserialize_json_str(&json)
+                    .expect("deep ignored wrong-variant field before kind decodes");
+                assert_eq!(
+                    decoded,
+                    BracketSourceFragment::Span {
+                        range: None,
+                        constructs: Vec::new(),
+                        children: Vec::new(),
+                    }
+                );
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB bracket fragment compatibility thread completed");
     }
 }

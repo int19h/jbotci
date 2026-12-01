@@ -126,7 +126,7 @@ fn enqueue<T: 'static>(value: T) {
 
 #[requires(true)]
 #[ensures(true)]
-fn drain<T>(node: &mut T, release: fn(&mut T)) {
+unsafe fn drain<T>(node: &mut T, release: unsafe fn(&mut T)) {
     let mut queue = DropQueue {
         pending: Vec::new(),
     };
@@ -138,7 +138,9 @@ fn drain<T>(node: &mut T, release: fn(&mut T)) {
         return;
     }
     let _guard = StateGuard;
-    release(node);
+    // SAFETY: Caller guarantees `node` is being dropped and will never be
+    // observed after `release` returns.
+    unsafe { release(node) };
     // SAFETY: the same pointer. Each `Pending` drop returns before the next pop.
     unsafe {
         while let Some(item) = (*ptr).pending.pop() {
@@ -152,13 +154,22 @@ fn drain<T>(node: &mut T, release: fn(&mut T)) {
 /// `release` moves owned child nodes onto the queue. An outer drain is
 /// already active for a nested drop. This function then returns after
 /// `release`. The outer drain drops the queued nodes.
+///
+/// # Safety
+/// `node` must be in the process of destruction (`Drop::drop`) and must never
+/// be read or observed again after this call returns, because `release` may
+/// leave drop-only placeholders (such as uninitialized sentinel `Arc`s or
+/// `Recovered::Released`) in `node`'s fields.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn drop_tree_node<T>(node: &mut T, release: fn(&mut T)) {
+pub unsafe fn drop_tree_node<T>(node: &mut T, release: unsafe fn(&mut T)) {
     match tls_state() {
-        Tls::Busy(_) => release(node),
-        Tls::Idle => drain(node, release),
+        // SAFETY: Caller guarantees `node` is being destroyed and will never
+        // be observed again after `release` returns.
+        Tls::Busy(_) => unsafe { release(node) },
+        // SAFETY: Same drop-only guarantee forwarded into `drain`.
+        Tls::Idle => unsafe { drain(node, release) },
         Tls::Dead => {}
     }
 }
@@ -167,10 +178,17 @@ pub fn drop_tree_node<T>(node: &mut T, release: fn(&mut T)) {
 ///
 /// A shared `Arc` keeps its node. The slot keeps a stand-in `Arc` whose drop
 /// does not drop a node.
+///
+/// # Safety
+/// Replaces `*slot` with a leaked immortal sentinel `Arc<T>` backed by
+/// uninitialized `MaybeUninit<T>` storage. The caller must ensure `*slot` is
+/// only being destroyed (inside `Drop::drop`) and is never dereferenced,
+/// cloned for observation, or read again — only dropped by field drop glue
+/// (which decrements the leaked strong count without reading `T`).
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn release_arc<T: 'static>(slot: &mut Arc<T>) {
+pub unsafe fn release_arc<T: 'static>(slot: &mut Arc<T>) {
     let taken = std::mem::replace(slot, sentinel_arc::<T>());
     match Arc::try_unwrap(taken) {
         Ok(value) => enqueue(value),
@@ -182,10 +200,18 @@ pub fn release_arc<T: 'static>(slot: &mut Arc<T>) {
 ///
 /// The recovered wrapper is consumed here. Its node joins the queue. A shared
 /// `Arc` keeps the wrapper.
+///
+/// # Safety
+/// Replaces `*slot` with a leaked immortal sentinel `Arc<Recovered<T, E>>`
+/// backed by uninitialized storage. The caller must ensure `*slot` is only
+/// being destroyed (inside `Drop::drop`) and is never dereferenced, cloned for
+/// observation, or read again — only dropped by field drop glue.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn release_arc_recovered<T: 'static, E: 'static>(slot: &mut Arc<crate::Recovered<T, E>>) {
+pub unsafe fn release_arc_recovered<T: 'static, E: 'static>(
+    slot: &mut Arc<crate::Recovered<T, E>>,
+) {
     let taken = std::mem::replace(slot, sentinel_arc::<crate::Recovered<T, E>>());
     let Ok(recovered) = Arc::try_unwrap(taken) else {
         return;
@@ -209,10 +235,16 @@ pub fn enqueue_taken_recovered<T: 'static, E: 'static>(recovered: crate::Recover
 }
 
 /// Leave `Recovered::Released` in `slot` and drop the node from the heap queue.
+///
+/// # Safety
+/// Replaces `*slot` with the drop-only `Recovered::Released` placeholder,
+/// which panics via `unreachable!` if observed by `Clone`, `PartialEq`,
+/// `Serialize`, traversal, or views. The caller must ensure `*slot` is only
+/// being destroyed (inside `Drop::drop`) and is never observed again.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn enqueue_recovered_node<T: 'static, E: 'static>(slot: &mut crate::Recovered<T, E>) {
+pub unsafe fn enqueue_recovered_node<T: 'static, E: 'static>(slot: &mut crate::Recovered<T, E>) {
     let taken = std::mem::replace(slot, crate::Recovered::Released(crate::ReleasedSlot::new()));
     enqueue_taken_recovered(taken);
 }
@@ -235,10 +267,16 @@ pub fn enqueue_taken_boxed_recovered<T: 'static, E: 'static>(
 }
 
 /// Leave `Recovered::Released` in `slot` and drop the boxed node from the queue.
+///
+/// # Safety
+/// Replaces `*slot` with the drop-only `Recovered::Released` placeholder,
+/// which panics via `unreachable!` if observed by `Clone`, `PartialEq`,
+/// `Serialize`, traversal, or views. The caller must ensure `*slot` is only
+/// being destroyed (inside `Drop::drop`) and is never observed again.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn enqueue_recovered_boxed_node<T: 'static, E: 'static>(
+pub unsafe fn enqueue_recovered_boxed_node<T: 'static, E: 'static>(
     slot: &mut crate::Recovered<Box<T>, E>,
 ) {
     let taken = std::mem::replace(slot, crate::Recovered::Released(crate::ReleasedSlot::new()));
@@ -272,10 +310,18 @@ pub unsafe fn free_moved_box<T>(raw: *mut T) {
 ///
 /// A shared `Arc` is left unchanged apart from its reference count. The slot
 /// keeps a stand-in `Arc` after a unique value is opened.
+///
+/// # Safety
+/// Replaces `*slot` with a leaked immortal sentinel `Arc<T>` backed by
+/// uninitialized `MaybeUninit<T>` storage. The caller must ensure `*slot` is
+/// only being destroyed (inside `Drop::drop`) and is never dereferenced,
+/// cloned for observation, or read again — only dropped by field drop glue.
+/// When the original `Arc` is unique, `release` receives `&mut value`
+/// immediately before `drop(value)` with no subsequent observation of `value`.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
-pub fn with_unique_arc<T: 'static>(slot: &mut Arc<T>, release: fn(&mut T)) {
+pub unsafe fn with_unique_arc<T: 'static>(slot: &mut Arc<T>, release: fn(&mut T)) {
     let taken = std::mem::replace(slot, sentinel_arc::<T>());
     match Arc::try_unwrap(taken) {
         Ok(mut value) => {

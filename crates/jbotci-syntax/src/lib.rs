@@ -6183,4 +6183,127 @@ mod tests {
                 .expect("recovered TextSyntax with omitted Option fields decodes as None");
         assert_eq!(decoded_tree, recovered);
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_recovery_item_decoder_matches_main_derived_tagged_enum() {
+        #[invariant(true)]
+        #[invariant(::SkippedTokens { .. } => true)]
+        #[invariant(::MissingRequiredField { .. } => true)]
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "kebab-case")]
+        enum MainDerivedSyntaxRecoveryItemData {
+            SkippedTokens {
+                error_index: usize,
+                tokens: vec1::Vec1<tree::Token>,
+            },
+            MissingRequiredField {
+                error_index: usize,
+                span: std::sync::Arc<jbotci_source::SourceSpan>,
+                expected: String,
+            },
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn into_item(value: MainDerivedSyntaxRecoveryItemData) -> Option<tree::SyntaxRecoveryItem> {
+            let data = match value {
+                MainDerivedSyntaxRecoveryItemData::SkippedTokens {
+                    error_index,
+                    tokens,
+                } => tree::SyntaxRecoveryItemData::SkippedTokens {
+                    error_index,
+                    tokens,
+                },
+                MainDerivedSyntaxRecoveryItemData::MissingRequiredField {
+                    error_index,
+                    span,
+                    expected,
+                } => tree::SyntaxRecoveryItemData::MissingRequiredField {
+                    error_index,
+                    span,
+                    expected,
+                },
+            };
+            tree::SyntaxRecoveryItem::try_from_data(data).ok()
+        }
+
+        let empty_span = jbotci_source::SourceSpan::new(None, 0, 0, 0, 0).expect("empty span");
+        let span_json = serde_json::to_string(&empty_span).expect("span json");
+        let words = jbotci_morphology::segment_words_with_modifiers("mi").expect("mi");
+        let token = tree::Token::bare(words[0].clone());
+        let tokens_json = serde_json::to_string(&vec![token]).expect("tokens json");
+
+        let cases = vec![
+            // Wrong-variant empty `tokens: []` on MissingRequiredField after tag (Astra finding 3).
+            format!(
+                r#"{{"kind":"missing-required-field","error_index":0,"span":{span_json},"expected":"selbri","tokens":[]}}"#
+            ),
+            // Wrong-variant wrong-type and duplicate `tokens` before tag.
+            format!(
+                r#"{{"tokens":[],"tokens":0,"span":{span_json},"expected":"selbri","error_index":0,"kind":"missing-required-field"}}"#
+            ),
+            // Wrong-variant wrong-type `span`/`expected` on SkippedTokens before and after tag.
+            format!(
+                r#"{{"span":123,"expected":false,"expected":true,"tokens":{tokens_json},"error_index":1,"kind":"skipped-tokens"}}"#
+            ),
+            format!(
+                r#"{{"kind":"skipped-tokens","error_index":1,"tokens":{tokens_json},"span":"bad","expected":0}}"#
+            ),
+            // Duplicate selected-variant fields before, straddling, and after tag -> Err.
+            format!(
+                r#"{{"error_index":0,"error_index":1,"span":{span_json},"expected":"selbri","kind":"missing-required-field"}}"#
+            ),
+            format!(
+                r#"{{"error_index":0,"kind":"missing-required-field","error_index":1,"span":{span_json},"expected":"selbri"}}"#
+            ),
+            format!(
+                r#"{{"kind":"skipped-tokens","error_index":0,"tokens":{tokens_json},"tokens":{tokens_json}}}"#
+            ),
+            // Duplicate or unknown tag -> Err.
+            format!(
+                r#"{{"kind":"missing-required-field","kind":"missing-required-field","error_index":0,"span":{span_json},"expected":"selbri"}}"#
+            ),
+            format!(
+                r#"{{"kind":"unknown","error_index":0,"span":{span_json},"expected":"selbri"}}"#
+            ),
+            format!(r#"{{"error_index":0,"span":{span_json},"expected":"selbri"}}"#),
+        ];
+
+        for json in &cases {
+            let actual = jbotci_tree::deserialize_json_str::<tree::SyntaxRecoveryItem>(json).ok();
+            let expected =
+                jbotci_tree::deserialize_json_str::<MainDerivedSyntaxRecoveryItemData>(json)
+                    .ok()
+                    .and_then(into_item);
+            assert_eq!(
+                actual, expected,
+                "SyntaxRecoveryItem decoder diverged from main derived serde on {json}"
+            );
+        }
+
+        // Deep wrong-variant `tokens` buffered before `kind` drops iteratively on a 2 MiB stack.
+        let handle = std::thread::Builder::new()
+            .name("syntax-recovery-item-compat-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                use jbotci_tree::RecoveryItemState as _;
+
+                let deep = format!("{}null{}", "[".repeat(50_000), "]".repeat(50_000));
+                let json = format!(
+                    r#"{{"tokens":{deep},"error_index":0,"span":{span_json},"expected":"selbri","kind":"missing-required-field"}}"#
+                );
+                let decoded: tree::SyntaxRecoveryItem = jbotci_tree::deserialize_json_str(&json)
+                    .expect("deep ignored wrong-variant tokens before kind decodes");
+                assert_eq!(
+                    decoded.recovery_item_kind(),
+                    jbotci_tree::RecoveryItemKind::Missing
+                );
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("2 MiB syntax recovery item compatibility thread completed");
+    }
 }

@@ -551,17 +551,22 @@ pub enum ValsiClassification {
 }
 
 impl ValsiClassificationData {
+    /// # Safety
+    /// Must only be called from `Drop::drop(&mut self)` immediately before
+    /// field drop glue runs; `self` must never be observed again.
     #[requires(true)]
     #[ensures(true)]
-    fn release_owned_children(&mut self) {
+    unsafe fn release_owned_children(&mut self) {
         match self {
             Self::ReplacementQuote { words } => {
                 for word in std::mem::take(words) {
                     jbotci_tree::node_drop::enqueue_node(word);
                 }
             }
-            Self::LerfuWord { base, .. } => Self::flatten_box_slot(base),
-            Self::ZeiCompound { left, .. } => Self::flatten_box_slot(left),
+            // SAFETY: Caller guarantees `self` is in destruction and will not be observed again.
+            Self::LerfuWord { base, .. } => unsafe { Self::flatten_box_slot(base) },
+            // SAFETY: Caller guarantees `self` is in destruction and will not be observed again.
+            Self::ZeiCompound { left, .. } => unsafe { Self::flatten_box_slot(left) },
             Self::PlainWord { .. }
             | Self::QuotedWord { .. }
             | Self::DelimitedNonLojbanQuote { .. }
@@ -570,9 +575,12 @@ impl ValsiClassificationData {
         }
     }
 
+    /// # Safety
+    /// Must only be called during destruction (`Drop::drop`) of the owning
+    /// `ValsiClassificationData`; `*slot` must never be observed again.
     #[requires(true)]
     #[ensures(true)]
-    fn flatten_box_slot(slot: &mut Box<ValsiClassification>) {
+    unsafe fn flatten_box_slot(slot: &mut Box<ValsiClassification>) {
         loop {
             match &mut (**slot).0 {
                 Self::LerfuWord { base, suffix } => {
@@ -598,7 +606,9 @@ impl ValsiClassificationData {
                     drop(right);
                 }
                 leaf => {
-                    leaf.release_owned_children();
+                    // SAFETY: Caller guarantees `*slot` is only being destroyed and
+                    // will not be observed after this call returns.
+                    unsafe { leaf.release_owned_children() };
                     break;
                 }
             }
@@ -610,7 +620,9 @@ impl Drop for ValsiClassificationData {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        jbotci_tree::node_drop::drop_tree_node(self, Self::release_owned_children);
+        // SAFETY: `drop` runs only during destruction of `self`; no code observes
+        // `self` or its fields after `release_owned_children` returns.
+        unsafe { jbotci_tree::node_drop::drop_tree_node(self, Self::release_owned_children) };
     }
 }
 

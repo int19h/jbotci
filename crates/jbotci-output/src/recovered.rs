@@ -1310,7 +1310,9 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
                             if primary_insert_at == Some(index) {
                                 insert_primary_json_field(&mut fields, &mut primary);
                             }
-                            fields.insert(label.to_owned(), value);
+                            if let Some(previous) = fields.insert(label.to_owned(), value) {
+                                crate::drop_json_value(previous);
+                            }
                         }
                         if !primary.is_empty() {
                             insert_primary_json_field(&mut fields, &mut primary);
@@ -1335,7 +1337,9 @@ fn insert_primary_json_field(fields: &mut Map<String, Value>, primary: &mut Vec<
     } else {
         Value::Array(std::mem::take(primary))
     };
-    fields.insert("value".to_owned(), value);
+    if let Some(previous) = fields.insert("value".to_owned(), value) {
+        crate::drop_json_value(previous);
+    }
 }
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]

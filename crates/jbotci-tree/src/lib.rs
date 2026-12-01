@@ -27,29 +27,33 @@ pub mod serde_support;
 pub mod view;
 
 #[doc(hidden)]
-pub use serde_support::GuardedIgnoredAny;
+pub use serde_support::{GuardedIgnoredAny, GuardedJsonValueDeserializer};
 pub use serde_support::{
     GuardedJsonValue, deserialize_json_slice, deserialize_json_str, deserialize_json_value_ref,
     drop_json_value,
 };
 
-/// Run one tree step on a stack that can hold the next frame.
-///
-/// `with_tree_stack` runs the body on the current stack while at least
-/// `TREE_STACK_RED_ZONE` bytes remain. In debug builds, unoptimized
-/// `TreeVisitor` / `TreeWalker` / `from_valid` steps plus leaf calls such as
-/// `HashMap::insert`, hashing, formatting, and contract checks can exceed
-/// 30 KiB on a single recursive edge (measured at 29,728 bytes from
-/// `with_tree_stack_unit` through `GeneratedSyntaxIndexBuilder::enter_node`
-/// and `HashMap::insert` on a 2 MiB debug thread). Debug therefore uses a
-/// 128 KiB red zone, while release uses 64 KiB (matching `serde_stacker` and
-/// the parser's release red zone). A fresh stack is 1 MiB. wasm32 has no
-/// auxiliary stack, so the body stays on the host stack there.
 /// Red zone for one recursive tree edge in debug builds (see [`with_tree_stack`]).
+///
+/// Reproducible AArch64 debug measurement on `cargo test --no-run -p jbotci-gentufa --lib`:
+/// - `objdump -d` on `generated_model::recovered::SumtiBaseSyntax::try_into_valid_boxed_at_path::{closure#0}`
+///   shows a `17,648`-byte frame (`32 + 4 * 4096 + 1232`); adding `576` bytes in
+///   `Recovered::try_into_valid_boxed_with` and `368` bytes in the next node's prologue before
+///   its `stacker::remaining_stack()` call yields an `18,592`-byte single-edge span (> `16 KiB`).
+/// - `gdb` on `tests::deep_blocks_layout_and_svg_survive_2_mib_stack` (`mi klama` + nested
+///   `lo nu mi klama`) measures `3,024` bytes from `TextSyntax::visit_in_order`
+///   (`with_tree_stack_unit`) through `GeneratedSyntaxIndexBuilder::enter_node`, `HashMap::insert`,
+///   and `NodeRef::identity` (`48` bytes).
+///
+/// `128 KiB` gives >6x headroom over the `18.6 KiB` single-edge span for leaf helpers, allocator
+/// calls, hash rehashes, and contracts, and is verified by the 2 MiB debug test suites.
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 const TREE_STACK_RED_ZONE: usize = 128 * 1024;
 
 /// Red zone for one recursive tree edge in release builds (see [`with_tree_stack`]).
+///
+/// Matches `serde_stacker` and the syntax parser's release red zone (`64 KiB`), and is verified
+/// by the 2 MiB release and `expensive_contracts` test suites.
 #[cfg(all(not(debug_assertions), not(target_arch = "wasm32")))]
 const TREE_STACK_RED_ZONE: usize = 64 * 1024;
 
@@ -76,6 +80,13 @@ fn missing_tree_stack_result() -> ! {
     unreachable!("tree stack helper runs callback once")
 }
 
+/// Run one tree step on a stack that can hold the next frame.
+///
+/// On native targets, `with_tree_stack` runs `body` on the current stack while
+/// at least [`TREE_STACK_RED_ZONE`] bytes remain (`128 KiB` in debug builds,
+/// `64 KiB` in release builds), and otherwise grows into a fresh `1 MiB`
+/// auxiliary stack segment via `stacker::grow`. On `wasm32`, no auxiliary stack
+/// exists, so `body` runs directly on the host stack.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 #[requires(true)]
@@ -97,6 +108,7 @@ pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Run one tree step on the host stack (`wasm32` has no auxiliary stack).
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 #[requires(true)]
@@ -2831,6 +2843,34 @@ mod deep_drop {
                 assert!(
                     deserialize_json_str::<Recovered<DeepRecoveredLink, String>>(&released_json)
                         .is_err()
+                );
+
+                // 5. Deep duplicate keys inside a buffered `Recovered` map must drop
+                // the displaced deep value iteratively and preserve last-key-wins.
+                let deep_50k = format!("{}null{}", "[".repeat(50_000), "]".repeat(50_000));
+                let dup_unknown = format!(
+                    "{{\"next\":{{\"value\":{{\"x\":{deep_50k},\"x\":null}},\"kind\":\"valid\"}}}}"
+                );
+                let decoded_dup_unknown: DeepRecoveredLink = deserialize_json_str(&dup_unknown)
+                    .expect("buffered Recovered duplicate unknown key drops iteratively");
+                assert_eq!(
+                    decoded_dup_unknown,
+                    DeepRecoveredLink {
+                        next: Some(Recovered::Valid(Box::new(DeepRecoveredLink { next: None }))),
+                    }
+                );
+
+                // Verify last-key-wins on an actual field after displacing a deep value.
+                let dup_last_wins = format!(
+                    "{{\"next\":{{\"value\":{{\"next\":{deep_50k},\"next\":null}},\"kind\":\"valid\"}}}}"
+                );
+                let decoded_last_wins: DeepRecoveredLink = deserialize_json_str(&dup_last_wins)
+                    .expect("buffered Recovered duplicate key keeps last value");
+                assert_eq!(
+                    decoded_last_wins,
+                    DeepRecoveredLink {
+                        next: Some(Recovered::Valid(Box::new(DeepRecoveredLink { next: None }))),
+                    }
                 );
 
                 drop(decoded_kind_first);

@@ -1,7 +1,10 @@
-//! Cheap drift check ensuring deep recursive model types are deserialized only
-//! through `serde_stacker` (`jbotci_tree::deserialize_json_*` or
-//! `serde_stacker::Deserializer`).
+//! Cheap drift check ensuring deep recursive model types (and wrappers holding
+//! them) are deserialized only through `serde_stacker`
+//! (`jbotci_tree::deserialize_json_*` or `serde_stacker::Deserializer`), and
+//! that `jbotci_tree::deserialize_json_{str,slice}` does not decode bare
+//! `serde_json::Value` instead of `GuardedJsonValue`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -47,20 +50,84 @@ const DEEP_MODEL_TYPE_NAMES: &[&str] = &[
     "WordLikeData",
 ];
 
+/// Wrappers that embed `GentufaBracketFragment` flattened to depth 2 and
+/// deliberately decode with `serde_json`'s default 128-level recursion limit
+/// (see `crates/jbotci-ui/src/layout.rs::decode_compute_response`).
+const FLATTENED_DEPTH_BOUNDED_WRAPPERS: &[&str] = &["GentufaWebResult", "WebComputeResponse"];
+
 #[invariant(true)]
-struct AuditVisitor<'a> {
-    rel_path: &'a str,
-    is_model_crate: bool,
-    imports_serde_json_decode: bool,
-    in_deserialize_impl: bool,
-    enclosing_return_is_deep: bool,
-    enclosing_let_is_deep: bool,
-    violations: Vec<String>,
+struct TypeDefCollector {
+    defs: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn is_deep_model_ident(ident: &str) -> bool {
+fn collect_type_idents(ty: &syn::Type, out: &mut BTreeSet<String>) {
+    let mut stack = vec![ty];
+    while let Some(current) = stack.pop() {
+        match current {
+            syn::Type::Path(type_path) => {
+                for segment in &type_path.path.segments {
+                    out.insert(segment.ident.to_string());
+                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+                        for arg in &args.args {
+                            if let syn::GenericArgument::Type(inner) = arg {
+                                stack.push(inner);
+                            }
+                        }
+                    }
+                }
+                if let Some(qself) = &type_path.qself {
+                    stack.push(&qself.ty);
+                }
+            }
+            syn::Type::Reference(type_ref) => stack.push(&type_ref.elem),
+            syn::Type::Slice(type_slice) => stack.push(&type_slice.elem),
+            syn::Type::Array(type_array) => stack.push(&type_array.elem),
+            syn::Type::Tuple(type_tuple) => stack.extend(type_tuple.elems.iter()),
+            syn::Type::Paren(type_paren) => stack.push(&type_paren.elem),
+            syn::Type::Group(type_group) => stack.push(&type_group.elem),
+            syn::Type::Ptr(type_ptr) => stack.push(&type_ptr.elem),
+            _ => {}
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for TypeDefCollector {
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        let entry = self.defs.entry(item.ident.to_string()).or_default();
+        for field in &item.fields {
+            collect_type_idents(&field.ty, entry);
+        }
+        visit::visit_item_struct(self, item);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        let entry = self.defs.entry(item.ident.to_string()).or_default();
+        for variant in &item.variants {
+            for field in &variant.fields {
+                collect_type_idents(&field.ty, entry);
+            }
+        }
+        visit::visit_item_enum(self, item);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        let entry = self.defs.entry(item.ident.to_string()).or_default();
+        collect_type_idents(&item.ty, entry);
+        visit::visit_item_type(self, item);
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_seed_deep_model_ident(ident: &str) -> bool {
     DEEP_MODEL_TYPE_NAMES.contains(&ident)
         || ident == "generated_model"
         || (ident.len() > "Syntax".len() && ident.ends_with("Syntax"))
@@ -68,14 +135,67 @@ fn is_deep_model_ident(ident: &str) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn path_mentions_deep_model(path: &syn::Path) -> bool {
+fn compute_deep_model_types(defs: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+    let mut deep: BTreeSet<String> = DEEP_MODEL_TYPE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    for name in defs.keys() {
+        if is_seed_deep_model_ident(name) {
+            deep.insert(name.clone());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (name, referenced) in defs {
+            if FLATTENED_DEPTH_BOUNDED_WRAPPERS.contains(&name.as_str()) || deep.contains(name) {
+                continue;
+            }
+            if referenced
+                .iter()
+                .any(|ident| is_seed_deep_model_ident(ident) || deep.contains(ident))
+            {
+                deep.insert(name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    deep
+}
+
+#[invariant(true)]
+struct AuditVisitor<'a> {
+    rel_path: &'a str,
+    is_model_crate: bool,
+    deep_types: &'a BTreeSet<String>,
+    imports_serde_json_decode: bool,
+    in_deserialize_impl: bool,
+    enclosing_return_is_deep: bool,
+    enclosing_let_is_deep: bool,
+    enclosing_return_is_raw_json_value: bool,
+    enclosing_let_is_raw_json_value: bool,
+    violations: Vec<String>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_deep_model_ident(ident: &str, deep_types: &BTreeSet<String>) -> bool {
+    is_seed_deep_model_ident(ident) || deep_types.contains(ident)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn path_mentions_deep_model(path: &syn::Path, deep_types: &BTreeSet<String>) -> bool {
     path.segments.iter().any(|segment| {
-        if is_deep_model_ident(&segment.ident.to_string()) {
+        if is_deep_model_ident(&segment.ident.to_string(), deep_types) {
             return true;
         }
         if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
             return args.args.iter().any(|arg| match arg {
-                syn::GenericArgument::Type(ty) => type_mentions_deep_model(ty),
+                syn::GenericArgument::Type(ty) => type_mentions_deep_model(ty, deep_types),
                 _ => false,
             });
         }
@@ -85,12 +205,64 @@ fn path_mentions_deep_model(path: &syn::Path) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn type_mentions_deep_model(ty: &syn::Type) -> bool {
+fn type_mentions_deep_model(ty: &syn::Type, deep_types: &BTreeSet<String>) -> bool {
     let mut stack = vec![ty];
     while let Some(current) = stack.pop() {
         match current {
             syn::Type::Path(type_path) => {
-                if path_mentions_deep_model(&type_path.path) {
+                if path_mentions_deep_model(&type_path.path, deep_types) {
+                    return true;
+                }
+                if let Some(qself) = &type_path.qself {
+                    stack.push(&qself.ty);
+                }
+            }
+            syn::Type::Reference(type_ref) => stack.push(&type_ref.elem),
+            syn::Type::Slice(type_slice) => stack.push(&type_slice.elem),
+            syn::Type::Array(type_array) => stack.push(&type_array.elem),
+            syn::Type::Tuple(type_tuple) => stack.extend(type_tuple.elems.iter()),
+            syn::Type::Paren(type_paren) => stack.push(&type_paren.elem),
+            syn::Type::Group(type_group) => stack.push(&type_group.elem),
+            syn::Type::Ptr(type_ptr) => stack.push(&type_ptr.elem),
+            _ => {}
+        }
+    }
+    false
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn path_mentions_raw_json_value(path: &syn::Path) -> bool {
+    let last_is_value = path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "Value");
+    let mentions_non_json_value = path
+        .segments
+        .iter()
+        .any(|segment| matches!(segment.ident.to_string().as_str(), "toml" | "TreeValue"));
+    if last_is_value && !mentions_non_json_value {
+        return true;
+    }
+    path.segments.iter().any(|segment| {
+        if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+            return args.args.iter().any(|arg| match arg {
+                syn::GenericArgument::Type(ty) => type_mentions_raw_json_value(ty),
+                _ => false,
+            });
+        }
+        false
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn type_mentions_raw_json_value(ty: &syn::Type) -> bool {
+    let mut stack = vec![ty];
+    while let Some(current) = stack.pop() {
+        match current {
+            syn::Type::Path(type_path) => {
+                if path_mentions_raw_json_value(&type_path.path) {
                     return true;
                 }
                 if let Some(qself) = &type_path.qself {
@@ -172,8 +344,12 @@ fn use_tree_imports_serde_json_decode(tree: &syn::UseTree, in_serde_json: bool) 
 #[ensures(true)]
 fn is_direct_serde_json_decode_call(path: &syn::Path, imports_serde_json_decode: bool) -> bool {
     let (prev, last) = path_tail_two(path);
+    let under_serde_json = path
+        .segments
+        .iter()
+        .any(|segment| segment.ident == "serde_json");
     match (prev.as_deref(), last.as_deref()) {
-        (Some("serde_json"), Some("from_str" | "from_slice" | "from_reader" | "from_value")) => {
+        (_, Some("from_str" | "from_slice" | "from_reader" | "from_value")) if under_serde_json => {
             true
         }
         (None, Some("from_str" | "from_slice" | "from_reader" | "from_value"))
@@ -182,11 +358,7 @@ fn is_direct_serde_json_decode_call(path: &syn::Path, imports_serde_json_decode:
             true
         }
         (Some("Deserializer"), Some("from_str" | "from_slice" | "from_reader")) => {
-            imports_serde_json_decode
-                || path
-                    .segments
-                    .iter()
-                    .any(|segment| segment.ident == "serde_json")
+            imports_serde_json_decode || under_serde_json
         }
         _ => false,
     }
@@ -194,10 +366,27 @@ fn is_direct_serde_json_decode_call(path: &syn::Path, imports_serde_json_decode:
 
 #[requires(true)]
 #[ensures(true)]
-fn is_direct_type_deserialize_call(path: &syn::Path) -> Option<bool> {
+fn is_deserialize_json_helper_call(path: &syn::Path) -> bool {
+    let (_, last) = path_tail_two(path);
+    matches!(
+        last.as_deref(),
+        Some("deserialize_json_str" | "deserialize_json_slice")
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_direct_type_deserialize_call(
+    func_path: &syn::ExprPath,
+    deep_types: &BTreeSet<String>,
+) -> Option<bool> {
+    let path = &func_path.path;
     let (prev, last) = path_tail_two(path);
     if last.as_deref() != Some("deserialize") {
         return None;
+    }
+    if let Some(qself) = &func_path.qself {
+        return Some(type_mentions_deep_model(&qself.ty, deep_types));
     }
     if matches!(
         prev.as_deref(),
@@ -205,7 +394,7 @@ fn is_direct_type_deserialize_call(path: &syn::Path) -> Option<bool> {
     ) {
         return None;
     }
-    Some(path_mentions_deep_model(path))
+    Some(path_mentions_deep_model(path, deep_types))
 }
 
 #[requires(true)]
@@ -244,14 +433,23 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let prev_ret = self.enclosing_return_is_deep;
         let prev_let = self.enclosing_let_is_deep;
+        let prev_ret_val = self.enclosing_return_is_raw_json_value;
+        let prev_let_val = self.enclosing_let_is_raw_json_value;
         self.enclosing_return_is_deep = match &item.sig.output {
             syn::ReturnType::Default => false,
-            syn::ReturnType::Type(_, ty) => type_mentions_deep_model(ty),
+            syn::ReturnType::Type(_, ty) => type_mentions_deep_model(ty, self.deep_types),
+        };
+        self.enclosing_return_is_raw_json_value = match &item.sig.output {
+            syn::ReturnType::Default => false,
+            syn::ReturnType::Type(_, ty) => type_mentions_raw_json_value(ty),
         };
         self.enclosing_let_is_deep = false;
+        self.enclosing_let_is_raw_json_value = false;
         visit::visit_item_fn(self, item);
         self.enclosing_return_is_deep = prev_ret;
         self.enclosing_let_is_deep = prev_let;
+        self.enclosing_return_is_raw_json_value = prev_ret_val;
+        self.enclosing_let_is_raw_json_value = prev_let_val;
     }
 
     #[requires(true)]
@@ -259,25 +457,37 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         let prev_ret = self.enclosing_return_is_deep;
         let prev_let = self.enclosing_let_is_deep;
+        let prev_ret_val = self.enclosing_return_is_raw_json_value;
+        let prev_let_val = self.enclosing_let_is_raw_json_value;
         self.enclosing_return_is_deep = match &item.sig.output {
             syn::ReturnType::Default => false,
-            syn::ReturnType::Type(_, ty) => type_mentions_deep_model(ty),
+            syn::ReturnType::Type(_, ty) => type_mentions_deep_model(ty, self.deep_types),
+        };
+        self.enclosing_return_is_raw_json_value = match &item.sig.output {
+            syn::ReturnType::Default => false,
+            syn::ReturnType::Type(_, ty) => type_mentions_raw_json_value(ty),
         };
         self.enclosing_let_is_deep = false;
+        self.enclosing_let_is_raw_json_value = false;
         visit::visit_impl_item_fn(self, item);
         self.enclosing_return_is_deep = prev_ret;
         self.enclosing_let_is_deep = prev_let;
+        self.enclosing_return_is_raw_json_value = prev_ret_val;
+        self.enclosing_let_is_raw_json_value = prev_let_val;
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let prev_let = self.enclosing_let_is_deep;
+        let prev_let_val = self.enclosing_let_is_raw_json_value;
         if let syn::Pat::Type(pat_type) = &local.pat {
-            self.enclosing_let_is_deep = type_mentions_deep_model(&pat_type.ty);
+            self.enclosing_let_is_deep = type_mentions_deep_model(&pat_type.ty, self.deep_types);
+            self.enclosing_let_is_raw_json_value = type_mentions_raw_json_value(&pat_type.ty);
         }
         visit::visit_local(self, local);
         self.enclosing_let_is_deep = prev_let;
+        self.enclosing_let_is_raw_json_value = prev_let_val;
     }
 
     #[requires(true)]
@@ -286,7 +496,7 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
         if let syn::Expr::Path(func_path) = &*call.func {
             let path = &func_path.path;
             if is_direct_serde_json_decode_call(path, self.imports_serde_json_decode) {
-                let call_mentions_deep = path_mentions_deep_model(path)
+                let call_mentions_deep = path_mentions_deep_model(path, self.deep_types)
                     || self.enclosing_let_is_deep
                     || self.enclosing_return_is_deep;
                 if self.is_model_crate {
@@ -302,7 +512,22 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
                         path.to_token_stream()
                     ));
                 }
-            } else if let Some(target_is_deep) = is_direct_type_deserialize_call(path)
+            } else if is_deserialize_json_helper_call(path)
+                && (path_mentions_raw_json_value(path)
+                    || self.enclosing_let_is_raw_json_value
+                    || self.enclosing_return_is_raw_json_value)
+                && !path
+                    .to_token_stream()
+                    .to_string()
+                    .contains("GuardedJsonValue")
+            {
+                self.violations.push(format!(
+                    "{}: `{}` decodes raw `serde_json::Value` instead of `GuardedJsonValue`",
+                    self.rel_path,
+                    path.to_token_stream()
+                ));
+            } else if let Some(target_is_deep) =
+                is_direct_type_deserialize_call(func_path, self.deep_types)
                 && target_is_deep
                 && !self.in_deserialize_impl
                 && !call.args.iter().any(expr_uses_serde_stacker)
@@ -320,23 +545,41 @@ impl<'ast> Visit<'ast> for AuditVisitor<'_> {
 
 #[requires(!rel_path.is_empty())]
 #[ensures(true)]
-fn audit_source(rel_path: &str, source: &str) -> Vec<String> {
-    let syntax = syn::parse_file(source)
-        .unwrap_or_else(|error| panic!("failed to parse {rel_path}: {error}"));
+fn audit_parsed_file(
+    rel_path: &str,
+    syntax: &syn::File,
+    deep_types: &BTreeSet<String>,
+) -> Vec<String> {
     let is_model_crate = MODEL_CRATE_PREFIXES
         .iter()
         .any(|prefix| rel_path.starts_with(prefix));
     let mut visitor = AuditVisitor {
         rel_path,
         is_model_crate,
+        deep_types,
         imports_serde_json_decode: false,
         in_deserialize_impl: false,
         enclosing_return_is_deep: false,
         enclosing_let_is_deep: false,
+        enclosing_return_is_raw_json_value: false,
+        enclosing_let_is_raw_json_value: false,
         violations: Vec::new(),
     };
-    visitor.visit_file(&syntax);
+    visitor.visit_file(syntax);
     visitor.violations
+}
+
+#[requires(!rel_path.is_empty())]
+#[ensures(true)]
+fn audit_source(rel_path: &str, source: &str) -> Vec<String> {
+    let syntax = syn::parse_file(source)
+        .unwrap_or_else(|error| panic!("failed to parse {rel_path}: {error}"));
+    let mut collector = TypeDefCollector {
+        defs: BTreeMap::new(),
+    };
+    collector.visit_file(&syntax);
+    let deep_types = compute_deep_model_types(&collector.defs);
+    audit_parsed_file(rel_path, &syntax, &deep_types)
 }
 
 #[test]
@@ -353,9 +596,14 @@ fn deep_model_deserialization_uses_serde_stacker() {
         "{SERDE_SUPPORT_PATH} must wrap deserialization in serde_stacker::Deserializer::new"
     );
 
-    // 2. Scan all workspace Rust sources outside vendor/.
+    // 2. Parse all workspace Rust sources outside vendor/, collect transitive
+    // wrapper definitions holding deep models, and audit every decode call.
     let scan_roots = ["crates", "apps", "xtask-common", "xtask-full", "tests"];
-    let mut violations = Vec::new();
+    let mut parsed_files: Vec<(String, syn::File)> = Vec::new();
+    let mut collector = TypeDefCollector {
+        defs: BTreeMap::new(),
+    };
+
     for root in scan_roots {
         let root_path = repo_root.join(root);
         if !root_path.exists() {
@@ -388,8 +636,17 @@ fn deep_model_deserialization_uses_serde_stacker() {
             }
             let source =
                 fs::read_to_string(path).unwrap_or_else(|error| panic!("read {rel_path}: {error}"));
-            violations.extend(audit_source(&rel_path, &source));
+            let syntax = syn::parse_file(&source)
+                .unwrap_or_else(|error| panic!("failed to parse {rel_path}: {error}"));
+            collector.visit_file(&syntax);
+            parsed_files.push((rel_path, syntax));
         }
+    }
+
+    let deep_types = compute_deep_model_types(&collector.defs);
+    let mut violations = Vec::new();
+    for (rel_path, syntax) in &parsed_files {
+        violations.extend(audit_parsed_file(rel_path, syntax, &deep_types));
     }
 
     assert!(
@@ -454,6 +711,67 @@ fn audit_catches_direct_deep_model_deserialization() {
     );
     assert!(!imported_from_str.is_empty());
 
+    // Negative control (Opus L5 #1): wrapper struct (and transitive wrapper) holding a deep model.
+    let wrapper_type = audit_source(
+        "apps/example/src/lib.rs",
+        r#"
+        struct Envelope { tree: TextSyntax }
+        struct Outer { envelope: Envelope }
+        fn bad_direct(s: &str) -> Envelope {
+            serde_json::from_str(s).unwrap()
+        }
+        fn bad_transitive(s: &str) -> Outer {
+            serde_json::from_str(s).unwrap()
+        }
+        "#,
+    );
+    assert_eq!(wrapper_type.len(), 2, "{wrapper_type:?}");
+
+    // Negative control (Opus L5 #2): trait-qualified `<T as Deserialize>::deserialize`.
+    let qualified_deserialize = audit_source(
+        "apps/example/src/lib.rs",
+        r#"
+        struct Envelope { tree: TextSyntax }
+        fn bad(v: &serde_json::Value) {
+            let _ = <TextSyntax as serde::Deserialize>::deserialize(v);
+            let _ = <Envelope as Deserialize>::deserialize(v);
+        }
+        "#,
+    );
+    assert_eq!(qualified_deserialize.len(), 2, "{qualified_deserialize:?}");
+
+    // Negative control (Opus L5 #3): `serde_json::value::from_value`.
+    let value_module_from_value = audit_source(
+        "apps/example/src/lib.rs",
+        r#"
+        fn bad(v: serde_json::Value) {
+            let _ = serde_json::value::from_value::<Word>(v);
+        }
+        "#,
+    );
+    assert!(!value_module_from_value.is_empty());
+
+    let model_crate_value_from_value = audit_source(
+        "crates/jbotci-morphology/src/example.rs",
+        r#"
+        fn bad(v: serde_json::Value) {
+            let _ = serde_json::value::from_value::<u32>(v);
+        }
+        "#,
+    );
+    assert!(!model_crate_value_from_value.is_empty());
+
+    // Negative control (Carbon Low 1): decoding bare `serde_json::Value` through `deserialize_json_slice`.
+    let raw_value_slice = audit_source(
+        "crates/jbotci-output/src/example.rs",
+        r#"
+        fn bad(b: &[u8]) -> serde_json::Value {
+            jbotci_tree::deserialize_json_slice(b).unwrap()
+        }
+        "#,
+    );
+    assert!(!raw_value_slice.is_empty());
+
     let guarded_helper = audit_source(
         "crates/jbotci-syntax/src/example.rs",
         r#"
@@ -463,4 +781,16 @@ fn audit_catches_direct_deep_model_deserialization() {
         "#,
     );
     assert!(guarded_helper.is_empty(), "{guarded_helper:?}");
+
+    let guarded_json_value = audit_source(
+        "crates/jbotci-output/src/example.rs",
+        r#"
+        fn good(b: &[u8]) -> serde_json::Value {
+            jbotci_tree::deserialize_json_slice::<GuardedJsonValue>(b)
+                .unwrap()
+                .into_inner()
+        }
+        "#,
+    );
+    assert!(guarded_json_value.is_empty(), "{guarded_json_value:?}");
 }

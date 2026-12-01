@@ -464,14 +464,19 @@ fn flatten_box_slot_impl(
     if has_leaf_variant {
         arms.push(quote! {
             __jbotci_leaf => {
-                __jbotci_leaf.__jbotci_release_owned_children();
+                // SAFETY: Caller guarantees `__jbotci_slot` is only being
+                // destroyed inside `Drop::drop` and will never be observed again.
+                unsafe { __jbotci_leaf.__jbotci_release_owned_children() };
                 break;
             }
         });
     }
     quote! {
         impl #drop_ident {
-            fn __jbotci_flatten_box_slot(__jbotci_slot: &mut ::std::boxed::Box<#outer_ident>) {
+            /// # Safety
+            /// Must only be called during destruction (`Drop::drop`) of the
+            /// owning node; `*__jbotci_slot` must never be observed after return.
+            unsafe fn __jbotci_flatten_box_slot(__jbotci_slot: &mut ::std::boxed::Box<#outer_ident>) {
                 loop {
                     match #scrutinee {
                         #(#arms)*
@@ -487,17 +492,25 @@ fn flatten_box_slot_impl(
 fn drop_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
     quote! {
         impl #ident {
-            fn __jbotci_release_owned_children(&mut self) {
+            /// # Safety
+            /// Must only be called from `Drop::drop(&mut self)` immediately
+            /// before field drop glue runs; `self` must never be observed again.
+            unsafe fn __jbotci_release_owned_children(&mut self) {
                 #body
             }
         }
 
         impl Drop for #ident {
             fn drop(&mut self) {
-                ::jbotci_tree::node_drop::drop_tree_node(
-                    self,
-                    Self::__jbotci_release_owned_children,
-                );
+                // SAFETY: `drop` runs only during destruction of `self`; no code
+                // observes `self` or its fields after `__jbotci_release_owned_children`
+                // returns, and only the compiler's field drop glue runs next.
+                unsafe {
+                    ::jbotci_tree::node_drop::drop_tree_node(
+                        self,
+                        Self::__jbotci_release_owned_children,
+                    );
+                }
             }
         }
     }
@@ -695,7 +708,12 @@ fn release_path(
             if let Some(target_name) = resolve_node_name(inner, cyclic_nodes, aliases) {
                 if let Some(target_drop) = self_box_targets.get(&target_name) {
                     return Release {
-                        code: quote!(#target_drop::__jbotci_flatten_box_slot(#place);),
+                        code: quote! {
+                            // SAFETY: Called only during destruction (`Drop::drop` or
+                            // `with_unique_arc`); `*#place` is only dropped afterwards and
+                            // never observed again.
+                            unsafe { #target_drop::__jbotci_flatten_box_slot(#place) };
+                        },
                         releases: true,
                     };
                 }
@@ -765,13 +783,21 @@ fn release_arc_type(
     };
     if is_node(inner, cyclic_nodes, aliases) {
         return Release {
-            code: quote!(::jbotci_tree::node_drop::release_arc(#place);),
+            code: quote! {
+                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
+                // the sentinel `Arc` left in `#place` is only dropped and never dereferenced.
+                unsafe { ::jbotci_tree::node_drop::release_arc(#place) };
+            },
             releases: true,
         };
     }
     if recovered_node(inner, cyclic_nodes, aliases).is_some() {
         return Release {
-            code: quote!(::jbotci_tree::node_drop::release_arc_recovered(#place);),
+            code: quote! {
+                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
+                // the sentinel `Arc` left in `#place` is only dropped and never dereferenced.
+                unsafe { ::jbotci_tree::node_drop::release_arc_recovered(#place) };
+            },
             releases: true,
         };
     }
@@ -792,9 +818,15 @@ fn release_arc_type(
     let inner_code = inner_release.code;
     Release {
         code: quote! {
-            ::jbotci_tree::node_drop::with_unique_arc(#place, |__jbotci_arc_value| {
-                #inner_code
-            });
+            // SAFETY: Called only during destruction (`Drop::drop` or an enclosing
+            // `with_unique_arc`); the sentinel `Arc` left in `#place` is only dropped and
+            // never dereferenced, and `with_unique_arc` drops `__jbotci_arc_value` right
+            // after this closure returns without observing it again.
+            unsafe {
+                ::jbotci_tree::node_drop::with_unique_arc(#place, |__jbotci_arc_value| {
+                    #inner_code
+                });
+            }
         },
         releases: true,
     }
@@ -1079,13 +1111,23 @@ fn release_recovered(
     };
     if is_node(inner, cyclic_nodes, aliases) {
         return Release {
-            code: quote!(::jbotci_tree::node_drop::enqueue_recovered_node(#place);),
+            code: quote! {
+                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
+                // the `Recovered::Released` placeholder left in `#place` is only dropped
+                // and never observed again.
+                unsafe { ::jbotci_tree::node_drop::enqueue_recovered_node(#place) };
+            },
             releases: true,
         };
     }
     if box_of_node(inner, cyclic_nodes, aliases).is_some() {
         return Release {
-            code: quote!(::jbotci_tree::node_drop::enqueue_recovered_boxed_node(#place);),
+            code: quote! {
+                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
+                // the `Recovered::Released` placeholder left in `#place` is only dropped
+                // and never observed again.
+                unsafe { ::jbotci_tree::node_drop::enqueue_recovered_boxed_node(#place) };
+            },
             releases: true,
         };
     }

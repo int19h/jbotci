@@ -1,0 +1,47 @@
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::release_arc` is unsafe and requires unsafe block
+ --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:9:5
+  |
+9 |     node_drop::release_arc(&mut arc);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+  |
+  = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::release_arc_recovered` is unsafe and requires unsafe block
+  --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:12:5
+   |
+12 |     node_drop::release_arc_recovered(&mut rec_arc);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::with_unique_arc` is unsafe and requires unsafe block
+  --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:15:5
+   |
+15 |     node_drop::with_unique_arc(&mut unique_arc, |_| {});
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::enqueue_recovered_node` is unsafe and requires unsafe block
+  --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:18:5
+   |
+18 |     node_drop::enqueue_recovered_node(&mut recovered);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::enqueue_recovered_boxed_node` is unsafe and requires unsafe block
+  --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:21:5
+   |
+21 |     node_drop::enqueue_recovered_boxed_node(&mut boxed_recovered);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `jbotci_tree::node_drop::drop_tree_node` is unsafe and requires unsafe block
+  --> ui/tree_model/fail/node_drop_helpers_require_unsafe.rs:24:5
+   |
+24 |     node_drop::drop_tree_node(&mut node, dummy_release);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior

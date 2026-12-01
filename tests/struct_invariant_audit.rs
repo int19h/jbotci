@@ -16,8 +16,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "iterative block-positioning traversal frame holding a borrowed block node and its column span state",
     ),
     (
+        "crates/jbotci-output/src/lib.rs:BracketSourceFragmentFieldSeed",
+        "transient serde DeserializeSeed decoding one field of the selected BracketSourceFragment variant",
+    ),
+    (
         "crates/jbotci-output/src/lib.rs:BracketSourceFragmentVisitor",
         "unit serde MapAccess visitor decoding tagged BracketSourceFragment objects without Content buffering",
+    ),
+    (
+        "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragmentFieldSeed",
+        "transient serde DeserializeSeed decoding one field of the selected GentufaBracketFragment variant",
     ),
     (
         "crates/jbotci-web-core/src/lib.rs:GentufaBracketFragmentVisitor",
@@ -34,6 +42,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/lib.rs:GuardedJsonMap",
         "RAII wrapper that drops any serde_json::Map iteratively via drop_json_value on every return path",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:SyntaxRecoveryItemFieldSeed",
+        "transient serde DeserializeSeed decoding one field of the selected SyntaxRecoveryItemData variant",
     ),
     (
         "crates/jbotci-syntax/src/tree.rs:SyntaxRecoveryItemVisitor",
@@ -90,6 +102,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "tests/deep_model_deserialization_audit.rs:AuditVisitor",
         "test-only syn AST visitor collecting direct deep-model deserialization calls",
+    ),
+    (
+        "tests/deep_model_deserialization_audit.rs:TypeDefCollector",
+        "test-only syn AST visitor collecting workspace type definitions for transitive wrapper discovery",
     ),
     (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
