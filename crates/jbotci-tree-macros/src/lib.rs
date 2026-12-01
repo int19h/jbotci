@@ -2562,8 +2562,7 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
         Item::Enum(item) => node_ref_enum_is_variant_arms(item),
         _ => Vec::new(),
     });
-    let equality_arms = node_ref_equality_arms(items);
-    let hash_arms = node_ref_hash_arms(items);
+    let identity_arms = node_ref_identity_arms(items);
     let from_impls = node_ref_from_impls(items)?;
     Ok(quote! {
         #[derive(Clone, Copy, Debug)]
@@ -2572,6 +2571,16 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         impl NodeRef<'_> {
+            #[cfg_attr(debug_assertions, inline(never))]
+            fn identity(self) -> (usize, usize) {
+                let tag: usize;
+                let ptr: usize;
+                match self {
+                    #(#identity_arms,)*
+                }
+                (tag, ptr)
+            }
+
             pub fn constructor_name(self) -> &'static str {
                 match self {
                     #(#constructor_arms,)*
@@ -2587,10 +2596,7 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
 
         impl ::core::cmp::PartialEq for NodeRef<'_> {
             fn eq(&self, other: &Self) -> bool {
-                match (*self, *other) {
-                    #(#equality_arms,)*
-                    _ => false,
-                }
+                self.identity() == other.identity()
             }
         }
 
@@ -2601,9 +2607,9 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
             where
                 H: ::core::hash::Hasher,
             {
-                match *self {
-                    #(#hash_arms,)*
-                }
+                let (tag, ptr) = self.identity();
+                ::core::hash::Hash::hash(&tag, state);
+                ::core::hash::Hash::hash(&ptr, state);
             }
         }
 
@@ -2675,28 +2681,15 @@ fn node_ref_enum_is_variant_arms(item: &ItemEnum) -> Vec<proc_macro2::TokenStrea
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_equality_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
-    node_ref_variant_idents(items)
-        .into_iter()
-        .map(|ident| {
-            quote! {
-                (NodeRef::#ident(left), NodeRef::#ident(right)) => ::core::ptr::eq(left, right)
-            }
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_hash_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
+fn node_ref_identity_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
     node_ref_variant_idents(items)
         .into_iter()
         .enumerate()
         .map(|(tag, ident)| {
             quote! {
                 NodeRef::#ident(node) => {
-                    ::core::hash::Hash::hash(&#tag, state);
-                    ::core::hash::Hash::hash(&(node as *const _ as usize), state);
+                    tag = #tag;
+                    ptr = node as *const _ as usize;
                 }
             }
         })

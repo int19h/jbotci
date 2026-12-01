@@ -1532,13 +1532,21 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
+        let first_explicit_stress_byte = normalized
+            .prefix_text(normalized.end_boundary())
+            .find(is_explicit_brivla_stress_mark);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
             note_candidate_end();
             let end = start + boundary.relative_end();
-            if !self.relaxed_brivla_boundary_ok(end, boundary, normalized) {
+            if !self.relaxed_brivla_boundary_ok(
+                end,
+                boundary,
+                normalized,
+                first_explicit_stress_byte,
+            ) {
                 continue;
             }
             let classified =
@@ -1568,9 +1576,10 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        first_explicit_stress_byte: Option<usize>,
     ) -> bool {
         let prefix = normalized.prefix_text(boundary);
-        if !has_explicit_brivla_stress(prefix) {
+        if !first_explicit_stress_byte.is_some_and(|offset| offset < prefix.len()) {
             return self.pause_at(end);
         }
         if !explicit_brivla_stress_is_valid(prefix) {
@@ -4397,12 +4406,6 @@ pub(crate) fn boundary_repeats_diphthong_semivowel_chars(
             (Some('a'), 'ĭ') | (Some('e'), 'ĭ') | (Some('o'), 'ĭ') | (Some('a'), 'ŭ')
         )
     })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn has_explicit_brivla_stress(normalized_word: &str) -> bool {
-    normalized_word.chars().any(is_explicit_brivla_stress_mark)
 }
 
 #[requires(true)]

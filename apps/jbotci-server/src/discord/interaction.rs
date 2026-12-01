@@ -3358,7 +3358,14 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn quiet(discord: &FakeDiscord, service: &DiscordService) {
-        tokio::time::timeout(Duration::from_secs(6), service.recent.wait_until_idle())
+        // Phonetic `gimfihi` runs over all gismu candidates in ~7-8s under
+        // unoptimized debug builds (still well inside `ServerPolicy`'s 20s
+        // compute deadline), so give debug tests enough headroom to settle.
+        #[cfg(debug_assertions)]
+        let timeout = Duration::from_secs(30);
+        #[cfg(not(debug_assertions))]
+        let timeout = Duration::from_secs(6);
+        tokio::time::timeout(timeout, service.recent.wait_until_idle())
             .await
             .unwrap_or_else(|_| {
                 panic!(
