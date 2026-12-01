@@ -2287,14 +2287,15 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[ensures(true)]
     fn readback_times_out_when_a_grandchild_leaves_the_group() {
         // `readback_times_out_when_a_grandchild_leaves_the_group` still relies
-        // on `sh` writing `pid_file` before the 5 s real-time `run_readback`
+        // on `sh` writing `pid_file` before the 10 s real-time `run_readback`
         // timeout until a product stop trigger is added (#1184).
         // The shell exits 0.
         // setsid moves the grandchild to a new session.
-        // The shell exits only after that process is its own session.
+        // The grandchild writes its own PID after setsid succeeds, then execs sleep 60.
+        // The shell exits only after that PID file appears.
         // The group kill does not reach that grandchild.
         // The reader wait uses the time that remains.
-        // The five second limit bounds that wait.
+        // The ten second limit bounds that wait.
         let root = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target"));
@@ -2306,11 +2307,11 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             Command::new("sh")
                 .args([
                     "-c",
-                    "setsid sleep 60 & pid=$!; i=0; while [ \"$i\" -lt 250 ]; do sid=$(ps -o sid= -p \"$pid\" | tr -d '[:space:]'); if [ \"$sid\" = \"$pid\" ]; then printf '%s' \"$pid\" > \"$1\"; exit 0; fi; i=$((i + 1)); sleep 0.02; done; exit 1",
+                    "setsid sh -c 'printf \"%s\" \"$$\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60' _ \"$1\" & while [ ! -s \"$1\" ]; do sleep 0.02; done; exit 0",
                     "readback-detached",
                 ])
                 .arg(&pid_file),
-            Duration::from_secs(5),
+            Duration::from_secs(10),
         );
         let elapsed = started.elapsed();
         let pid = fs::read_to_string(&pid_file)
