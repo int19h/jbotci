@@ -14,7 +14,7 @@ RUN --mount=type=cache,id=jbotci-cargo-registry,target=/usr/local/cargo/registry
     --mount=type=cache,id=jbotci-cargo-git,target=/usr/local/cargo/git/db,sharing=locked \
     --mount=type=cache,id=jbotci-cargo-install-target,target=/tmp/cargo-install-target,sharing=locked \
     CARGO_TARGET_DIR=/tmp/cargo-install-target \
-    cargo install dioxus-cli --version 0.7.9 --locked
+    cargo install dioxus-cli --version 0.7.10 --locked
 
 COPY . .
 

@@ -254,7 +254,9 @@ inherits = "dev"
 # Its DWARF is 89,345,763 bytes. Its name section is 29,274,362 bytes.
 # A clean build took 733 seconds. One new line in jbotci-ui rebuilt in 29 seconds.
 # Line tables stay on, so a wasm stack trace still has a file and a line.
-# `dx serve` keeps DWARF on a debug build. It drops the name section.
+# dx 0.7.10 still keeps DWARF on a debug build and drops the name section.
+# Its 0.7.10 release changes hotpatch crate naming, not this pipeline:
+# https://github.com/DioxusLabs/dioxus/pull/5720
 # Pass --keep-names to keep that section.
 # opt-level 1 with debug info off makes a raw module of 114,322,375 bytes.
 # Its code section is 60,661,632 bytes. Its DWARF is 0. Its name section is 29,246,159 bytes.
