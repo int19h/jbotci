@@ -2784,26 +2784,45 @@ fn gentufa_syntax_error_labels_unique_current_construct() {
 }
 
 #[test]
-#[ignore = "generated syntax CLI output temporarily has no syntax trace stream"]
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_trace_writes_to_stderr_and_keeps_json_stdout_clean() {
     run_on_normal_stack(|| {
-        let cli = Cli::try_parse_from([
-            "jbotci", "gentufa", "--trace", "1", "--turtai", "json", "mi", "klama",
-        ])
-        .expect("gentufa trace parses");
-        let mut output = Vec::new();
-        let mut error = Vec::new();
-        let status = run_cli(cli, &mut output, &mut error, false).expect("gentufa run");
+        for phase in ["all", "syntax", "morphology"] {
+            let cli = Cli::try_parse_from([
+                "jbotci",
+                "gentufa",
+                "--trace",
+                "1",
+                "--trace-phase",
+                phase,
+                "--turtai",
+                "json",
+                "mi",
+                "klama",
+            ])
+            .expect("gentufa trace parses");
+            let mut output = Vec::new();
+            let mut error = Vec::new();
+            let status = run_cli(cli, &mut output, &mut error, false).expect("gentufa run");
 
-        assert_eq!(status, CliStatus::Success);
-        let stdout = String::from_utf8(output).expect("stdout utf8");
-        let _: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
-        assert!(!stdout.contains("trace["));
-        let stderr = String::from_utf8(error).expect("stderr utf8");
-        assert!(stderr.contains("trace[syntax]"), "{stderr}");
-        assert!(!stderr.contains("\x1b["));
+            assert_eq!(status, CliStatus::Success);
+            let stdout = String::from_utf8(output).expect("stdout utf8");
+            let _: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+            assert!(!stdout.contains("trace["));
+            let stderr = String::from_utf8(error).expect("stderr utf8");
+            assert_eq!(
+                stderr.contains("trace[syntax]"),
+                phase != "morphology",
+                "{stderr}"
+            );
+            assert_eq!(
+                stderr.contains("trace[morphology]"),
+                phase != "syntax",
+                "{stderr}"
+            );
+            assert!(!stderr.contains("\x1b["));
+        }
     });
 }
 
@@ -3033,7 +3052,6 @@ fn gentufa_recovered_blocks_svg_honors_display_controls() {
 }
 
 #[test]
-#[ignore = "generated syntax CLI output temporarily has no syntax trace stream"]
 #[requires(true)]
 #[ensures(true)]
 fn bare_trace_before_text_uses_default_trace_level() {
@@ -3055,7 +3073,6 @@ fn bare_trace_before_text_uses_default_trace_level() {
 }
 
 #[test]
-#[ignore = "generated syntax CLI output temporarily has no syntax trace stream"]
 #[requires(true)]
 #[ensures(true)]
 fn trace_color_policy_controls_ansi() {

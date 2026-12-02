@@ -80,7 +80,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
 /// Both parsing phases over one CLI input, kept apart from rendering so every
 /// output format starts from the same analysis.
 #[invariant(!source_label.is_empty())]
-#[invariant(morphology_trace_stderr.is_empty() || morphology_trace_stderr.ends_with('\n'))]
+#[invariant(trace_stderr.is_empty() || trace_stderr.ends_with('\n'))]
 #[invariant(
     !matches!(syntax, GentufaSyntaxStage::MorphologyFailed) || !diagnostics.is_empty(),
     "failed segmentation always reports its errors"
@@ -88,7 +88,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
 struct GentufaAnalysis {
     text: String,
     source_label: String,
-    morphology_trace_stderr: String,
+    trace_stderr: String,
     /// Morphology warnings, followed by the morphology errors when segmentation
     /// failed; syntax diagnostics are appended by the renderer.
     diagnostics: Vec<Diagnostic>,
@@ -139,7 +139,7 @@ fn analyze_gentufa_input(
         return Err(jbotci_interrupt::Interrupted.into());
     }
     let morphology_attempt = morphology_attempt.into_data();
-    let morphology_trace_stderr = render_cli_trace(morphology_attempt.trace.as_ref(), color_stderr);
+    let mut trace_stderr = render_cli_trace(morphology_attempt.trace.as_ref(), color_stderr);
     let morphology = morphology_attempt.result.into_data();
     let mut diagnostics = morphology_warning_diagnostics(
         &morphology.warnings,
@@ -155,7 +155,7 @@ fn analyze_gentufa_input(
         return Ok(new!(GentufaAnalysis {
             text,
             source_label,
-            morphology_trace_stderr,
+            trace_stderr,
             diagnostics,
             syntax: GentufaSyntaxStage::MorphologyFailed,
         }));
@@ -169,16 +169,20 @@ fn analyze_gentufa_input(
     if let Some(max_errors) = input.max_errors {
         parse_options = parse_options.with_max_recovery_errors(max_errors.get());
     }
-    let parse = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+    let syntax_attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
         &words,
         &text,
         &parse_options,
-    )
-    .result;
+    );
+    trace_stderr.push_str(&render_cli_trace(
+        syntax_attempt.trace.as_ref(),
+        color_stderr,
+    ));
+    let parse = syntax_attempt.result;
     Ok(new!(GentufaAnalysis {
         text,
         source_label,
-        morphology_trace_stderr,
+        trace_stderr,
         diagnostics,
         syntax: GentufaSyntaxStage::Parsed { words, parse },
     }))
@@ -206,7 +210,7 @@ fn render_gentufa(
     let data!(GentufaAnalysis {
         text,
         source_label,
-        morphology_trace_stderr,
+        trace_stderr,
         diagnostics,
         syntax,
     }) = analysis.into_data();
@@ -214,7 +218,7 @@ fn render_gentufa(
     let (words, parse) = match syntax {
         GentufaSyntaxStage::MorphologyFailed => {
             let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-            let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+            let mut stderr = stderr_scope.buffer_with(&trace_stderr);
             stderr.push_str(&render_source_diagnostics_with_limit(
                 &source_label,
                 &text,
@@ -271,7 +275,7 @@ fn render_gentufa(
                     warning.to_diagnostic(Some(SourceId(source_label.clone())), &text)
                 }));
                 let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-                let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+                let mut stderr = stderr_scope.buffer_with(&trace_stderr);
                 stderr.push_str(&render_source_diagnostics_with_limit(
                     &source_label,
                     &text,
@@ -294,7 +298,7 @@ fn render_gentufa(
             }
         };
     let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-    let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+    let mut stderr = stderr_scope.buffer_with(&trace_stderr);
     stderr.push_str(&render_source_diagnostics_with_limit(
         &source_label,
         &text,
