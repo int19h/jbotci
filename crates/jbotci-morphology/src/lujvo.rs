@@ -818,7 +818,7 @@ fn y_hyphen_for_pair(previous: &str, next: &str) -> Option<&'static str> {
 /// brivla rafsi where it does not end the word (it stands before its
 /// own `'y`), and a fu'ivla where it does end the word: a final gismu
 /// or lujvo core is a plain brivla core, not an extended rafsi, which
-/// the fu'ivla rafsi form test on its text decides. A plain rafsi
+/// the fu'ivla word shape test on its text decides. A plain rafsi
 /// is an extended rafsi only when the same predicate the readers use
 /// (`is_fuhivla_rafsi_form`, over `is_fuhivla_rafsi_stem` and
 /// `is_fuhivla_rafsi_head_before_apostrophe_y`) reads it as a fu'ivla
@@ -832,7 +832,9 @@ fn y_hyphen_for_pair(previous: &str, next: &str) -> Option<&'static str> {
 pub(crate) fn part_is_extended_rafsi(part: &LujvoBuildPart, is_final: bool) -> bool {
     match part.as_data() {
         data!(LujvoBuildPart::FuhivlaStem(_)) => true,
-        data!(LujvoBuildPart::BrivlaCore(text)) => !is_final || crate::is_fuhivla_rafsi_form(text),
+        data!(LujvoBuildPart::BrivlaCore(text)) => {
+            !is_final || crate::segment::is_fuhivla_shape_text(text)
+        }
         data!(LujvoBuildPart::Rafsi(text)) => {
             crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
         }

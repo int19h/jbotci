@@ -5858,6 +5858,18 @@ fn is_cvv_final_rafsi_slice(chars: &[char], start: usize, end: usize) -> bool {
         .any(|vowel_end| vowel_end == end)
 }
 
+/// Whether a whole text has the shape of a fu'ivla word: the text
+/// form of the slice test the readers use, so bonding classifies a
+/// final brivla core with the same predicate that reads it. (A gismu
+/// like `onji` passes the fu'ivla *rafsi form* test as a head before
+/// `'y`, but it is not a fu'ivla word, and this test says so.)
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn is_fuhivla_shape_text(text: &str) -> bool {
+    let chars = text.chars().collect::<Vec<_>>();
+    is_fuhivla_shape_slice(&chars, 0, chars.len())
+}
+
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn is_fuhivla_shape_slice(chars: &[char], start: usize, end: usize) -> bool {
