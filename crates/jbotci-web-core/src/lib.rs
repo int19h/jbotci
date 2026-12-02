@@ -8698,9 +8698,18 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn recovered_nested_statement_result_stays_bounded() {
-        // A debug build of the recovered parser uses more stack than the
-        // default test thread. The parse itself is unchanged.
-        run_on_normal_stack(|| recovered_nested_statement_result_body());
+        // Parse, project, serialize, verify, and drop the full recovered result
+        // on an explicitly allocated 2 MiB native thread.
+        let handle = std::thread::Builder::new()
+            .name("cadga-recovered-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                recovered_nested_statement_result_body();
+            })
+            .expect("spawn 2 MiB thread for recovered web pipeline test");
+        handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     }
 
     #[requires(true)]

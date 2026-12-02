@@ -48,6 +48,69 @@ pub mod generated_model {
 }
 pub use generated_model::{ExperimentalConstruct, TextSyntax};
 
+/// Freeze the continuation deadline for one test.
+///
+/// The product still passes its own deadline duration. This clock replaces the
+/// elapsed time that the parser compares against that duration. Dropping this
+/// guard restores the previous test clock value. Normal builds do not compile
+/// this clock.
+#[cfg(feature = "continuation_test_clock")]
+#[doc(hidden)]
+#[must_use]
+#[derive(Debug)]
+#[invariant(true)]
+pub struct ContinuationTestClock {
+    previous: Option<Duration>,
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn elapsed(elapsed: Duration) -> Self {
+        let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
+        Self { previous }
+    }
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl Drop for ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let previous = self.previous;
+        let _ = grammar::replace_continuation_test_elapsed(previous);
+    }
+}
+
+/// Parser work counts recorded since the last read.
+///
+/// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
+/// the recovery memo. `syntax_memo_stores` counts strict and recovered
+/// syntax-memo stores. Normal builds do not compile these counters.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[invariant(true)]
+pub struct ParserWork {
+    pub trials: u64,
+    pub recovery_memo_stores: u64,
+    pub syntax_memo_stores: u64,
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn take_parser_work() -> ParserWork {
+    let (trials, recovery_memo_stores) = grammar::take_recovery_work();
+    ParserWork {
+        trials,
+        recovery_memo_stores,
+        syntax_memo_stores: grammar::take_syntax_memo_stores(),
+    }
+}
+
 pub const SYNTAX_TRACE_FILTERS: &[&str] = &[
     "text",
     "statement",

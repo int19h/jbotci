@@ -341,8 +341,39 @@ impl ContinuationTimeLimit {
     #[requires(true)]
     #[ensures(true)]
     fn exhausted(self) -> bool {
+        // The test clock replaces elapsed time while keeping the product deadline.
+        if let Some(elapsed) = continuation_test_elapsed() {
+            return elapsed >= self.duration;
+        }
         self.started.elapsed() >= self.duration
     }
+}
+
+#[cfg(feature = "continuation_test_clock")]
+thread_local! {
+    static CONTINUATION_TEST_ELAPSED: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "continuation_test_clock")]
+#[requires(true)]
+#[ensures(true)]
+fn continuation_test_elapsed() -> Option<Duration> {
+    CONTINUATION_TEST_ELAPSED.with(|cell| cell.get())
+}
+
+#[cfg(not(feature = "continuation_test_clock"))]
+#[requires(true)]
+#[ensures(ret.is_none())]
+fn continuation_test_elapsed() -> Option<Duration> {
+    None
+}
+
+/// Store the test elapsed time and return the previous value.
+#[cfg(feature = "continuation_test_clock")]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn replace_continuation_test_elapsed(elapsed: Option<Duration>) -> Option<Duration> {
+    CONTINUATION_TEST_ELAPSED.with(|cell| cell.replace(elapsed))
 }
 
 /// Outcome of entering a rule instance for memoization: the instance was
@@ -2650,16 +2681,21 @@ impl<'tokens> ParserState<'tokens> {
                 let trial_id = context
                     .recovery_trial_id
                     .expect("recovered memo context has a trial identity");
+                note_syntax_memo_store();
+                note_recovery_memo_store();
                 store.sensitive_successes.insert(
                     (rule_name, start_location, trial_id, context.recovery_index),
                     success,
                 );
             } else {
+                note_syntax_memo_store();
+                note_recovery_memo_store();
                 store
                     .insensitive_successes
                     .insert((rule_name, start_location), success);
             }
         } else {
+            note_syntax_memo_store();
             self.syntax_memo
                 .insert((rule_name, start_location), success);
         }
@@ -2716,11 +2752,15 @@ impl<'tokens> ParserState<'tokens> {
                 let trial_id = context
                     .recovery_trial_id
                     .expect("recovered memo context has a trial identity");
+                note_syntax_memo_store();
+                note_recovery_memo_store();
                 store.sensitive_failures.insert(
                     (rule_name, start_location, trial_id, context.recovery_index),
                     failure,
                 );
             } else {
+                note_syntax_memo_store();
+                note_recovery_memo_store();
                 store
                     .insensitive_failures
                     .insert((rule_name, start_location), failure);
@@ -2729,6 +2769,7 @@ impl<'tokens> ParserState<'tokens> {
         }
         let diagnostic_observations = self.current_strict_diagnostic_observations();
         let end_location = self.memo_failure_end_location(start_location, &error);
+        note_syntax_memo_store();
         self.syntax_failure_memo.insert(
             (rule_name, start_location),
             new!(SyntaxMemoFailure {
@@ -5009,6 +5050,58 @@ fn replay_winning_continuation_attempt<'tokens>(
     )
 }
 
+#[cfg(any(test, feature = "parser_work_counters"))]
+thread_local! {
+    static RECOVERY_TRIALS: Cell<u64> = const { Cell::new(0) };
+    static RECOVERY_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
+    static SYNTAX_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Record one recovery trial.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_trial() {
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    RECOVERY_TRIALS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Record one store into the recovery memo.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_recovery_memo_store() {
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    RECOVERY_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Record one syntax-memo store in strict or recovered mode.
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn note_syntax_memo_store() {
+    #[cfg(any(test, feature = "parser_work_counters"))]
+    SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Return recovery trials and recovery-memo stores since the last read, then reset both to zero.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn take_recovery_work() -> (u64, u64) {
+    let trials = RECOVERY_TRIALS.with(|count| count.replace(0));
+    let stores = RECOVERY_MEMO_STORES.with(|count| count.replace(0));
+    (trials, stores)
+}
+
+/// Return syntax-memo stores since the last read, then reset the count to zero.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn take_syntax_memo_stores() -> u64 {
+    SYNTAX_MEMO_STORES.with(|count| count.replace(0))
+}
+
 #[requires(!trial_directives.is_empty())]
 #[requires(current_error_count > 0)]
 #[ensures(true)]
@@ -5024,6 +5117,7 @@ fn run_recovery_trial<'tokens>(
     global_hard_cap: usize,
     previous_error_start: usize,
 ) -> RecoveryTrialClassification {
+    note_recovery_trial();
     let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
         tokens,
         parser_tokens,
