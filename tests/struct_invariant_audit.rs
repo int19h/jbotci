@@ -1248,6 +1248,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "raw-brackets depth and construct-filter settings are independent and every typed combination is valid",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:JointObservations",
+        "Each field records a different possible outcome. A joint can have any combination of outcomes across candidate spellings.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:ErasureWordsCase",
         "Test data keeps source text and expected words independent. The test assertion compares their parsed result.",
     ),
