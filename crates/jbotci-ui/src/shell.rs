@@ -936,7 +936,8 @@ pub(super) fn AppShell() -> Element {
         }
     });
     let vlacku_url_navigator = navigator();
-    // The timeout runs outside Dioxus. The callback restores the component context before navigation.
+    // The timeout runs outside Dioxus. In 0.7.10, navigation still needs a component context.
+    // The callback restores that context before navigation.
     let vlacku_push_route = use_callback(move |target| {
         push_vlacku_route(vlacku_url_navigator, pending_local_route_writes, target);
     });
