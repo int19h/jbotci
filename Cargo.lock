@@ -455,6 +455,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d27c3610c36aee21ce8ac510e6224498de4228ad772a171ed65643a24693a5a8"
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3744,6 +3750,7 @@ dependencies = [
 name = "jbotci-cll"
 version = "0.3.0"
 dependencies = [
+ "base16ct",
  "bityzba",
  "bzip2",
  "jbotci-budget",
@@ -3867,6 +3874,7 @@ dependencies = [
 name = "jbotci-f2llm-runtime"
 version = "0.3.0"
 dependencies = [
+ "base16ct",
  "bityzba",
  "bytemuck",
  "fancy-regex",
@@ -4246,6 +4254,7 @@ dependencies = [
 name = "jbotci-workspace"
 version = "0.3.0"
 dependencies = [
+ "base16ct",
  "bityzba",
  "jbotci-diagnostics",
  "jbotci-dialect",
@@ -9446,6 +9455,7 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base16ct",
  "bityzba",
  "clap",
  "serde_json",

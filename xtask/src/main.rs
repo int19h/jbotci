@@ -1563,7 +1563,7 @@ fn release_service_worker_cache_version(public_dir: &Path, paths: &[String]) -> 
         hasher.update(&bytes);
         hasher.update([0xff]);
     }
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = base16ct::lower::encode_string(&hasher.finalize());
     Ok(hash[..16].to_owned())
 }
 

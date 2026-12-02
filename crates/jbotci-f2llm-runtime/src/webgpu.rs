@@ -10,7 +10,6 @@ use std::time::Duration;
 use bityzba::{data, ensures, invariant, new, requires};
 use futures_channel::oneshot;
 use jbotci_f2llm_core::{embedding_normalization_magnitude, normalize_validated_in_place};
-use sha2::{Digest, Sha256};
 
 use crate::core::{
     DEFAULT_MAX_SEQUENCE_LENGTH, EmbeddingVectorError, QwenByteBpeTokenizer, TokenWindow,
@@ -24,7 +23,7 @@ use crate::webgpu_manifest::{
 };
 use crate::{
     ArtifactPath, ArtifactSource, ProgressEvent, ProgressKind, ProgressPhase, ProgressSink,
-    VectorStore, VectorStoreKey,
+    Sha256Digest, VectorStore, VectorStoreKey,
 };
 
 const DEFAULT_WORKGROUP_WIDTH: u32 = 8;
@@ -2496,10 +2495,8 @@ async fn fetch_artifact(
 #[ensures(true)]
 fn verify_sha256(bytes: &[u8], expected: &str, name: &str) -> Result<(), String> {
     validate_sha256_hex(expected, name)?;
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let actual = format!("{:x}", hasher.finalize());
-    if actual == expected {
+    let actual = Sha256Digest::of_bytes(bytes);
+    if actual.as_str() == expected {
         Ok(())
     } else {
         Err(format!("{name} SHA-256 mismatch"))

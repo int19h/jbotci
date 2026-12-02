@@ -813,7 +813,9 @@ mod tests {
         wrong.http_metadata.as_mut().unwrap().content_encoding = Some("gzip".to_owned());
         variants.push(wrong);
         let mut wrong = original.clone();
-        wrong.etag = Some(format!("{:x}", Md5::digest(b"validated original bytes")));
+        wrong.etag = Some(jbotci_embedding_inputs::lowercase_hex(Md5::digest(
+            b"validated original bytes",
+        )));
         variants.push(wrong);
         let mut wrong = original.clone();
         wrong.etag = Some(format!("\"{}\"", original.etag.unwrap()));

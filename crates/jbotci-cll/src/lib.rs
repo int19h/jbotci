@@ -1880,7 +1880,7 @@ mod tests {
             }
             assert!(saw_chunk, "{reference}");
             assert_eq!(
-                format!("{:x}", hasher.finalize()),
+                base16ct::lower::encode_string(&hasher.finalize()),
                 expected_sha256,
                 "{reference}"
             );
@@ -1978,7 +1978,7 @@ mod tests {
     #[requires(true)]
     #[ensures(ret.len() == 64)]
     fn sha256_hex(text: &str) -> String {
-        format!("{:x}", Sha256::digest(text.as_bytes()))
+        base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()))
     }
 
     #[test]

@@ -4082,7 +4082,7 @@ fn release_service_worker_cache_version(public_dir: &Path, paths: &[String]) -> 
         hasher.update(&bytes);
         hasher.update([0xff]);
     }
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = jbotci_embedding_inputs::lowercase_hex(hasher.finalize());
     Ok(hash[..16].to_owned())
 }
 
@@ -7951,7 +7951,7 @@ fn pretty_json(input: &str) -> Result<String> {
 #[requires(true)]
 #[ensures(ret.len() == 64)]
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    jbotci_embedding_inputs::lowercase_hex(Sha256::digest(bytes))
 }
 
 #[requires(true)]
