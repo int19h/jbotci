@@ -209,7 +209,8 @@ use jbotci_cll::{
     embedded_cll_site,
 };
 use jbotci_diagnostics::{
-    DEFAULT_TRACE_LIMIT, Diagnostic, TraceFilter, TraceLevel, TraceOptions, TracePhase, TraceReport,
+    DEFAULT_TRACE_LIMIT, Diagnostic, TraceEntryPoint, TraceFilter, TraceFilterRegistration,
+    TraceLevel, TraceOptions, TracePhase, TraceReport,
 };
 use jbotci_dialect::{DialectDefinition, DialectSettings, parse_dialect_selection_formula};
 use jbotci_embeddings::native::{
@@ -673,7 +674,9 @@ pub struct VlaseiInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        help = "Trace at level N or filter NAME[:N]",
+        long_help = "Trace at level N or filter NAME[:N]. A named filter always records its own events, regardless of level. A matching construct also records nested events up to level N. A matching single event does not select later events. NAME defaults to level 3 for nested detail. A bare --trace defaults to level 1."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
@@ -779,7 +782,9 @@ pub struct GentufaInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        help = "Trace at level N or filter NAME[:N]",
+        long_help = "Trace at level N or filter NAME[:N]. A named filter always records its own events, regardless of level. A matching construct also records nested events up to level N. A matching single event does not select later events. NAME defaults to level 3 for nested detail. A bare --trace defaults to level 1."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
@@ -1555,7 +1560,10 @@ fn trace_spec_can_stand_alone(spec: &str) -> bool {
 #[requires(true)]
 #[ensures(ret -> !name.is_empty())]
 fn is_known_trace_filter(name: &str) -> bool {
-    SYNTAX_TRACE_FILTERS.contains(&name) || MORPHOLOGY_TRACE_FILTERS.contains(&name)
+    SYNTAX_TRACE_FILTERS
+        .iter()
+        .chain(MORPHOLOGY_TRACE_FILTERS.iter())
+        .any(|filter| filter.name == name && cli_trace_filter(filter))
 }
 
 #[requires(true)]
@@ -1629,17 +1637,17 @@ fn write_trace_filter_list<W: Write>(
 ) -> Result<()> {
     match phase {
         TracePhase::Morphology if supports_morphology => {
-            write_trace_filter_group(stdout, "morphology", MORPHOLOGY_TRACE_FILTERS)?
+            write_trace_filter_group(stdout, "morphology", &MORPHOLOGY_TRACE_FILTERS)?
         }
         TracePhase::Syntax if supports_syntax => {
-            write_trace_filter_group(stdout, "syntax", SYNTAX_TRACE_FILTERS)?
+            write_trace_filter_group(stdout, "syntax", &SYNTAX_TRACE_FILTERS)?
         }
         TracePhase::All => {
             if supports_morphology {
-                write_trace_filter_group(stdout, "morphology", MORPHOLOGY_TRACE_FILTERS)?;
+                write_trace_filter_group(stdout, "morphology", &MORPHOLOGY_TRACE_FILTERS)?;
             }
             if supports_syntax {
-                write_trace_filter_group(stdout, "syntax", SYNTAX_TRACE_FILTERS)?;
+                write_trace_filter_group(stdout, "syntax", &SYNTAX_TRACE_FILTERS)?;
             }
         }
         TracePhase::Morphology | TracePhase::Syntax => {
@@ -1649,13 +1657,27 @@ fn write_trace_filter_list<W: Write>(
     Ok(())
 }
 
+#[requires(true)]
+#[ensures(ret == filter.entry_points.iter().any(|entry| matches!(entry, TraceEntryPoint::Syntax | TraceEntryPoint::RecoveredMorphology)))]
+fn cli_trace_filter(filter: &TraceFilterRegistration) -> bool {
+    filter.entry_points.iter().any(|entry| {
+        matches!(
+            entry,
+            TraceEntryPoint::Syntax | TraceEntryPoint::RecoveredMorphology
+        )
+    })
+}
+
 #[requires(!title.is_empty())]
-#[requires(names.iter().all(|name| !name.is_empty()))]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn write_trace_filter_group<W: Write>(stdout: &mut W, title: &str, names: &[&str]) -> Result<()> {
+fn write_trace_filter_group<W: Write>(
+    stdout: &mut W,
+    title: &str,
+    names: &[TraceFilterRegistration],
+) -> Result<()> {
     writeln!(stdout, "{title}:")?;
-    for name in names {
-        writeln!(stdout, "- {name}")?;
+    for filter in names.iter().filter(|filter| cli_trace_filter(filter)) {
+        writeln!(stdout, "- {}", filter.name)?;
     }
     Ok(())
 }

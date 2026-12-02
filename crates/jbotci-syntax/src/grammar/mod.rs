@@ -32,6 +32,8 @@ use crate::{
     SyntaxWarning, Token, WithIndicators, WithIndicatorsData,
 };
 
+mod trace_filters;
+pub(crate) use trace_filters::trace_filter_registry;
 mod baseline_quantifier;
 mod baseline_relative;
 mod baseline_tag;
@@ -3900,7 +3902,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     #[requires(true)]
     #[ensures(true)]
     fn on_token(&mut self, token: &Token, span: SimpleSpan) {
-        if !self.trace_should_record(TraceLevel::Primitives, "token") {
+        if !self.trace_should_record(TraceLevel::Primitives, TraceEventKind::Token.name()) {
             return;
         }
         // The span that `next` read this token with: the full `SpannedToken`
@@ -3909,7 +3911,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Token,
-            "token",
+            TraceEventKind::Token.name(),
             span.start,
             span.end,
             || Some(trace_word_label(token)),
@@ -3931,7 +3933,8 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
                     completed_recovery_boundary_location: trial.completed_boundary_location,
                 })
             }),
-            trace_save: self.trace_should_record(TraceLevel::Primitives, "save"),
+            trace_save: self
+                .trace_should_record(TraceLevel::Primitives, TraceEventKind::Save.name()),
         }
     }
 
@@ -3942,7 +3945,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             self.trace_event(
                 TraceLevel::Primitives,
                 TraceEventKind::Save,
-                "save",
+                TraceEventKind::Save.name(),
                 0,
                 0,
                 || None,
@@ -3951,7 +3954,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Rewind,
-            "rewind",
+            TraceEventKind::Rewind.name(),
             0,
             0,
             || None,

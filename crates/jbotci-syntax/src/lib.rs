@@ -48,17 +48,10 @@ pub mod generated_model {
 }
 pub use generated_model::{ExperimentalConstruct, TextSyntax};
 
-pub const SYNTAX_TRACE_FILTERS: &[&str] = &[
-    "text",
-    "statement",
-    "subbridi",
-    "selbri",
-    "term",
-    "sumti",
-    "free modifier",
-    "token",
-    "rewind",
-];
+/// Labels emitted by the syntax attempt APIs, derived from grammar metadata.
+pub static SYNTAX_TRACE_FILTERS: std::sync::LazyLock<
+    Vec<jbotci_diagnostics::TraceFilterRegistration>,
+> = std::sync::LazyLock::new(grammar::trace_filter_registry);
 
 /// Granularity for partitioning the formal top-level units of a text token stream.
 #[invariant(true)]
@@ -851,6 +844,15 @@ pub enum SyntaxWordCategory {
 }
 
 impl SyntaxWordCategory {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub(crate) fn trace_label(self) -> &'static str {
+        match self {
+            Self::ReplacementQuote => "LOhAI/LEhAI quote",
+            _ => self.display_name(),
+        }
+    }
+
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn display_name(self) -> &'static str {

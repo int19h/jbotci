@@ -115,14 +115,13 @@ fn analyze_gentufa_input(
     stdin_text: Option<&str>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaAnalysis> {
-    let morphology_trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
-    let syntax_trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
+    let trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
     let mut morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
-        .with_trace_options(morphology_trace_options)
+        .with_trace_options(trace_options.clone())
         .with_cancellation(cancellation);
     if let Some(max_errors) = input.max_errors {
         morphology_options = morphology_options.with_max_recovery_errors(max_errors.get());
@@ -163,7 +162,7 @@ fn analyze_gentufa_input(
     let words = morphology.words;
     let mut parse_options = ParseOptions::default()
         .with_dialect_definition(&dialect)
-        .with_trace_options(syntax_trace_options)
+        .with_trace_options(trace_options)
         .with_error_context_depth(input.error_context)
         .with_cancellation(cancellation);
     if let Some(max_errors) = input.max_errors {
@@ -174,6 +173,12 @@ fn analyze_gentufa_input(
         &text,
         &parse_options,
     );
+    if matches!(
+        syntax_attempt.result.as_data(),
+        data!(SyntaxRecoveryParse::Interrupted)
+    ) {
+        return Err(jbotci_interrupt::Interrupted.into());
+    }
     trace_stderr.push_str(&render_cli_trace(
         syntax_attempt.trace.as_ref(),
         color_stderr,
