@@ -44,7 +44,7 @@ futures-channel = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true, features = ["std", "metal", "gles", "wgsl"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-pollster = "0.4"
+pollster = "1.0.3"
 
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }
