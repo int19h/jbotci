@@ -10,6 +10,7 @@ use crate::{
 };
 
 mod phonotactics;
+pub mod rafsi;
 mod recognition_cache;
 pub use phonotactics::ConsonantPairClass;
 pub(crate) use phonotactics::{
@@ -4461,6 +4462,15 @@ fn extended_rafsi_ends_until_with_cache(
     for base_end in fuhivla_rafsi_base_ends_until_with_cache(chars, index, end, cache) {
         if let Some(next) = rafsi_hyphen_end(chars, base_end)
             && next <= end
+            && rafsi::recognize_fuhivla_rafsi_at(
+                chars,
+                index,
+                base_end,
+                next,
+                end,
+                rafsi::RafsiStressEvidence::UnstressedRule,
+                cache,
+            )
         {
             ends.push(next);
         }
@@ -4472,11 +4482,18 @@ fn extended_rafsi_ends_until_with_cache(
             .iter()
             .copied()
         {
-            if chars[index..base_end].iter().any(|value| is_y(*value)) {
-                continue;
-            }
             if let Some(next) = hy_rafsi_hyphen_end(chars, base_end)
                 && next <= end
+                && base_end > index
+                && rafsi::recognize_brivla_rafsi_at(
+                    chars,
+                    index,
+                    base_end,
+                    next,
+                    end,
+                    rafsi::RafsiStressEvidence::UnstressedRule,
+                    cache,
+                )
             {
                 ends.push(next);
             }
@@ -4711,7 +4728,15 @@ pub(crate) fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
     }
     let chars = stem.chars().chain(std::iter::once('y')).collect::<Vec<_>>();
     let mut cache = MorphologyRecognitionCache::new(chars.len());
-    fuhivla_rafsi_base_slice_with_cache(&chars, 0, chars.len() - 1, chars.len(), &mut cache)
+    rafsi::recognize_fuhivla_rafsi_at(
+        &chars,
+        0,
+        chars.len() - 1,
+        chars.len(),
+        chars.len(),
+        rafsi::RafsiStressEvidence::UnstressedRule,
+        &mut cache,
+    )
 }
 
 /// Return whether a vowel-final head is a fu'ivla rafsi before `'y`.
@@ -4753,10 +4778,15 @@ pub(crate) fn is_fuhivla_rafsi_head_before_apostrophe_y(head: &str) -> bool {
         return false;
     }
     let mut cache = MorphologyRecognitionCache::new(chars.len());
-    brivla_head_ends_until_with_cache(&chars, 0, chars.len(), chars.len(), &mut cache)
-        .iter()
-        .any(|end| *end == head_end)
-        && hy_rafsi_hyphen_end(&chars, head_end) == Some(chars.len())
+    rafsi::recognize_brivla_rafsi_at(
+        &chars,
+        0,
+        head_end,
+        chars.len(),
+        chars.len(),
+        rafsi::RafsiStressEvidence::UnstressedRule,
+        &mut cache,
+    )
 }
 
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
@@ -5860,9 +5890,8 @@ fn is_cvv_final_rafsi_slice(chars: &[char], start: usize, end: usize) -> bool {
 
 /// Whether a whole text has the shape of a fu'ivla word: the text
 /// form of the slice test the readers use, so bonding classifies a
-/// final brivla core with the same predicate that reads it. (A gismu
-/// like `onji` passes the fu'ivla *rafsi form* test as a head before
-/// `'y`, but it is not a fu'ivla word, and this test says so.)
+/// final brivla core with the same predicate that reads it. This tests
+/// a whole borrowing such as `onji`, rather than a combining form.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn is_fuhivla_shape_text(text: &str) -> bool {
@@ -6582,7 +6611,7 @@ fn syllable_ends(
     ends
 }
 
-/// Both syllable flags at one index.
+/// Syllable and coda flags at one index.
 ///
 /// The sentinel at `end` is `(false, false)`. A consonant whose next character
 /// is inside the span and whose onset check fails depends on the next index.
@@ -6592,7 +6621,8 @@ fn syllable_ends(
 #[derive(Clone, Copy, Debug)]
 struct SyllableFlags {
     starts_any: bool,
-    coda_takes_next: bool,
+    coda_before_syllable: bool,
+    has_nonempty_coda: bool,
 }
 
 #[requires(index <= lookahead_end && lookahead_end <= chars.len())]
@@ -6602,7 +6632,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
     if index >= end {
         return SyllableFlags {
             starts_any: false,
-            coda_takes_next: false,
+            coda_before_syllable: false,
+            has_nonempty_coda: false,
         };
     }
     let mut pending = Vec::new();
@@ -6611,7 +6642,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
         if cursor >= end {
             break SyllableFlags {
                 starts_any: false,
-                coda_takes_next: false,
+                coda_before_syllable: false,
+                has_nonempty_coda: false,
             };
         }
         recognition_cache::note_syllable_step();
@@ -6621,7 +6653,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
         if !consonant || onset || !next_inside {
             break SyllableFlags {
                 starts_any: onset,
-                coda_takes_next: false,
+                coda_before_syllable: false,
+                has_nonempty_coda: coda_reaches_pause(chars, cursor, end),
             };
         }
         pending.push(cursor);
@@ -6630,11 +6663,13 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
     let mut next_flags = terminal;
     for source in pending.into_iter().rev() {
         let next_is_syllabic = is_syllabic(chars[source + 1]);
-        let consonantal = next_is_syllabic && next_flags.coda_takes_next;
+        let consonantal = next_is_syllabic && next_flags.has_nonempty_coda;
         let starts_any = consonantal;
         next_flags = SyllableFlags {
             starts_any: starts_any,
-            coda_takes_next: !starts_any && next_flags.starts_any,
+            coda_before_syllable: !starts_any && next_flags.starts_any,
+            has_nonempty_coda: (!starts_any && next_flags.starts_any)
+                || coda_reaches_pause(chars, source, end),
         };
     }
     next_flags
@@ -6656,15 +6691,21 @@ fn consonantal_syllable_ends(
     {
         return Vec::new();
     }
-    // consonantal_syllable <- consonant &syllabic coda
-    // `coda_ends(index + 1)` is `[index + 1]` plus maybe `[index + 2]`.
-    // The filter keeps only the second of those. The coda consonant stays in
-    // the span. `&any_syllable` reads to `lookahead_end`, so a later `y`
-    // nucleus still counts.
-    if index + 2 <= span_end && syllable_flags_at(chars, index + 1, lookahead_end).coda_takes_next {
-        vec![index + 2]
-    } else {
-        Vec::new()
+    // The final coda can contain two consonants. Its boundary remains the
+    // real pause, even when this production has a shorter consumption span.
+    coda_ends(chars, index + 1, span_end, lookahead_end)
+        .into_iter()
+        .filter(|end| *end > index + 1)
+        .collect()
+}
+
+#[requires(index <= end && end <= chars.len())]
+#[ensures(true)]
+fn coda_reaches_pause(chars: &[char], index: usize, end: usize) -> bool {
+    match &chars[index..end] {
+        [consonant] => is_consonant(*consonant),
+        [syllabic, consonant] => is_syllabic(*syllabic) && is_consonant(*consonant),
+        _ => false,
     }
 }
 
@@ -6675,8 +6716,13 @@ fn coda_ends(chars: &[char], index: usize, span_end: usize, lookahead_end: usize
     ends.push(index);
     // coda <- !any_syllable consonant &any_syllable / syllabic? consonant? &pause
     // The consonant stays in the span. Both syllable tests read to the lookahead.
-    if index < span_end && syllable_flags_at(chars, index, lookahead_end).coda_takes_next {
+    if index < span_end && syllable_flags_at(chars, index, lookahead_end).coda_before_syllable {
         ends.push(index + 1);
+    }
+    // BPFK coda-before-pause: [syllabic] consonant &pause.
+    // Name contexts need this branch for the real suffix's stress test.
+    if span_end == lookahead_end && coda_reaches_pause(chars, index, lookahead_end) {
+        ends.push(lookahead_end);
     }
     ends
 }
@@ -9277,7 +9323,10 @@ mod tests {
     #[ensures(true)]
     fn coda_scan_matches_the_old_recurrence_and_stays_linear() {
         for length in 1..=14 {
-            let chars = vec!['l'; length];
+            // The old recurrence omits codas before a pause. Compare its
+            // medial rule on a run that ends in a vowel-bearing syllable.
+            let mut chars = vec!['l'; length];
+            chars.push('a');
             let (old_ends, old_calls, old_starts) = legacy_coda_ends(&chars, 0, chars.len());
             let start_steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             assert_eq!(
@@ -9316,6 +9365,24 @@ mod tests {
         assert_eq!(ends.first().copied(), Some(0));
         assert!(ends.len() <= 2, "{ends:?}");
         assert!(steps.get() <= chars.len() as u64, "steps={}", steps.get());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn coda_before_pause_uses_the_actual_boundary() {
+        // BPFK coda-before-pause permits one consonant or a syllabic
+        // consonant followed by another consonant. A medial span is not a pause.
+        for (text, expected) in [("m", vec![0, 1]), ("rm", vec![0, 2]), ("jr", vec![0])] {
+            let chars = text.chars().collect::<Vec<_>>();
+            assert_eq!(
+                coda_ends(&chars, 0, chars.len(), chars.len()),
+                expected,
+                "{text}"
+            );
+        }
+        let chars = "rmklama".chars().collect::<Vec<_>>();
+        assert!(!coda_ends(&chars, 0, 2, chars.len()).contains(&2));
     }
 
     #[test]
