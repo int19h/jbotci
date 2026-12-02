@@ -8,6 +8,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
+        "The test guard saves any prior boundary budget and restores it on drop.",
+    ),
+    (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
         "The fixture uses a validated model key and a nonzero backend dimension. Any index path can produce a normal load error.",
     ),

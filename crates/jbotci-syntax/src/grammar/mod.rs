@@ -357,7 +357,7 @@ thread_local! {
 #[cfg(feature = "continuation_test_clock")]
 #[requires(true)]
 #[ensures(true)]
-fn continuation_test_elapsed() -> Option<Duration> {
+pub(crate) fn continuation_test_elapsed() -> Option<Duration> {
     CONTINUATION_TEST_ELAPSED.with(|cell| cell.get())
 }
 
@@ -371,7 +371,8 @@ fn continuation_test_elapsed() -> Option<Duration> {
 /// Store the test elapsed time and return the previous value.
 #[cfg(feature = "continuation_test_clock")]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(continuation_test_elapsed() == elapsed)]
+#[ensures(ret == old(continuation_test_elapsed()))]
 pub(crate) fn replace_continuation_test_elapsed(elapsed: Option<Duration>) -> Option<Duration> {
     CONTINUATION_TEST_ELAPSED.with(|cell| cell.replace(elapsed))
 }
@@ -5084,22 +5085,18 @@ fn note_syntax_memo_store() {
     SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Return recovery trials and recovery-memo stores since the last read, then reset both to zero.
+/// Return work since the last read and reset the counts to zero.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
-#[ensures(true)]
-pub(crate) fn take_recovery_work() -> (u64, u64) {
-    let trials = RECOVERY_TRIALS.with(|count| count.replace(0));
-    let stores = RECOVERY_MEMO_STORES.with(|count| count.replace(0));
-    (trials, stores)
-}
-
-/// Return syntax-memo stores since the last read, then reset the count to zero.
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn take_syntax_memo_stores() -> u64 {
-    SYNTAX_MEMO_STORES.with(|count| count.replace(0))
+#[ensures(RECOVERY_TRIALS.with(Cell::get) == 0)]
+#[ensures(RECOVERY_MEMO_STORES.with(Cell::get) == 0)]
+#[ensures(SYNTAX_MEMO_STORES.with(Cell::get) == 0)]
+pub fn take_parser_work() -> crate::ParserWork {
+    crate::ParserWork {
+        trials: RECOVERY_TRIALS.with(|count| count.replace(0)),
+        recovery_memo_stores: RECOVERY_MEMO_STORES.with(|count| count.replace(0)),
+        syntax_memo_stores: SYNTAX_MEMO_STORES.with(|count| count.replace(0)),
+    }
 }
 
 #[requires(!trial_directives.is_empty())]

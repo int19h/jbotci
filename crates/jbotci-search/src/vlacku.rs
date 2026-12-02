@@ -1748,7 +1748,7 @@ thread_local! {
 /// Return similarity tables started since the last read, then reset to zero.
 #[cfg(test)]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(SOUND_RANK_TABLES.with(|tables| tables.get() == 0))]
 fn take_sound_rank_tables() -> usize {
     SOUND_RANK_TABLES.with(|tables| tables.replace(0))
 }
@@ -2855,8 +2855,6 @@ fn is_lojban_vowel(value: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
     use bityzba::requires;
     use jbotci_dictionary::{
@@ -2866,6 +2864,7 @@ mod tests {
     use jbotci_interrupt::assert_exit_check;
     use jbotci_morphology::{
         is_period_character, is_separator_character, segment_words_with_modifiers,
+        with_cmevla_boundary_budget,
     };
 
     #[requires(true)]
@@ -6731,8 +6730,9 @@ mod tests {
     /// before the later lookup. The test trips at check 1,000 and does not
     /// repeat that run.
     const SLOW_VALSI_ZBASU_COPIES: usize = 900;
+    // Each boundary visit follows a clear cancellation poll. The visits
+    // cannot outnumber the clear polls that the trip allows.
     const SLOW_LOOP_TRIP: usize = 1_000;
-    const SLOW_LOOP_BOUND: Duration = Duration::from_secs(10);
 
     #[requires(true)]
     #[ensures(ret.cancellation == *token)]
@@ -6763,21 +6763,18 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_lujvo_query_quickly() {
+    fn a_mid_loop_trip_stops_a_long_lujvo_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::lujvo(query.as_str())],
-            &options_with(&token),
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check decomposes the whole query"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::lujvo(query.as_str())],
+                &options_with(&token),
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6787,25 +6784,22 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_valsi_vote_filter_quickly() {
+    fn a_mid_loop_trip_stops_a_long_valsi_vote_filter() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_VALSI_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
             min_votes: Some(1),
         });
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::valsi(query.as_str())],
-            &options,
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check scans the whole vote-filter word"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::valsi(query.as_str())],
+                &options,
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6815,24 +6809,21 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_sound_query_quickly() {
+    fn a_mid_loop_trip_stops_a_long_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_SOUND_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
         });
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::sound(query.as_str())],
-            &options,
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check segments the whole sound query"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options,
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not an invalid-query card"

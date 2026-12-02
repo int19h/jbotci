@@ -66,7 +66,7 @@ pub struct ContinuationTestClock {
 #[cfg(feature = "continuation_test_clock")]
 impl ContinuationTestClock {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(grammar::continuation_test_elapsed() == Some(elapsed))]
     pub fn elapsed(elapsed: Duration) -> Self {
         let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
         Self { previous }
@@ -76,7 +76,7 @@ impl ContinuationTestClock {
 #[cfg(feature = "continuation_test_clock")]
 impl Drop for ContinuationTestClock {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(grammar::continuation_test_elapsed() == self.previous)]
     fn drop(&mut self) {
         let previous = self.previous;
         let _ = grammar::replace_continuation_test_elapsed(previous);
@@ -100,16 +100,7 @@ pub struct ParserWork {
 
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
-#[requires(true)]
-#[ensures(true)]
-pub fn take_parser_work() -> ParserWork {
-    let (trials, recovery_memo_stores) = grammar::take_recovery_work();
-    ParserWork {
-        trials,
-        recovery_memo_stores,
-        syntax_memo_stores: grammar::take_syntax_memo_stores(),
-    }
-}
+pub use grammar::take_parser_work;
 
 pub const SYNTAX_TRACE_FILTERS: &[&str] = &[
     "text",
@@ -6022,7 +6013,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn recovery_progress_suhi_retains_item_and_strict_rejects() {
+    fn recovery_progress_suhi_records_errors_and_strict_rejects() {
         for source in ["su'i", "su'i re"] {
             let words =
                 jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");

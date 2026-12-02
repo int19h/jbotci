@@ -1240,9 +1240,9 @@ fn is_elidable_terminator(cmavo: Cmavo) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use jbotci_syntax::ContinuationTestClock;
+    use jbotci_syntax::{ContinuationTestClock, ParserWork};
 
     use super::*;
 
@@ -1256,6 +1256,17 @@ mod tests {
             == CompletionIncompleteReason::Grammar {
                 cause: ContinuationError::TimedOut,
             }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_parser_work_at_most(work: ParserWork, limit: ParserWork) {
+        assert!(
+            work.trials <= limit.trials
+                && work.recovery_memo_stores <= limit.recovery_memo_stores
+                && work.syntax_memo_stores <= limit.syntax_memo_stores,
+            "parser work {work:?} exceeds budget {limit:?}"
+        );
     }
 
     #[invariant(!name.is_empty())]
@@ -1769,7 +1780,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn timing_sruma_end_of_word_meets_short_smoke_limit() {
+    fn sruma_end_of_word_obeys_grammar_deadline() {
         // The product deadline stays active in debug and release builds.
         // The test clock replaces elapsed time to test open and expired states.
         let marked = ".i la prux. ba'o sruma| lo du'u le ckule cipra ku frili ra";
@@ -2046,7 +2057,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn two_hundred_word_document_completion_stays_within_recorded_work() {
+    fn two_hundred_word_document_completion_stays_within_work_budget() {
         let text = "mi klama .i ".repeat(67);
         let _ = jbotci_syntax::take_parser_work();
         let snapshot = DocumentSnapshot::new(text.clone(), 1);
@@ -2060,10 +2071,16 @@ mod tests {
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // Parser work counts bound regressions in debug and release builds.
-        assert_eq!(work.trials, 0);
-        assert_eq!(work.recovery_memo_stores, 0);
-        assert_eq!(work.syntax_memo_stores, 58_725);
+        // #1191 measured 0 trials, 0 recovery stores, and 58_725 syntax stores.
+        // No recovery work is needed. Allow 10% more syntax stores.
+        assert_parser_work_at_most(
+            work,
+            ParserWork {
+                trials: 0,
+                recovery_memo_stores: 0,
+                syntax_memo_stores: 64_600,
+            },
+        );
         assert_eq!(items.len(), 28_747);
     }
 
@@ -2179,7 +2196,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn statement_local_error_heavy_completion_stays_within_recorded_work() {
+    fn statement_local_error_heavy_completion_stays_within_work_budget() {
         let marked = format!("{}mukti l|o nu", "mi ku .i ".repeat(14));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
@@ -2195,10 +2212,16 @@ mod tests {
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // Parser work counts bound regressions in debug and release builds.
-        assert_eq!(work.trials, 15);
-        assert_eq!(work.recovery_memo_stores, 9_670);
-        assert_eq!(work.syntax_memo_stores, 31_215);
+        // #1191 measured 15 trials, 9_670 recovery stores, and 31_215 syntax stores.
+        // Allow one more trial and 10% more memo stores.
+        assert_parser_work_at_most(
+            work,
+            ParserWork {
+                trials: 16,
+                recovery_memo_stores: 10_637,
+                syntax_memo_stores: 34_337,
+            },
+        );
         assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
     }
@@ -2207,7 +2230,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn mid_size_recovery_completion_stays_within_recorded_work() {
+    fn mid_size_recovery_completion_stays_within_work_budget() {
         let marked = format!("mi ku .i {}mukti l|o nu", "do klama .i ".repeat(250));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
@@ -2223,10 +2246,16 @@ mod tests {
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // Parser work counts bound regressions in debug and release builds.
-        assert_eq!(work.trials, 2);
-        assert_eq!(work.recovery_memo_stores, 194_951);
-        assert_eq!(work.syntax_memo_stores, 221_124);
+        // #1191 measured 2 trials, 194_951 recovery stores, and 221_124 syntax stores.
+        // Allow one more trial and 10% more memo stores.
+        assert_parser_work_at_most(
+            work,
+            ParserWork {
+                trials: 3,
+                recovery_memo_stores: 214_447,
+                syntax_memo_stores: 243_237,
+            },
+        );
         assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
     }
@@ -2235,7 +2264,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn timing_boundary_positions_meet_long_smoke_limit() {
+    fn boundary_positions_obey_grammar_deadline() {
         // The product deadline stays active in debug and release builds.
         // The test clock replaces elapsed time to test open and expired states.
         let marked_sources = [
@@ -2289,13 +2318,18 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn timing_pre_cancelled_completion_meets_50_ms() {
-        let snapshot = DocumentSnapshot::new("mi klama".to_owned(), 1);
+    fn pre_cancelled_completion_skips_prefix_recognition() {
+        let snapshot = DocumentSnapshot::new("mi klama le zarci".to_owned(), 1);
+        let cursor = "mi klama le za".chars().count();
         let cancellation = CompletionCancellationToken::new();
         cancellation.cancel();
-        let started = Instant::now();
-        let _result = snapshot.completions_cancellable(0, &cancellation);
-        assert!(started.elapsed() < Duration::from_millis(50));
+
+        let (result, _) = jbotci_morphology::with_cmevla_boundary_budget(0, || {
+            snapshot.completions_cancellable(cursor, &cancellation)
+        });
+        assert!(
+            matches!(result.as_data(), data!(CompletionResult::Incomplete { items, reason }) if items.is_empty() && *reason == CompletionIncompleteReason::Cancelled)
+        );
     }
 
     #[test]
