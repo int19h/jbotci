@@ -2225,11 +2225,12 @@ impl WebGpuRuntime {
             .await
             .map_err(|_| RuntimeError::from("F2LLM readback map callback was dropped".to_owned()))?
             .map_err(RuntimeError::from)?;
-        let view = slice.get_mapped_range();
-        let bytes = view[..byte_length].to_vec();
-        drop(view);
+        let bytes = slice
+            .get_mapped_range()
+            .map(|view| view[..byte_length].to_vec())
+            .map_err(|error| RuntimeError::from(error.to_string()));
         buffer.unmap();
-        Ok(bytes)
+        bytes
     }
 
     #[requires(!name.is_empty())]
