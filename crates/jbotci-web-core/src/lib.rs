@@ -13561,7 +13561,7 @@ mod tests {
             selmaho: Some(String::from("KOhA")),
             ipa: None,
             similarity: None,
-            votes: VlackuVoteDisplay::Unscored,
+            votes: VlackuVoteDisplay::Hidden,
             rafsi: Vec::new(),
             glosses: Vec::new(),
             definition: Vec::new(),
@@ -13576,7 +13576,7 @@ mod tests {
         assert_ne!(tooltip_json, tooltip_dup_json);
 
         let cases = vec![
-            // Wrong-variant wrong-type field after tag (Astra finding 3).
+            // Wrong-variant wrong-type field after tag.
             String::from(r#"{"kind":"span","children":[],"text":0}"#),
             // Wrong-variant wrong-type and duplicate fields before tag.
             String::from(r#"{"text":0,"text":1,"role":99,"children":[],"kind":"span"}"#),
