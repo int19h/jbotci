@@ -5975,7 +5975,11 @@ mod tests {
         let public_dir = test_static_dir();
         let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
 
-        let exact_ascii = serde_json::json!({ "text": "a".repeat(4_000) }).to_string();
+        let exact_ascii = serde_json::to_string(&GentufaWebRequest {
+            text: "a".repeat(4_000),
+            options: Default::default(),
+        })
+        .expect("request JSON");
         let response = app
             .clone()
             .oneshot(
@@ -5990,7 +5994,11 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
 
-        let over_ascii = serde_json::json!({ "text": "a".repeat(4_001) }).to_string();
+        let over_ascii = serde_json::to_string(&GentufaWebRequest {
+            text: "a".repeat(4_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
         let response = app
             .clone()
             .oneshot(
@@ -6009,7 +6017,11 @@ mod tests {
             crate::policy::RequestLimitError::SourceField.to_string()
         );
 
-        let exact_utf16 = serde_json::json!({ "text": "😀".repeat(2_000) }).to_string();
+        let exact_utf16 = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(2_000),
+            options: Default::default(),
+        })
+        .expect("request JSON");
         let response = app
             .clone()
             .oneshot(
@@ -6024,7 +6036,11 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
 
-        let over_utf16 = serde_json::json!({ "text": "😀".repeat(2_001) }).to_string();
+        let over_utf16 = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(2_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
         let response = app
             .clone()
             .oneshot(
@@ -6043,11 +6059,14 @@ mod tests {
             crate::policy::RequestLimitError::SourceField.to_string()
         );
 
-        let split_ok = serde_json::json!({
-            "text": "😀".repeat(1_500),
-            "options": { "dialect": "a".repeat(1_000) },
+        let split_ok = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(1_500),
+            options: jbotci_web_core::GentufaWebOptions {
+                dialect: Some("a".repeat(1_000)),
+                ..Default::default()
+            },
         })
-        .to_string();
+        .expect("request JSON");
         let response = app
             .clone()
             .oneshot(
@@ -6062,11 +6081,14 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
 
-        let split_over = serde_json::json!({
-            "text": "😀".repeat(1_500),
-            "options": { "dialect": "a".repeat(1_001) },
+        let split_over = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(1_500),
+            options: jbotci_web_core::GentufaWebOptions {
+                dialect: Some("a".repeat(1_001)),
+                ..Default::default()
+            },
         })
-        .to_string();
+        .expect("request JSON");
         let response = app
             .oneshot(
                 Request::builder()
@@ -6109,7 +6131,10 @@ mod tests {
 
         // Unknown REST fields use serde_json iterative skipping and do not hit
         // the materialized-value budget.
-        let rest_ignored = format!(r#"{{"text":"mi klama","ignored":{nested_128}}}"#);
+        let options = serde_json::to_string(&jbotci_web_core::GentufaWebOptions::default())
+            .expect("options JSON");
+        let rest_ignored =
+            format!(r#"{{"text":"mi klama","options":{options},"ignored":{nested_128}}}"#);
         let response = app
             .clone()
             .oneshot(
