@@ -6534,10 +6534,9 @@ mod tests {
         let words = jbotci_morphology::segment_words_with_modifiers("mi").expect("mi");
         let token = tree::Token::bare(words[0].clone());
         let tokens_json = serde_json::to_string(&vec![token]).expect("tokens json");
-        let ui_tokens = crate::tokenize_syntax_words(
+        let ui_tokens = crate::syntax_tokens(
             &jbotci_morphology::segment_words_with_modifiers("mi ui").expect("mi ui"),
-        )
-        .expect("mi ui tokens");
+        );
         let ui_tokens_json = serde_json::to_string(&ui_tokens).expect("ui tokens json");
         let ui_tokens_dup_json = ui_tokens_json.replacen(
             r#""indicator_bahe":[]"#,
@@ -6554,7 +6553,7 @@ mod tests {
         let dup_enum_tokens_json = format!("[{{{inner_plain},{inner_plain}}}]");
 
         let cases = vec![
-            // Wrong-variant empty `tokens: []` on MissingRequiredField after tag (Astra finding 3).
+            // Wrong-variant empty `tokens: []` on MissingRequiredField after tag.
             format!(
                 r#"{{"kind":"missing-required-field","error_index":0,"span":{span_json},"expected":"selbri","tokens":[]}}"#
             ),

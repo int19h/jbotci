@@ -1028,7 +1028,7 @@ pub fn compact_recovered_syntax_json_string_with_limits(
     // One charge for the whole document. A leaf that fits can still overflow it.
     // The text limit stays on the writer below.
     if projection_limit.get() != usize::MAX {
-        crate::budget::bounded_json_size(&value, projection_limit)
+        crate::budget::bounded_json_size(&*value, projection_limit)
             .map_err(|error| OutputError::from_json(error, projection_limit))?;
     }
     crate::render_compact_json_value_with_limit(&value, options, limit)
