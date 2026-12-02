@@ -41,6 +41,21 @@ fn select_forms<'a, S, E: From<crate::MorphologyError>>(
     if let Some((choices, rest)) = choices.split_first() {
         for candidate in choices {
             for &kind in candidate.permitted_roles() {
+                let final_piece = rest.is_empty();
+                let permitted = match kind {
+                    RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla => final_piece,
+                    RafsiFormKind::NameFuhivlaStem => {
+                        final_piece && mode == crate::LujvoBuildMode::Cmevla
+                    }
+                    RafsiFormKind::Extended { .. } => !final_piece,
+                    RafsiFormKind::Cvc | RafsiFormKind::Long => {
+                        !final_piece || mode == crate::LujvoBuildMode::Cmevla
+                    }
+                    _ => true,
+                };
+                if !permitted {
+                    continue;
+                }
                 selected.push(new!(RafsiSelection { candidate, kind }));
                 select_forms(mode, rest, selected, cancellation, visitor)?;
                 selected.pop();
@@ -58,23 +73,6 @@ fn select_forms<'a, S, E: From<crate::MorphologyError>>(
     } else {
         RafsiDomain::Brivla
     };
-    for (index, selection) in selected.iter().enumerate() {
-        let final_piece = index + 1 == selected.len();
-        let permitted = match selection.kind {
-            RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla => {
-                final_piece && domain == RafsiDomain::Brivla
-            }
-            RafsiFormKind::NameFuhivlaStem => final_piece && domain == RafsiDomain::DirectName,
-            RafsiFormKind::Extended { .. } => !final_piece,
-            RafsiFormKind::Cvc | RafsiFormKind::Long => {
-                !final_piece || domain == RafsiDomain::DirectName
-            }
-            _ => !final_piece || domain == RafsiDomain::Brivla,
-        };
-        if !permitted {
-            return Ok(());
-        }
-    }
     realize_suffix(
         selected,
         selected.len(),

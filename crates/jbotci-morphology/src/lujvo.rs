@@ -174,57 +174,51 @@ pub struct ShortRafsiForm {
     pub shape: ShortRafsiShape,
 }
 
-#[invariant(true)]
-#[invariant(::Rafsi(text) => !text.is_empty())]
-#[invariant(::BrivlaCore(text) => !text.is_empty())]
-// `hyphen_for_build_part_pair` adds the hyphen after a stem with no test:
-// `y` after a consonant and `'y` after a vowel. So a stem must be one that
-// the morphology reads as a fu'ivla rafsi before that hyphen. That
-// check runs the recognizer, so it is expensive. bityzba allows one invariant
-// for each variant, so the cheap non-empty check is part of this one.
-#[expensive_invariant(::FuhivlaStem(text) => !text.is_empty() && crate::is_fuhivla_rafsi_form(text))]
-#[invariant(::RafsiWithHyphen { text, hyphen } => !text.is_empty() && is_bonding_hyphen(hyphen), "a prescribed hyphen is a bonding hyphen after a non-empty rafsi")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LujvoBuildPart {
-    Rafsi(String),
-    FuhivlaStem(String),
-    BrivlaCore(String),
-    /// A rafsi whose following hyphen is prescribed, not chosen by the
-    /// bonding rules. It copies a joint that an existing lujvo already
-    /// wrote, so the built word keeps that joint exactly.
-    RafsiWithHyphen {
-        text: String,
-        hyphen: String,
-    },
+/// The source layer supplies the provenance parameter for proposed forms.
+pub type LujvoBuildPart<S = ()> = crate::RafsiCandidate<S>;
+
+/// Preserve the source inventory's B/F offering rule, without proving a joint.
+#[requires(true)]
+#[ensures(true)]
+pub fn offered_fuhivla_rafsi_kind(text: &str) -> Option<crate::ExtendedRafsiKind> {
+    if !crate::is_fuhivla_rafsi_form(text) {
+        return None;
+    }
+    if crate::segment::is_fuhivla_rafsi_head_before_apostrophe_y(text) {
+        Some(crate::ExtendedRafsiKind::BrivlaHead)
+    } else {
+        Some(crate::ExtendedRafsiKind::FuhivlaOnset)
+    }
 }
 
-impl LujvoBuildPart {
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    pub fn as_text(&self) -> &str {
-        match self.as_data() {
-            data!(LujvoBuildPart::Rafsi(text))
-            | data!(LujvoBuildPart::FuhivlaStem(text))
-            | data!(LujvoBuildPart::BrivlaCore(text)) => text,
-            data!(LujvoBuildPart::RafsiWithHyphen { text, .. }) => text,
+/// Raw forms retain the existing form inventory. Occurrence recognition follows.
+#[requires(true)]
+#[ensures(true)]
+pub fn propose_raw_rafsi<S>(
+    text: String,
+    source: S,
+    origin: crate::RafsiOrigin,
+    constraint: crate::NameHyphenConstraint,
+) -> Option<LujvoBuildPart<S>> {
+    use crate::RafsiFormKind;
+    let roles = if let Some(kind) = crate::ordinary_rafsi_form(&text) {
+        vec![kind]
+    } else {
+        let mut roles = Vec::new();
+        let extended = offered_fuhivla_rafsi_kind(&text);
+        if let Some(kind) = extended {
+            roles.push(RafsiFormKind::Extended { kind });
         }
-    }
-
-    /// The hyphen this part prescribes after itself, when it carries one.
-    #[requires(true)]
-    #[ensures(ret.is_none_or(|hyphen| is_bonding_hyphen(hyphen)))]
-    fn prescribed_hyphen(&self) -> Option<&str> {
-        match self.as_data() {
-            data!(LujvoBuildPart::RafsiWithHyphen { hyphen, .. }) => Some(hyphen),
-            _ => None,
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn is_brivla_core(&self) -> bool {
-        matches!(self.as_data(), data!(LujvoBuildPart::BrivlaCore(_)))
-    }
+        // A final stem retains the existing source/form offering rule.
+        // A name shape alone does not authorize another borrowing stem.
+        roles.push(if extended.is_some() && ends_with_consonant(&text) {
+            RafsiFormKind::NameFuhivlaStem
+        } else {
+            RafsiFormKind::FinalFuhivla
+        });
+        roles
+    };
+    crate::RafsiCandidate::propose(text, roles, source, origin, constraint)
 }
 
 #[requires(true)]
@@ -233,106 +227,86 @@ pub fn choose_best_lujvo_candidate(
     mode: LujvoBuildMode,
     choices: &[Vec<String>],
 ) -> Option<LujvoCandidate> {
-    if choices.iter().flatten().any(|text| text.is_empty()) {
-        return None;
-    }
     let typed_choices = choices
         .iter()
-        .map(|choice| {
-            choice
+        .map(|choices| {
+            choices
                 .iter()
-                .cloned()
-                .map(|text| new!(LujvoBuildPart::Rafsi(text)))
-                .collect::<Vec<_>>()
+                .map(|text| {
+                    propose_raw_rafsi(
+                        text.clone(),
+                        (),
+                        crate::RafsiOrigin::Pinned,
+                        crate::NameHyphenConstraint::Generated,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
         })
-        .collect::<Vec<_>>();
-    // Callers of this text API have no deadline. The jvozba builder passes its
-    // own token into `choose_best_lujvo_candidate_from_parts`.
+        .collect::<Option<Vec<_>>>()?;
     choose_best_lujvo_candidate_from_parts(mode, &typed_choices, &CancellationToken::never())
-        .expect("a token that no owner can set stays clear")
+        .expect("the cancellation token stays clear")
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub fn choose_best_lujvo_candidate_from_parts(
+pub fn choose_best_lujvo_candidate_from_parts<S>(
     mode: LujvoBuildMode,
-    choices: &[Vec<LujvoBuildPart>],
+    choices: &[Vec<LujvoBuildPart<S>>],
     cancellation: &CancellationToken,
 ) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
     choose_best_lujvo_candidate_from_parts_with_filter(mode, choices, cancellation, |_| true)
 }
 
-/// Filter parsed parts after they match the joined candidate. In
-/// cmevla mode the parts are the name reader's decomposition of the
-/// candidate, so a name the builder returns always decomposes back
-/// into the parts that built it.
+/// Only a complete recognized plan reaches the source filter or the scorer.
 #[requires(true)]
 #[ensures(true)]
-pub fn choose_best_lujvo_candidate_from_parts_with_filter(
+pub fn choose_best_lujvo_candidate_from_parts_with_filter<S>(
     mode: LujvoBuildMode,
-    choices: &[Vec<LujvoBuildPart>],
+    choices: &[Vec<LujvoBuildPart<S>>],
     cancellation: &CancellationToken,
-    mut accept: impl FnMut(&[crate::LujvoPart]) -> bool,
+    mut accept: impl FnMut(&crate::RecognizedRafsiPlan<'_>) -> bool,
 ) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
-    choose_best_candidate_from_parts(
-        mode,
-        choices,
-        &mut Vec::new(),
-        None,
-        cancellation,
-        &mut accept,
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn choose_best_candidate_from_parts<'a>(
-    mode: LujvoBuildMode,
-    choices: &'a [Vec<LujvoBuildPart>],
-    selected: &mut Vec<&'a LujvoBuildPart>,
-    best: Option<LujvoCandidate>,
-    cancellation: &CancellationToken,
-    accept: &mut impl FnMut(&[crate::LujvoPart]) -> bool,
-) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
-    let Some((next_choices, rest)) = choices.split_first() else {
-        let Some(bonded) = bond_lujvo_build_part_refs(selected) else {
-            return Ok(best);
+    let mut best = None;
+    crate::visit_rafsi_realizations(mode, choices, cancellation, |plan, _| {
+        let Some(recognized) = crate::recognize_rafsi_plan(plan, cancellation)? else {
+            return Ok(());
         };
-        let word = bonded.concat();
-        let candidate = new!(LujvoCandidate {
-            score: lujvo_score(&bonded),
-            parts: bonded,
-            word,
-        });
-        let is_valid = match mode {
-            LujvoBuildMode::Lujvo => is_valid_lujvo_candidate(&candidate, cancellation, accept)?,
-            LujvoBuildMode::Cmevla => is_valid_cmevla_candidate(&candidate, cancellation, accept)?,
-        };
-        if !is_valid {
-            return Ok(best);
+        if !accept(&recognized) {
+            return Ok(());
         }
-        return Ok(Some(select_better_candidate(mode, best, candidate)));
-    };
-
-    let mut current_best = best;
-    for choice in next_choices {
-        selected.push(choice);
-        current_best = choose_best_candidate_from_parts(
-            mode,
-            rest,
-            selected,
-            current_best,
-            cancellation,
-            accept,
-        )?;
-        selected.pop();
-    }
-    Ok(current_best)
+        if mode == LujvoBuildMode::Cmevla
+            && plan.domain == crate::RafsiDomain::Brivla
+            && crate::recognize_added_s_name(plan, cancellation)?.is_none()
+        {
+            return Ok(());
+        }
+        let candidate = score_rafsi_plan(&recognized);
+        best = Some(select_better_candidate(mode, best.take(), candidate));
+        Ok::<_, crate::MorphologyError>(())
+    })?;
+    Ok(best)
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn select_better_candidate(
+pub fn score_rafsi_plan(plan: &crate::RecognizedRafsiPlan<'_>) -> LujvoCandidate {
+    let mut parts = Vec::with_capacity(plan.parts().len() * 2);
+    for piece in plan.parts() {
+        parts.push(piece.body().iter().collect());
+        if piece.hyphen() != crate::BondingHyphen::None {
+            parts.push(piece.hyphen().as_str().to_owned());
+        }
+    }
+    new!(LujvoCandidate {
+        word: parts.concat(),
+        score: lujvo_score(&parts),
+        parts,
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub fn select_better_candidate(
     mode: LujvoBuildMode,
     current_best: Option<LujvoCandidate>,
     candidate: LujvoCandidate,
@@ -366,78 +340,39 @@ fn select_better_candidate(
 #[requires(true)]
 #[ensures(rafsis.iter().any(|text| text.is_empty()) -> ret.is_none())]
 pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
-    if rafsis.iter().any(|text| text.is_empty()) {
-        return None;
-    }
     let parts = rafsis
         .iter()
-        .cloned()
-        .map(|text| new!(LujvoBuildPart::Rafsi(text)))
-        .collect::<Vec<_>>();
+        .map(|text| {
+            propose_raw_rafsi(
+                text.clone(),
+                (),
+                crate::RafsiOrigin::Pinned,
+                crate::NameHyphenConstraint::Generated,
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
     bond_lujvo_build_parts(&parts)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= 2))]
 pub(crate) fn bond_lujvo_build_parts(parts: &[LujvoBuildPart]) -> Option<Vec<String>> {
-    let part_refs = parts.iter().collect::<Vec<_>>();
-    bond_lujvo_build_part_refs(&part_refs)
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= 2))]
-fn bond_lujvo_build_part_refs(parts: &[&LujvoBuildPart]) -> Option<Vec<String>> {
-    if parts.len() < 2 {
-        return None;
-    }
-    // A prescribed hyphen belongs to a following part. In the last
-    // position there is none, so the prescription cannot be honored.
-    if parts
+    let mode = if parts
         .last()
-        .is_some_and(|part| part.prescribed_hyphen().is_some())
+        .is_some_and(|part| ends_with_consonant(part.as_text()))
     {
-        return None;
-    }
-    let first_part = *parts.first()?;
-    let first = first_part.as_text();
-    let second = parts.get(1)?.as_text();
-    let mut bonded = Vec::with_capacity(parts.len() * 2);
-    bonded.push(first.to_owned());
-    // A prescribed hyphen is the joint the parts already carry, so the
-    // first-pair CVV rule does not also fire for that joint. Nor does
-    // it fire before an extended rafsi: the BPFK joint rule requires
-    // a `y`-family hyphen there, which the pair rule below writes, and
-    // the two hyphens cannot both stand.
-    if first_part.prescribed_hyphen().is_none()
-        && !first_part.is_brivla_core()
-        && !parts
-            .get(1)
-            .is_some_and(|next| part_is_extended_rafsi(next, parts.len() == 2))
-        && should_insert_cvv_hyphen(first, second, parts.len())
-    {
-        bonded.push(if second.starts_with('r') {
-            "n".to_owned()
-        } else {
-            "r".to_owned()
-        });
-    }
-    for (index, pair) in parts.windows(2).enumerate() {
-        let previous = pair[0];
-        let next = pair[1];
-        // A prescribed hyphen wins over the pair rules for its joint.
-        let hyphen = previous.prescribed_hyphen().map(str::to_owned).or_else(|| {
-            hyphen_for_build_part_pair(previous, next, index + 2 == parts.len()).map(str::to_owned)
-        });
-        if let Some(hyphen) = hyphen {
-            bonded.push(hyphen);
-        }
-        bonded.push(next.as_text().to_owned());
-    }
-    // A joint that already carries a hyphen is not a tosmabru joint.
-    if tosmabru(&bonded) && !bonded.get(1).is_some_and(|part| is_bonding_hyphen(part)) {
-        bonded.insert(1, "y".to_owned());
-    }
-    Some(bonded)
+        LujvoBuildMode::Cmevla
+    } else {
+        LujvoBuildMode::Lujvo
+    };
+    let choices = parts
+        .iter()
+        .cloned()
+        .map(|part| vec![part])
+        .collect::<Vec<_>>();
+    choose_best_lujvo_candidate_from_parts(mode, &choices, &CancellationToken::never())
+        .expect("the cancellation token stays clear")
+        .map(|candidate| candidate.into_data().parts)
 }
 
 /// Segment `text` into at most one bare word.
@@ -473,63 +408,6 @@ pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
     )
 }
 
-#[requires(!candidate.word.is_empty())]
-#[ensures(ret.as_ref().is_ok_and(|valid| !valid || !candidate.parts.is_empty()) || ret.is_err())]
-fn is_valid_lujvo_candidate(
-    candidate: &LujvoCandidate,
-    cancellation: &CancellationToken,
-    accept: &mut impl FnMut(&[crate::LujvoPart]) -> bool,
-) -> Result<bool, crate::MorphologyError> {
-    // An interrupt is not an invalid spelling. The search must stop instead
-    // of treating the flag as "try the next candidate".
-    let Some(word) = single_bare_word(&candidate.word, cancellation)? else {
-        return Ok(false);
-    };
-    if word.kind() != crate::WordKind::Lujvo {
-        return Ok(false);
-    }
-    Ok(word.lujvo_parts().is_some_and(|parts| {
-        lujvo_parts_match(parts.as_slice(), &candidate.parts) && accept(parts.as_slice())
-    }))
-}
-
-/// Whether a candidate is exactly one bare cmevla, as the segmenter
-/// decides, and its base decomposes through the cmevla reader into
-/// exactly the parts that built it, accepted by the caller's filter.
-/// The segmenter check uses the word the builder returns, so it
-/// includes the `s` that `ensure_cmevla_word` adds to a vowel-final
-/// base; the decomposition check uses the base itself, since an
-/// added-`s` name is the one name that need not decompose.
-#[requires(true)]
-#[ensures(true)]
-fn is_valid_cmevla_candidate(
-    candidate: &LujvoCandidate,
-    cancellation: &CancellationToken,
-    accept: &mut impl FnMut(&[crate::LujvoPart]) -> bool,
-) -> Result<bool, crate::MorphologyError> {
-    let word_text = ensure_cmevla_word(&candidate.word);
-    if !single_bare_word(&word_text, cancellation)?
-        .is_some_and(|word| word.kind() == crate::WordKind::Cmevla)
-    {
-        return Ok(false);
-    }
-    Ok(
-        crate::parse_cmevla_lujvo_word_part_candidates(&candidate.word)
-            .iter()
-            .any(|parts| lujvo_parts_match(parts, &candidate.parts) && accept(parts)),
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn lujvo_parts_match(actual: &[crate::LujvoPart], expected: &[String]) -> bool {
-    actual.len() == expected.len()
-        && actual
-            .iter()
-            .zip(expected)
-            .all(|(part, expected)| crate::canonical_text_eq(part.phonemes().as_str(), expected))
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub fn ensure_cmevla_word(word_text: &str) -> String {
@@ -556,12 +434,6 @@ pub fn ends_with_vowel(word_text: &str) -> bool {
 #[ensures(true)]
 pub fn is_bonding_hyphen(part: &str) -> bool {
     matches!(part, "y" | "y'" | "'y" | "'y'" | "r" | "n")
-}
-
-#[requires(true)]
-#[ensures(ret == matches!(part, "y" | "y'" | "'y" | "'y'"))]
-pub(crate) fn is_y_bonding_hyphen(part: &str) -> bool {
-    matches!(part, "y" | "y'" | "'y" | "'y'")
 }
 
 #[requires(true)]
@@ -777,227 +649,6 @@ fn classify_syllable_char(value: char) -> Option<char> {
 
 #[requires(true)]
 #[ensures(true)]
-fn needs_y_hyphen(previous: &str, next: &str) -> bool {
-    let previous_shape = rafsi_shape(previous);
-    let previous_tail = previous.chars().last();
-    let next_head = next.chars().next();
-    matches!(previous_shape, RafsiShape::Cvcc | RafsiShape::Ccvc)
-        || matches!(
-            (previous_tail, next_head),
-            (Some(left), Some(right))
-                if is_consonant(left)
-                    && is_consonant(right)
-                    && consonant_pair_class(left, right) == Some(ConsonantPairClass::Forbidden)
-        )
-        || (previous_tail == Some('n')
-            && (next.starts_with("ts")
-                || next.starts_with("tc")
-                || next.starts_with("dz")
-                || next.starts_with("dj")))
-}
-
-#[requires(true)]
-#[ensures(ret.is_none_or(|hyphen| is_bonding_hyphen(hyphen)))]
-fn y_hyphen_for_pair(previous: &str, next: &str) -> Option<&'static str> {
-    let previous_tail = previous.chars().last();
-    let needs_hyphen = needs_y_hyphen(previous, next)
-        || previous_tail.is_some_and(is_consonant) && starts_with_vowel_or_glide(next);
-    needs_hyphen.then(|| {
-        if starts_with_vowel_nucleus_after_y(next) {
-            "y'"
-        } else {
-            "y"
-        }
-    })
-}
-
-/// Whether a build part is an extended rafsi or a borrowing in the
-/// BPFK sense: a fu'ivla stem, a final fu'ivla, a fu'ivla rafsi, or an
-/// extended brivla rafsi (a brivla head that will stand before `'y`).
-/// A stem is an extended rafsi by kind. A brivla core is an extended
-/// brivla rafsi where it does not end the word (it stands before its
-/// own `'y`), and a fu'ivla where it does end the word: a final gismu
-/// or lujvo core is a plain brivla core, not an extended rafsi, which
-/// the fu'ivla word shape test on its text decides. A plain rafsi
-/// is an extended rafsi only when the same predicate the readers use
-/// (`is_fuhivla_rafsi_form`, over `is_fuhivla_rafsi_stem` and
-/// `is_fuhivla_rafsi_head_before_apostrophe_y`) reads it as a fu'ivla
-/// rafsi and its shape is no ordinary rafsi shape: an extended rafsi
-/// is never CVC, CCV, CVV, CV'V or a long rafsi, so an ordinary rafsi
-/// like `bang` is not one even though a fu'ivla could share its
-/// letters. Bonding and the readers therefore cannot classify the
-/// same joint differently.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn part_is_extended_rafsi(part: &LujvoBuildPart, is_final: bool) -> bool {
-    match part.as_data() {
-        data!(LujvoBuildPart::FuhivlaStem(_)) => true,
-        data!(LujvoBuildPart::BrivlaCore(text)) => {
-            !is_final || crate::segment::is_fuhivla_shape_text(text)
-        }
-        data!(LujvoBuildPart::Rafsi(text)) => {
-            crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
-        }
-        data!(LujvoBuildPart::RafsiWithHyphen { text, .. }) => {
-            crate::is_fuhivla_rafsi_form(text) && rafsi_shape(text) == RafsiShape::Other
-        }
-    }
-}
-
-/// Whether a build part is a short rafsi (CVC, CCV, CVV or CV'V):
-/// the `y-less-rafsi` body of the BPFK grammar, a rafsi that carries
-/// no `y` hyphen of its own.
-#[requires(true)]
-#[ensures(true)]
-fn part_is_short_rafsi(part: &LujvoBuildPart) -> bool {
-    matches!(
-        part.as_data(),
-        data!(LujvoBuildPart::Rafsi(_)) | data!(LujvoBuildPart::RafsiWithHyphen { .. })
-    ) && matches!(
-        rafsi_shape(part.as_text()),
-        RafsiShape::Cvc | RafsiShape::Ccv | RafsiShape::Cvv | RafsiShape::CvhV
-    )
-}
-
-/// The hyphen between two built parts.
-///
-/// First the left part chooses its hyphen: a consonant-final fu'ivla stem
-/// takes `y`, and a vowel-final stem or full brivla core takes `'y`
-/// (CLL 4.16). Then the BPFK joint rule: a short rafsi directly before
-/// an extended rafsi or a borrowing takes a `y`-family hyphen. The
-/// authority is the gencmu BPFK grammar's `initial-rafsi` rule
-/// (grammars/lojban/bpfk/morphology.md, from camxes.peg at ilmentufa
-/// 778ea138f7, printed in CLL 1.3.4 appendix A2):
-/// `initial_rafsi <- extended_rafsi / y_rafsi / !any_extended_rafsi
-/// y_less_rafsi !any_extended_rafsi`, with `any_extended_rafsi <-
-/// fuhivla / extended_rafsi / stressed_extended_rafsi` — a short
-/// unhyphenated rafsi cannot start or directly precede an extended
-/// rafsi or borrowing. The cmevla reader's gate in `segment.rs` is
-/// the same rule read backwards: a fu'ivla piece starts only at the
-/// word start or after a `y`-family hyphen. Other parts follow the
-/// rafsi pair rules. Then one rule applies to every hyphen that ends
-/// in `y`: when the next part starts with a vowel nucleus, an
-/// apostrophe follows the `y` (`spageti'y'enri`). A glide does not
-/// start a nucleus, so `nel` + `y` + `iismu` takes none.
-#[requires(true)]
-#[ensures(ret.is_none_or(|hyphen| is_bonding_hyphen(hyphen)))]
-#[ensures(ret.is_some_and(|hyphen| hyphen.ends_with('y')) -> !starts_with_vowel_nucleus_after_y(next.as_text()))]
-fn hyphen_for_build_part_pair(
-    previous: &LujvoBuildPart,
-    next: &LujvoBuildPart,
-    next_is_final: bool,
-) -> Option<&'static str> {
-    let previous_ends_with_vowel = previous.as_text().chars().last().is_some_and(is_vowel);
-    let hyphen = if matches!(previous.as_data(), data!(LujvoBuildPart::FuhivlaStem(_))) {
-        Some(if previous_ends_with_vowel { "'y" } else { "y" })
-    } else if previous.is_brivla_core() && previous_ends_with_vowel {
-        Some("'y")
-    } else if part_is_short_rafsi(previous) && part_is_extended_rafsi(next, next_is_final) {
-        Some(if previous_ends_with_vowel { "'y" } else { "y" })
-    } else {
-        y_hyphen_for_pair(previous.as_text(), next.as_text())
-    };
-    hyphen.map(|hyphen| apostrophe_after_y(hyphen, next.as_text()))
-}
-
-/// Add the apostrophe that a vowel nucleus needs after a `y` hyphen.
-#[requires(is_bonding_hyphen(hyphen))]
-#[ensures(is_bonding_hyphen(ret))]
-fn apostrophe_after_y(hyphen: &'static str, next: &str) -> &'static str {
-    if !starts_with_vowel_nucleus_after_y(next) {
-        return hyphen;
-    }
-    match hyphen {
-        "y" => "y'",
-        "'y" => "'y'",
-        other => other,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn starts_with_vowel_or_glide(text: &str) -> bool {
-    text.chars().next().is_some_and(is_vowel)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn starts_with_vowel_nucleus_after_y(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !is_vowel(first) {
-        return false;
-    }
-    !matches!(first, 'i' | 'u') || !chars.next().is_some_and(is_vowel)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn should_insert_cvv_hyphen(first_rafsi: &str, second: &str, rafsi_count: usize) -> bool {
-    matches!(rafsi_shape(first_rafsi), RafsiShape::Cvv | RafsiShape::CvhV)
-        && (rafsi_count > 2 || rafsi_shape(second) != RafsiShape::Ccv)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn tosmabru(parts: &[String]) -> bool {
-    let Some(last_part) = parts.last() else {
-        return false;
-    };
-    if is_cmevla(last_part) {
-        return false;
-    }
-    // The first y-hyphen ends the leading joints. Before a vowel nucleus
-    // the same hyphen is spelled "y'", so both spellings end the scan.
-    if let Some(y_index) = parts
-        .iter()
-        .position(|part| matches!(part.as_str(), "y" | "y'"))
-    {
-        let heads = &parts[..y_index];
-        return heads.len() > 1
-            && heads
-                .iter()
-                .all(|part| rafsi_shape(part) == RafsiShape::Cvc)
-            && heads
-                .windows(2)
-                .all(|pair| consonant_pair_is_rank_two(&pair[0], &pair[1]));
-    }
-    if rafsi_shape(last_part) == RafsiShape::Cvccv {
-        let chars = last_part.chars().collect::<Vec<_>>();
-        if chars.len() >= 4
-            && is_consonant(chars[2])
-            && is_consonant(chars[3])
-            && consonant_pair_class(chars[2], chars[3]) == Some(ConsonantPairClass::Initial)
-        {
-            let heads = &parts[..parts.len().saturating_sub(1)];
-            return !heads.is_empty()
-                && heads
-                    .iter()
-                    .all(|part| rafsi_shape(part) == RafsiShape::Cvc)
-                && parts
-                    .windows(2)
-                    .all(|pair| consonant_pair_is_rank_two(&pair[0], &pair[1]));
-        }
-    }
-    false
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn consonant_pair_is_rank_two(left: &str, right: &str) -> bool {
-    matches!(
-        (left.chars().last(), right.chars().next()),
-        (Some(left_tail), Some(right_head))
-            if is_consonant(left_tail)
-                && is_consonant(right_head)
-                && consonant_pair_class(left_tail, right_head) == Some(ConsonantPairClass::Initial)
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn lujvo_score(rafsi_sequence: &[String]) -> i32 {
     let lujvo_text = rafsi_sequence.concat();
     let total_length = lujvo_text.chars().count() as i32;
@@ -1022,6 +673,18 @@ mod tests {
     use bityzba::{ensures, requires, try_new};
 
     use super::*;
+
+    #[requires(!text.is_empty())]
+    #[ensures(ret.as_text() == text)]
+    fn rafsi(text: &str) -> LujvoBuildPart {
+        propose_raw_rafsi(
+            text.to_owned(),
+            (),
+            crate::RafsiOrigin::Pinned,
+            crate::NameHyphenConstraint::Generated,
+        )
+        .unwrap()
+    }
 
     #[test]
     #[requires(true)]
@@ -1050,10 +713,9 @@ mod tests {
         // position there is none, so bonding refuses instead of dropping
         // the hyphen silently.
         let parts = vec![
-            new!(LujvoBuildPart::Rafsi("kla".to_owned())),
-            new!(LujvoBuildPart::RafsiWithHyphen {
-                text: "dut".to_owned(),
-                hyphen: "y".to_owned(),
+            rafsi("kla"),
+            rafsi("dut").with_hyphen_constraint(crate::NameHyphenConstraint::Prescribed {
+                hyphen: crate::BondingHyphen::Y,
             }),
         ];
         assert_eq!(bond_lujvo_build_parts(&parts), None);
@@ -1065,10 +727,7 @@ mod tests {
         .expect("bonding is not interrupted");
         assert_eq!(candidate, None);
         // In a non-last position the prescribed hyphen is copied.
-        let parts = vec![
-            parts[1].clone(),
-            new!(LujvoBuildPart::Rafsi("kla".to_owned())),
-        ];
+        let parts = vec![parts[1].clone(), rafsi("kla")];
         assert_eq!(
             bond_lujvo_build_parts(&parts),
             Some(vec!["dut".to_owned(), "y".to_owned(), "kla".to_owned()])
@@ -1086,24 +745,16 @@ mod tests {
         // readers split the bonded word at exactly that joint: the
         // lujvo reader's parts and the cmevla reader's candidates
         // both keep the two pieces apart.
-        let rafsi = |text: &str| new!(LujvoBuildPart::Rafsi(text.to_owned()));
         let cases: Vec<(Vec<LujvoBuildPart>, Vec<String>, bool)> = vec![
             // A fu'ivla stem: `dut` before `ku'ark`.
             (
-                vec![
-                    rafsi("dut"),
-                    new!(LujvoBuildPart::FuhivlaStem("ku'ark".to_owned())),
-                    rafsi("kla"),
-                ],
+                vec![rafsi("dut"), rafsi("ku'ark"), rafsi("kla")],
                 vec!["dut".to_owned(), "ku'ark".to_owned(), "kla".to_owned()],
                 true,
             ),
             // A final fu'ivla: `baj` before `ba'alto`.
             (
-                vec![
-                    rafsi("baj"),
-                    new!(LujvoBuildPart::BrivlaCore("ba'alto".to_owned())),
-                ],
+                vec![rafsi("baj"), rafsi("ba'alto")],
                 vec!["baj".to_owned(), "ba'alto".to_owned()],
                 true,
             ),
@@ -1119,7 +770,16 @@ mod tests {
             (
                 vec![
                     rafsi("dut"),
-                    new!(LujvoBuildPart::BrivlaCore("klama".to_owned())),
+                    crate::RafsiCandidate::propose(
+                        "klama".to_owned(),
+                        vec![crate::RafsiFormKind::Extended {
+                            kind: crate::ExtendedRafsiKind::BrivlaHead,
+                        }],
+                        (),
+                        crate::RafsiOrigin::Kept,
+                        crate::NameHyphenConstraint::Generated,
+                    )
+                    .unwrap(),
                     rafsi("baj"),
                     rafsi("kla"),
                 ],
@@ -1129,22 +789,24 @@ mod tests {
                     "baj".to_owned(),
                     "kla".to_owned(),
                 ],
-                // The cmevla reader has no medial full-gismu piece:
-                // a name never contains one, so only the lujvo
-                // reader agreement applies to this kind.
-                false,
+                // The typed reader keeps the genuine B head in either domain.
+                true,
             ),
         ];
         for (parts, expected_texts, cmevla_agrees) in cases {
             assert!(
-                part_is_extended_rafsi(&parts[1], parts.len() == 2),
+                parts[1].permitted_roles().iter().any(|kind| matches!(
+                    kind,
+                    crate::RafsiFormKind::Extended { .. } | crate::RafsiFormKind::FinalFuhivla
+                )),
                 "{parts:?} is an extended rafsi"
             );
             let bonded =
                 bond_lujvo_build_parts(&parts).unwrap_or_else(|| panic!("{parts:?} bonds"));
             let hyphen = &bonded[1];
             assert!(
-                is_y_bonding_hyphen(hyphen),
+                crate::BondingHyphen::from_text(hyphen)
+                    .is_some_and(crate::BondingHyphen::is_y_family),
                 "{bonded:?} takes a y-family hyphen at the joint"
             );
             let word = bonded.concat();
@@ -1180,13 +842,19 @@ mod tests {
         // `bang` is an ordinary CVC rafsi, not a fu'ivla rafsi, even
         // though a fu'ivla could share its letters.
         let ordinary = vec![rafsi("dut"), rafsi("kla")];
-        assert!(!part_is_extended_rafsi(&ordinary[1], true));
+        assert!(!ordinary[1].permitted_roles().iter().any(|kind| matches!(
+            kind,
+            crate::RafsiFormKind::Extended { .. } | crate::RafsiFormKind::FinalFuhivla
+        )));
         assert_eq!(
             bond_lujvo_build_parts(&ordinary),
             Some(vec!["dut".to_owned(), "kla".to_owned()])
         );
         let ordinary = vec![rafsi("loj"), rafsi("bang")];
-        assert!(!part_is_extended_rafsi(&ordinary[1], true));
+        assert!(!ordinary[1].permitted_roles().iter().any(|kind| matches!(
+            kind,
+            crate::RafsiFormKind::Extended { .. } | crate::RafsiFormKind::FinalFuhivla
+        )));
         assert_eq!(
             bond_lujvo_build_parts(&ordinary),
             Some(vec!["loj".to_owned(), "bang".to_owned()])
@@ -1215,8 +883,15 @@ mod tests {
             ),
             None
         );
-        assert!(try_new!(LujvoBuildPart::Rafsi(String::new())).is_err());
-        assert!(try_new!(LujvoBuildPart::BrivlaCore(String::new())).is_err());
+        assert!(
+            propose_raw_rafsi(
+                String::new(),
+                (),
+                crate::RafsiOrigin::Pinned,
+                crate::NameHyphenConstraint::Generated
+            )
+            .is_none()
+        );
     }
 
     #[test]

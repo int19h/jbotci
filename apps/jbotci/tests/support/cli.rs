@@ -3626,6 +3626,37 @@ fn jvozba_accepts_fixed_rafsi_and_cmevla_mode() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn jvozba_keeps_extended_name_forms_and_the_exact_added_s_base() {
+    for (left, right, expected) in [
+        ("spageti", "klama", "spageti'yklam\n"),
+        ("spageti", "bajra", "spageti'ybaj\n"),
+        ("dutyku'arka", "klama", "dutyku'arkyklam\n"),
+        ("gosymantodi", "klama", "gosymantodi'yklam\n"),
+        ("se", "velski'y'esku", "selyvelski'y'eskus\n"),
+    ] {
+        let run = run_cli_capture(&["jbotci", "jvozba", "--cmevla", left, right], false);
+        assert_eq!(
+            run.status,
+            CliStatus::Success,
+            "{left} {right}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        assert_eq!(run.stdout, expected, "{left} {right}");
+    }
+    let run = run_cli_capture(
+        &[
+            "jbotci", "jvozba", "--cmevla", "--rafsi", "spageti", "--rafsi", "enr",
+        ],
+        false,
+    );
+    assert_eq!(run.status, CliStatus::Success, "{}", run.stderr);
+    assert_eq!(run.stdout, "spageti'y'enr\n");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn jvozba_rejects_option_like_positional_rafsi() {
     let error = Cli::try_parse_from(["jbotci", "jvozba", "lojbo", "-bau-"])
         .expect_err("fixed rafsi marker is not positional syntax");

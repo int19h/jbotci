@@ -43,6 +43,95 @@ impl OwnedRafsiPlan {
     }
 }
 
+/// Recover intended roles from the morphology parser's exact part boundaries.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|plan| plan.as_ref().is_none_or(|plan| plan.domain == RafsiDomain::Brivla)) || ret.is_err())]
+pub fn parse_brivla_rafsi_plan(
+    text: &str,
+    cancellation: &CancellationToken,
+) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
+    let Some(word) = crate::lujvo::single_bare_word(text, cancellation)? else {
+        return Ok(None);
+    };
+    let Some(parts) = word.lujvo_parts() else {
+        return Ok(None);
+    };
+    let mut phonemes = Vec::new();
+    let mut pieces = Vec::new();
+    let mut remaining = parts.iter().peekable();
+    while let Some(part) = remaining.next() {
+        let crate::LujvoPart::Rafsi(body) = part else {
+            return Ok(None);
+        };
+        let body = crate::canonicalize_text(body.as_str());
+        let start = phonemes.len();
+        phonemes.extend(body.chars());
+        let body_end = phonemes.len();
+        let hyphen = if let Some(crate::LujvoPart::Hyphen(text)) = remaining.peek() {
+            let text = crate::canonicalize_text(text.as_str());
+            let Some(hyphen) = BondingHyphen::from_text(&text) else {
+                return Ok(None);
+            };
+            phonemes.extend(text.chars());
+            remaining.next();
+            hyphen
+        } else {
+            BondingHyphen::None
+        };
+        let ordinary = ordinary_rafsi_form(&body);
+        let kind = if remaining.peek().is_none() {
+            match ordinary {
+                Some(
+                    kind @ (RafsiFormKind::Ccv
+                    | RafsiFormKind::DiphthongCvv
+                    | RafsiFormKind::ApostropheCvv
+                    | RafsiFormKind::FinalGismu),
+                ) => kind,
+                _ => RafsiFormKind::FinalFuhivla,
+            }
+        } else {
+            match hyphen {
+                BondingHyphen::ApostropheY | BondingHyphen::ApostropheYApostrophe => {
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::BrivlaHead,
+                    }
+                }
+                BondingHyphen::Y | BondingHyphen::YApostrophe => match ordinary {
+                    Some(kind @ (RafsiFormKind::Cvc | RafsiFormKind::Long)) => kind,
+                    _ => RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::FuhivlaOnset,
+                    },
+                },
+                _ => {
+                    let Some(kind) = ordinary else {
+                        return Ok(None);
+                    };
+                    kind
+                }
+            }
+        };
+        pieces.push(new!(RafsiLayout {
+            start,
+            body_end,
+            hyphen_end: phonemes.len(),
+            kind,
+            constraint: NameHyphenConstraint::Generated,
+        }));
+    }
+    if pieces.len() < 2 {
+        return Ok(None);
+    }
+    let plan = new!(OwnedRafsiPlan {
+        phonemes,
+        pieces,
+        domain: RafsiDomain::Brivla
+    });
+    if recognize_rafsi_plan(&plan.as_plan(), cancellation)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(plan))
+}
+
 /// A final borrowing span is a proposal until the source layer qualifies it.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|plans| plans.iter().all(|plan| plan.domain == RafsiDomain::DirectName)) || ret.is_err())]
@@ -159,7 +248,14 @@ fn collect_name_plans(
             _ => continue,
         };
         let hyphen_end = body_end + hyphen.as_str().len();
-        if hyphen_end < chars.len() {
+        let body = chars[start..body_end].iter().collect::<String>();
+        if hyphen_end < chars.len()
+            && super::candidate::permits_candidate_roles(
+                &body,
+                &[RafsiFormKind::Extended { kind }],
+                RafsiOrigin::Kept,
+            )
+        {
             proposals.push(new!(RafsiLayout {
                 start,
                 body_end,
@@ -300,7 +396,14 @@ mod tests {
                 "{word}"
             );
         }
-        for word in ["selybaj", "klamrakt", "spagetirakt", "sely'ierx", "selyenr"] {
+        for word in [
+            "selybaj",
+            "klamrakt",
+            "spagetirakt",
+            "sely'ierx",
+            "selyenr",
+            "co'a'y'enr",
+        ] {
             assert!(
                 parse_name_rafsi_plans(word, &CancellationToken::never())
                     .unwrap()

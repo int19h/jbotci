@@ -11,7 +11,6 @@ pub(super) enum SourceBinding {
     Ordinary { entry_index: EntryIndex },
     UniqueBorrowing { entry_index: EntryIndex },
     UnlistedGismuStem,
-    ExplicitPinned,
 }
 
 #[invariant(true)]
@@ -26,7 +25,6 @@ pub(super) enum NameSourceFailure {
 #[ensures(ret.as_ref().is_ok_and(|binding| match binding {
     SourceBinding::Ordinary { entry_index } | SourceBinding::UniqueBorrowing { entry_index } => entry_index.0 < dictionary.entries().len(),
     SourceBinding::UnlistedGismuStem => matches!(form.proof(), RafsiProof::NameFinal { kind: NameFinalKind::GismuStem { .. } }),
-    SourceBinding::ExplicitPinned => false,
 }) || ret.is_err())]
 pub(super) fn resolve_name_final_source(
     form: &RecognizedRafsi<'_>,

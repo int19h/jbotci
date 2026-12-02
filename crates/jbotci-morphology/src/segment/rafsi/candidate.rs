@@ -12,11 +12,7 @@ pub enum RafsiOrigin {
 
 /// `S` belongs to the source layer, which knows the dictionary and its entries.
 #[invariant(!text.is_empty() && !permitted_roles.is_empty())]
-#[expensive_invariant(ordinary_rafsi_form(text).is_none_or(|kind| match kind {
-    RafsiFormKind::Cvc | RafsiFormKind::Ccv | RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv => permitted_roles.iter().all(|role| *role == kind),
-    RafsiFormKind::FinalGismu => *origin == RafsiOrigin::Kept || permitted_roles.iter().all(|role| *role == RafsiFormKind::FinalGismu),
-    _ => true,
-}))]
+#[expensive_invariant(permits_candidate_roles(text, permitted_roles, *origin))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RafsiCandidate<S> {
     text: String,
@@ -40,22 +36,8 @@ impl<S> RafsiCandidate<S> {
         if text.is_empty() || permitted_roles.is_empty() {
             return None;
         }
-        match ordinary_rafsi_form(&text) {
-            Some(
-                kind @ (RafsiFormKind::Cvc
-                | RafsiFormKind::Ccv
-                | RafsiFormKind::DiphthongCvv
-                | RafsiFormKind::ApostropheCvv),
-            ) if permitted_roles.iter().any(|role| *role != kind) => return None,
-            Some(RafsiFormKind::FinalGismu)
-                if origin != RafsiOrigin::Kept
-                    && permitted_roles
-                        .iter()
-                        .any(|role| *role != RafsiFormKind::FinalGismu) =>
-            {
-                return None;
-            }
-            _ => {}
+        if !permits_candidate_roles(&text, &permitted_roles, origin) {
+            return None;
         }
         Some(new!(RafsiCandidate {
             text,
@@ -97,9 +79,38 @@ impl<S> RafsiCandidate<S> {
     }
 
     #[requires(true)]
+    #[bityzba::expensive_requires(permits_candidate_roles(&self.text, &self.permitted_roles, origin))]
+    #[ensures(ret.origin == origin)]
+    pub fn with_provenance(self, source: S, origin: RafsiOrigin) -> Self {
+        self.with_data(data! { source: source, origin: origin })
+    }
+
+    #[requires(true)]
     #[ensures(ret.constraint == constraint)]
     pub fn with_hyphen_constraint(self, constraint: NameHyphenConstraint) -> Self {
         self.with_data(data! { constraint: constraint })
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn permits_candidate_roles(
+    text: &str,
+    roles: &[RafsiFormKind],
+    origin: RafsiOrigin,
+) -> bool {
+    match ordinary_rafsi_form(text) {
+        Some(
+            kind @ (RafsiFormKind::Cvc
+            | RafsiFormKind::Ccv
+            | RafsiFormKind::DiphthongCvv
+            | RafsiFormKind::ApostropheCvv),
+        ) => roles.iter().all(|role| *role == kind),
+        Some(RafsiFormKind::FinalGismu) => {
+            origin == RafsiOrigin::Kept
+                || roles.iter().all(|role| *role == RafsiFormKind::FinalGismu)
+        }
+        _ => true,
     }
 }
 

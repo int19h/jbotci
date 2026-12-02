@@ -55,8 +55,8 @@ pub use segment::rafsi::{
 };
 pub use segment::rafsi::{
     NameDerivation, NameDerivationData, RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan,
-    parse_name_rafsi_plans, recognize_added_s_name, recognize_name_plan, recognize_rafsi_plan,
-    visit_rafsi_realizations,
+    parse_brivla_rafsi_plan, parse_name_rafsi_plans, recognize_added_s_name, recognize_name_plan,
+    recognize_rafsi_plan, visit_rafsi_realizations,
 };
 mod surface;
 mod syntax_eq;
@@ -96,14 +96,14 @@ pub use dialect::{
     DialectExpansionViolation, DialectExpansionViolationData,
 };
 pub use lujvo::{
-    ConsonantPairClass, GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoBuildPartData,
-    LujvoCandidate, LujvoCandidateData, RafsiShape, ShortRafsiForm, ShortRafsiFormData,
-    ShortRafsiShape, bond_rafsis, choose_best_lujvo_candidate,
-    choose_best_lujvo_candidate_from_parts, choose_best_lujvo_candidate_from_parts_with_filter,
-    consonant_pair_class, ends_with_consonant, ends_with_vowel, ensure_cmevla_word,
-    is_bonding_hyphen, is_cmevla, is_consonant, is_valid_lujvo_candidate_word, is_vowel,
-    permissible_consonant_pair, possible_short_rafsi_forms, rafsi_shape, single_bare_word,
-    syllables_pattern,
+    ConsonantPairClass, GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoCandidate,
+    LujvoCandidateData, RafsiShape, ShortRafsiForm, ShortRafsiFormData, ShortRafsiShape,
+    bond_rafsis, choose_best_lujvo_candidate, choose_best_lujvo_candidate_from_parts,
+    choose_best_lujvo_candidate_from_parts_with_filter, consonant_pair_class, ends_with_consonant,
+    ends_with_vowel, ensure_cmevla_word, is_bonding_hyphen, is_cmevla, is_consonant,
+    is_valid_lujvo_candidate_word, is_vowel, offered_fuhivla_rafsi_kind,
+    permissible_consonant_pair, possible_short_rafsi_forms, propose_raw_rafsi, rafsi_shape,
+    score_rafsi_plan, select_better_candidate, single_bare_word, syllables_pattern,
 };
 pub use segment::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, awaits_next_unit, transcribe_lookup_run,
@@ -3514,9 +3514,17 @@ pub fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
 #[requires(true)]
 #[ensures(ret.iter().all(|parts| !parts.is_empty()))]
 pub fn parse_cmevla_lujvo_word_part_candidates(word: &str) -> Vec<Vec<LujvoPart>> {
-    let normalized = canonicalize_text(word);
-    let shape = normalized.replace(',', "");
-    segment::parse_cmevla_lujvo_part_candidates_with_canonical_phonemes(&shape, &normalized)
+    let cancellation = CancellationToken::never();
+    if let Some(plan) =
+        parse_brivla_rafsi_plan(word, &cancellation).expect("the cancellation token stays clear")
+    {
+        return plan.parts().into_iter().collect();
+    }
+    parse_name_rafsi_plans(word, &cancellation)
+        .expect("the cancellation token stays clear")
+        .into_iter()
+        .filter_map(|plan| plan.parts())
+        .collect()
 }
 
 #[requires(true)]

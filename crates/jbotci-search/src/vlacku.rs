@@ -6074,6 +6074,50 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn name_search_retains_the_pinned_final_borrowing_source() {
+        use jbotci_jvozba::{JvozbaInput, JvozbaMode, build_best_jvozba_detailed};
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { decompose_lujvo: true });
+        for left in ["sel", "spageti"] {
+            let built = build_best_jvozba_detailed(
+                JvozbaMode::Cmevla,
+                dictionary,
+                &[
+                    JvozbaInput::FixedRafsi(left.to_owned()),
+                    JvozbaInput::FixedRafsi("enr".to_owned()),
+                ],
+                &CancellationToken::never(),
+            )
+            .unwrap();
+            let result = search(dictionary, &[VlackuRequest::lujvo(&built.word)], &options);
+            let card = result
+                .cards
+                .iter()
+                .find(|card| card.word == built.word)
+                .unwrap();
+            let final_part = card.decomposition.last().unwrap();
+            assert_eq!(canonicalize_text(&final_part.surface), "enr");
+            assert_eq!(final_part.kind, VlackuCompositionKind::FuivlaRafsi);
+            assert_eq!(
+                final_part
+                    .sources
+                    .iter()
+                    .map(|source| source.word.as_str())
+                    .collect::<Vec<_>>(),
+                ["enri"]
+            );
+            assert!(
+                result
+                    .cards
+                    .iter()
+                    .any(|card| card.word == "enri" && card.known)
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_fuivla_stem_lists_both_entries_and_keeps_jvozba_unambiguous() {
         use jbotci_dictionary::{
             Rafsi, RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, WordType,

@@ -12544,6 +12544,47 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn vlacku_jvozba_keeps_name_joint_links_and_b_heads() {
+        for (kind, values, expected, parts) in [
+            (
+                VlackuJvozbaItemKind::FixedRafsi,
+                ["spageti", "enr"],
+                "spageti'y'enr",
+                vec!["spageti", "'y'", "enr"],
+            ),
+            (
+                VlackuJvozbaItemKind::Word,
+                ["se", "klama'ybajra"],
+                "selyklama'ybajr",
+                vec!["sel", "y", "klama", "'y", "bajr"],
+            ),
+        ] {
+            let items = values.map(|value| VlackuJvozbaItem {
+                entry_index: None,
+                kind,
+                value: value.to_owned(),
+                source: None,
+                indent_level: 0,
+            });
+            let output = build_vlacku_jvozba_output(VlackuJvozbaMode::Cmevla, &items);
+            let VlackuJvozbaOutput::Success { word, segments } = output else {
+                panic!("{values:?}: {output:?}")
+            };
+            assert_eq!(word, expected);
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|part| part.text.as_str())
+                    .collect::<Vec<_>>(),
+                parts
+            );
+            assert_eq!(segments[1].kind, VlackuJvozbaSegmentKind::Hyphen);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn vlacku_jvozba_builds_fuhivla_self_core_in_browser_model() {
         let output = build_vlacku_jvozba_output(
             VlackuJvozbaMode::Lujvo,

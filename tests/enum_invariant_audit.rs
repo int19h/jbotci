@@ -8,6 +8,70 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameBorrowingStem",
+        "The kind selects a sourced final borrowing stem.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:CandidateSource::Dictionary",
+        "The candidate names an entry before source qualification.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/name_source.rs:SourceBinding::Ordinary",
+        "The dictionary bounds the entry index at source resolution.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/name_source.rs:SourceBinding::UniqueBorrowing",
+        "Source resolution proves that the entry names one borrowing.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameFinalKind::GismuStem",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Ordinary",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Long",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Extended",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameHyphenConstraint::Generated",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameHyphenConstraint::Prescribed",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiFormKind::Extended",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::BrivlaNonFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::NameNonFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::NameFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointDecision::Blocked",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointDecision::ContextFailure",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",
         "The cause is an already typed continuation error with no further constraint.",
     ),
