@@ -674,7 +674,10 @@ fn measure_text_with_usvg(
         .map_err(|error| GentufaExportError::Xml(error.to_string()))?;
     let tree = usvg::Tree::from_xmltree(&xml, options)
         .map_err(|error| GentufaExportError::Svg(error.to_string()))?;
-    let Some(node) = tree.node_by_id("measure-text") else {
+    let Some(bbox) = tree
+        .node_by_id("measure-text")
+        .and_then(usvg::Node::bounding_box)
+    else {
         return Ok(TextSize {
             width: 0.0,
             height: role.font_size(),
@@ -682,7 +685,6 @@ fn measure_text_with_usvg(
             baseline_bottom: 0.0,
         });
     };
-    let bbox = node.bounding_box();
     Ok(TextSize {
         width: bbox.width(),
         height: bbox.height(),
