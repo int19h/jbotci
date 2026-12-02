@@ -3993,6 +3993,202 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn rule_context_label_starts_at_full_token_span_with_bahe() {
+        // #1174: the "while parsing description" context must start at the
+        // full span of the rule's first token (`ba'e le`), not at the core
+        // word (`le`).
+        for source in ["mi viska ba'e le ku", "mi viska ba'e le ui ku"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let error =
+                parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                    .expect_err("source should have a syntax error");
+            let SyntaxError::Parse {
+                byte_end, contexts, ..
+            } = &error
+            else {
+                panic!("expected syntax parse error");
+            };
+            let bahe_start = source.find("ba'e").expect("source has ba'e");
+            let description = contexts
+                .iter()
+                .find(|context| context.construct == "description")
+                .unwrap_or_else(|| panic!("{source}: description context missing: {contexts:?}"));
+            assert_eq!(
+                description.byte_start, bahe_start,
+                "{source}: description context must start at the full token span"
+            );
+            assert_eq!(description.byte_end, *byte_end, "{source}");
+            let diagnostic = error.to_diagnostic(None, source);
+            let label = diagnostic
+                .labels
+                .iter()
+                .find(|label| label.message == "while parsing description")
+                .expect("description diagnostic label");
+            assert_eq!(label.span.byte_start, bahe_start, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rule_context_errors_match_with_and_without_bahe() {
+        // #1174: comparing the whole error for each text with and without
+        // `ba'e`, after mapping every byte at an exact token boundary to
+        // its token location, pins the rule-context positions. A byte
+        // inside a token keeps its own `inside(k)` value, so a core-word
+        // start does not look like the token's full start — on main the
+        // emphasized texts report exactly such inside bytes, and this
+        // test fails there (round-3 Medium 1). No public input is known
+        // where main instead drops to the plain start label: an error at
+        // a rule's first token comes from a terminal that rewound to the
+        // rule start, so the exit cursor has not advanced and the
+        // no-progress plain label is the intended branch there.
+        for (plain, emphasized) in [
+            ("mi klama .i ku", "mi klama .i ba'e ku"),
+            ("mi viska le ku", "mi viska ba'e le ku"),
+            ("mi klama le ku", "mi klama ba'e le ku"),
+        ] {
+            assert_eq!(
+                error_mapped_to_token_locations(emphasized),
+                error_mapped_to_token_locations(plain),
+                "{emphasized:?} must report the same error as {plain:?}"
+            );
+        }
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn error_mapped_to_token_locations(source: &str) -> String {
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let error =
+            parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                .expect_err("source should have a syntax error");
+        let SyntaxError::Parse {
+            kind,
+            byte_start,
+            byte_end,
+            reason,
+            expected,
+            expectations,
+            contexts,
+        } = &error
+        else {
+            panic!("expected syntax parse error for {source:?}");
+        };
+        let tokens = grammar::syntax_tokens(&words);
+        let spans: Vec<(usize, usize)> = tokens
+            .iter()
+            .map(|token| {
+                let source_spans = token.source_spans();
+                (
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_start)
+                        .min()
+                        .expect("syntax tokens have source spans"),
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_end)
+                        .max()
+                        .expect("syntax tokens have source spans"),
+                )
+            })
+            .collect();
+        // Only an exact token boundary maps to a location: a full span
+        // start, or the full end of the last token. Any other byte keeps
+        // its own value, `inside(k)` for the token that contains it, so
+        // a core-word start inside a token cannot pass for its full
+        // start (round-3 Medium 1).
+        let location = |byte: usize| -> String {
+            if let Some(index) = spans.iter().position(|(start, _end)| byte == *start) {
+                return index.to_string();
+            }
+            if byte == spans.last().map(|(_start, end)| *end).unwrap_or(0) {
+                return spans.len().to_string();
+            }
+            match spans
+                .iter()
+                .position(|(start, end)| *start < byte && byte < *end)
+            {
+                Some(index) => format!("inside({index})"),
+                None => format!("between({byte})"),
+            }
+        };
+        let mapped_contexts: Vec<String> = contexts
+            .iter()
+            .map(|context| {
+                format!(
+                    "{}@{}..{}",
+                    context.construct,
+                    location(context.byte_start),
+                    location(context.byte_end)
+                )
+            })
+            .collect();
+        format!(
+            "kind={kind:?} span={}..{} reason={reason} expected={expected:?} \
+             expectations={expectations:?} contexts={mapped_contexts:?}",
+            location(*byte_start),
+            location(*byte_end)
+        )
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_trace_spans_use_full_token_span() {
+        // #1176: a terminal success and a terminal failure on the same token
+        // must report the same (full) span, including a leading `ba'e` and a
+        // trailing indicator.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        // (source, full span of the emphasized/indicated token)
+        for (source, full_start, full_end) in
+            [("ba'e mi klama", 0usize, 7usize), ("mi klama ui", 3, 11)]
+        {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+                &words,
+                Some(source),
+                &traced_options,
+            );
+            let trace = attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events");
+            let successes: Vec<_> = trace
+                .events
+                .iter()
+                .filter(|event| event.kind == TraceEventKind::TerminalSuccess)
+                .collect();
+            assert!(
+                successes
+                    .iter()
+                    .any(|event| { event.byte_start == full_start && event.byte_end == full_end }),
+                "{source}: no terminal success reports the full token span \
+                 {full_start}..{full_end}: {successes:?}"
+            );
+            // A failure on the same token starts at the same full-token
+            // boundary: failures never agreed with the old core-word
+            // successes, whose starts were inside the token.
+            assert!(
+                trace.events.iter().any(|failure| {
+                    failure.kind == TraceEventKind::TerminalFailure
+                        && failure.byte_start == full_start
+                }),
+                "{source}: no terminal failure starts at the full token span start {full_start}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn bahe_moi_recovers_like_moi_with_bahe_kept() {
         // #1168 (Low 1): `complete_before_boundary` now takes the boundary
         // byte from the token's full span start, so an emphasized boundary
@@ -4032,9 +4228,77 @@ mod tests {
             emphasized_probe.valid_tokens, plain_probe.valid_tokens,
             "same valid tokens in order"
         );
+        // The ordered sequence of recovered items (valid tokens, skipped
+        // runs and missing items, in tree order) is the same too, and the
+        // start bytes in tree order never decrease — the property the
+        // renderers' span sort relies on. A missing item's core-start
+        // span on main breaks it (round-3 Medium 1).
+        assert_eq!(
+            emphasized_probe.ordered_kinds, plain_probe.ordered_kinds,
+            "same recovered items in tree order"
+        );
+        assert!(
+            emphasized_probe
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized_probe.ordered_starts
+        );
         assert!(
             format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
             "the ba'e is kept in the recovered tree"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn missing_item_spans_use_full_token_boundaries() {
+        // Round-2 Medium 2 (#1174): a missing recovery item's zero-width
+        // span is the full start of the token it belongs to (including a
+        // leading `ba'e`), or the full end of the last token at the end of
+        // input (including a trailing indicator) — never a byte inside the
+        // token. These pins fail on the core-start offsets of main.
+        for (source, missing) in [
+            ("lo ba'e ku", vec![(3usize, 3usize)]),
+            ("lo ui", vec![(5, 5)]),
+            ("mi klama le ui", vec![(14, 14)]),
+        ] {
+            let probe = recovered_syntax_probe(source);
+            assert_eq!(probe.missing_spans, missing, "{source}: missing item spans");
+        }
+        // The missing item in `lo ba'e ku` also orders before the skipped
+        // `ku` token, exactly as in `lo ku`, and the item start bytes in
+        // tree order never decrease — the property the renderers' span
+        // sort relies on. On main this is `0, 8, 3` (round-3 Medium 1).
+        let emphasized = recovered_syntax_probe("lo ba'e ku");
+        let plain = recovered_syntax_probe("lo ku");
+        assert_eq!(
+            emphasized.ordered_kinds, plain.ordered_kinds,
+            "same recovered items in tree order"
+        );
+        assert_eq!(
+            emphasized.ordered_kinds,
+            vec![
+                "token:lo".to_owned(),
+                "missing".to_owned(),
+                "token:ku".to_owned()
+            ],
+            "the missing item precedes the skipped ku token"
+        );
+        assert_eq!(
+            emphasized.ordered_starts,
+            vec![0, 3, 3],
+            "item starts in tree order"
+        );
+        assert!(
+            emphasized
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized.ordered_starts
         );
     }
 
@@ -5513,6 +5777,9 @@ mod tests {
         valid_spans: Vec<(usize, usize)>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[invariant(valid_tokens.iter().all(|token| !token.is_empty()))]
@@ -5524,6 +5791,9 @@ mod tests {
         valid_tokens: Vec<String>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[requires(true)]
@@ -5551,6 +5821,9 @@ mod tests {
             valid_tokens: visitor.valid_tokens,
             recovery_spans: visitor.recovery_spans,
             missing_count: visitor.missing_count,
+            ordered_kinds: visitor.ordered_kinds,
+            missing_spans: visitor.missing_spans,
+            ordered_starts: visitor.ordered_starts,
         })
     }
 
@@ -5565,11 +5838,22 @@ mod tests {
             if let Some(span) = token.core_word().byte_range() {
                 self.valid_spans.push((span.start, span.end));
             }
+            // The token's full span start, in tree order: this is the byte
+            // a renderer sorts this item by, so a core-start position on a
+            // neighbouring recovery item shows up here as a decrease.
+            let full_start = token
+                .source_spans()
+                .iter()
+                .map(|span| span.byte_start)
+                .min()
+                .unwrap_or_default();
             let token = token.core_word().to_string();
             let token = token
                 .split_once(':')
                 .map_or(token.as_str(), |(_kind, text)| text)
                 .to_owned();
+            self.ordered_kinds.push(format!("token:{token}"));
+            self.ordered_starts.push(full_start);
             self.valid_tokens.push(token);
         }
 
@@ -5579,12 +5863,28 @@ mod tests {
         where
             E: jbotci_tree::RecoveryItemState + serde::Serialize,
         {
-            if item.recovery_item_kind() == jbotci_tree::RecoveryItemKind::Missing {
+            let kind = item.recovery_item_kind();
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
                 self.missing_count += 1;
             }
+            let mut spans = Vec::new();
             item.visit_source_spans(&mut |span| {
-                self.recovery_spans.push((span.byte_start, span.byte_end));
+                spans.push((span.byte_start, span.byte_end));
             });
+            self.ordered_kinds.push(match kind {
+                jbotci_tree::RecoveryItemKind::Missing => "missing".to_owned(),
+                jbotci_tree::RecoveryItemKind::Invalid => "invalid".to_owned(),
+            });
+            self.ordered_starts.push(
+                spans
+                    .first()
+                    .map(|(start, _end)| *start)
+                    .unwrap_or_default(),
+            );
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
+                self.missing_spans.extend(spans.iter().copied());
+            }
+            self.recovery_spans.extend(spans);
         }
     }
 

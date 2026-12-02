@@ -3202,6 +3202,9 @@ impl<'tokens> ParserState<'tokens> {
             .reduce(SyntaxParseError::merge_for_report)
     }
 
+    /// The full-token byte start of the token at `location` (see
+    /// `syntax_location_byte_offsets`): the one kind of byte position that
+    /// location-derived values in this parser may be compared with.
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn byte_offset_for_location(&self, location: usize) -> usize {
@@ -3896,16 +3899,13 @@ impl<'tokens> ParserState<'tokens> {
 impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     #[requires(true)]
     #[ensures(true)]
-    fn on_token(&mut self, token: &Token) {
+    fn on_token(&mut self, token: &Token, span: SimpleSpan) {
         if !self.trace_should_record(TraceLevel::Primitives, "token") {
             return;
         }
-        let span = token
-            .source_spans()
-            .into_iter()
-            .next()
-            .map(|span| span.byte_start..span.byte_end)
-            .expect("syntax tokens have source byte ranges");
+        // The span that `next` read this token with: the full `SpannedToken`
+        // span (already ordered), the same span the terminal events
+        // report, not the first source word of the token (#1176).
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Token,
@@ -3987,17 +3987,25 @@ fn trace_word_label(token: &Token) -> String {
     token.core_word().to_string()
 }
 
+/// The byte offset of each syntax location: the *full* span start of the
+/// token at that location, including a leading `ba'e` and any other attached
+/// words, plus one final offset at the full span end of the last token.
+///
+/// Every byte position derived from a location in the syntax parser uses
+/// this full-token kind, so it can be compared with error and trace spans,
+/// which are also built from full token spans. Core-word starts are a
+/// different kind of position and must never be mixed with these (#1174).
 #[requires(true)]
 #[ensures(ret.len() == words.len() + 1)]
 fn syntax_location_byte_offsets(words: &[Token]) -> Vec<usize> {
     let mut offsets = words
         .iter()
-        .map(|word| word.core_word().byte_range().map_or(0, |range| range.start))
+        .map(|word| tokens::word_byte_range(word).map_or(0, |range| range.start))
         .collect::<Vec<_>>();
     offsets.push(
         words
             .last()
-            .and_then(|word| word.core_word().byte_range())
+            .and_then(|word| tokens::word_byte_range(word))
             .map_or(0, |range| range.end),
     );
     offsets
@@ -5576,13 +5584,13 @@ fn syntax_error_start(error: &SyntaxError) -> usize {
 #[requires(true)]
 #[ensures(ret <= tokens.len())]
 fn token_index_for_byte_start(tokens: &[Token], byte_start: usize) -> usize {
+    // `byte_start` is a full-token byte position (see
+    // `syntax_location_byte_offsets`), so token starts are the full span
+    // starts, including a leading `ba'e` (#1174).
     tokens
         .iter()
         .position(|token| {
-            token
-                .core_word()
-                .byte_range()
-                .is_some_and(|range| range.start >= byte_start)
+            tokens::word_byte_range(token).is_some_and(|range| range.start >= byte_start)
         })
         .unwrap_or(tokens.len())
 }
@@ -5786,13 +5794,15 @@ fn missing_recovery_item(
 #[requires(true)]
 #[ensures(true)]
 fn recovery_byte_at(tokens: &[Token], index: usize) -> usize {
+    // A full-token byte position, matching the rule-instance starts it is
+    // compared with (#1174).
     tokens
         .get(index)
-        .and_then(|token| token.core_word().byte_range().map(|range| range.start))
+        .and_then(|token| tokens::word_byte_range(token).map(|range| range.start))
         .or_else(|| {
             tokens
                 .last()
-                .and_then(|token| token.core_word().byte_range().map(|range| range.end))
+                .and_then(|token| tokens::word_byte_range(token).map(|range| range.end))
         })
         .unwrap_or(0)
 }
@@ -6492,6 +6502,102 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/recovery-anchor-metadata.snapshot.txt"
     );
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_success_and_failure_report_the_same_full_token_span() {
+        // #1176: drive one terminal parser at an emphasized token and one
+        // at an indicated token, once matching and once not. Both outcomes
+        // must trace the token's full span, not its core-word span.
+        use super::parser_core::{Input, Parser};
+        use super::tokens::{cmavo, spanned_tokens};
+        // (source, terminal that matches, terminal that does not, full span)
+        for (source, matching, other, full) in [
+            ("ba'e mi", Cmavo::Mi, Cmavo::Ko, 0..7usize),
+            ("mi ui", Cmavo::Mi, Cmavo::Ko, 0..5usize),
+        ] {
+            let words = syntax_tokens(&segment_words_with_modifiers(source).unwrap());
+            let tokens = spanned_tokens(&words);
+            let eoi = SimpleSpan::from(
+                tokens.last().map_or(0, |token| token.span.end)
+                    ..tokens.last().map_or(0, |token| token.span.end),
+            );
+            let options = ParseOptions::default().with_trace_options(crate::TraceOptions::enabled(
+                TraceLevel::Primitives,
+                None,
+                jbotci_diagnostics::TracePhase::Syntax,
+                100,
+            ));
+            let mut spans = Vec::new();
+            let mut token_spans = Vec::new();
+            for terminal in [matching, other] {
+                let mut state = ParserState::new(&words, &options);
+                let _ = cmavo(terminal)
+                    .parse_with_state(tokens.as_slice().split_spanned(eoi), &mut state)
+                    .into_result();
+                let trace = state.finish().trace.expect("traced parse reports events");
+                let event = trace
+                    .events
+                    .iter()
+                    .find(|event| {
+                        matches!(
+                            event.kind,
+                            TraceEventKind::TerminalSuccess | TraceEventKind::TerminalFailure
+                        )
+                    })
+                    .expect("the terminal parser traces its outcome");
+                spans.push(event.byte_start..event.byte_end);
+                let token_event = trace
+                    .events
+                    .iter()
+                    .find(|event| event.kind == TraceEventKind::Token)
+                    .expect("reading the token traces a Token event");
+                token_spans.push(token_event.byte_start..token_event.byte_end);
+            }
+            assert_eq!(spans[0], full, "{source}: terminal success span");
+            assert_eq!(spans[1], full, "{source}: terminal failure span");
+            assert_eq!(spans[0], spans[1], "{source}: success and failure agree");
+            assert_eq!(
+                token_spans,
+                vec![full.clone(), full],
+                "{source}: Token events report the full token span"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn syntax_location_offsets_use_full_token_spans() {
+        // #1174: a location's byte offset is the full span start of its
+        // token, including a leading `ba'e` and a trailing indicator, so it
+        // can be compared with error and trace spans. On the core-word
+        // offsets this reported `le` (14) instead of `ba'e` (9), and the
+        // end-of-input offset after `klama ui` was the core end (8)
+        // instead of the full end (11).
+        let words = segment_words_with_modifiers("mi viska ba'e le ku").unwrap();
+        let tokens = syntax_tokens(&words);
+        let state = ParserState::new(&tokens, &ParseOptions::default());
+        assert_eq!(state.byte_offset_for_location(2), 9);
+        assert_eq!(
+            state.byte_offset_for_location(2),
+            tokens::word_byte_range(&tokens[2])
+                .map(|range| range.start)
+                .unwrap()
+        );
+        let words = segment_words_with_modifiers("mi klama ui").unwrap();
+        let tokens = syntax_tokens(&words);
+        let state = ParserState::new(&tokens, &ParseOptions::default());
+        assert_eq!(state.byte_offset_for_location(1), 3);
+        assert_eq!(state.byte_offset_for_location(2), 11);
+        assert_eq!(
+            state.byte_offset_for_location(2),
+            tokens::word_byte_range(&tokens[1])
+                .map(|range| range.end)
+                .unwrap()
+        );
+    }
 
     #[test]
     #[requires(true)]
