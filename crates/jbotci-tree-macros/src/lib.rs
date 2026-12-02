@@ -1292,9 +1292,11 @@ fn recovered_struct_conversion_impl(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
             ) -> Result<#valid_ty, RecoveryError> {
-                #destructure
-                #(#field_conversions)*
-                Ok(#construct)
+                ::jbotci_tree::with_tree_stack(|| {
+                    #destructure
+                    #(#field_conversions)*
+                    Ok(#construct)
+                })
             }
         }
     })
@@ -1431,9 +1433,11 @@ fn recovered_enum_conversion_impl(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
             ) -> Result<#valid_ty, RecoveryError> {
-                match *self {
-                    #(#arms,)*
-                }
+                ::jbotci_tree::with_tree_stack(|| {
+                    match *self {
+                        #(#arms,)*
+                    }
+                })
             }
         }
     })
