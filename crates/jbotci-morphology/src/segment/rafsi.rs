@@ -7,6 +7,8 @@ use jbotci_interrupt::CancellationToken;
 
 mod name;
 pub use name::*;
+mod plan;
+pub use plan::*;
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,25 +121,50 @@ pub enum RafsiOnset {
     Unrecognized,
 }
 
+/// Production evidence belongs to one output domain and position.
+#[invariant(true)]
+#[invariant(::BrivlaNonFinal => true)]
+#[invariant(::NameNonFinal => true)]
+#[invariant(::NameFinal => true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RafsiProof<'a> {
+    BrivlaNonFinal { stress: RafsiStressEvidence },
+    BrivlaFinal,
+    NameNonFinal { boundary: NameBoundaryProof<'a> },
+    NameFinal { kind: NameFinalKind },
+}
+
 /// This evidence belongs only to the borrowed spelling and its full suffix.
 #[invariant(context.hyphen_end - context.body_end == hyphen.as_str().len())]
-#[invariant((context.usage == RafsiUse::NameNonFinal) == name_proof.is_some())]
+#[invariant(matches!((context.usage, proof),
+    (RafsiUse::Initial | RafsiUse::StressedBeforeShortFinal, RafsiProof::BrivlaNonFinal { .. })
+    | (RafsiUse::FinalCore, RafsiProof::BrivlaFinal)
+    | (RafsiUse::NameNonFinal, RafsiProof::NameNonFinal { .. })
+    | (RafsiUse::NameFinal, RafsiProof::NameFinal { .. })))]
 #[expensive_invariant(context.phonemes[context.body_end..context.hyphen_end].iter().copied().eq(hyphen.as_str().chars()))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecognizedRafsi<'a> {
     context: RafsiContext<'a>,
     kind: RafsiFormKind,
-    stress: RafsiStressEvidence,
+    proof: RafsiProof<'a>,
     onset: RafsiOnset,
     hyphen: BondingHyphen,
-    name_proof: Option<NameBoundaryProof<'a>>,
 }
 
 impl RecognizedRafsi<'_> {
     #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn body(&self) -> &[char] {
+        &self.context.phonemes[self.context.start..self.context.body_end]
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     pub fn name_boundary(&self) -> Option<&NameBoundaryProof<'_>> {
-        self.name_proof.as_ref()
+        match &self.proof {
+            RafsiProof::NameNonFinal { boundary } => Some(boundary),
+            _ => None,
+        }
     }
 
     #[requires(true)]
@@ -148,8 +175,18 @@ impl RecognizedRafsi<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn stress(&self) -> RafsiStressEvidence {
-        self.stress
+    pub fn stress(&self) -> Option<RafsiStressEvidence> {
+        match &self.proof {
+            RafsiProof::BrivlaNonFinal { stress } => Some(*stress),
+            RafsiProof::NameNonFinal { boundary } => Some(boundary.stress),
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn proof(&self) -> &RafsiProof<'_> {
+        &self.proof
     }
 
     #[requires(true)]
@@ -359,10 +396,9 @@ pub fn recognize_extended_rafsi_at<'a>(
             return Ok(Some(new!(RecognizedRafsi {
                 context: context.clone(),
                 kind: RafsiFormKind::Extended { kind },
-                stress,
+                proof: RafsiProof::BrivlaNonFinal { stress },
                 onset: rafsi_onset(context.phonemes, context.start),
                 hyphen,
-                name_proof: None,
             })));
         }
     }
@@ -572,13 +608,30 @@ pub fn recognize_rafsi_at<'a>(
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
+    let proof = match context.usage {
+        RafsiUse::FinalCore => RafsiProof::BrivlaFinal,
+        RafsiUse::NameFinal => RafsiProof::NameFinal {
+            kind: match kind {
+                RafsiFormKind::Cvc => NameFinalKind::Ordinary,
+                RafsiFormKind::Long => NameFinalKind::GismuStem {
+                    shape: if initial_pair_chars(chars[start], chars[start + 1]) {
+                        NameLongShape::Ccvc
+                    } else {
+                        NameLongShape::Cvcc
+                    },
+                },
+                RafsiFormKind::NameFuhivlaStem => NameFinalKind::BorrowingStem,
+                _ => unreachable!("name-final roles were checked above"),
+            },
+        },
+        _ => RafsiProof::BrivlaNonFinal { stress },
+    };
     Ok(Ok(new!(RecognizedRafsi {
         context: context.clone(),
         kind,
-        stress,
+        proof,
         onset: rafsi_onset(chars, start),
         hyphen,
-        name_proof: None,
     })))
 }
 
@@ -924,7 +977,7 @@ mod tests {
                 recognize_extended_rafsi_at(&context, kind, &CancellationToken::never())
                     .unwrap()
                     .unwrap_or_else(|| panic!("{word}"));
-            assert_eq!(recognized.stress(), stress, "{word}");
+            assert_eq!(recognized.stress(), Some(stress), "{word}");
         }
     }
 

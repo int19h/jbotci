@@ -18,6 +18,15 @@ pub enum NameLongShape {
     Cvcc,
 }
 
+#[invariant(true)]
+#[invariant(::GismuStem => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameFinalKind {
+    Ordinary,
+    GismuStem { shape: NameLongShape },
+    BorrowingStem,
+}
+
 #[invariant(::Ordinary => true)]
 #[invariant(::Long => true)]
 #[invariant(::Extended => true)]
@@ -345,17 +354,18 @@ pub fn recognize_name_boundary<'a>(
     Ok(Some(new!(RecognizedRafsi {
         context: context.clone(),
         kind,
-        stress,
         onset: rafsi_onset(chars, start),
         hyphen,
-        name_proof: Some(new!(NameBoundaryProof {
-            context: context.clone(),
-            form,
-            core_end,
-            stress,
-            joint,
-            right_onset
-        })),
+        proof: RafsiProof::NameNonFinal {
+            boundary: new!(NameBoundaryProof {
+                context: context.clone(),
+                form,
+                core_end,
+                stress,
+                joint,
+                right_onset
+            })
+        },
     })))
 }
 
@@ -530,63 +540,174 @@ mod tests {
                 "y",
             ),
         ] {
-            let word = format!("sel{left_hyphen}{right_text}{right_hyphen}klam");
-            let chars = word.chars().collect::<Vec<_>>();
-            let start = 3 + left_hyphen.len();
-            let body_end = start + right_text.len();
-            let end = body_end + right_hyphen.len();
-            let left = new!(RafsiContext {
-                phonemes: chars.as_slice(),
-                start: 0,
-                body_end: 3,
-                hyphen_end: start,
-                usage: RafsiUse::NameNonFinal
-            });
-            let right = new!(RafsiContext {
-                phonemes: chars.as_slice(),
-                start,
-                body_end,
-                hyphen_end: end,
-                usage: RafsiUse::NameNonFinal
-            });
-            let decision = join_name_rafsi_in_context(
-                &left,
-                RafsiFormKind::Cvc,
-                &right,
-                right_kind,
-                NameHyphenConstraint::Generated,
-                &CancellationToken::never(),
-            )
-            .unwrap();
-            let data!(JointDecision::Joined { evidence, .. }) = decision.as_data() else {
-                panic!("{word}: {decision:?}")
-            };
-            assert_eq!(
-                evidence.left.stress,
-                RafsiStressEvidence::UnstressedRule,
-                "{word}"
-            );
-            assert_eq!(evidence.right.kind, right_kind);
-            let final_context = new!(RafsiContext {
-                phonemes: chars.as_slice(),
-                start: end,
-                body_end: chars.len(),
-                hyphen_end: chars.len(),
-                usage: RafsiUse::NameFinal
-            });
-            let decision = join_name_rafsi_in_context(
-                &right,
-                right_kind,
-                &final_context,
-                RafsiFormKind::Long,
-                NameHyphenConstraint::Generated,
-                &CancellationToken::never(),
-            )
-            .unwrap();
-            assert!(
-                matches!(decision.as_data(), data!(JointDecision::Joined { .. })),
-                "{word}: {decision:?}"
-            );
+            for (left_text, left_kind, ordinary, extended) in [
+                ("sel", RafsiFormKind::Cvc, "", "y"),
+                ("cla", RafsiFormKind::Ccv, "", "!"),
+                ("bau", RafsiFormKind::DiphthongCvv, "r", "!"),
+                ("co'a", RafsiFormKind::ApostropheCvv, "r", "!"),
+                ("klam", RafsiFormKind::Long, "y", "y"),
+                ("bajr", RafsiFormKind::Long, "y", "y"),
+                ("frak", RafsiFormKind::Long, "y", "y"),
+                ("jimn", RafsiFormKind::Long, "y", "y"),
+                (
+                    "spageti",
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::BrivlaHead,
+                    },
+                    "'y",
+                    "'y",
+                ),
+                (
+                    "ku'ark",
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::FuhivlaOnset,
+                    },
+                    "y",
+                    "y",
+                ),
+                (
+                    "ierx",
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::FuhivlaOnset,
+                    },
+                    "y",
+                    "y",
+                ),
+                (
+                    "abniien",
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::FuhivlaOnset,
+                    },
+                    "y",
+                    "y",
+                ),
+                (
+                    "barbekei",
+                    RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::FuhivlaOnset,
+                    },
+                    "y",
+                    "y",
+                ),
+            ] {
+                let ending = if left_hyphen.is_empty() {
+                    ordinary
+                } else {
+                    extended
+                };
+                let blocked = ending == "!";
+                let ending = if blocked { "'y" } else { ending };
+                let link = if ending.contains('y') && left_hyphen == "y'" {
+                    "'"
+                } else {
+                    ""
+                };
+                let spelling = format!("{ending}{link}");
+                let word = format!("{left_text}{spelling}{right_text}{right_hyphen}klam");
+                let chars = word.chars().collect::<Vec<_>>();
+                let start = left_text.len() + spelling.len();
+                let body_end = start + right_text.len();
+                let end = body_end + right_hyphen.len();
+                let left = new!(RafsiContext {
+                    phonemes: chars.as_slice(),
+                    start: 0,
+                    body_end: left_text.len(),
+                    hyphen_end: start,
+                    usage: RafsiUse::NameNonFinal
+                });
+                let right = new!(RafsiContext {
+                    phonemes: chars.as_slice(),
+                    start,
+                    body_end,
+                    hyphen_end: end,
+                    usage: RafsiUse::NameNonFinal
+                });
+                let decision = join_name_rafsi_in_context(
+                    &left,
+                    left_kind,
+                    &right,
+                    right_kind,
+                    NameHyphenConstraint::Generated,
+                    &CancellationToken::never(),
+                )
+                .unwrap();
+                if blocked {
+                    assert!(
+                        matches!(decision.as_data(), data!(JointDecision::Blocked { .. })),
+                        "{word}: {decision:?}"
+                    );
+                    continue;
+                }
+                let data!(JointDecision::Joined { evidence, .. }) = decision.as_data() else {
+                    panic!("{word}: {decision:?}")
+                };
+                assert_eq!(
+                    evidence.left.stress(),
+                    Some(RafsiStressEvidence::UnstressedRule),
+                    "{word}"
+                );
+                assert_eq!(evidence.right.kind, right_kind);
+                let proof = evidence.left.name_boundary().unwrap();
+                assert_eq!(proof.core_end, left_text.len() + ending.len(), "{word}");
+                assert_eq!(proof.context.hyphen_end, start);
+                assert_eq!(proof.joint.hyphen().as_str(), spelling);
+                for prescribed in [
+                    BondingHyphen::None,
+                    BondingHyphen::Y,
+                    BondingHyphen::YApostrophe,
+                    BondingHyphen::ApostropheY,
+                    BondingHyphen::ApostropheYApostrophe,
+                    BondingHyphen::R,
+                    BondingHyphen::N,
+                ] {
+                    let decision = join_name_rafsi_in_context(
+                        &left,
+                        left_kind,
+                        &right,
+                        right_kind,
+                        NameHyphenConstraint::Prescribed { hyphen: prescribed },
+                        &CancellationToken::never(),
+                    )
+                    .unwrap();
+                    if prescribed.as_str() == spelling {
+                        assert!(
+                            matches!(decision.as_data(), data!(JointDecision::Joined { .. })),
+                            "{word}: {decision:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(
+                                decision.as_data(),
+                                data!(JointDecision::ContextFailure {
+                                    reason: JointContextFailure::Prescription
+                                })
+                            ),
+                            "{word}: {decision:?}"
+                        );
+                    }
+                }
+
+                let final_context = new!(RafsiContext {
+                    phonemes: chars.as_slice(),
+                    start: end,
+                    body_end: chars.len(),
+                    hyphen_end: chars.len(),
+                    usage: RafsiUse::NameFinal
+                });
+                let decision = join_name_rafsi_in_context(
+                    &right,
+                    right_kind,
+                    &final_context,
+                    RafsiFormKind::Long,
+                    NameHyphenConstraint::Generated,
+                    &CancellationToken::never(),
+                )
+                .unwrap();
+                assert!(
+                    matches!(decision.as_data(), data!(JointDecision::Joined { .. })),
+                    "{word}: {decision:?}"
+                );
+            }
         }
     }
 
@@ -692,7 +813,7 @@ mod tests {
                     panic!("{word}: {decision:?}")
                 };
                 assert_eq!(hyphen.as_str(), expected, "{word}");
-                let proof = evidence.left.name_proof.as_ref().unwrap();
+                let proof = evidence.left.name_boundary().unwrap();
                 assert_eq!(
                     proof.core_end,
                     joint_end - usize::from(expected.ends_with('\'')),

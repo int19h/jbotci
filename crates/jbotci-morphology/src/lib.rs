@@ -45,12 +45,16 @@ mod lujvo;
 mod segment;
 pub use segment::rafsi::{
     BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointContextFailure, JointDecision,
-    JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameHyphenConstraint,
-    NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape, RafsiContext,
-    RafsiFailure, RafsiFormKind, RafsiOnset, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
-    join_name_rafsi_in_context, join_rafsi_in_context, ordinary_rafsi_form, rafsi_onset,
-    recognize_any_extended_start, recognize_bonding_hyphen_at, recognize_extended_rafsi_at,
-    recognize_name_boundary, recognize_rafsi_at,
+    JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
+    NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
+    RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset, RafsiProof, RafsiStressEvidence,
+    RafsiUse, RecognizedRafsi, join_name_rafsi_in_context, join_rafsi_in_context,
+    ordinary_rafsi_form, rafsi_onset, recognize_any_extended_start, recognize_bonding_hyphen_at,
+    recognize_extended_rafsi_at, recognize_name_boundary, recognize_rafsi_at,
+};
+pub use segment::rafsi::{
+    NameDerivation, NameDerivationData, RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan,
+    recognize_added_s_name, recognize_rafsi_plan,
 };
 mod surface;
 mod syntax_eq;

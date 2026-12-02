@@ -16,6 +16,9 @@ use jbotci_morphology::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod name_source;
+use name_source::{NameSourceFailure, SourceBinding, resolve_name_final_source};
+
 #[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
@@ -1915,7 +1918,15 @@ fn primary_rafsi_source<'a>(
     dictionary: &Dictionary<'a>,
     phonemes: &Phonemes,
 ) -> Option<DictionaryLujvoSource<'a>> {
-    let surface = phonemes.as_str();
+    primary_rafsi_source_text(dictionary, phonemes.as_str())
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn primary_rafsi_source_text<'a>(
+    dictionary: &Dictionary<'a>,
+    surface: &str,
+) -> Option<DictionaryLujvoSource<'a>> {
     if let Some(matched) = dictionary
         .lookup_rafsi(&LookupKey::from_stored(surface))
         .find(|matched| matched.source != RafsiSource::FuivlaStem)
