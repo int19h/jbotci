@@ -5972,7 +5972,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn rest_gentufa_source_boundary_and_utf16_counting() {
-        let public_dir = temp_dir("gentufa-source-boundary");
+        let public_dir = test_static_dir();
         let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
 
         let exact_ascii = serde_json::json!({ "text": "a".repeat(4_000) }).to_string();
@@ -6104,7 +6104,7 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let public_dir = temp_dir("json-recursion-boundary");
+        let public_dir = test_static_dir();
         let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
 
         // Unknown REST fields use serde_json iterative skipping and do not hit
