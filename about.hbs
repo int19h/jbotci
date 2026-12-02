@@ -6,7 +6,7 @@
   name/version pairs outside the shipped artifact graphs are
   excluded by the inner condition.
 --}}
-This appendix covers 634 third-party Rust crates across {{len overview}} distinct licenses.
+This appendix covers 635 third-party Rust crates across {{len overview}} distinct licenses.
 
 {{#each licenses}}
 {{#unless (and (eq (len used_by) 1) (or (eq (lookup (lookup (lookup used_by 0) "crate") "name") "renderdoc-sys") (eq (lookup (lookup (lookup used_by 0) "crate") "name") "winapi")))}}
