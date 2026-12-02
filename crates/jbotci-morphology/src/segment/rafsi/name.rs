@@ -369,6 +369,13 @@ pub fn recognize_name_boundary<'a>(
     })))
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NameJointConvention {
+    Construction,
+    Reading,
+}
+
 #[requires(left.usage == RafsiUse::NameNonFinal && left.hyphen_end == right.start)]
 #[requires(std::ptr::eq(left.phonemes, right.phonemes))]
 #[ensures(true)]
@@ -380,26 +387,106 @@ pub fn join_name_rafsi_in_context<'a>(
     constraint: NameHyphenConstraint,
     cancellation: &CancellationToken,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
+    join_name_with_convention(
+        left,
+        left_kind,
+        right,
+        right_kind,
+        constraint,
+        NameJointConvention::Construction,
+        cancellation,
+    )
+}
+
+#[requires(left.usage == RafsiUse::NameNonFinal && left.hyphen_end == right.start)]
+#[requires(std::ptr::eq(left.phonemes, right.phonemes))]
+#[ensures(true)]
+pub(super) fn join_name_with_convention<'a>(
+    left: &RafsiContext<'a>,
+    left_kind: RafsiFormKind,
+    right: &RafsiContext<'a>,
+    right_kind: RafsiFormKind,
+    constraint: NameHyphenConstraint,
+    convention: NameJointConvention,
+    cancellation: &CancellationToken,
+) -> Result<JointDecision<'a>, crate::MorphologyError> {
     let Ok(right_evidence) = recognize_rafsi_at(right, right_kind, cancellation)? else {
         return Ok(new!(JointDecision::ContextFailure {
             reason: JointContextFailure::RightProduction
         }));
     };
+    let chars = left.phonemes;
+    let Some(joint) = canonical_name_joint(
+        left_kind,
+        right_kind,
+        left.start == 0,
+        chars[left.body_end - 1],
+        &chars[right.start..],
+    ) else {
+        return Ok(new!(JointDecision::Blocked {
+            reason: JointBlockReason::ExtendedSeparation
+        }));
+    };
+    let hyphen = joint.hyphen();
+    if let NameHyphenConstraint::Prescribed { hyphen: prescribed } = constraint
+        && prescribed != hyphen
+    {
+        return Ok(new!(JointDecision::ContextFailure {
+            reason: JointContextFailure::Prescription
+        }));
+    }
+    let Ok(left_evidence) = recognize_rafsi_at(left, left_kind, cancellation)? else {
+        return Ok(new!(JointDecision::Blocked {
+            reason: JointBlockReason::LeftProduction
+        }));
+    };
+    // The input convention permits only the omitted initial r/n separator.
+    // Required Y/B/F endings still need their complete written joint.
+    let omitted_rn = convention == NameJointConvention::Reading
+        && hyphen == BondingHyphen::N
+        && chars[right.start] == 'r'
+        && left_evidence.hyphen == BondingHyphen::None
+        && constraint == NameHyphenConstraint::Generated;
+    if left_evidence.hyphen != hyphen && !omitted_rn {
+        return Ok(new!(JointDecision::Blocked {
+            reason: JointBlockReason::LeftProduction
+        }));
+    }
+    Ok(new!(JointDecision::Joined {
+        hyphen: left_evidence.hyphen,
+        evidence: new!(JointEvidence {
+            left: left_evidence,
+            right: right_evidence
+        })
+    }))
+}
+
+/// The matrix chooses a spelling. Recognition supplies its grammatical proof.
+#[requires(!right_suffix.is_empty())]
+#[ensures(true)]
+pub(super) fn canonical_name_joint(
+    left_kind: RafsiFormKind,
+    right_kind: RafsiFormKind,
+    initial: bool,
+    left_last: char,
+    right_suffix: &[char],
+) -> Option<NameJoint> {
     let extended_right = matches!(
         right_kind,
-        RafsiFormKind::Extended { .. } | RafsiFormKind::NameFuhivlaStem
+        RafsiFormKind::Extended { .. }
+            | RafsiFormKind::NameFuhivlaStem
+            | RafsiFormKind::FinalFuhivla
     );
-    let chars = left.phonemes;
-    let onset = rafsi_onset(chars, right.start);
+    let onset = rafsi_onset(right_suffix, 0);
     let ending = match left_kind {
         RafsiFormKind::Cvc => {
-            let a = chars[left.body_end - 1];
-            let b = chars[right.start];
+            let a = left_last;
+            let b = right_suffix[0];
             let needs_y = extended_right
                 || consonant_pair_class(a, b) == Some(ConsonantPairClass::Forbidden)
                 || (a == 'n'
                     && matches!(
-                        chars.get(right.start..right.start + 2),
+                        right_suffix.get(..2),
                         Some(['t', 's' | 'c'] | ['d', 'z' | 'j'])
                     ));
             if needs_y {
@@ -418,12 +505,10 @@ pub fn join_name_rafsi_in_context<'a>(
         RafsiFormKind::Ccv | RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv
             if extended_right =>
         {
-            return Ok(new!(JointDecision::Blocked {
-                reason: JointBlockReason::ExtendedSeparation
-            }));
+            return None;
         }
-        RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv if left.start == 0 => {
-            if chars[right.start] == 'r' {
+        RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv if initial => {
+            if right_suffix[0] == 'r' {
                 NameEnding::N
             } else {
                 NameEnding::R
@@ -431,7 +516,7 @@ pub fn join_name_rafsi_in_context<'a>(
         }
         _ => NameEnding::None,
     };
-    let joint = new!(NameJoint {
+    Some(new!(NameJoint {
         ending,
         link: if matches!(ending, NameEnding::Y | NameEnding::ApostropheY)
             && onset == RafsiOnset::Nucleus
@@ -440,31 +525,6 @@ pub fn join_name_rafsi_in_context<'a>(
         } else {
             NameLink::None
         },
-    });
-    let hyphen = joint.hyphen();
-    if let NameHyphenConstraint::Prescribed { hyphen: prescribed } = constraint
-        && prescribed != hyphen
-    {
-        return Ok(new!(JointDecision::ContextFailure {
-            reason: JointContextFailure::Prescription
-        }));
-    }
-    let Ok(left_evidence) = recognize_rafsi_at(left, left_kind, cancellation)? else {
-        return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::LeftProduction
-        }));
-    };
-    if left_evidence.hyphen != hyphen {
-        return Ok(new!(JointDecision::Blocked {
-            reason: JointBlockReason::LeftProduction
-        }));
-    }
-    Ok(new!(JointDecision::Joined {
-        hyphen,
-        evidence: new!(JointEvidence {
-            left: left_evidence,
-            right: right_evidence
-        })
     }))
 }
 

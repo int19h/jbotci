@@ -1,5 +1,6 @@
 //! Immutable intended boundaries for construction and local joint diagnosis.
 
+use super::name::{NameJointConvention, join_name_with_convention};
 use super::*;
 
 #[invariant(true)]
@@ -70,15 +71,31 @@ impl<'a> RafsiPlan<'a> {
         index: usize,
         cancellation: &CancellationToken,
     ) -> Result<JointDecision<'a>, crate::MorphologyError> {
+        self.diagnose_joint_with_name_convention(
+            index,
+            NameJointConvention::Construction,
+            cancellation,
+        )
+    }
+
+    #[requires(index + 1 < self.pieces.len())]
+    #[ensures(true)]
+    fn diagnose_joint_with_name_convention(
+        &self,
+        index: usize,
+        convention: NameJointConvention,
+        cancellation: &CancellationToken,
+    ) -> Result<JointDecision<'a>, crate::MorphologyError> {
         let left = self.context(index);
         let right = self.context(index + 1);
         if self.domain == RafsiDomain::DirectName {
-            join_name_rafsi_in_context(
+            join_name_with_convention(
                 &left,
                 self.pieces[index].kind,
                 &right,
                 self.pieces[index + 1].kind,
                 self.pieces[index].constraint,
+                convention,
                 cancellation,
             )
         } else {
@@ -127,6 +144,26 @@ pub fn recognize_rafsi_plan<'a>(
     plan: &RafsiPlan<'a>,
     cancellation: &CancellationToken,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
+    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, cancellation)
+}
+
+/// Read the canonical name plan, including its established r/n omission.
+#[requires(plan.domain == RafsiDomain::DirectName)]
+#[ensures(true)]
+pub fn recognize_name_plan<'a>(
+    plan: &RafsiPlan<'a>,
+    cancellation: &CancellationToken,
+) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
+    recognize_plan_with_name_convention(plan, NameJointConvention::Reading, cancellation)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recognize_plan_with_name_convention<'a>(
+    plan: &RafsiPlan<'a>,
+    convention: NameJointConvention,
+    cancellation: &CancellationToken,
+) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
     if !matches!(
         plan.pieces.last().unwrap().constraint,
         NameHyphenConstraint::Generated
@@ -135,7 +172,7 @@ pub fn recognize_rafsi_plan<'a>(
     }
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
-        let decision = plan.diagnose_joint(index, cancellation)?;
+        let decision = plan.diagnose_joint_with_name_convention(index, convention, cancellation)?;
         let data!(JointDecision::Joined { evidence, .. }) = decision.into_data() else {
             return Ok(None);
         };
@@ -224,6 +261,129 @@ pub fn recognize_added_s_name<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn name_reading_omits_only_the_initial_rn_hyphen_before_r() {
+        for (left, kind, written, right, right_kind, reading, construction) in [
+            (
+                "bau",
+                RafsiFormKind::DiphthongCvv,
+                "",
+                "rok",
+                RafsiFormKind::Cvc,
+                true,
+                false,
+            ),
+            (
+                "bau",
+                RafsiFormKind::DiphthongCvv,
+                "n",
+                "rok",
+                RafsiFormKind::Cvc,
+                true,
+                true,
+            ),
+            (
+                "bau",
+                RafsiFormKind::DiphthongCvv,
+                "",
+                "baj",
+                RafsiFormKind::Cvc,
+                false,
+                false,
+            ),
+            (
+                "klam",
+                RafsiFormKind::Long,
+                "",
+                "rakt",
+                RafsiFormKind::Long,
+                false,
+                false,
+            ),
+            (
+                "spageti",
+                RafsiFormKind::Extended {
+                    kind: ExtendedRafsiKind::BrivlaHead,
+                },
+                "",
+                "rakt",
+                RafsiFormKind::Long,
+                false,
+                false,
+            ),
+            (
+                "ku'ark",
+                RafsiFormKind::Extended {
+                    kind: ExtendedRafsiKind::FuhivlaOnset,
+                },
+                "",
+                "rakt",
+                RafsiFormKind::Long,
+                false,
+                false,
+            ),
+            (
+                "sel",
+                RafsiFormKind::Cvc,
+                "y",
+                "baj",
+                RafsiFormKind::Cvc,
+                false,
+                false,
+            ),
+            (
+                "sel",
+                RafsiFormKind::Cvc,
+                "",
+                "baj",
+                RafsiFormKind::Cvc,
+                true,
+                true,
+            ),
+        ] {
+            let spelling = format!("{left}{written}{right}");
+            let chars = spelling.chars().collect::<Vec<_>>();
+            let start = left.len() + written.len();
+            let pieces = [
+                new!(RafsiLayout {
+                    start: 0,
+                    body_end: left.len(),
+                    hyphen_end: start,
+                    kind,
+                    constraint: NameHyphenConstraint::Generated
+                }),
+                new!(RafsiLayout {
+                    start,
+                    body_end: chars.len(),
+                    hyphen_end: chars.len(),
+                    kind: right_kind,
+                    constraint: NameHyphenConstraint::Generated
+                }),
+            ];
+            let plan = new!(RafsiPlan {
+                phonemes: chars.as_slice(),
+                pieces: pieces.as_slice(),
+                domain: RafsiDomain::DirectName
+            });
+            assert_eq!(
+                recognize_name_plan(&plan, &CancellationToken::never())
+                    .unwrap()
+                    .is_some(),
+                reading,
+                "read {spelling}"
+            );
+            assert_eq!(
+                recognize_rafsi_plan(&plan, &CancellationToken::never())
+                    .unwrap()
+                    .is_some(),
+                construction,
+                "build {spelling}"
+            );
+        }
+    }
 
     #[test]
     #[requires(true)]

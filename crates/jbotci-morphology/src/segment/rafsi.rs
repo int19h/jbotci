@@ -5,6 +5,12 @@ use super::*;
 use bityzba::{ensures, expensive_invariant};
 use jbotci_interrupt::CancellationToken;
 
+mod search;
+pub use search::*;
+mod reader;
+pub use reader::*;
+mod candidate;
+pub use candidate::*;
 mod name;
 pub use name::*;
 mod plan;
@@ -507,8 +513,11 @@ pub fn recognize_rafsi_at<'a>(
     let body_matches = match kind {
         RafsiFormKind::Cvc => cvc_rafsi_end(chars, start) == Some(body_end),
         RafsiFormKind::Ccv => ccv_rafsi_end(chars, start) == Some(body_end),
-        RafsiFormKind::DiphthongCvv | RafsiFormKind::ApostropheCvv => {
-            cvv_rafsi_base_ends(chars, start).contains(&body_end)
+        RafsiFormKind::DiphthongCvv => {
+            body_end == start + 3 && cvv_rafsi_base_ends(chars, start).contains(&body_end)
+        }
+        RafsiFormKind::ApostropheCvv => {
+            body_end == start + 4 && cvv_rafsi_base_ends(chars, start).contains(&body_end)
         }
         RafsiFormKind::Long => long_rafsi_ends(chars, start).contains(&body_end),
         RafsiFormKind::FinalGismu => is_gismu_slice(chars, start, body_end),
