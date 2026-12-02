@@ -31,6 +31,18 @@ pub(crate) fn render(
     Ok(output.into_string().expect("JSON rendering writes UTF-8"))
 }
 
+/// Count the JSON string body bytes produced by `serde_json` until `room` is passed.
+///
+/// The surrounding double quotes are excluded from the returned count.
+#[requires(true)]
+#[ensures(ret.is_none_or(|len| len <= room))]
+pub(crate) fn json_string_body_len_within(text: &str, room: usize) -> Option<usize> {
+    let mut sink = crate::styled::CountingSink::limited(room.saturating_add(2));
+    serde_json::to_writer(&mut sink, text).ok()?;
+    let body = sink.count().checked_sub(2)?;
+    (body <= room).then_some(body)
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn colored<W: Write>(
@@ -326,6 +338,6 @@ fn open_object<'a>(
 
 #[requires(true)]
 #[ensures(true)]
-fn json_io_error(error: serde_json::Error) -> io::Error {
+pub(crate) fn json_io_error(error: serde_json::Error) -> io::Error {
     io::Error::new(error.io_error_kind().unwrap_or(io::ErrorKind::Other), error)
 }

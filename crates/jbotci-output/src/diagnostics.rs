@@ -60,6 +60,44 @@ pub fn render_diagnostics(
     )
 }
 
+/// Bytes of line records the renderer allocates before it folds.
+///
+/// `LineInfo` is a borrowed string and four `usize` fields: 16 + 32 = 48.
+/// `AnnotatedLineInfo` is a borrowed string, one `usize`, one `Vec`, and one `bool`:
+/// 16 + 8 + 24 + 1, padded to 56.
+/// Both vectors exist before folding drops unannotated lines.
+const DIAGNOSTIC_LINE_RECORD_BYTES: usize = 48 + 56;
+
+#[requires(true)]
+#[ensures(ret >= 1)]
+fn diagnostic_line_count(source: &str) -> usize {
+    if source.is_empty() {
+        return 1;
+    }
+    let newlines = source.bytes().filter(|byte| *byte == b'\n').count();
+    if source.as_bytes().last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
+#[requires(true)]
+#[ensures(!unlimited || !ret)]
+#[ensures(remaining == usize::MAX -> !ret)]
+fn diagnostic_source_exceeds_budget(source: &str, remaining: usize, unlimited: bool) -> bool {
+    if unlimited || remaining == usize::MAX {
+        return false;
+    }
+    if source.len() > remaining {
+        return true;
+    }
+    match diagnostic_line_count(source).checked_mul(DIAGNOSTIC_LINE_RECORD_BYTES) {
+        Some(bytes) => bytes > remaining,
+        None => true,
+    }
+}
+
 #[requires(!source_label.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn render_diagnostics_with_limit(
@@ -69,12 +107,42 @@ pub fn render_diagnostics_with_limit(
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
+    if diagnostics.is_empty() {
+        return Ok(String::new());
+    }
     let renderer = diagnostic_renderer(options);
     let mut output = OutputBudget::new(limit).writer();
+    let source_label = crate::styled::escape_terminal_field(source_label);
+    let unlimited = limit.get() == usize::MAX;
     for diagnostic in diagnostics {
         let remaining =
             ByteLimit::new(output.remaining()).ok_or_else(|| OutputError::Limit { limit })?;
-        let group = diagnostic_group(source_label, source, diagnostic, options, remaining)?;
+        if diagnostic_source_exceeds_budget(source, remaining.get(), unlimited) {
+            return Err(OutputError::Limit { limit });
+        }
+        let message = crate::styled::escape_terminal_field(&diagnostic.message);
+        let code = crate::styled::escape_terminal_field(&diagnostic.code);
+        let notes = diagnostic
+            .notes
+            .iter()
+            .map(|note| crate::styled::escape_terminal_note(note))
+            .collect::<Vec<_>>();
+        let label_messages = diagnostic
+            .labels
+            .iter()
+            .map(|label| crate::styled::escape_terminal_field(&label.message))
+            .collect::<Vec<_>>();
+        let group = diagnostic_group(
+            source_label.as_ref(),
+            source,
+            diagnostic,
+            &label_messages,
+            message.as_ref(),
+            code.as_ref(),
+            &notes,
+            options,
+            remaining,
+        )?;
         renderer
             .render_into(&[group], &mut output, remaining.get())
             .map_err(|_| OutputError::Limit { limit })?;
@@ -95,27 +163,32 @@ fn diagnostic_group<'diagnostic>(
     source_label: &'diagnostic str,
     source: &'diagnostic str,
     diagnostic: &'diagnostic Diagnostic,
+    label_messages: &'diagnostic [Cow<'diagnostic, str>],
+    message: &'diagnostic str,
+    code: &'diagnostic str,
+    notes: &'diagnostic [Cow<'diagnostic, str>],
     options: DiagnosticRenderOptions,
     limit: ByteLimit,
 ) -> Result<Group<'diagnostic>, OutputError> {
-    let annotations = diagnostic
-        .labels
-        .iter()
-        .map(annotation_for_label)
-        .collect::<Vec<_>>();
     let snippet = Snippet::source(source)
         .line_start(1)
         .path(source_label)
-        .annotations(annotations);
+        .annotations(
+            diagnostic
+                .labels
+                .iter()
+                .zip(label_messages)
+                .map(|(label, label_message)| annotation_for_label(label, label_message.as_ref())),
+        );
     let mut group = Group::with_title(
         severity_level(diagnostic.severity)
-            .primary_title(&diagnostic.message)
-            .id(&diagnostic.code),
+            .primary_title(message)
+            .id(code),
     )
     .element(snippet);
 
-    for note in &diagnostic.notes {
-        group = group.element(Level::NOTE.message(note));
+    for note in notes {
+        group = group.element(Level::NOTE.message(note.as_ref()));
     }
     let mut remaining = limit.get();
     for note in &diagnostic.styled_notes {
@@ -124,6 +197,7 @@ fn diagnostic_group<'diagnostic>(
                 ByteLimit::new(remaining).ok_or_else(|| OutputError::Limit { limit })?;
             let rendered = render_styled_note_with_limit(note, options, note_limit)
                 .map_err(|error| OutputError::from_render_io(error, limit))?;
+            let rendered = crate::styled::normalize_terminal_breaks(&rendered).into_owned();
             remaining -= rendered.len();
             group = group.element(Level::NOTE.message(rendered));
         }
@@ -150,10 +224,10 @@ fn diagnostic_renderer(options: DiagnosticRenderOptions) -> Renderer {
 
 #[requires(true)]
 #[ensures(true)]
-fn annotation_for_label(label: &DiagnosticLabel) -> Annotation<'_> {
+fn annotation_for_label<'a>(label: &'a DiagnosticLabel, message: &'a str) -> Annotation<'a> {
     annotation_kind(label.primary)
         .span(label_span(label))
-        .label(&label.message)
+        .label(message)
 }
 
 #[requires(true)]
@@ -224,39 +298,52 @@ fn render_wrapped_segment(
 ) -> std::io::Result<()> {
     let text = &segment.text;
     let mut start = 0;
+    let mut index = 0;
     let mut whitespace = None;
-    for (index, character) in text.char_indices() {
-        if character == '\n' {
-            if start != index {
+    while index < text.len() {
+        let character = text[index..].chars().next().expect("utf-8 character");
+        let character_len = character.len_utf8();
+        if character == '\n' || character == '\r' {
+            let (content_end, consumed, ending) =
+                if character == '\r' && text.as_bytes().get(index + 1) == Some(&b'\n') {
+                    (index, 2, "\r\n")
+                } else if character == '\n' {
+                    (index, 1, "\n")
+                } else {
+                    (index, 1, "\r")
+                };
+            if start != content_end {
                 push_soft_run(
                     rendered,
                     line_width,
                     line_text,
                     segment.role,
-                    &text[start..index],
+                    &text[start..content_end],
                     color,
                     wrap_width,
                 )?;
             }
-            push_hard_break(rendered, line_width, line_text)?;
-            start = index + 1;
+            push_hard_break(rendered, line_width, line_text, ending)?;
+            index += consumed;
+            start = index;
             whitespace = None;
-        } else {
-            let next_whitespace = character.is_whitespace();
-            if whitespace.is_some_and(|old| old != next_whitespace) {
-                push_soft_run(
-                    rendered,
-                    line_width,
-                    line_text,
-                    segment.role,
-                    &text[start..index],
-                    color,
-                    wrap_width,
-                )?;
-                start = index;
-            }
-            whitespace = Some(next_whitespace);
+            continue;
         }
+        let next_whitespace = character.is_whitespace();
+        if whitespace.is_some_and(|old| old != next_whitespace) {
+            push_soft_run(
+                rendered,
+                line_width,
+                line_text,
+                segment.role,
+                &text[start..index],
+                color,
+                wrap_width,
+            )?;
+            start = index;
+        }
+        whitespace = Some(next_whitespace);
+        index += character_len;
     }
     if start != text.len() {
         push_soft_run(
@@ -284,7 +371,9 @@ fn push_soft_run(
     wrap_width: usize,
 ) -> std::io::Result<()> {
     let visible_text = visible_segment_text(role, text, color, rendered.remaining())?;
-    let run_width = UnicodeWidthStr::width(visible_text.as_ref());
+    let blank = visible_text.chars().all(char::is_whitespace);
+    let escaped = crate::styled::escape_terminal_controls(visible_text.as_ref());
+    let run_width = UnicodeWidthStr::width(escaped.as_ref());
     if text.chars().all(char::is_whitespace) {
         if *line_width == 0 || *line_width + run_width <= wrap_width {
             push_visible_run(
@@ -292,9 +381,10 @@ fn push_soft_run(
                 line_width,
                 line_text,
                 role,
-                visible_text.as_ref(),
+                escaped.as_ref(),
                 color,
                 run_width,
+                blank,
             )?;
         } else {
             push_auto_break(rendered, line_width, line_text)?;
@@ -312,9 +402,10 @@ fn push_soft_run(
         line_width,
         line_text,
         role,
-        visible_text.as_ref(),
+        escaped.as_ref(),
         color,
         run_width,
+        blank,
     )
 }
 
@@ -337,8 +428,9 @@ fn push_visible_run(
     visible_text: &str,
     color: bool,
     width: usize,
+    blank: bool,
 ) -> std::io::Result<()> {
-    if !color {
+    if !color || blank {
         rendered.write_all(visible_text.as_bytes())?;
     } else {
         match role {
@@ -362,14 +454,15 @@ fn push_visible_run(
     Ok(())
 }
 
-#[requires(true)]
+#[requires(line_ending == "\n" || line_ending == "\r\n" || line_ending == "\r")]
 #[ensures(*line_width == 0 && line_text.is_empty() || ret.is_err())]
 fn push_hard_break(
     rendered: &mut BudgetedWriter,
     line_width: &mut usize,
     line_text: &mut String,
+    line_ending: &str,
 ) -> std::io::Result<()> {
-    rendered.write_all(b"\n")?;
+    rendered.write_all(line_ending.as_bytes())?;
     *line_width = 0;
     line_text.clear();
     Ok(())
@@ -399,35 +492,39 @@ fn visible_segment_text<'text>(
     remaining: usize,
 ) -> std::io::Result<Cow<'text, str>> {
     match (color, role) {
-        (false, DiagnosticTextRole::SpecificWord) => {
-            let limit = ByteLimit::new(remaining).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "diagnostic byte limit reached",
-                )
-            })?;
-            Ok(Cow::Owned(crate::budget::bounded_format(
-                format_args!("{{{text}}}"),
-                limit,
-            )?))
-        }
-        (true, DiagnosticTextRole::WordCategory) => {
-            let limit = ByteLimit::new(remaining).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "diagnostic byte limit reached",
-                )
-            })?;
-            let mut lowercase = OutputBudget::new(limit).writer();
-            for character in text.chars().flat_map(char::to_lowercase) {
-                let mut bytes = [0; 4];
-                lowercase.write_all(character.encode_utf8(&mut bytes).as_bytes())?;
-            }
-            Ok(Cow::Owned(
-                lowercase.into_string().expect("lowercase text is UTF-8"),
-            ))
+        (false, DiagnosticTextRole::SpecificWord) | (true, DiagnosticTextRole::WordCategory) => {
+            let owned = crate::styled::write_twice_into_string(Some(remaining), |writer| {
+                write_visible_segment(writer, role, text, color)
+            })
+            .map_err(|_| note_byte_limit())?;
+            Ok(Cow::Owned(owned))
         }
         _ => Ok(Cow::Borrowed(text)),
+    }
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn write_visible_segment(
+    writer: &mut (impl Write + ?Sized),
+    role: DiagnosticTextRole,
+    text: &str,
+    color: bool,
+) -> std::io::Result<()> {
+    match (color, role) {
+        (false, DiagnosticTextRole::SpecificWord) => {
+            writer.write_all(b"{")?;
+            writer.write_all(text.as_bytes())?;
+            writer.write_all(b"}")
+        }
+        (true, DiagnosticTextRole::WordCategory) => {
+            let mut utf8 = [0u8; 4];
+            for character in text.chars().flat_map(char::to_lowercase) {
+                writer.write_all(character.encode_utf8(&mut utf8).as_bytes())?;
+            }
+            Ok(())
+        }
+        _ => writer.write_all(text.as_bytes()),
     }
 }
 
@@ -442,12 +539,24 @@ fn continuation_indent(line_text: &str) -> String {
     let leading_spaces = &line_text[..leading_spaces_len];
     let rest = &line_text[leading_spaces_len..];
     if rest.starts_with("- ") {
-        format!("{leading_spaces}  ")
+        let mut owned = String::with_capacity(leading_spaces.len().saturating_add(2));
+        owned.push_str(leading_spaces);
+        owned.push_str("  ");
+        owned
     } else if !leading_spaces.is_empty() {
         leading_spaces.to_owned()
     } else {
         "  ".to_owned()
     }
+}
+
+#[requires(true)]
+#[ensures(ret.kind() == std::io::ErrorKind::FileTooLarge)]
+fn note_byte_limit() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::FileTooLarge,
+        "diagnostic byte limit reached",
+    )
 }
 
 #[requires(terminal_width > 0)]
@@ -1055,5 +1164,317 @@ mod tests {
                 std::io::ErrorKind::FileTooLarge
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn empty_diagnostics_skip_a_long_source() {
+        let source = " ".repeat(1_000_000);
+        let options = new!(DiagnosticRenderOptions {
+            color: false,
+            detail: DiagnosticDetailMode::Summary,
+            glyphs: GlyphStyle::default(),
+            terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+        });
+        let rendered = render_diagnostics("<input>", &source, &[], options).expect("empty");
+        assert_eq!(rendered, "");
+        let limited = render_diagnostics_with_limit(
+            "<input>",
+            &source,
+            &[],
+            options,
+            ByteLimit::new(32).expect("positive limit"),
+        )
+        .expect("empty diagnostics do not read the source budget");
+        assert_eq!(limited, "");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_source_longer_than_the_budget_is_refused_before_the_snippet() {
+        // One line costs 48 + 56 = 104 record bytes, which is under this budget.
+        // The source itself is longer than the budget, so the length check is the one that fires.
+        let source = "a".repeat(200);
+        let diagnostic = primary_on_first_byte(&source);
+        let options = plain_options();
+        let limited = render_diagnostics_with_limit(
+            "<input>",
+            &source,
+            &[diagnostic],
+            options,
+            ByteLimit::new(150).expect("positive limit"),
+        );
+        assert!(
+            matches!(limited, Err(OutputError::Limit { .. })),
+            "{limited:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn many_lines_are_refused_when_their_records_exceed_the_budget() {
+        // `LineInfo` is 48 bytes and `AnnotatedLineInfo` is 56. The product is 104 per line.
+        // The source is shorter than the budget. Twenty lines cost 2,080 record bytes.
+        let source = format!("a{}", "\n".repeat(20));
+        assert!(source.len() <= 104);
+        let diagnostic = primary_on_first_byte(&source);
+        let options = plain_options();
+        let limited = render_diagnostics_with_limit(
+            "<input>",
+            &source,
+            &[diagnostic],
+            options,
+            ByteLimit::new(104).expect("positive limit"),
+        );
+        assert!(
+            matches!(limited, Err(OutputError::Limit { .. })),
+            "{limited:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn local_rendering_does_not_apply_the_server_line_budget() {
+        let long_source = "a".repeat(200);
+        let many_lines = format!("a{}", "\n".repeat(20));
+        let options = plain_options();
+        for source in [&long_source, &many_lines] {
+            let rendered =
+                render_diagnostics("<input>", source, &[primary_on_first_byte(source)], options)
+                    .expect("local render");
+            assert!(rendered.contains('a'), "{rendered}");
+            assert!(!matches!(
+                render_diagnostics_with_limit(
+                    "<input>",
+                    source,
+                    &[primary_on_first_byte(source)],
+                    options,
+                    ByteLimit::new(usize::MAX).expect("positive limit"),
+                ),
+                Err(OutputError::Limit { .. })
+            ));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_short_limit_stops_a_long_unannotated_source() {
+        let mut source = String::from("mi klama\n");
+        source.push_str(&" ".repeat(1_000_000));
+        source.push_str("SENTINEL_UNANNOTATED");
+        let span =
+            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), &source, 0, 2)
+                .expect("span on mi");
+        let diagnostic = Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticPhase::Syntax,
+            "syntax.sample".to_owned(),
+            "sample".to_owned(),
+            vec![DiagnosticLabel::new(span, "here".to_owned(), true)],
+            Vec::new(),
+            None,
+        );
+        let options = plain_options();
+        let rendered = render_diagnostics("<input>", &source, &[diagnostic.clone()], options)
+            .expect("local render of a long source");
+        assert!(rendered.len() < 10_000, "{}", rendered.len());
+        assert!(rendered.contains("mi klama"), "{rendered}");
+        assert!(!rendered.contains("SENTINEL_UNANNOTATED"), "{rendered}");
+        let limited = render_diagnostics_with_limit(
+            "<input>",
+            &source,
+            &[diagnostic],
+            options,
+            ByteLimit::new(32).expect("positive limit"),
+        );
+        assert!(
+            matches!(limited, Err(OutputError::Limit { .. })),
+            "{limited:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn single_line_fields_escape_breaks_and_notes_keep_both_words() {
+        let source = "mi";
+        let span = source_span_from_byte_offsets(
+            Some(SourceId("<input>".to_owned())),
+            source,
+            0,
+            source.len(),
+        )
+        .expect("span on mi");
+        let diagnostic = Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticPhase::Syntax,
+            "code\rX".to_owned(),
+            "msg\nY".to_owned(),
+            vec![DiagnosticLabel::new(span, "lab\rel".to_owned(), true)],
+            vec!["note\rline".to_owned()],
+            None,
+        )
+        .with_styled_notes(vec![DiagnosticStyledNote::new(
+            DiagnosticNoteMode::Summary,
+            vec![DiagnosticTextSegment::new(
+                DiagnosticTextRole::Plain,
+                "wide\rpart".to_owned(),
+            )],
+        )]);
+        let rendered =
+            render_diagnostics("bad\r\nFAKE.loj", source, &[diagnostic], plain_options())
+                .expect("escaped diagnostic");
+        assert!(!rendered.contains('\r'), "{rendered:?}");
+        assert!(rendered.contains("bad\\u{d}\\u{a}FAKE.loj"), "{rendered:?}");
+        assert!(rendered.contains("code\\u{d}X"), "{rendered:?}");
+        assert!(rendered.contains("msg\\u{a}Y"), "{rendered:?}");
+        assert!(rendered.contains("lab\\u{d}el"), "{rendered:?}");
+        assert!(rendered.contains("note"), "{rendered:?}");
+        assert!(rendered.contains("line"), "{rendered:?}");
+        assert!(rendered.contains("wide"), "{rendered:?}");
+        assert!(rendered.contains("part"), "{rendered:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn styled_notes_reset_before_crlf_and_keep_blank_lines_bare() {
+        let note = DiagnosticStyledNote::new(
+            DiagnosticNoteMode::Summary,
+            vec![DiagnosticTextSegment::new(
+                DiagnosticTextRole::Construct,
+                "hello\r\n\r\nworld".to_owned(),
+            )],
+        );
+        let rendered = render_styled_note(
+            &note,
+            new!(DiagnosticRenderOptions {
+                color: true,
+                detail: DiagnosticDetailMode::Summary,
+                glyphs: GlyphStyle::default(),
+                terminal_width: 80,
+            }),
+        );
+        assert!(
+            rendered
+                .lines()
+                .all(|line| line.is_empty() || line.ends_with("\x1b[39m")),
+            "{rendered:?}"
+        );
+        assert_eq!(rendered.lines().nth(1), Some(""), "{rendered:?}");
+        assert!(!rendered.contains("\r\x1b"), "{rendered:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn styled_notes_leave_whitespace_lines_and_lone_cr_unstyled() {
+        let note = DiagnosticStyledNote::new(
+            DiagnosticNoteMode::Summary,
+            vec![DiagnosticTextSegment::new(
+                DiagnosticTextRole::Construct,
+                "hello\n   \n\t\nworld\rwide".to_owned(),
+            )],
+        );
+        let rendered = render_styled_note(
+            &note,
+            new!(DiagnosticRenderOptions {
+                color: true,
+                detail: DiagnosticDetailMode::Summary,
+                glyphs: GlyphStyle::default(),
+                terminal_width: 80,
+            }),
+        );
+        let mut lines = Vec::new();
+        let mut rest = rendered.as_str();
+        while let Some(index) = rest.find(['\n', '\r']) {
+            lines.push(&rest[..index]);
+            let width = if rest.as_bytes().get(index) == Some(&b'\r')
+                && rest.as_bytes().get(index + 1) == Some(&b'\n')
+            {
+                2
+            } else {
+                1
+            };
+            rest = &rest[index + width..];
+        }
+        lines.push(rest);
+        assert_eq!(
+            lines,
+            [
+                "\x1b[97mhello\x1b[39m",
+                "   ",
+                "\t",
+                "\x1b[97mworld\x1b[39m",
+                "\x1b[97mwide\x1b[39m"
+            ]
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn styled_notes_escape_controls_in_both_modes() {
+        let note = DiagnosticStyledNote::new(
+            DiagnosticNoteMode::Summary,
+            vec![DiagnosticTextSegment::new(
+                DiagnosticTextRole::Construct,
+                "a\u{1b}b\u{07}\u{7f}\u{9f}".to_owned(),
+            )],
+        );
+        for color in [false, true] {
+            let rendered = render_styled_note(
+                &note,
+                new!(DiagnosticRenderOptions {
+                    color,
+                    detail: DiagnosticDetailMode::Summary,
+                    glyphs: GlyphStyle::default(),
+                    terminal_width: 80,
+                }),
+            );
+            assert!(
+                rendered.contains("a\\u{1b}b\\u{7}\u{7f}\u{9f}"),
+                "{rendered:?}"
+            );
+            assert!(rendered.contains('\u{7f}'), "{rendered:?}");
+            assert!(rendered.contains('\u{9f}'), "{rendered:?}");
+            if !color {
+                assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_options() -> DiagnosticRenderOptions {
+        new!(DiagnosticRenderOptions {
+            color: false,
+            detail: DiagnosticDetailMode::Summary,
+            glyphs: GlyphStyle::Ascii,
+            terminal_width: DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+        })
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(ret.labels.iter().any(|label| label.primary))]
+    fn primary_on_first_byte(source: &str) -> Diagnostic {
+        let end = source.chars().next().expect("source byte").len_utf8();
+        let span =
+            source_span_from_byte_offsets(Some(SourceId("<input>".to_owned())), source, 0, end)
+                .expect("span on the first byte");
+        Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticPhase::Syntax,
+            "syntax.sample".to_owned(),
+            "sample".to_owned(),
+            vec![DiagnosticLabel::new(span, "here".to_owned(), true)],
+            Vec::new(),
+            None,
+        )
     }
 }

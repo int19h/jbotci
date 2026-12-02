@@ -4351,7 +4351,9 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     let node = NodeRef::#ident(self);
                     visitor.enter_node(node);
-                    #(#visits)*
+                    if visitor.should_descend(node) {
+                        #(#visits)*
+                    }
                     visitor.exit_node(node);
                 })
             }
@@ -4428,7 +4430,9 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
                             visitor.enter_node(node);
-                            #(#visits)*
+                            if visitor.should_descend(node) {
+                                #(#visits)*
+                            }
                             visitor.exit_node(node);
                         }
                     };
@@ -4481,7 +4485,9 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
                         #pattern => {
                             let node = NodeRef::#node_ref_variant(self);
                             visitor.enter_node(node);
-                            #(#visits)*
+                            if visitor.should_descend(node) {
+                                #(#visits)*
+                            }
                             visitor.exit_node(node);
                         }
                     };

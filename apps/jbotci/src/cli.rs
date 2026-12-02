@@ -153,6 +153,32 @@ fn run_cli_with_color_policy_and_terminal_widths_and_progress<WOut: Write, WErr:
     )
 }
 
+/// Run one parsed command with `stdin_text` instead of the process stdin.
+///
+/// The caller passes no positional text, so the source label is `<stdin>`.
+#[requires(diagnostic_terminal_width > 0)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+pub(super) fn run_cli_with_stdin_text<WOut: Write, WErr: Write>(
+    cli: Cli,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+    color_policy: CliColorPolicy,
+    diagnostic_terminal_width: usize,
+    stdin_text: &str,
+) -> Result<CliStatus> {
+    let color_policy = color_policy.with_choice(cli.color);
+    run_cli_command(
+        cli.command,
+        stdout,
+        stderr,
+        color_policy,
+        diagnostic_terminal_width,
+        None,
+        CliProgressPolicy::disabled(),
+        Some(stdin_text),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 #[requires(diagnostic_terminal_width > 0)]
 #[requires(output_terminal_width.is_none_or(|width| width > 0))]
@@ -399,4 +425,109 @@ fn trace_text_input_reads_stdin(
     let mut normalized_text = text.to_owned();
     normalize_trace_text_input(&mut normalized_trace, file, &mut normalized_text);
     file.is_none() && normalized_text.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    #[allow(unused_imports)]
+    use bityzba::{ensures, new, requires};
+    use jbotci_jvozba::JvozbaBuildLimits;
+    use jbotci_output::budget::{ByteLimit, RenderLimits};
+
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlasei_raw_compact_probe_fits_between_printed_size_and_old_json_charge() {
+        let stdin_text = format!("mi {} klama", "\u{0001}".repeat(1000));
+        let cli = Cli::try_parse_from([
+            "jbotci",
+            "--color=never",
+            "vlasei",
+            "--turtai",
+            "raw",
+            "--indent",
+            "0",
+        ])
+        .expect("vlasei CLI args parse");
+        let mut unrestricted_stdout = Vec::new();
+        let mut unrestricted_stderr = Vec::new();
+        let status = run_cli_with_stdin_text(
+            cli.clone(),
+            &mut unrestricted_stdout,
+            &mut unrestricted_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            &stdin_text,
+        )
+        .expect("unrestricted vlasei raw run succeeds");
+        assert_eq!(status, CliStatus::Failure);
+        let printed_len = unrestricted_stdout.len();
+        // Each U+0001 cost 6 bytes under the old JSON charge (6,000+ bytes) vs
+        // 5 bytes under Rust Debug (`\u{1}`), so the printed output is strictly
+        // smaller than the old JSON charge.
+        assert!(printed_len < 6_000, "unexpected printed size {printed_len}");
+
+        let limit = ByteLimit::new((printed_len + 6_000) / 2).expect("positive limit");
+        let limits = ToolExecutionLimits {
+            render: RenderLimits::new(limit, limit),
+            entries: NonZeroUsize::new(8).expect("positive count"),
+            jvozba: JvozbaBuildLimits::unlimited(),
+            diagram: new!(jbotci_gentufa::GentufaRenderLimits {
+                max_blocks: 64,
+                max_columns: 64,
+                max_pixels: 4_000_000,
+                max_bytes: 4_000_000,
+            }),
+        };
+        let mut bounded_stdout = Vec::new();
+        let mut bounded_stderr = Vec::new();
+        let bounded_status = run_cli_command_with_tool_context(
+            cli.command.clone(),
+            &mut bounded_stdout,
+            &mut bounded_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            None,
+            CliProgressPolicy::disabled(),
+            Some(&stdin_text),
+            None,
+            Some(&limits),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("vlasei raw compact output must fit a limit between printed size and old charge");
+        assert_eq!(bounded_status, CliStatus::Failure);
+        assert_eq!(bounded_stdout, unrestricted_stdout);
+
+        let too_small = ByteLimit::new(printed_len - 1).expect("positive smaller limit");
+        let tight_limits = ToolExecutionLimits {
+            render: RenderLimits::new(too_small, too_small),
+            ..limits
+        };
+        let mut tight_stdout = Vec::new();
+        let mut tight_stderr = Vec::new();
+        let error = run_cli_command_with_tool_context(
+            cli.command,
+            &mut tight_stdout,
+            &mut tight_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            None,
+            CliProgressPolicy::disabled(),
+            Some(&stdin_text),
+            None,
+            Some(&tight_limits),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect_err("a limit below the printed raw output must fail");
+        assert!(
+            error
+                .downcast_ref::<jbotci_output::OutputError>()
+                .is_some_and(|err| matches!(err, jbotci_output::OutputError::Limit { .. })),
+            "expected OutputError::Limit, got: {error:?}"
+        );
+    }
 }

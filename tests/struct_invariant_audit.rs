@@ -32,10 +32,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "unit serde MapAccess visitor decoding tagged GentufaBracketFragment objects without Content buffering",
     ),
     (
-        "crates/jbotci-output/src/tree.rs:LeadingIMarkerValue",
-        "transient container holding already-rendered TreeValue parts of a leading paragraph marker",
-    ),
-    (
         "crates/jbotci-semantics/src/references.rs:MaxPlaceFrame",
         "iterative traversal frame accumulating max numbered place indices over frame links",
     ),
@@ -2402,6 +2398,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/lib.rs:ReleasedSlot",
         "zero-sized private token marking a drop-time Released recovery slot",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:SkippingVisitor",
+        "tree macro test visitor stores a skip filter and collected traversal events",
     ),
     (
         "crates/jbotci-tree/src/lib.rs:TreePath",

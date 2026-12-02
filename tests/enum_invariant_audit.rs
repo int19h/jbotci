@@ -1040,6 +1040,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Plain",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
         "apps/jbotci/src/tool.rs:ToolGentufaFormat::Png",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
@@ -2238,10 +2242,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/sexpr.rs:BracketWriteStep::Siblings",
         "heap step stores the unread tail of one open bracket group",
-    ),
-    (
-        "crates/jbotci-output/src/sexpr.rs:BracketWriteStep::Space",
-        "unit heap step writes one space between bracket nodes",
     ),
     (
         "crates/jbotci-output/src/sexpr.rs:FragmentJob::Enter",

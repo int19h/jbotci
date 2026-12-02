@@ -413,6 +413,8 @@ fn rule_enter<'tokens, 'parse>(
         }
     }
     let warning_start = input.state().warning_count();
+    // A full-token byte start (see `ParserState::byte_offset_for_location`),
+    // the same kind as error and trace spans (#1174).
     let start_byte = input.state().byte_offset_for_location(start_location);
     input.state().observe_syntax_rule(name, start_byte);
     let track_recovery_branches = input.state().recovery_branch_tracking_enabled();

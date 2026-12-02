@@ -1176,6 +1176,16 @@ pub trait TreeVisitor<'tree> {
     #[ensures(true)]
     fn enter_node(&mut self, _node: Self::Node) {}
 
+    /// Return `false` to skip visiting the children of `node`.
+    ///
+    /// [`TreeNode::visit_in_order`] still calls [`Self::exit_node`] for `node`
+    /// so entered node frames remain balanced.
+    #[requires(true)]
+    #[ensures(true)]
+    fn should_descend(&mut self, _node: Self::Node) -> bool {
+        true
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn exit_node(&mut self, _node: Self::Node) {}
@@ -1716,6 +1726,110 @@ mod tests {
         let mut visitor = NodeKindVisitor::default();
         WrappedNode::Unit.visit_in_order(&mut visitor);
         assert_eq!(visitor.nodes, vec![("Unit", true)]);
+    }
+
+    #[invariant(true)]
+    #[derive(Default)]
+    struct SkippingVisitor {
+        skip_constructor: &'static str,
+        events: Vec<String>,
+    }
+
+    impl<'tree> TreeVisitor<'tree> for SkippingVisitor {
+        type Node = NodeRef<'tree>;
+        type Atom = AtomRef<'tree>;
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn enter_node(&mut self, node: Self::Node) {
+            self.events
+                .push(format!("enter:{}", node.constructor_name()));
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn should_descend(&mut self, node: Self::Node) -> bool {
+            node.constructor_name() != self.skip_constructor
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn exit_node(&mut self, node: Self::Node) {
+            self.events
+                .push(format!("exit:{}", node.constructor_name()));
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_atom(&mut self, atom: Self::Atom) {
+            let AtomRef::String(text) = atom;
+            self.events.push(format!("atom:{text}"));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn should_descend_false_skips_children_and_balances_exit_for_structs_and_enums() {
+        let mut struct_visitor = SkippingVisitor {
+            skip_constructor: "PairNode",
+            events: Vec::new(),
+        };
+        sample_pair_node().visit_in_order(&mut struct_visitor);
+        assert_eq!(
+            struct_visitor.events,
+            vec!["enter:PairNode", "exit:PairNode"]
+        );
+
+        let mut leaf_visitor = SkippingVisitor {
+            skip_constructor: "LeafNode",
+            events: Vec::new(),
+        };
+        WrappedNode::Named {
+            left: LeafNode {
+                text: "left".to_owned(),
+            },
+            right: LeafNode {
+                text: "right".to_owned(),
+            },
+        }
+        .visit_in_order(&mut leaf_visitor);
+        assert_eq!(
+            leaf_visitor.events,
+            vec![
+                "enter:Named",
+                "enter:LeafNode",
+                "exit:LeafNode",
+                "enter:LeafNode",
+                "exit:LeafNode",
+                "exit:Named",
+            ]
+        );
+
+        let mut named_visitor = SkippingVisitor {
+            skip_constructor: "Named",
+            events: Vec::new(),
+        };
+        WrappedNode::Named {
+            left: LeafNode {
+                text: "left".to_owned(),
+            },
+            right: LeafNode {
+                text: "right".to_owned(),
+            },
+        }
+        .visit_in_order(&mut named_visitor);
+        assert_eq!(named_visitor.events, vec!["enter:Named", "exit:Named"]);
+
+        let mut tuple_visitor = SkippingVisitor {
+            skip_constructor: "Tuple",
+            events: Vec::new(),
+        };
+        WrappedNode::Tuple(LeafNode {
+            text: "tuple".to_owned(),
+        })
+        .visit_in_order(&mut tuple_visitor);
+        assert_eq!(tuple_visitor.events, vec!["enter:Tuple", "exit:Tuple"]);
     }
 
     #[test]

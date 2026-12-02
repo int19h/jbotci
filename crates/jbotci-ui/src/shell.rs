@@ -32,24 +32,45 @@ pub(super) fn apply_document_meta(mut document_meta: Signal<PageMeta>, meta: Pag
 ///
 /// A page result carries the metadata its compute run derived from it, and that
 /// metadata describes the document only while the browser is still on the route
-/// it was computed for - which its canonical URL records. Deriving the document
-/// metadata rather than letting whichever effect ran last write it keeps the
-/// title and the social tags independent of effect ordering, so a result served
-/// synchronously from a cache and one awaited from the compute worker land the
-/// same way, and a route change that outruns its result falls back to the
-/// route's own metadata instead of keeping a stale page's.
+/// it was computed for - which its canonical URL records. Gentufa text-output
+/// tabs (`groups`, `plain`, `ipa`) share one parsed result, so their canonical
+/// URL is updated from the current route without re-running the parser.
+/// Deriving the document metadata rather than letting whichever effect ran last
+/// write it keeps the title and the social tags independent of effect ordering,
+/// so a result served synchronously from a cache and one awaited from the
+/// compute worker land the same way, and a route change that outruns its result
+/// falls back to the route's own metadata instead of keeping a stale page's.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!ret.canonical_url.is_empty())]
+#[expensive_ensures(ret.canonical_url == route_document_meta(base_path, location).canonical_url)]
 pub(super) fn document_meta_for_route(
     base_path: &str,
     location: &JbotciRoute,
     page_meta: Option<&PageMeta>,
 ) -> PageMeta {
     let route_meta = route_document_meta(base_path, location);
-    match page_meta {
-        Some(meta) if meta.canonical_url == route_meta.canonical_url => meta.clone(),
-        _ => route_meta,
+    let Some(meta) = page_meta else {
+        return route_meta;
+    };
+    if meta.canonical_url == route_meta.canonical_url {
+        return meta.clone();
     }
+    if let WebRoute::Gentufa(state) = &location.web_route
+        && state.output != GentufaTextOutput::Groups
+    {
+        let mut compute_state = state.clone();
+        compute_state.output = GentufaTextOutput::Groups;
+        let compute_route = JbotciRoute::from_web_route(
+            WebRoute::Gentufa(compute_state),
+            location.gentufa_text_explicit,
+        );
+        if meta.canonical_url == route_document_meta(base_path, &compute_route).canonical_url {
+            return meta.clone().with_data(data! {
+                canonical_url: route_meta.into_data().canonical_url,
+            });
+        }
+    }
+    route_meta
 }
 
 /// The metadata of the page result belonging to `route`, if that page has one.
@@ -145,7 +166,7 @@ pub(super) fn critical_startup_css() -> &'static str {
     r#"
 .app-topbar-brand-logo {
   display: block;
-  height: 1.9rem;
+  height: min(1.9rem, 11vw);
   width: auto;
 }
 
@@ -166,6 +187,10 @@ pub(super) fn critical_startup_css() -> &'static str {
 pub(super) fn AppShell() -> Element {
     use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
     let current_route_location = use_route::<JbotciRoute>();
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<Option<Navigator>>>>() {
+        slot.set(Some(navigator()));
+    }
     let route = use_signal(|| current_route_location.app_route());
     let base_path = router_base_path();
     let initial_meta_base_path = base_path.clone();
@@ -212,6 +237,8 @@ pub(super) fn AppShell() -> Element {
         show_compounds: initial_gentufa.show_compounds,
     };
     let view_mode = use_signal(move || initial_gentufa_view_mode);
+    let toolbar_layout = use_signal(|| GentufaToolbarLayout::OneRow);
+    let gentufa_output = use_signal(move || initial_gentufa.output);
     let gentufa_display = use_signal(move || initial_gentufa_display);
     let parsed_text_explicit = use_signal(move || initial_gentufa_has_text);
     let gentufa_url_write_intent = use_signal(|| GentufaUrlWriteIntent::ReplaceCurrent);
@@ -296,6 +323,7 @@ pub(super) fn AppShell() -> Element {
     let activity_indicator_visible_value = *activity_indicator_visible.read();
     let route_value = *route.read();
     let view_mode_value = *view_mode.read();
+    let gentufa_output_value = *gentufa_output.read();
     let gentufa_display_value = *gentufa_display.read();
     let parsed_text_value = parsed_text.read().clone();
     let parsed_dialect_value = parsed_dialect.read().clone();
@@ -334,6 +362,7 @@ pub(super) fn AppShell() -> Element {
             &result,
             gentufa_request.as_ref(),
             view_mode_value,
+            gentufa_output_value,
             gentufa_display_value,
             settings_value,
             &dialect_settings_value,
@@ -349,6 +378,7 @@ pub(super) fn AppShell() -> Element {
         &parsed_text_value,
         &parsed_dialect_value,
         view_mode_value,
+        gentufa_output_value,
         gentufa_display_value,
         parsed_text_explicit_value,
     );
@@ -397,6 +427,7 @@ pub(super) fn AppShell() -> Element {
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         vlacku_controls,
+        toolbar_layout,
     );
     let scroll_base_path = base_path.clone();
     let scroll_route_location = current_route_location.clone();
@@ -451,6 +482,7 @@ pub(super) fn AppShell() -> Element {
             dialect,
             parsed_dialect,
             view_mode,
+            gentufa_output,
             gentufa_display,
         );
     }));
@@ -549,6 +581,7 @@ pub(super) fn AppShell() -> Element {
             &inputs.text,
             &inputs.dialect_text,
             inputs.view_mode,
+            GentufaTextOutput::Groups,
             inputs.display,
             inputs.text_explicit,
         );
@@ -1088,6 +1121,8 @@ pub(super) fn AppShell() -> Element {
                                     base_path: base_path.clone(),
                                     view_mode,
                                     view_mode_value,
+                                    output: gentufa_output,
+                                    output_value: gentufa_output_value,
                                     display: gentufa_display,
                                     display_value: gentufa_display_value,
                                     settings: settings_value,
@@ -1095,6 +1130,7 @@ pub(super) fn AppShell() -> Element {
                                     reference_tooltip_open,
                                     activity,
                                     export_task,
+                                    toolbar_layout,
                                     page_find: page_find_context.clone(),
                                 }
                             },

@@ -535,6 +535,9 @@ const DESKTOP_EDITION_FIT_MESSAGE: &str = "edition-fit";
 const DESKTOP_VLACKU_CONTROLS_MESSAGE: &str = "vlacku-controls";
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+const DESKTOP_GENTUFA_TOOLBAR_MESSAGE: &str = "gentufa-toolbar";
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub(super) struct CuktaEditionFitMetrics {
@@ -3772,6 +3775,37 @@ pub(super) async fn compute_request_json(
     promise_to_string(js_compute_request(channel, request_json)).await
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static RECORDED_COMPUTE_CHANNELS: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn start_recording_compute_channels() {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        *channels.borrow_mut() = Some(Vec::new());
+    });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn recorded_compute_channels() -> Vec<String> {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| channels.borrow().clone().unwrap_or_default())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn stop_recording_compute_channels() {
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        *channels.borrow_mut() = None;
+    });
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[requires(!channel.is_empty())]
 #[requires(!request_json.is_empty())]
@@ -3780,6 +3814,12 @@ pub(super) async fn compute_request_json(
     channel: &str,
     request_json: &str,
 ) -> Result<String, String> {
+    #[cfg(test)]
+    RECORDED_COMPUTE_CHANNELS.with(|channels| {
+        if let Some(channels) = channels.borrow_mut().as_mut() {
+            channels.push(channel.to_owned());
+        }
+    });
     let _ = channel;
     jbotci_web_core::run_web_compute_request_json(request_json).map_err(|error| error.to_string())
 }
@@ -4343,6 +4383,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
+    gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
 ) {
     let should_install = BROWSER_STATE_HANDLERS_INSTALLED.with(|installed| {
         if installed.get() {
@@ -4442,6 +4483,7 @@ pub(super) fn install_browser_dom_handlers(
     let stylesheet_cukta_edition_release_fits = cukta_edition_release_fits;
     let stylesheet_load_closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
         if event_target_is_stylesheet_link(&event) {
+            schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
@@ -4502,6 +4544,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
+    gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
 ) {
     if DESKTOP_DOM_HANDLERS_INSTALLED.set(()).is_err() {
         return;
@@ -4548,6 +4591,12 @@ pub(super) fn install_browser_dom_handlers(
                 } catch (_error) {
                 }
             };
+            window.__jbotciGentufaToolbarNotify = () => {
+                try {
+                    dioxus.send("gentufa-toolbar");
+                } catch (_error) {
+                }
+            };
             const scheduleLayout = () => requestAnimationFrame(sendLayout);
             window.addEventListener("resize", scheduleLayout);
             window.addEventListener("load", sendLayout);
@@ -4572,6 +4621,11 @@ pub(super) fn install_browser_dom_handlers(
                 schedule_vlacku_controls_layout_measure(vlacku_controls);
                 continue;
             }
+            if message == DESKTOP_GENTUFA_TOOLBAR_MESSAGE {
+                schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
+                continue;
+            }
+            schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
@@ -4601,6 +4655,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_toc_forced_autohide: Signal<bool>,
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
+    gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
 ) {
     let _ = (
         jvozba_available,
@@ -4610,6 +4665,7 @@ pub(super) fn install_browser_dom_handlers(
         cukta_toc_forced_autohide,
         cukta_edition_release_fits,
         vlacku_controls,
+        gentufa_toolbar_layout,
     );
 }
 
