@@ -566,6 +566,10 @@ pub struct RecoveredSyntaxParse {
     pub warnings: Vec<SyntaxWarning>,
 }
 
+/// A recovered-tree result with one selected attempt's trace.
+///
+/// The trace follows the selection rules on [`SyntaxRecoveryParseAttempt`].
+/// It does not describe the whole recovery search.
 #[derive(Debug, Clone)]
 #[invariant(true)]
 pub struct RecoveredSyntaxParseAttempt {
@@ -590,6 +594,25 @@ pub enum SyntaxRecoveryParse {
     Interrupted,
 }
 
+/// A syntax result with one selected attempt's trace, not the whole recovery search.
+///
+/// Strict success returns the strict report. After strict failure, a tracked
+/// retry collects recovery checkpoints and replaces the first report.
+///
+/// A selected successful trial returns its own report, even if later trials
+/// ran before the driver selected it. Each rejected main-search trial replaces
+/// the retained report. Selected progress then replaces it with its own report.
+///
+/// Final fallback success returns its own report. Failed final fallback trials
+/// do not replace the retained report. A degraded tree returns the retained
+/// report, or the tracked retry report if no trial replaced it.
+///
+/// Interruption during strict parsing or the tracked retry returns that
+/// attempt's report. During recovery, interruption returns the retained report,
+/// which need not describe the interrupted or last attempted trial.
+///
+/// Reports are never merged. Limits and failure summaries apply to the selected
+/// attempt only. See [`TraceReport`] for probe exclusions.
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub struct SyntaxRecoveryParseAttempt {
@@ -3092,6 +3115,10 @@ pub fn parse_syntax_tree_recovered_with_source_and_options(
     parse_syntax_tree_recovered_with_source_and_options_attempt(words, source, options).result
 }
 
+/// Parse a recovered tree and retain one attempt report.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
+/// not describe the whole recovery search, and it is not necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(match &ret.result {
@@ -3113,6 +3140,10 @@ pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
     )
 }
 
+/// Parse strictly, then recover if needed, and retain one attempt report.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
+/// not describe the whole recovery search, and it is not necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3131,6 +3162,9 @@ pub fn parse_syntax_tree_with_recovery_with_source_and_options_attempt(
 
 /// Parse `words` from the grammar rule `entry`, strictly and then with recovery, as
 /// [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`] does for a text.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
+/// one attempt, not the whole recovery search or necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3168,6 +3202,9 @@ pub fn parse_syntax_entry_with_source_and_options_attempt(
 /// This preserves attached BAhE and indicator structure when a recovered tree
 /// reparses a skipped token run. Callers starting from morphology words should
 /// use [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`].
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
+/// one attempt, not the whole recovery search or necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 pub fn parse_syntax_tokens_with_recovery_with_source_and_options_attempt(

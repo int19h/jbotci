@@ -779,7 +779,21 @@ pub struct GentufaInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        help = "Trace one attempt per phase, not the whole recovery search",
+        long_help = "Each trace report describes one parse attempt, not the whole recovery search.\n\n\
+Syntax trace selection: strict success returns the strict report. After strict failure, \
+ a tracked retry collects recovery checkpoints and replaces the first report. \
+ A selected successful recovery trial returns its own report, even if later trials ran. \
+ Each rejected trial in the main search replaces the retained report. Selected progress \
+ then replaces it with its own report.\n\n\
+Final fallback success returns its own report. Failed final fallback trials leave the \
+ retained report unchanged. A degraded tree returns the retained report, or the tracked \
+ retry report if no trial replaced it.\n\n\
+Interruption during strict parsing or its tracked retry returns that attempt's report. \
+ During recovery, interruption returns the retained report, not necessarily the interrupted \
+ or last attempted trial. The CLI exits without rendering a trace on interruption.\n\n\
+Reports are never merged. Event limits and failure summaries apply to the selected attempt only."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]

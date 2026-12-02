@@ -1178,6 +1178,30 @@ fn parses_trace_options_and_aliases() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_trace_help_explains_attempt_selection() {
+    let help = Cli::try_parse_from(["jbotci", "gentufa", "--help"])
+        .expect_err("help exits before execution")
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for rule in [
+        "one parse attempt, not the whole recovery search",
+        "strict success returns the strict report",
+        "a tracked retry collects recovery checkpoints and replaces the first report",
+        "A selected successful recovery trial returns its own report",
+        "Each rejected trial in the main search replaces the retained report",
+        "Selected progress then replaces it with its own report",
+        "Failed final fallback trials leave the retained report unchanged",
+        "A degraded tree returns the retained report",
+        "interruption returns the retained report",
+        "Reports are never merged",
+    ] {
+        assert!(help.contains(rule), "missing {rule:?} in {help}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn trace_list_prints_known_filters() {
     let cli =
         Cli::try_parse_from(["jbotci", "gentufa", "--trace-list"]).expect("trace list parses");
