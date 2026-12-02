@@ -1722,6 +1722,10 @@ fn rank_sound_entries<'dictionary>(
         if !dictionary_entry_passes_vlacku_entry_filters(entry, options) {
             continue;
         }
+        // Count one table per entry that reaches scoring. The phonetic counter
+        // records the cells written inside that table.
+        #[cfg(test)]
+        SOUND_RANK_TABLES.with(|tables| tables.set(tables.get().saturating_add(1)));
         let similarity = prepared_query
             .similarity_with_scratch(sound_entry.pronunciation_targets, &mut scratch)
             as f32;
@@ -1734,6 +1738,19 @@ fn rank_sound_entries<'dictionary>(
         }
     }
     Ok(scored)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SOUND_RANK_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Return similarity tables started since the last read, then reset to zero.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn take_sound_rank_tables() -> usize {
+    SOUND_RANK_TABLES.with(|tables| tables.replace(0))
 }
 
 #[requires(true)]
@@ -6850,16 +6867,26 @@ mod tests {
             sound_query_to_sequence(&query, &clear).expect("a bracketed run of a is a sound query");
         let prepared =
             prepare_sound_query(&sequence, &clear).expect("a clear token prepares the query");
-        let started = Instant::now();
+        let _ = super::take_sound_rank_tables();
+        let _ = jbotci_phonetic::take_aline_work();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
         });
         let result = super::rank_sound_entries(&prepared, dictionary, &options);
-        let elapsed = started.elapsed();
+        let tables = super::take_sound_rank_tables();
+        let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
         assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check ranks the whole sound query"
+            tables > 0 && tables <= SLOW_LOOP_TRIP,
+            "ranking started {tables} tables; the trip allows {SLOW_LOOP_TRIP}"
+        );
+        assert_eq!(
+            calls, tables as u64,
+            "each scored entry fills one similarity table"
+        );
+        assert!(
+            cells > 0 && cells == expected_cells,
+            "the table wrote {cells} cells; the shape predicts {expected_cells}"
         );
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),

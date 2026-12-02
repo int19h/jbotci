@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
@@ -223,6 +224,35 @@ function validateResponse(caseName, json) {
     throw new Error(
       `${caseName}: expected structured gentufa result, got ${JSON.stringify(parsed.result ?? null)}`,
     );
+  }
+  if (caseName === "recovered-input") {
+    const result = parsed.result;
+    assert.equal(result.status, "success", "cadga retains its recovered tree");
+    const layout = result["blocks-layout"];
+    const errors = layout.blocks
+      .filter((block) => block.role === "error")
+      .map((block) => [block.span["byte-start"], block.span["byte-end"]])
+      .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+    assert.deepEqual(errors, [[62, 81], [107, 110]]);
+    assert.deepEqual(
+      result.diagnostics.map((diagnostic) => diagnostic.labels.find((label) => label.primary).span),
+      [[82, 83], [107, 110]],
+    );
+    assert.ok(layout.blocks.length < 200);
+    assert.ok(result["tree-rows"].length < 200);
+    assert.ok(layout["max-row"] < 64 && layout["max-col"] < 128);
+    assert.ok(layout.blocks.every((block) => block["row-span"] < 64 && block["col-span"] < 128));
+    const pending = result["bracket-fragments"].map((fragment) => [fragment, 1]);
+    let count = 0;
+    let maxDepth = 0;
+    while (pending.length > 0) {
+      const [fragment, depth] = pending.pop();
+      count += 1;
+      maxDepth = Math.max(maxDepth, depth);
+      for (const child of fragment.children ?? []) pending.push([child, depth + 1]);
+    }
+    assert.ok(count < 500 && maxDepth < 64);
+    assert.ok(Buffer.byteLength(JSON.stringify(result), "utf8") < 200_000);
   }
   return parsed;
 }

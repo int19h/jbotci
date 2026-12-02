@@ -48,6 +48,69 @@ pub mod generated_model {
 }
 pub use generated_model::{ExperimentalConstruct, TextSyntax};
 
+/// Freeze the continuation deadline for one test.
+///
+/// The product still passes its own deadline duration. This clock replaces the
+/// elapsed time that the parser compares against that duration. Dropping this
+/// guard restores the previous test clock value. Normal builds do not compile
+/// this clock.
+#[cfg(feature = "continuation_test_clock")]
+#[doc(hidden)]
+#[must_use]
+#[derive(Debug)]
+#[invariant(true)]
+pub struct ContinuationTestClock {
+    previous: Option<Duration>,
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn elapsed(elapsed: Duration) -> Self {
+        let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
+        Self { previous }
+    }
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl Drop for ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let previous = self.previous;
+        let _ = grammar::replace_continuation_test_elapsed(previous);
+    }
+}
+
+/// Parser work counts recorded since the last read.
+///
+/// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
+/// the recovery memo. `syntax_memo_stores` counts strict and recovered
+/// syntax-memo stores. Normal builds do not compile these counters.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[invariant(true)]
+pub struct ParserWork {
+    pub trials: u64,
+    pub recovery_memo_stores: u64,
+    pub syntax_memo_stores: u64,
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn take_parser_work() -> ParserWork {
+    let (trials, recovery_memo_stores) = grammar::take_recovery_work();
+    ParserWork {
+        trials,
+        recovery_memo_stores,
+        syntax_memo_stores: grammar::take_syntax_memo_stores(),
+    }
+}
+
 pub const SYNTAX_TRACE_FILTERS: &[&str] = &[
     "text",
     "statement",
@@ -5954,6 +6017,91 @@ mod tests {
     fn syntax_error_for_source(source: &str) -> SyntaxError {
         let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
         parse_syntax_tree(&words).expect_err("source should have a syntax error")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_progress_suhi_retains_item_and_strict_rejects() {
+        for source in ["su'i", "su'i re"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+            assert!(
+                parse_syntax_tree(&words).is_err(),
+                "strict parser rejects {source:?}"
+            );
+            let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("recovered parse succeeds without empty-repetition panic");
+            assert!(
+                !recovered.errors.is_empty(),
+                "recovered parse of {source:?} records syntax errors"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_syntax_parses_and_drops_on_2_mib_thread() {
+        let handle = std::thread::Builder::new()
+            .name("syntax-nested-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for copies in [32usize, 128] {
+                    let source = format!("mi klama {}ku", "lo nu mi klama ".repeat(copies));
+                    let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                        .expect("nested input has valid morphology");
+                    let strict =
+                        parse_syntax_tree(&words).expect("strict nested parse returns a tree");
+                    drop(strict);
+                    let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                    .expect("recovered nested parse returns a tree");
+                    assert!(
+                        recovered.errors.is_empty(),
+                        "valid nested input at n={copies} has zero recovery errors"
+                    );
+                    drop(recovered);
+                }
+
+                let cadga = "cadga fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo lo ka ce'u xendo ije cnikansa ro lo jmive kei ta'i lo racli";
+                let words = jbotci_morphology::segment_words_with_modifiers(cadga)
+                    .expect("cadga input has valid morphology");
+                let strict_err = parse_syntax_tree(&words).expect_err("strict cadga fails");
+                drop(strict_err);
+
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    cadga,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered cadga parse succeeds");
+                assert_eq!(recovered.errors.len(), 2);
+                drop(recovered);
+
+                let token = CancellationToken::trip_after_checks(100);
+                let cancelled = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    cadga,
+                    &ParseOptions::default().with_cancellation(&token),
+                );
+                assert!(matches!(
+                    cancelled.result.as_data(),
+                    SyntaxRecoveryParseData::Interrupted
+                ));
+                drop(cancelled);
+            })
+            .expect("spawn 2 MiB thread for nested syntax parser test");
+        handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     }
 
     #[requires(!construct.is_empty())]

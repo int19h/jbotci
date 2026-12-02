@@ -22,6 +22,105 @@ use vec1::Vec1;
 pub use jbotci_tree_macros::tree_model;
 pub mod view;
 
+/// Reserve for one recursive tree edge in debug builds (see [`with_tree_stack`]).
+///
+/// The 128 KiB reserve gives headroom over measured debug node frames, leaf
+/// helpers, allocator calls, and contracts.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+const TREE_STACK_RED_ZONE: usize = 128 * 1024;
+
+/// Reserve for one recursive tree edge in release builds (see [`with_tree_stack`]).
+///
+/// This 64 KiB reserve matches the release syntax parser reserve.
+#[cfg(all(not(debug_assertions), not(target_arch = "wasm32")))]
+const TREE_STACK_RED_ZONE: usize = 64 * 1024;
+
+/// Fresh stack size when a recursive tree edge reaches [`TREE_STACK_RED_ZONE`].
+#[cfg(not(target_arch = "wasm32"))]
+const TREE_STACK_SIZE: usize = 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+fn grow_tree_stack(callback: &mut dyn FnMut()) {
+    stacker::grow(TREE_STACK_SIZE, callback);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+#[allow(unreachable_code)]
+fn missing_tree_stack_result() -> ! {
+    unreachable!("tree stack helper runs callback once")
+}
+
+/// Run one tree step on a stack that can hold the next frame.
+///
+/// On native targets, `with_tree_stack` runs `body` on the current stack while
+/// at least [`TREE_STACK_RED_ZONE`] bytes remain (128 KiB in debug builds,
+/// 64 KiB in release builds). Otherwise it grows into a 1 MiB auxiliary stack
+/// segment through `stacker::grow`. On `wasm32`, `body` runs directly on the
+/// host stack.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        return body();
+    }
+    let mut body = Some(body);
+    let mut result = None;
+    grow_tree_stack(&mut || {
+        if let Some(body) = body.take() {
+            result = Some(body());
+        }
+    });
+    match result {
+        Some(value) => value,
+        None => missing_tree_stack_result(),
+    }
+}
+
+/// Run one tree step on the host stack on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
+    body()
+}
+
+/// Run one unit-returning tree step on a stack that can hold the next frame.
+///
+/// The cold path passes `body` as `&mut dyn FnMut()` so unit traversals do not
+/// allocate `Option` storage or an adapter closure.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        body();
+    } else {
+        grow_tree_stack(&mut body);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    body();
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chain<E, Links> {
