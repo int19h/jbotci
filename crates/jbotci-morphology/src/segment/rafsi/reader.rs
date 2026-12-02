@@ -396,14 +396,16 @@ mod tests {
                 "{word}"
             );
         }
-        for word in [
-            "selybaj",
-            "klamrakt",
-            "spagetirakt",
-            "sely'ierx",
-            "selyenr",
-            "co'a'y'enr",
-        ] {
+        let plans = parse_name_rafsi_plans("co'a'y'enr", &CancellationToken::never()).unwrap();
+        assert!(plans.iter().any(|plan| plan.pieces.len() == 2
+            && plan.pieces[0].kind
+                == RafsiFormKind::Extended {
+                    kind: ExtendedRafsiKind::BrivlaHead,
+                }
+            && plan.pieces[0].body_end == 4
+            && plan.pieces[0].hyphen_end == 7
+            && plan.pieces[1].kind == RafsiFormKind::NameFuhivlaStem));
+        for word in ["selybaj", "klamrakt", "spagetirakt", "sely'ierx", "selyenr"] {
             assert!(
                 parse_name_rafsi_plans(word, &CancellationToken::never())
                     .unwrap()
