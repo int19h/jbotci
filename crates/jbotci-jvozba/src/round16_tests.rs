@@ -246,7 +246,7 @@ fn all_32_pinned_final_borrowing_names_read_and_reuse_the_same_source() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn name_shape_does_not_offer_an_unknown_borrowing_stem_or_a_short_b_head() {
+fn raw_inputs_do_not_offer_an_unknown_borrowing_stem_or_a_short_b_head() {
     let dictionary = jbotci_dictionary_data::english();
     let token = CancellationToken::never();
     let inputs = [
@@ -255,7 +255,58 @@ fn name_shape_does_not_offer_an_unknown_borrowing_stem_or_a_short_b_head() {
     ];
     assert!(build_best_jvozba_detailed(JvozbaMode::Cmevla, dictionary, &inputs, &token).is_err());
     for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
-        assert!(build_words(mode, &["co'a'y'onji", "klama"]).is_err());
+        let inputs = [
+            JvozbaInput::FixedRafsi("du'a".to_owned()),
+            JvozbaInput::Word("enri".to_owned()),
+        ];
+        assert!(build_best_jvozba_detailed(mode, dictionary, &inputs, &token).is_err());
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn kept_short_b_heads_survive_name_reuse_and_a_later_local_switch() {
+    let dictionary = jbotci_dictionary_data::english();
+    let token = CancellationToken::never();
+    for (mode, inputs, expected, head, source) in [
+        (
+            JvozbaMode::Cmevla,
+            &["du'a'y'enri", "klama"][..],
+            "du'a'y'enryklam",
+            "du'a",
+            "dunda",
+        ),
+        (
+            JvozbaMode::Cmevla,
+            &["du'a'y'enr", "klama"],
+            "du'a'y'enryklam",
+            "du'a",
+            "dunda",
+        ),
+        (
+            JvozbaMode::Lujvo,
+            &["co'a'y'onji", "jbobau", "onji"],
+            "co'a'y'onjyjbobany'onji",
+            "co'a",
+            "co'a",
+        ),
+    ] {
+        let result =
+            build_words(mode, inputs).unwrap_or_else(|error| panic!("{inputs:?}: {error}"));
+        assert_eq!(result.word, expected, "{inputs:?}");
+        assert_eq!(result.segments[1].text, "'y'");
+        let read = decompose_lujvo_like(dictionary, &result.word, &token)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.segments[0].segment.phonemes().as_str(), head);
+        assert_eq!(
+            read.segments[0].role,
+            Some(RafsiFormKind::Extended {
+                kind: ExtendedRafsiKind::BrivlaHead,
+            })
+        );
+        assert_eq!(read.segments[0].sources[0].word, source);
     }
 }
 

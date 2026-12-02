@@ -23,7 +23,7 @@ pub struct RafsiCandidate<S> {
 }
 
 impl<S> RafsiCandidate<S> {
-    /// A short rafsi keeps its ordinary role even when BPFK also recognizes B.
+    /// A generated short rafsi stays ordinary. A kept CV'V can carry its parsed B role.
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|candidate| !candidate.text.is_empty() && !candidate.permitted_roles.is_empty()))]
     pub fn propose(
@@ -100,6 +100,15 @@ pub(super) fn permits_candidate_roles(
     origin: RafsiOrigin,
 ) -> bool {
     match ordinary_rafsi_form(text) {
+        Some(RafsiFormKind::ApostropheCvv) if origin == RafsiOrigin::Kept => {
+            matches!(
+                roles,
+                [RafsiFormKind::ApostropheCvv]
+                    | [RafsiFormKind::Extended {
+                        kind: ExtendedRafsiKind::BrivlaHead
+                    }]
+            )
+        }
         Some(
             kind @ (RafsiFormKind::Cvc
             | RafsiFormKind::Ccv
@@ -139,7 +148,7 @@ mod tests {
                     )
                     .is_some()
                 );
-                assert!(
+                assert_eq!(
                     RafsiCandidate::propose(
                         text.to_owned(),
                         vec![RafsiFormKind::Extended {
@@ -149,7 +158,8 @@ mod tests {
                         origin,
                         NameHyphenConstraint::Generated
                     )
-                    .is_none()
+                    .is_some(),
+                    kind == RafsiFormKind::ApostropheCvv && origin == RafsiOrigin::Kept
                 );
             }
         }

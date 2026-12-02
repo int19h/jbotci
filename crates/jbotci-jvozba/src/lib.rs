@@ -1343,7 +1343,7 @@ fn candidate_list_for_input(
                 RafsiCandidate::propose(
                     form,
                     vec![role],
-                    CandidateSource::ExplicitPinned,
+                    provenance.binding,
                     RafsiOrigin::Kept,
                     constraint,
                 )
@@ -1441,7 +1441,15 @@ fn candidate_list_for_input(
     }?;
     Ok(candidates
         .into_iter()
-        .map(|candidate| candidate.with_provenance(provenance.binding, provenance.origin))
+        .map(|candidate| {
+            // Dictionary proposals, including the final-name alternatives,
+            // keep the origin assigned when the builder offered them.
+            if candidate.origin() == RafsiOrigin::Offered {
+                candidate
+            } else {
+                candidate.with_provenance(provenance.binding, provenance.origin)
+            }
+        })
         .collect())
 }
 
