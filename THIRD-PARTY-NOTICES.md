@@ -8231,7 +8231,7 @@ Used by:
 - [paste 1.0.15](https://github.com/dtolnay/paste)
 - [pastey 0.1.1](https://github.com/as1100k/pastey)
 - [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project)
-- [pin-project-lite 0.2.18](https://github.com/taiki-e/pin-project-lite)
+- [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite)
 - [pin-project 1.2.0](https://github.com/taiki-e/pin-project)
 - [proc-macro-crate 1.3.1](https://github.com/bkchr/proc-macro-crate)
 - [proc-macro-crate 2.0.2](https://github.com/bkchr/proc-macro-crate)
