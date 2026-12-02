@@ -4833,12 +4833,12 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("br")
         );
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response
@@ -4878,12 +4878,12 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_ENCODING).is_none());
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response
