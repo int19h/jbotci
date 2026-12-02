@@ -5975,25 +5975,9 @@ mod tests {
         let public_dir = test_static_dir();
         let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
 
-        let exact_ascii = serde_json::to_string(&GentufaWebRequest {
-            text: "a".repeat(4_000),
-            options: Default::default(),
-        })
-        .expect("request JSON");
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/gentufa")
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(exact_ascii))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
+        // The policy test covers admission at exactly 4,000 UTF-16 units.
+        // These endpoint cases test rejection before computation, without
+        // depending on whether an admitted input finishes before its deadline.
         let over_ascii = serde_json::to_string(&GentufaWebRequest {
             text: "a".repeat(4_001),
             options: Default::default(),
@@ -6017,25 +6001,6 @@ mod tests {
             crate::policy::RequestLimitError::SourceField.to_string()
         );
 
-        let exact_utf16 = serde_json::to_string(&GentufaWebRequest {
-            text: "😀".repeat(2_000),
-            options: Default::default(),
-        })
-        .expect("request JSON");
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/gentufa")
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(exact_utf16))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
         let over_utf16 = serde_json::to_string(&GentufaWebRequest {
             text: "😀".repeat(2_001),
             options: Default::default(),
@@ -6058,28 +6023,6 @@ mod tests {
             response_text(response).await,
             crate::policy::RequestLimitError::SourceField.to_string()
         );
-
-        let split_ok = serde_json::to_string(&GentufaWebRequest {
-            text: "😀".repeat(1_500),
-            options: jbotci_web_core::GentufaWebOptions {
-                dialect: Some("a".repeat(1_000)),
-                ..Default::default()
-            },
-        })
-        .expect("request JSON");
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/gentufa")
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(split_ok))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
 
         let split_over = serde_json::to_string(&GentufaWebRequest {
             text: "😀".repeat(1_500),
