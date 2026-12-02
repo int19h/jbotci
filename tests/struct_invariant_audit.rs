@@ -2228,6 +2228,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "projection state is either empty or stores one validated marker key",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:SkippingVisitor",
+        "tree macro test visitor stores a skip filter and collected traversal events",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:TreePath",
         "tree paths are any ordered sequence of validated path steps; tree-relative validity is checked during lookup",
     ),

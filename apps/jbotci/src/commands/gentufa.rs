@@ -344,19 +344,22 @@ fn render_gentufa(
                 stderr,
             }));
         }
-        GentufaFormat::Brackets => {
-            let rendered = pretty_generated_model_brackets_with_limit(
+        GentufaFormat::Brackets | GentufaFormat::Plain => {
+            let layout = input
+                .format
+                .text_layout()
+                .expect("brackets and plain formats have a text layout");
+            let options = gentufa_bracket_render_options(
+                &input,
+                color_policy.stdout,
+                glyphs,
+                phoneme_options,
+            );
+            let rendered = pretty_generated_model_text_with_limit(
                 &generated_model,
                 &text,
-                BracketRenderOptions {
-                    color: color_policy.stdout,
-                    phonemes: phoneme_options,
-                    script: LojbanScript::Latin,
-                    glyphs,
-                    decompose_lujvo: input.decompose_lujvo,
-                    insert_hair_space: false,
-                    show_elided: input.show_elided,
-                },
+                layout,
+                options,
                 render_limits.text,
                 cancellation,
             )
@@ -444,19 +447,17 @@ fn render_recovered_gentufa_output(
                 cancellation,
             );
         }
-        GentufaFormat::Brackets => {
-            let rendered = pretty_recovered_syntax_brackets_with_limit(
+        GentufaFormat::Brackets | GentufaFormat::Plain => {
+            let layout = input
+                .format
+                .text_layout()
+                .expect("brackets and plain formats have a text layout");
+            let options = gentufa_bracket_render_options(input, color, glyphs, phonemes);
+            let rendered = pretty_recovered_syntax_text_with_limit(
                 recovered,
                 source,
-                BracketRenderOptions {
-                    color,
-                    phonemes,
-                    script: LojbanScript::Latin,
-                    glyphs,
-                    decompose_lujvo: input.decompose_lujvo,
-                    insert_hair_space: false,
-                    show_elided: input.show_elided,
-                },
+                layout,
+                options,
                 render_limits.text,
                 cancellation,
             )
@@ -504,6 +505,25 @@ fn render_recovered_gentufa_output(
         }
     };
     Ok(rendered.into_bytes())
+}
+
+#[requires(true)]
+#[ensures(ret.color == color && ret.decompose_lujvo == input.decompose_lujvo && ret.show_elided == input.show_elided && !ret.insert_hair_space)]
+fn gentufa_bracket_render_options(
+    input: &GentufaInput,
+    color: bool,
+    glyphs: GlyphStyle,
+    phonemes: PhonemeRenderOptions,
+) -> BracketRenderOptions {
+    BracketRenderOptions {
+        color,
+        phonemes,
+        script: LojbanScript::Latin,
+        glyphs,
+        decompose_lujvo: input.decompose_lujvo,
+        insert_hair_space: false,
+        show_elided: input.show_elided,
+    }
 }
 
 /// The CLI's blocks share the web's dictionary-backed projection; only the

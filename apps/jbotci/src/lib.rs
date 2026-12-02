@@ -6,13 +6,14 @@
 use jbotci_output::Indentation;
 use jbotci_output::budget::{ByteLimit, OutputBudget, RenderLimits, bounded_format};
 use jbotci_output::{
-    compact_generated_model_json_string_with_limits, compact_morphology_json_string_with_limits,
+    TextLayout, compact_generated_model_json_string_with_limits,
+    compact_morphology_json_string_with_limits,
     compact_recovered_morphology_json_string_with_limits,
-    compact_recovered_syntax_json_string_with_limits, pretty_generated_model_brackets_with_limit,
+    compact_recovered_syntax_json_string_with_limits, pretty_generated_model_text_with_limit,
     pretty_generated_model_tree_with_limit, pretty_morphology_brackets_with_limit,
     pretty_morphology_tree_with_limit, pretty_recovered_morphology_brackets_with_limit,
     pretty_recovered_morphology_raw_with_limit, pretty_recovered_morphology_tree_with_limit,
-    pretty_recovered_syntax_brackets_with_limit, pretty_recovered_syntax_raw_with_limit,
+    pretty_recovered_syntax_raw_with_limit, pretty_recovered_syntax_text_with_limit,
     pretty_recovered_syntax_tree_with_limit, render_diagnostics_with_limit,
 };
 
@@ -123,6 +124,26 @@ pub mod test_harness {
             stderr,
             color_policy,
             diagnostic_terminal_width,
+        )
+    }
+
+    #[requires(diagnostic_terminal_width > 0)]
+    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+    pub fn run_cli_with_stdin_and_width<WOut: std::io::Write, WErr: std::io::Write>(
+        cli: Cli,
+        stdout: &mut WOut,
+        stderr: &mut WErr,
+        color_policy: CliColorPolicy,
+        diagnostic_terminal_width: usize,
+        stdin_text: &str,
+    ) -> anyhow::Result<CliStatus> {
+        super::cli::run_cli_with_stdin_text(
+            cli,
+            stdout,
+            stderr,
+            color_policy,
+            diagnostic_terminal_width,
+            stdin_text,
         )
     }
 
@@ -383,12 +404,30 @@ impl CliProgressPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GentufaFormat {
     Brackets,
+    /// The same normalized words as brackets, without structural brackets.
+    Plain,
     Blocks,
     #[value(alias = "vipcihe", help = "alias: vipcihe")]
     Tree,
     Raw,
     #[value(alias = "djeisone")]
     Json,
+}
+
+impl GentufaFormat {
+    #[requires(true)]
+    #[ensures(ret == match self {
+        Self::Brackets => Some(TextLayout::Groups),
+        Self::Plain => Some(TextLayout::Plain),
+        Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+    })]
+    pub(crate) fn text_layout(self) -> Option<TextLayout> {
+        match self {
+            Self::Brackets => Some(TextLayout::Groups),
+            Self::Plain => Some(TextLayout::Plain),
+            Self::Blocks | Self::Tree | Self::Raw | Self::Json => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1796,7 +1835,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
             )?;
         }
         GentufaFormat::Json => {
@@ -1810,7 +1849,7 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
             )?;
         }
         GentufaFormat::Blocks => {
@@ -1832,12 +1871,12 @@ fn validate_gentufa_options(input: &GentufaInput, glyphs: GlyphStyle) -> Result<
             )?;
             validate_not_present(
                 input.decompose_lujvo,
-                "`--decompose-lujvo` is only supported with `--turtai tree` or `--turtai brackets`",
+                "`--decompose-lujvo` is only supported with `--turtai tree`, `--turtai brackets`, or `--turtai plain`",
             )?;
             let _ = resolve_gentufa_blocks_output_type(input)?;
         }
         GentufaFormat::Tree => {}
-        GentufaFormat::Brackets => {
+        GentufaFormat::Brackets | GentufaFormat::Plain => {
             validate_no_indent(
                 input.indent,
                 "`--indent` is only supported with raw, JSON, and tree output",
