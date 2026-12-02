@@ -13,7 +13,7 @@ concurrency:
 
 env:
   DIOXUS_CLI_VERSION: 0.7.10
-  # dx probes nightly. Rustup must not download a toolchain.
+  # dx 0.7.10 still probes nightly. Rustup must not download a toolchain.
   RUSTUP_AUTO_INSTALL: "0"
   IMAGE_NAME: ghcr.io/${{ github.repository }}
   WEB_EMBEDDINGS_BASE_URL: https://assets.jbotci.app/embeddings/web/v1
