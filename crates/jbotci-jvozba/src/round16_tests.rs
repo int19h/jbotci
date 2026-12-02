@@ -19,6 +19,33 @@ fn build_words(mode: JvozbaMode, words: &[&str]) -> Result<JvozbaBuildResult, Jv
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn an_experimental_mz_joint_reads_back_and_rebuilds_with_y() {
+    let dictionary = jbotci_dictionary_data::english();
+    let token = CancellationToken::never();
+    let read = decompose_lujvo_like(dictionary, "vamzma", &token)
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.source_words, vec!["vamji", "zmadu"]);
+    assert_eq!(read.segments.len(), 2);
+    assert_eq!(read.segments[0].role, Some(RafsiFormKind::Cvc));
+    assert_eq!(read.segments[1].role, Some(RafsiFormKind::Ccv));
+    assert_eq!(
+        build_words(JvozbaMode::Lujvo, &["vamzma", "klama"])
+            .unwrap()
+            .word,
+        "vamyzmakla"
+    );
+    assert_eq!(
+        build_words(JvozbaMode::Lujvo, &["klama", "vamzma"])
+            .unwrap()
+            .word,
+        "klavamyzma"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn imported_rn_hyphens_follow_the_result_position() {
     let dictionary = jbotci_dictionary_data::english();
     let token = CancellationToken::never();

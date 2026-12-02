@@ -126,8 +126,13 @@ pub fn parse_brivla_rafsi_plan(
         pieces,
         domain: RafsiDomain::Brivla
     });
-    if recognize_rafsi_plan(&plan.as_plan(), cancellation)?.is_none() {
-        return Ok(None);
+    // The word parser already proved these joint boundaries. Its input
+    // relaxations, such as experimental mz, do not change construction rules.
+    let view = plan.as_plan();
+    for (index, piece) in plan.pieces.iter().enumerate() {
+        if recognize_rafsi_at(&view.context(index), piece.kind, cancellation)?.is_err() {
+            return Ok(None);
+        }
     }
     Ok(Some(plan))
 }
