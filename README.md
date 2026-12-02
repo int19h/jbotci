@@ -39,7 +39,7 @@ The executable is written to `target/release/jbotci` (or
 `target/release/jbotci.exe` on Windows).
 
 The CLI 0.3.0 release workflow uses Rust 1.100.0 for all five targets.
-The minimum supported Rust version remains 1.95.
+The minimum supported Rust version is 1.96, as required by math-core 0.9.0.
 
 ## Screenshots
 
