@@ -11429,6 +11429,274 @@ mod tests {
         });
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_greedy_many_field_parser_retains_recovery_only_progress() {
+        use std::cell::Cell;
+
+        use super::generated_runtime::recovered_greedy_many_field_parser;
+        use super::parser_core::{Input, Parser, SimpleSpan, custom};
+        use super::tokens::spanned_tokens;
+
+        let source = "su'i";
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let strict_error =
+            crate::parse_syntax_tree(&words).expect_err("strict parser rejects bare su'i");
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+
+        let directives = [RecoveryDirective::new(
+            "unrelated_rule",
+            0,
+            0,
+            0,
+            0,
+            0,
+            strict_error,
+        )];
+        let mut session = SyntaxRecoveryMemoSession::new();
+        let memo_trial = session.begin_trial();
+        let mut state = ParserState::new_with_recovery(
+            &tokens,
+            Some(source),
+            &ParseOptions::default(),
+            &directives,
+            memo_trial,
+            None,
+            None,
+        );
+
+        let calls = Cell::new(0usize);
+        let item_parser =
+            custom::<_, jbotci_tree::Recovered<usize, SyntaxRecoveryItem>>(move |input| {
+                let call = calls.get();
+                calls.set(call + 1);
+                if call == 0 {
+                    input.state().record_completed_recovery_boundary(0);
+                    Ok(jbotci_tree::Recovered::valid(42))
+                } else {
+                    Err(super::parse_error::SyntaxParseError::expected_found(
+                        (0..0).into(),
+                        vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
+                        new!(super::parse_error::SyntaxFound::EndOfInput),
+                    ))
+                }
+            });
+        let repetition = recovered_greedy_many_field_parser(
+            "bridi_with_leading_terms",
+            0,
+            1,
+            false,
+            item_parser,
+        );
+        let output = repetition
+            .then(custom(|input| {
+                while input.next().is_some() {}
+                Ok(())
+            }))
+            .map(|(items, ())| items)
+            .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+            .into_result()
+            .expect("recovery-state advance counts as progress and retains the item");
+        assert_eq!(output, vec![jbotci_tree::Recovered::valid(42)]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_repetition_rejects_zero_progress_and_strict_ignores_recovery_progress() {
+        use std::cell::Cell;
+
+        use super::generated_runtime::{
+            recovered_greedy_many1_parser, recovery_checkpoint_recovered_greedy_many_field_parser,
+        };
+        use super::parser_core::{Input, Parser, SimpleSpan, custom};
+        use super::tokens::spanned_tokens;
+
+        let source = "su'i";
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let strict_error =
+            crate::parse_syntax_tree(&words).expect_err("strict parser rejects bare su'i");
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+
+        let directives = [RecoveryDirective::new(
+            "unrelated_rule",
+            0,
+            0,
+            0,
+            0,
+            0,
+            strict_error,
+        )];
+
+        // Reject success when neither the cursor nor recovery state advances.
+        let mut session = SyntaxRecoveryMemoSession::new();
+        let mut state = ParserState::new_with_recovery(
+            &tokens,
+            Some(source),
+            &ParseOptions::default(),
+            &directives,
+            session.begin_trial(),
+            None,
+            None,
+        );
+        let no_progress = custom::<_, usize>(|_input| Ok(1));
+        let min_one = recovery_checkpoint_recovered_greedy_many_field_parser(
+            "bridi_with_leading_terms",
+            0,
+            1,
+            no_progress.clone(),
+        );
+        assert!(
+            min_one
+                .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+                .into_result()
+                .is_err(),
+            "zero-progress success must fail when min_count is 1"
+        );
+
+        let min_zero = recovery_checkpoint_recovered_greedy_many_field_parser(
+            "bridi_with_leading_terms",
+            0,
+            0,
+            no_progress.clone(),
+        );
+        let zero_items = min_zero
+            .then(custom(|input| {
+                while input.next().is_some() {}
+                Ok(())
+            }))
+            .map(|(items, ())| items)
+            .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+            .into_result()
+            .expect("min_count 0 stops cleanly on zero progress");
+        assert!(zero_items.is_empty());
+
+        let many1 = recovered_greedy_many1_parser(no_progress);
+        assert!(
+            many1
+                .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+                .into_result()
+                .is_err(),
+            "recovered_greedy_many1_parser rejects zero-progress success"
+        );
+
+        // Strict repetition never inherits recovery progress.
+        let strict_calls = Cell::new(0usize);
+        let strict_no_progress = custom::<_, usize>(move |input| {
+            let call = strict_calls.get();
+            strict_calls.set(call + 1);
+            if call == 0 {
+                input.state().record_completed_recovery_boundary(0);
+                Ok(1)
+            } else {
+                Err(super::parse_error::SyntaxParseError::expected_found(
+                    (0..0).into(),
+                    vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
+                    new!(super::parse_error::SyntaxFound::EndOfInput),
+                ))
+            }
+        });
+        let mut strict_session = SyntaxRecoveryMemoSession::new();
+        let mut strict_state = ParserState::new_with_recovery(
+            &tokens,
+            Some(source),
+            &ParseOptions::default(),
+            &directives,
+            strict_session.begin_trial(),
+            None,
+            None,
+        );
+        let strict_many1 = super::generated_runtime::strict_greedy_many1_parser(strict_no_progress);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            strict_many1
+                .then(custom(|input| {
+                    while input.next().is_some() {}
+                    Ok(())
+                }))
+                .map(|(items, ())| items)
+                .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut strict_state)
+                .into_result()
+        }));
+        if cfg!(debug_assertions) {
+            let panic = result.expect_err("strict repetition asserts on empty success");
+            let message = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .expect("assertion panic contains text");
+            assert!(
+                message.contains("generated non-empty repetition parser accepted empty input"),
+                "unexpected panic: {message}"
+            );
+        } else {
+            assert!(
+                result
+                    .expect("no debug assertion")
+                    .expect("empty result")
+                    .is_empty()
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "generated repetition parser accepted empty input")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_greedy_many_field_parser_asserts_on_zero_progress_in_debug() {
+        use super::generated_runtime::recovered_greedy_many_field_parser;
+        use super::parser_core::{Input, Parser, SimpleSpan, custom};
+        use super::tokens::spanned_tokens;
+
+        let source = "su'i";
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let strict_error =
+            crate::parse_syntax_tree(&words).expect_err("strict parser rejects bare su'i");
+        let spanned = spanned_tokens(&tokens);
+        let eoi_offset = spanned.last().map_or(0, |token| token.span.end);
+        let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
+
+        let directives = [RecoveryDirective::new(
+            "unrelated_rule",
+            0,
+            0,
+            0,
+            0,
+            0,
+            strict_error,
+        )];
+        let mut session = SyntaxRecoveryMemoSession::new();
+        let mut state = ParserState::new_with_recovery(
+            &tokens,
+            Some(source),
+            &ParseOptions::default(),
+            &directives,
+            session.begin_trial(),
+            None,
+            None,
+        );
+        let no_progress =
+            custom::<_, jbotci_tree::Recovered<usize, SyntaxRecoveryItem>>(|_input| {
+                Ok(jbotci_tree::Recovered::valid(1))
+            });
+        let repetition = recovered_greedy_many_field_parser(
+            "bridi_with_leading_terms",
+            0,
+            0,
+            false,
+            no_progress,
+        );
+        let _ = repetition.parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state);
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn run_on_fixture_worker_stack(test: impl FnOnce() + Send + 'static) {

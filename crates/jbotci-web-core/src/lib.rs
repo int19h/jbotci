@@ -8776,6 +8776,46 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn own_output_web_round_trip_and_cancellation() {
+        let cadga = "cadga fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo lo ka ce'u xendo ije cnikansa ro lo jmive kei ta'i lo racli";
+        let request = GentufaWebRequest {
+            text: cadga.to_owned(),
+            options: GentufaWebOptions::default(),
+        };
+        let result = parse_gentufa_for_web(&request);
+        assert!(
+            matches!(result, GentufaWebResult::Success(_)),
+            "web gentufa produces a structured result"
+        );
+        let json = serde_json::to_string(&result).expect("serialize GentufaWebResult");
+        let decoded: GentufaWebResult =
+            serde_json::from_str(&json).expect("round-trip GentufaWebResult");
+        // Source IDs are local metadata and do not cross the wire.
+        assert_eq!(
+            serde_json::to_string(&decoded).expect("serialize decoded result"),
+            json
+        );
+
+        let mut tiny_buf = [0u8; 4];
+        let write_err = serde_json::to_writer(std::io::Cursor::new(&mut tiny_buf[..]), &result);
+        assert!(write_err.is_err(), "serializer reports short-buffer error");
+        drop(decoded);
+        drop(result);
+
+        let request = GentufaWebRequest {
+            text: cadga.to_owned(),
+            options: GentufaWebOptions::default(),
+        };
+        let token = CancellationToken::trip_after_checks(100);
+        let cancelled = parse_gentufa_for_web_with_limits(&request, None, &token)
+            .expect_err("mid-parse trip interrupts cadga web compute");
+        assert!(cancelled.is_interrupted());
+        drop(cancelled);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn morphology_errors_return_complete_list_and_suppress_syntax() {
         let request = GentufaWebRequest {
             text: "mi @@@ do ### mi".to_owned(),

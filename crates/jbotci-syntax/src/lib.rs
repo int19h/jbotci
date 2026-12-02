@@ -6019,6 +6019,91 @@ mod tests {
         parse_syntax_tree(&words).expect_err("source should have a syntax error")
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_progress_suhi_retains_item_and_strict_rejects() {
+        for source in ["su'i", "su'i re"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+            assert!(
+                parse_syntax_tree(&words).is_err(),
+                "strict parser rejects {source:?}"
+            );
+            let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("recovered parse succeeds without empty-repetition panic");
+            assert!(
+                !recovered.errors.is_empty(),
+                "recovered parse of {source:?} records syntax errors"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_syntax_parses_and_drops_on_2_mib_thread() {
+        let handle = std::thread::Builder::new()
+            .name("syntax-nested-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for copies in [32usize, 128] {
+                    let source = format!("mi klama {}ku", "lo nu mi klama ".repeat(copies));
+                    let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                        .expect("nested input has valid morphology");
+                    let strict =
+                        parse_syntax_tree(&words).expect("strict nested parse returns a tree");
+                    drop(strict);
+                    let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                    .expect("recovered nested parse returns a tree");
+                    assert!(
+                        recovered.errors.is_empty(),
+                        "valid nested input at n={copies} has zero recovery errors"
+                    );
+                    drop(recovered);
+                }
+
+                let cadga = "cadga fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo lo ka ce'u xendo ije cnikansa ro lo jmive kei ta'i lo racli";
+                let words = jbotci_morphology::segment_words_with_modifiers(cadga)
+                    .expect("cadga input has valid morphology");
+                let strict_err = parse_syntax_tree(&words).expect_err("strict cadga fails");
+                drop(strict_err);
+
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    cadga,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered cadga parse succeeds");
+                assert_eq!(recovered.errors.len(), 2);
+                drop(recovered);
+
+                let token = CancellationToken::trip_after_checks(100);
+                let cancelled = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    cadga,
+                    &ParseOptions::default().with_cancellation(&token),
+                );
+                assert!(matches!(
+                    cancelled.result.as_data(),
+                    SyntaxRecoveryParseData::Interrupted
+                ));
+                drop(cancelled);
+            })
+            .expect("spawn 2 MiB thread for nested syntax parser test");
+        handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+
     #[requires(!construct.is_empty())]
     #[ensures(true)]
     fn syntax_error_mentions_construct(error: &SyntaxError, construct: &str) -> bool {
