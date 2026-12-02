@@ -27,7 +27,7 @@ pub mod serde_support;
 pub mod view;
 
 #[doc(hidden)]
-pub use serde_support::{GuardedIgnoredAny, GuardedJsonValueDeserializer};
+pub use serde_support::{GuardedContent, GuardedContentDeserializer, GuardedIgnoredAny};
 pub use serde_support::{
     GuardedJsonValue, deserialize_json_slice, deserialize_json_str, deserialize_json_value_ref,
     drop_json_value,
@@ -469,7 +469,7 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
             ) -> Result<Self::Value, A::Error> {
                 let mut kind: Option<RecoveredKind> = None;
                 let mut decoded: Option<Recovered<T, E>> = None;
-                let mut buffered: Option<GuardedJsonValue> = None;
+                let mut buffered: Option<GuardedContent> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -480,8 +480,7 @@ impl<'de, T: Deserialize<'de>, E: Deserialize<'de>> Deserialize<'de> for Recover
                             let parsed_kind: RecoveredKind = map.next_value()?;
                             kind = Some(parsed_kind);
                             if let Some(raw_value) = buffered.take() {
-                                let de =
-                                    serde_support::GuardedJsonValueDeserializer::new(raw_value);
+                                let de = GuardedContentDeserializer::new(raw_value);
                                 decoded = Some(match parsed_kind {
                                     RecoveredKind::Valid => {
                                         Recovered::Valid(Box::<T>::deserialize(de)?)
@@ -2815,7 +2814,7 @@ mod deep_drop {
                     .expect("deep Recovered kind-first decodes on 2 MiB stack");
 
                 // 2. Reversed key order: `"value"` before `"kind"`, exercising
-                // `GuardedJsonValueDeserializer` without `serde::__private::de::Content`.
+                // `GuardedContentDeserializer` without `serde::__private::de::Content`.
                 let mut value_first = String::from("{\"next\":null}");
                 for _ in 0..depth {
                     value_first =
@@ -2845,8 +2844,8 @@ mod deep_drop {
                         .is_err()
                 );
 
-                // 5. Deep duplicate keys inside a buffered `Recovered` map must drop
-                // the displaced deep value iteratively and preserve last-key-wins.
+                // 5. Deep duplicate unknown keys inside a buffered `Recovered` map drop
+                // iteratively and are ignored by `DeepRecoveredLink` just like main.
                 let deep_50k = format!("{}null{}", "[".repeat(50_000), "]".repeat(50_000));
                 let dup_unknown = format!(
                     "{{\"next\":{{\"value\":{{\"x\":{deep_50k},\"x\":null}},\"kind\":\"valid\"}}}}"
@@ -2860,18 +2859,29 @@ mod deep_drop {
                     }
                 );
 
-                // Verify last-key-wins on an actual field after displacing a deep value.
-                let dup_last_wins = format!(
+                // 6. Duplicate typed field inside a buffered `Recovered` map must be rejected
+                // just as main's derived decoder does, while dropping deep trees iteratively.
+                let dup_typed_bad_first = format!(
                     "{{\"next\":{{\"value\":{{\"next\":{deep_50k},\"next\":null}},\"kind\":\"valid\"}}}}"
                 );
-                let decoded_last_wins: DeepRecoveredLink = deserialize_json_str(&dup_last_wins)
-                    .expect("buffered Recovered duplicate key keeps last value");
-                assert_eq!(
-                    decoded_last_wins,
-                    DeepRecoveredLink {
-                        next: Some(Recovered::Valid(Box::new(DeepRecoveredLink { next: None }))),
-                    }
+                assert!(
+                    deserialize_json_str::<DeepRecoveredLink>(&dup_typed_bad_first).is_err(),
+                    "buffered Recovered must not collapse duplicate typed field `next`"
                 );
+                let dup_typed_null_first = format!(
+                    "{{\"next\":{{\"value\":{{\"next\":null,\"next\":{deep_50k}}},\"kind\":\"valid\"}}}}"
+                );
+                assert!(
+                    deserialize_json_str::<DeepRecoveredLink>(&dup_typed_null_first).is_err(),
+                    "buffered Recovered must reject duplicate typed field `next` and drop deep value iteratively"
+                );
+
+                // 7. When a caller explicitly requests `GuardedJsonValue` (`serde_json::Value`),
+                // last-key-wins and iterative drop of the displaced deep value remain intact.
+                let raw_dup = format!("{{\"x\":{deep_50k},\"x\":null}}");
+                let decoded_raw: crate::GuardedJsonValue = deserialize_json_str(&raw_dup)
+                    .expect("GuardedJsonValue keeps last-key-wins and drops displaced value iteratively");
+                assert_eq!(&*decoded_raw, &serde_json::json!({ "x": null }));
 
                 drop(decoded_kind_first);
                 drop(decoded_value_first);
@@ -2880,5 +2890,119 @@ mod deep_drop {
         handle
             .join()
             .expect("2 MiB recovered serde thread completed without stack overflow");
+    }
+
+    #[test]
+    #[bityzba::requires(true)]
+    #[bityzba::ensures(true)]
+    fn recovered_decoder_matches_main_derived_adjacently_tagged_enum() {
+        use crate::{Recovered, RecoveredPrefix, deserialize_json_str};
+
+        #[invariant(true)]
+        #[invariant(::Valid(_) => true)]
+        #[invariant(::Error(_) => true)]
+        #[invariant(::Prefix(_) => true)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+        enum MainDerivedRecovered<T, E> {
+            Valid(Box<T>),
+            Error(E),
+            Prefix(RecoveredPrefix<T, E>),
+        }
+
+        #[invariant(true)]
+        #[invariant(::Span { .. } => true)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "kebab-case")]
+        enum NestedSpan {
+            Span { children: Vec<NestedSpan> },
+        }
+
+        #[invariant(true)]
+        #[invariant(::One(_) => true)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        enum ExternalChoice {
+            One(u32),
+        }
+
+        #[invariant(true)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        struct StructuredPayload {
+            pair: Option<(u32, u32)>,
+            choice: Option<ExternalChoice>,
+            raw: Option<serde_json::Value>,
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn into_recovered<T, E>(value: MainDerivedRecovered<T, E>) -> Recovered<T, E> {
+            match value {
+                MainDerivedRecovered::Valid(inner) => Recovered::Valid(inner),
+                MainDerivedRecovered::Error(err) => Recovered::Error(err),
+                MainDerivedRecovered::Prefix(prefix) => Recovered::Prefix(prefix),
+            }
+        }
+
+        // 1. Nested duplicate fields inside buffered `value`, both tag orders.
+        let span_cases = [
+            r#"{"kind":"valid","value":{"kind":"span","children":[]}}"#,
+            r#"{"value":{"kind":"span","children":[]},"kind":"valid"}"#,
+            r#"{"value":{"kind":"span","children":[],"children":[]},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"kind":"span","children":[],"children":[]}}"#,
+            r#"{"value":{"children":[{"kind":"span","children":[],"children":[]}],"kind":"span"},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"children":[{"kind":"span","children":[],"children":[]}],"kind":"span"}}"#,
+            // Prefix with nested duplicate in `value` and in `errors`, both tag orders.
+            r#"{"value":{"errors":[{"kind":"span","children":[]}],"value":{"kind":"span","children":[],"children":[]}},"kind":"prefix"}"#,
+            r#"{"kind":"prefix","value":{"errors":[{"kind":"span","children":[]}],"value":{"kind":"span","children":[],"children":[]}}}"#,
+            r#"{"value":{"errors":[{"kind":"span","children":[],"children":[]}],"value":{"kind":"span","children":[]}},"kind":"prefix"}"#,
+            r#"{"kind":"prefix","value":{"errors":[{"kind":"span","children":[],"children":[]}],"value":{"kind":"span","children":[]}}}"#,
+            // Error variant with nested duplicate, both tag orders.
+            r#"{"value":{"kind":"span","children":[],"children":[]},"kind":"error"}"#,
+            r#"{"kind":"error","value":{"kind":"span","children":[],"children":[]}}"#,
+            // Outer duplicates and missing fields.
+            r#"{"value":{"kind":"span","children":[]},"value":{"kind":"span","children":[]},"kind":"valid"}"#,
+            r#"{"kind":"valid","kind":"valid","value":{"kind":"span","children":[]}}"#,
+            r#"{"value":{"kind":"span","children":[]}}"#,
+            r#"{"kind":"valid"}"#,
+        ];
+
+        for json in span_cases {
+            let actual = deserialize_json_str::<Recovered<NestedSpan, NestedSpan>>(json);
+            let expected =
+                deserialize_json_str::<MainDerivedRecovered<NestedSpan, NestedSpan>>(json)
+                    .map(into_recovered);
+            assert_eq!(
+                actual.as_ref().ok(),
+                expected.as_ref().ok(),
+                "Recovered<NestedSpan, NestedSpan> diverged from main derived serde on {json}: actual={actual:?} expected={expected:?}"
+            );
+        }
+
+        // 2. Structured payload covering duplicate keys, external enum duplicate keys,
+        // fixed-length tuple excess elements, and raw `serde_json::Value` last-key-wins.
+        let structured_cases = [
+            r#"{"value":{"pair":[1,2],"choice":{"One":7},"raw":{"a":1,"a":2}},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"pair":[1,2],"choice":{"One":7},"raw":{"a":1,"a":2}}}"#,
+            r#"{"value":{"pair":[1,2,3]},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"pair":[1,2,3]}}"#,
+            r#"{"value":{"choice":{"One":1,"One":2}},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"choice":{"One":1,"One":2}}}"#,
+            r#"{"value":{"pair":[1,2],"pair":[1,2]},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"pair":[1,2],"pair":[1,2]}}"#,
+            r#"{"value":{"unknown":1,"unknown":2},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"unknown":1,"unknown":2}}"#,
+        ];
+
+        for json in structured_cases {
+            let actual = deserialize_json_str::<Recovered<StructuredPayload, String>>(json);
+            let expected =
+                deserialize_json_str::<MainDerivedRecovered<StructuredPayload, String>>(json)
+                    .map(into_recovered);
+            assert_eq!(
+                actual.as_ref().ok(),
+                expected.as_ref().ok(),
+                "Recovered<StructuredPayload, String> diverged from main derived serde on {json}: actual={actual:?} expected={expected:?}"
+            );
+        }
     }
 }

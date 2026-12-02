@@ -75,8 +75,9 @@ fn immortal_arc<T: 'static>() -> Arc<T> {
     let raw = Arc::into_raw(uninit);
     // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T`.
     // `Arc::into_raw` returns the pointer `Arc::from_raw` accepts for a type
-    // of that size and alignment. The leaked owner keeps the count above zero.
-    // No code reads the inner bytes.
+    // of that size and alignment. `sentinel_arc` leaks one owner so the strong
+    // count never reaches zero, and callers must never dereference the
+    // returned `Arc<T>` or read its uninitialized payload.
     unsafe { Arc::from_raw(raw.cast::<T>()) }
 }
 
@@ -124,6 +125,13 @@ fn enqueue<T: 'static>(value: T) {
     drop(pending);
 }
 
+/// # Safety
+/// - The caller must satisfy all safety preconditions of `release(node)`.
+/// - `node` must be undergoing destruction — either inside its own `Drop::drop`
+///   or in a terminal release pass before final destruction — and any
+///   drop-only replacement state left by `release` may only be inspected by
+///   subsequent idempotent destruction release passes and final field drop
+///   glue. Ordinary reads, dereferences, or escape to user code are forbidden.
 #[requires(true)]
 #[ensures(true)]
 unsafe fn drain<T>(node: &mut T, release: unsafe fn(&mut T)) {
@@ -138,8 +146,8 @@ unsafe fn drain<T>(node: &mut T, release: unsafe fn(&mut T)) {
         return;
     }
     let _guard = StateGuard;
-    // SAFETY: Caller guarantees `node` is being dropped and will never be
-    // observed after `release` returns.
+    // SAFETY: Caller guarantees all safety preconditions of `release(node)`
+    // are satisfied.
     unsafe { release(node) };
     // SAFETY: the same pointer. Each `Pending` drop returns before the next pop.
     unsafe {
@@ -156,19 +164,27 @@ unsafe fn drain<T>(node: &mut T, release: unsafe fn(&mut T)) {
 /// `release`. The outer drain drops the queued nodes.
 ///
 /// # Safety
-/// `node` must be in the process of destruction (`Drop::drop`) and must never
-/// be read or observed again after this call returns, because `release` may
-/// leave drop-only placeholders (such as uninitialized sentinel `Arc`s or
-/// `Recovered::Released`) in `node`'s fields.
+/// - The caller must satisfy all safety preconditions of the supplied
+///   `release` callback when invoked with `node`.
+/// - `node` must be undergoing destruction — either inside its own `Drop::drop`
+///   or in a terminal release pass immediately preceding final destruction
+///   (including a documented repeat release pass when the owner's `Drop::drop`
+///   runs after a terminal pass).
+/// - `release` may leave drop-only replacement state in `node`'s fields (such
+///   as immortal uninitialized sentinel `Arc`s or `Recovered::Released`). Only
+///   destruction release operations and final field destruction may inspect
+///   that replacement state; ordinary reads, dereferences, clones for
+///   observation, or escape to user code are forbidden.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
 pub unsafe fn drop_tree_node<T>(node: &mut T, release: unsafe fn(&mut T)) {
     match tls_state() {
-        // SAFETY: Caller guarantees `node` is being destroyed and will never
-        // be observed again after `release` returns.
+        // SAFETY: Caller satisfies the safety preconditions of `release(node)`
+        // and keeps `node` restricted to destruction release passes and final
+        // field destruction.
         Tls::Busy(_) => unsafe { release(node) },
-        // SAFETY: Same drop-only guarantee forwarded into `drain`.
+        // SAFETY: Same caller guarantees forwarded to `drain`.
         Tls::Idle => unsafe { drain(node, release) },
         Tls::Dead => {}
     }
@@ -181,10 +197,17 @@ pub unsafe fn drop_tree_node<T>(node: &mut T, release: unsafe fn(&mut T)) {
 ///
 /// # Safety
 /// Replaces `*slot` with a leaked immortal sentinel `Arc<T>` backed by
-/// uninitialized `MaybeUninit<T>` storage. The caller must ensure `*slot` is
-/// only being destroyed (inside `Drop::drop`) and is never dereferenced,
-/// cloned for observation, or read again — only dropped by field drop glue
-/// (which decrements the leaked strong count without reading `T`).
+/// uninitialized `MaybeUninit<T>` storage (with strong count >= 2).
+/// - `*slot` must be undergoing destruction — inside its owner's `Drop::drop`,
+///   inside `with_unique_arc`, or in a terminal release pass prior to final
+///   destruction (including an idempotent repeat pass when `Drop::drop` later
+///   runs on the same slot).
+/// - After this call, only destruction release operations (which see the
+///   sentinel's strong count >= 2 so `Arc::try_unwrap` never exposes the
+///   uninitialized payload) and final field drop glue (which decrements the
+///   strong count without reading `T`) may inspect `*slot`.
+/// - Ordinary reads, dereferences, clones for observation, or escape of `*slot`
+///   to user code are forbidden.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
@@ -203,9 +226,16 @@ pub unsafe fn release_arc<T: 'static>(slot: &mut Arc<T>) {
 ///
 /// # Safety
 /// Replaces `*slot` with a leaked immortal sentinel `Arc<Recovered<T, E>>`
-/// backed by uninitialized storage. The caller must ensure `*slot` is only
-/// being destroyed (inside `Drop::drop`) and is never dereferenced, cloned for
-/// observation, or read again — only dropped by field drop glue.
+/// backed by uninitialized `MaybeUninit` storage (with strong count >= 2).
+/// - `*slot` must be undergoing destruction — inside its owner's `Drop::drop`,
+///   inside `with_unique_arc`, or in a terminal release pass prior to final
+///   destruction (including an idempotent repeat pass when `Drop::drop` later
+///   runs on the same slot).
+/// - After this call, only destruction release operations (which see the
+///   sentinel's strong count >= 2 so `Arc::try_unwrap` never exposes the
+///   uninitialized payload) and final field drop glue may inspect `*slot`.
+/// - Ordinary reads, dereferences, clones for observation, or escape of `*slot`
+///   to user code are forbidden.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
@@ -239,8 +269,16 @@ pub fn enqueue_taken_recovered<T: 'static, E: 'static>(recovered: crate::Recover
 /// # Safety
 /// Replaces `*slot` with the drop-only `Recovered::Released` placeholder,
 /// which panics via `unreachable!` if observed by `Clone`, `PartialEq`,
-/// `Serialize`, traversal, or views. The caller must ensure `*slot` is only
-/// being destroyed (inside `Drop::drop`) and is never observed again.
+/// `Serialize`, traversal, or views.
+/// - `*slot` must be undergoing destruction — inside its owner's `Drop::drop`,
+///   inside `with_unique_arc`, or in a terminal release pass prior to final
+///   destruction (including an idempotent repeat pass when `Drop::drop` later
+///   runs on the same slot).
+/// - After this call, only destruction release operations (which treat
+///   `Recovered::Released` as a no-op) and final field drop glue may inspect
+///   `*slot`.
+/// - Ordinary reads, dereferences, observation, or escape of `*slot` to user
+///   code are forbidden.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
@@ -271,8 +309,16 @@ pub fn enqueue_taken_boxed_recovered<T: 'static, E: 'static>(
 /// # Safety
 /// Replaces `*slot` with the drop-only `Recovered::Released` placeholder,
 /// which panics via `unreachable!` if observed by `Clone`, `PartialEq`,
-/// `Serialize`, traversal, or views. The caller must ensure `*slot` is only
-/// being destroyed (inside `Drop::drop`) and is never observed again.
+/// `Serialize`, traversal, or views.
+/// - `*slot` must be undergoing destruction — inside its owner's `Drop::drop`,
+///   inside `with_unique_arc`, or in a terminal release pass prior to final
+///   destruction (including an idempotent repeat pass when `Drop::drop` later
+///   runs on the same slot).
+/// - After this call, only destruction release operations (which treat
+///   `Recovered::Released` as a no-op) and final field drop glue may inspect
+///   `*slot`.
+/// - Ordinary reads, dereferences, observation, or escape of `*slot` to user
+///   code are forbidden.
 #[inline]
 #[requires(true)]
 #[ensures(true)]
@@ -313,11 +359,19 @@ pub unsafe fn free_moved_box<T>(raw: *mut T) {
 ///
 /// # Safety
 /// Replaces `*slot` with a leaked immortal sentinel `Arc<T>` backed by
-/// uninitialized `MaybeUninit<T>` storage. The caller must ensure `*slot` is
-/// only being destroyed (inside `Drop::drop`) and is never dereferenced,
-/// cloned for observation, or read again — only dropped by field drop glue.
-/// When the original `Arc` is unique, `release` receives `&mut value`
-/// immediately before `drop(value)` with no subsequent observation of `value`.
+/// uninitialized `MaybeUninit<T>` storage (with strong count >= 2).
+/// - `*slot` must be undergoing destruction — inside its owner's `Drop::drop`,
+///   inside an enclosing `with_unique_arc`, or in a terminal release pass prior
+///   to final destruction (including an idempotent repeat pass when `Drop::drop`
+///   later runs on the same slot, where the sentinel's strong count >= 2 keeps
+///   `Arc::try_unwrap` from calling `release` on uninitialized storage).
+/// - After this call, only destruction release operations and final field drop
+///   glue may inspect `*slot`; ordinary reads, dereferences, clones for
+///   observation, or escape of `*slot` to user code are forbidden.
+/// - When the original `Arc` is unique, `release` receives `&mut value` as a
+///   terminal release pass immediately before `drop(value)` (which may run
+///   repeat destruction release passes and final field destruction, with no
+///   ordinary observation or escape to user code).
 #[inline]
 #[requires(true)]
 #[ensures(true)]

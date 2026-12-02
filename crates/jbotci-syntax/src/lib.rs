@@ -6234,6 +6234,24 @@ mod tests {
         let words = jbotci_morphology::segment_words_with_modifiers("mi").expect("mi");
         let token = tree::Token::bare(words[0].clone());
         let tokens_json = serde_json::to_string(&vec![token]).expect("tokens json");
+        let ui_tokens = crate::tokenize_syntax_words(
+            &jbotci_morphology::segment_words_with_modifiers("mi ui").expect("mi ui"),
+        )
+        .expect("mi ui tokens");
+        let ui_tokens_json = serde_json::to_string(&ui_tokens).expect("ui tokens json");
+        let ui_tokens_dup_json = ui_tokens_json.replacen(
+            r#""indicator_bahe":[]"#,
+            r#""indicator_bahe":[],"indicator_bahe":[]"#,
+            1,
+        );
+        assert_ne!(ui_tokens_json, ui_tokens_dup_json);
+        let plain_token_json =
+            serde_json::to_string(&tree::Token::bare(words[0].clone())).expect("plain token json");
+        let inner_plain = plain_token_json
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+            .expect("externally tagged Plain object");
+        let dup_enum_tokens_json = format!("[{{{inner_plain},{inner_plain}}}]");
 
         let cases = vec![
             // Wrong-variant empty `tokens: []` on MissingRequiredField after tag (Astra finding 3).
@@ -6269,6 +6287,32 @@ mod tests {
                 r#"{{"kind":"unknown","error_index":0,"span":{span_json},"expected":"selbri"}}"#
             ),
             format!(r#"{{"error_index":0,"span":{span_json},"expected":"selbri"}}"#),
+            // Nested duplicate in buffered `span`, both tag orders -> Err.
+            String::from(
+                r#"{"span":{"byte_start":0,"byte_start":0,"byte_end":0,"char_start":0,"char_end":0},"error_index":0,"expected":"selbri","kind":"missing-required-field"}"#,
+            ),
+            String::from(
+                r#"{"kind":"missing-required-field","span":{"byte_start":0,"byte_start":0,"byte_end":0,"char_start":0,"char_end":0},"error_index":0,"expected":"selbri"}"#,
+            ),
+            // Valid verbose `span` without duplicate succeeds in both tag orders.
+            String::from(
+                r#"{"span":{"byte_start":0,"byte_end":0,"char_start":0,"char_end":0},"error_index":0,"expected":"selbri","kind":"missing-required-field"}"#,
+            ),
+            String::from(
+                r#"{"kind":"missing-required-field","span":{"byte_start":0,"byte_end":0,"char_start":0,"char_end":0},"error_index":0,"expected":"selbri"}"#,
+            ),
+            // Valid `WithIndicator` token vs nested duplicate `indicator_bahe` and duplicate
+            // externally-tagged `Plain` key in buffered `tokens`, both tag orders.
+            format!(r#"{{"tokens":{ui_tokens_json},"error_index":1,"kind":"skipped-tokens"}}"#),
+            format!(r#"{{"kind":"skipped-tokens","tokens":{ui_tokens_json},"error_index":1}}"#),
+            format!(r#"{{"tokens":{ui_tokens_dup_json},"error_index":1,"kind":"skipped-tokens"}}"#),
+            format!(r#"{{"kind":"skipped-tokens","tokens":{ui_tokens_dup_json},"error_index":1}}"#),
+            format!(
+                r#"{{"tokens":{dup_enum_tokens_json},"error_index":1,"kind":"skipped-tokens"}}"#
+            ),
+            format!(
+                r#"{{"kind":"skipped-tokens","tokens":{dup_enum_tokens_json},"error_index":1}}"#
+            ),
         ];
 
         for json in &cases {
@@ -6283,7 +6327,8 @@ mod tests {
             );
         }
 
-        // Deep wrong-variant `tokens` buffered before `kind` drops iteratively on a 2 MiB stack.
+        // Deep wrong-variant `tokens` and deep nested duplicate error buffered before `kind`
+        // both survive a 2 MiB stack.
         let handle = std::thread::Builder::new()
             .name("syntax-recovery-item-compat-2mib".to_owned())
             .stack_size(2 * 1024 * 1024)
@@ -6299,6 +6344,15 @@ mod tests {
                 assert_eq!(
                     decoded.recovery_item_kind(),
                     jbotci_tree::RecoveryItemKind::Missing
+                );
+
+                let deep_nested_dup = format!(
+                    r#"{{"tokens":[{{"WithIndicator":{{"indicator_bahe":[],"indicator_bahe":{deep}}}}}],"error_index":0,"kind":"skipped-tokens"}}"#
+                );
+                assert!(
+                    jbotci_tree::deserialize_json_str::<tree::SyntaxRecoveryItem>(&deep_nested_dup)
+                        .is_err(),
+                    "deep nested duplicate in buffered tokens must error and drop iteratively"
                 );
             })
             .expect("spawn 2 MiB thread");

@@ -239,7 +239,7 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
                 use serde::de::DeserializeSeed as _;
 
                 let mut state: Option<SyntaxRecoveryItemVariantState> = None;
-                let mut buffered: Vec<(String, jbotci_tree::GuardedJsonValue)> = Vec::new();
+                let mut buffered: Vec<(String, jbotci_tree::GuardedContent)> = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "kind" {
@@ -254,7 +254,7 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
                                 key: &buffered_key,
                             }
                             .deserialize(
-                                jbotci_tree::GuardedJsonValueDeserializer::new(buffered_value),
+                                jbotci_tree::GuardedContentDeserializer::new(buffered_value),
                             )?;
                         }
                         state = Some(active);
@@ -264,7 +264,7 @@ impl<'de> Deserialize<'de> for SyntaxRecoveryItemData {
                             key: &key,
                         })?;
                     } else {
-                        buffered.push((key, map.next_value::<jbotci_tree::GuardedJsonValue>()?));
+                        buffered.push((key, map.next_value::<jbotci_tree::GuardedContent>()?));
                     }
                 }
 

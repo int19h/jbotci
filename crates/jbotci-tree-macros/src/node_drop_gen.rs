@@ -378,8 +378,6 @@ fn flatten_box_slot_impl(
         for (index, (field, binding)) in variant.fields.iter().zip(&bindings).enumerate() {
             if index == next_index {
                 reads.push(quote! {
-                    // SAFETY: Every field of the box payload is read out before the
-                    // box allocation is freed with `free_moved_box`.
                     let __jbotci_next = unsafe { ::std::ptr::read(#binding) };
                 });
                 continue;
@@ -448,10 +446,12 @@ fn flatten_box_slot_impl(
         }
         arms.push(quote! {
             #pattern => {
+                // SAFETY: Every field of `**__jbotci_slot` is moved out once via
+                // `ptr::read` below with no intervening fallible operation, then
+                // `*__jbotci_slot` is overwritten with `__jbotci_next` and the old
+                // box allocation is freed via `free_moved_box` without running its
+                // destructor.
                 #(#reads)*
-                // SAFETY: Every field of `**__jbotci_slot` has been moved out above
-                // and no panic can occur before `*__jbotci_slot` is replaced and the
-                // old box allocation is freed without running its destructor.
                 let __jbotci_old_raw = ::std::boxed::Box::into_raw(unsafe {
                     ::std::ptr::read(__jbotci_slot)
                 });
@@ -464,8 +464,12 @@ fn flatten_box_slot_impl(
     if has_leaf_variant {
         arms.push(quote! {
             __jbotci_leaf => {
-                // SAFETY: Caller guarantees `__jbotci_slot` is only being
-                // destroyed inside `Drop::drop` and will never be observed again.
+                // SAFETY: Caller guarantees `*__jbotci_slot` is undergoing
+                // destruction and will not be observed by ordinary code. This
+                // terminal release pass detaches owned children before field drop
+                // glue later drops the surviving `Box` (which runs
+                // `__jbotci_release_owned_children` a second, idempotent time
+                // before final field destruction).
                 unsafe { __jbotci_leaf.__jbotci_release_owned_children() };
                 break;
             }
@@ -474,8 +478,14 @@ fn flatten_box_slot_impl(
     quote! {
         impl #drop_ident {
             /// # Safety
-            /// Must only be called during destruction (`Drop::drop`) of the
-            /// owning node; `*__jbotci_slot` must never be observed after return.
+            /// Must only be called during destruction of the owning node (inside
+            /// `Drop::drop`, `with_unique_arc`, or a terminal release pass prior
+            /// to final destruction). After return, `*__jbotci_slot` holds the
+            /// terminal leaf whose children have already been released; only
+            /// subsequent idempotent destruction release operations (such as the
+            /// leaf's own `Drop::drop`) and final field destruction may inspect
+            /// `*__jbotci_slot`. Ordinary reads, dereferences, or escape to user
+            /// code are forbidden.
             unsafe fn __jbotci_flatten_box_slot(__jbotci_slot: &mut ::std::boxed::Box<#outer_ident>) {
                 loop {
                     match #scrutinee {
@@ -493,8 +503,18 @@ fn drop_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
     quote! {
         impl #ident {
             /// # Safety
-            /// Must only be called from `Drop::drop(&mut self)` immediately
-            /// before field drop glue runs; `self` must never be observed again.
+            /// Must only be called during destruction of `self` — either from
+            /// `Drop::drop(&mut self)` immediately before field drop glue runs,
+            /// or from a terminal release pass (such as `__jbotci_flatten_box_slot`)
+            /// prior to `Drop::drop(&mut self)`, which will run this method a
+            /// second time before final field destruction.
+            ///
+            /// Every release operation performed here is idempotent on
+            /// already-released fields (empty containers, `Recovered::Released`,
+            /// and immortal sentinel `Arc`s with strong count >= 2). After
+            /// return, only repeat destruction release operations and final field
+            /// destruction may inspect `self`; ordinary reads, dereferences, or
+            /// escape to user code are forbidden.
             unsafe fn __jbotci_release_owned_children(&mut self) {
                 #body
             }
@@ -502,9 +522,13 @@ fn drop_impl(ident: &Ident, body: &TokenStream) -> TokenStream {
 
         impl Drop for #ident {
             fn drop(&mut self) {
-                // SAFETY: `drop` runs only during destruction of `self`; no code
-                // observes `self` or its fields after `__jbotci_release_owned_children`
-                // returns, and only the compiler's field drop glue runs next.
+                // SAFETY: `drop` runs only during destruction of `self`,
+                // satisfying both `drop_tree_node` and the supplied
+                // `Self::__jbotci_release_owned_children` callback (whether on a
+                // first pass or as an idempotent repeat pass after
+                // `__jbotci_flatten_box_slot`); only the compiler's field drop
+                // glue runs afterwards, with no ordinary observation or escape to
+                // user code.
                 unsafe {
                     ::jbotci_tree::node_drop::drop_tree_node(
                         self,
@@ -709,9 +733,12 @@ fn release_path(
                 if let Some(target_drop) = self_box_targets.get(&target_name) {
                     return Release {
                         code: quote! {
-                            // SAFETY: Called only during destruction (`Drop::drop` or
-                            // `with_unique_arc`); `*#place` is only dropped afterwards and
-                            // never observed again.
+                            // SAFETY: Called only during destruction (`Drop::drop`,
+                            // `with_unique_arc`, or a terminal release pass in
+                            // `__jbotci_flatten_box_slot`); only repeat idempotent
+                            // release passes and final field destruction may inspect
+                            // `*#place` afterwards, with no ordinary read, dereference,
+                            // or escape to user code.
                             unsafe { #target_drop::__jbotci_flatten_box_slot(#place) };
                         },
                         releases: true,
@@ -784,8 +811,10 @@ fn release_arc_type(
     if is_node(inner, cyclic_nodes, aliases) {
         return Release {
             code: quote! {
-                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
-                // the sentinel `Arc` left in `#place` is only dropped and never dereferenced.
+                // SAFETY: Called only during destruction (`Drop::drop`, `with_unique_arc`,
+                // or a terminal release pass in `__jbotci_flatten_box_slot`); the sentinel
+                // `Arc` left in `#place` is only touched by repeat idempotent release
+                // passes and final field drop glue, and never dereferenced or exposed.
                 unsafe { ::jbotci_tree::node_drop::release_arc(#place) };
             },
             releases: true,
@@ -794,8 +823,10 @@ fn release_arc_type(
     if recovered_node(inner, cyclic_nodes, aliases).is_some() {
         return Release {
             code: quote! {
-                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
-                // the sentinel `Arc` left in `#place` is only dropped and never dereferenced.
+                // SAFETY: Called only during destruction (`Drop::drop`, `with_unique_arc`,
+                // or a terminal release pass in `__jbotci_flatten_box_slot`); the sentinel
+                // `Arc` left in `#place` is only touched by repeat idempotent release
+                // passes and final field drop glue, and never dereferenced or exposed.
                 unsafe { ::jbotci_tree::node_drop::release_arc_recovered(#place) };
             },
             releases: true,
@@ -818,10 +849,12 @@ fn release_arc_type(
     let inner_code = inner_release.code;
     Release {
         code: quote! {
-            // SAFETY: Called only during destruction (`Drop::drop` or an enclosing
-            // `with_unique_arc`); the sentinel `Arc` left in `#place` is only dropped and
-            // never dereferenced, and `with_unique_arc` drops `__jbotci_arc_value` right
-            // after this closure returns without observing it again.
+            // SAFETY: Called only during destruction (`Drop::drop`, an enclosing
+            // `with_unique_arc`, or a terminal release pass in `__jbotci_flatten_box_slot`);
+            // the sentinel `Arc` left in `#place` is only touched by repeat idempotent
+            // release passes and final field drop glue, and `with_unique_arc` drops
+            // `__jbotci_arc_value` right after this closure without ordinary observation
+            // or escape to user code.
             unsafe {
                 ::jbotci_tree::node_drop::with_unique_arc(#place, |__jbotci_arc_value| {
                     #inner_code
@@ -1112,9 +1145,11 @@ fn release_recovered(
     if is_node(inner, cyclic_nodes, aliases) {
         return Release {
             code: quote! {
-                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
-                // the `Recovered::Released` placeholder left in `#place` is only dropped
-                // and never observed again.
+                // SAFETY: Called only during destruction (`Drop::drop`, `with_unique_arc`,
+                // or a terminal release pass in `__jbotci_flatten_box_slot`); the
+                // `Recovered::Released` placeholder left in `#place` is only touched by
+                // repeat idempotent release passes and final field drop glue, and never
+                // observed by ordinary code.
                 unsafe { ::jbotci_tree::node_drop::enqueue_recovered_node(#place) };
             },
             releases: true,
@@ -1123,9 +1158,11 @@ fn release_recovered(
     if box_of_node(inner, cyclic_nodes, aliases).is_some() {
         return Release {
             code: quote! {
-                // SAFETY: Called only during destruction (`Drop::drop` or `with_unique_arc`);
-                // the `Recovered::Released` placeholder left in `#place` is only dropped
-                // and never observed again.
+                // SAFETY: Called only during destruction (`Drop::drop`, `with_unique_arc`,
+                // or a terminal release pass in `__jbotci_flatten_box_slot`); the
+                // `Recovered::Released` placeholder left in `#place` is only touched by
+                // repeat idempotent release passes and final field drop glue, and never
+                // observed by ordinary code.
                 unsafe { ::jbotci_tree::node_drop::enqueue_recovered_boxed_node(#place) };
             },
             releases: true,

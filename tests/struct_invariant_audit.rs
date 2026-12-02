@@ -60,6 +60,50 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "phantom-typed serde MapAccess/SeqAccess visitor decoding Recovered without Content buffering",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:StructuredPayload",
+        "test-only payload exercising Recovered replay against main derived serde",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ExpectedInMap",
+        "serde Expected formatter reporting remaining buffered map length",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:ExpectedInSeq",
+        "serde Expected formatter reporting remaining buffered sequence length",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContent",
+        "owned stack-guarded replay buffer preserving map order and duplicate keys with iterative Drop",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentDeserializer",
+        "serde Deserializer replaying a GuardedContent tree with stack growth and iterative Drop",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentEntry",
+        "ordered key/value entry inside a GuardedContent map preserving duplicate keys",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentEnumAccess",
+        "private serde EnumAccess adapter replaying a buffered enum variant and optional payload",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentMapAccess",
+        "private serde MapAccess iterator over owned GuardedContent map entries with iterative Drop",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentSeqAccess",
+        "private serde SeqAccess iterator over owned GuardedContent sequence elements with iterative Drop",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentVariantAccess",
+        "private serde VariantAccess adapter replaying an optional buffered variant payload",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentVisitor",
+        "unit serde Visitor building a GuardedContent replay tree with stack growth",
+    ),
+    (
         "crates/jbotci-tree/src/serde_support.rs:GuardedIgnoredAny",
         "unit serde Visitor skipping arbitrary unknown fields with stack growth",
     ),
@@ -68,32 +112,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private Debug adapter formatting a borrowed serde_json::Value with stack growth",
     ),
     (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonMapAccess",
-        "private serde MapAccess iterator over owned JSON map entries with iterative Drop",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonMapEnumAccess",
-        "private serde EnumAccess adapter for a single-entry JSON map",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonMapVariantAccess",
-        "private serde VariantAccess adapter replaying an owned JSON variant payload",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonSeqAccess",
-        "private serde SeqAccess iterator over owned JSON array elements with iterative Drop",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonUnitEnumAccess",
-        "private serde EnumAccess/VariantAccess adapter for a JSON unit variant string",
-    ),
-    (
         "crates/jbotci-tree/src/serde_support.rs:GuardedJsonValue",
         "RAII wrapper around serde_json::Value with stack-guarded Deserialize/Debug and iterative Drop",
-    ),
-    (
-        "crates/jbotci-tree/src/serde_support.rs:GuardedJsonValueDeserializer",
-        "private serde Deserializer replaying a GuardedJsonValue with stack growth and iterative Drop",
     ),
     (
         "crates/jbotci-tree/src/serde_support.rs:GuardedJsonValueVisitor",

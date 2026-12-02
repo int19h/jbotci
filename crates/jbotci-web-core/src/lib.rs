@@ -501,7 +501,7 @@ impl<'de> Deserialize<'de> for GentufaBracketFragment {
                 use serde::de::DeserializeSeed as _;
 
                 let mut state: Option<GentufaBracketFragmentVariantState> = None;
-                let mut buffered: Vec<(String, jbotci_tree::GuardedJsonValue)> = Vec::new();
+                let mut buffered: Vec<(String, jbotci_tree::GuardedContent)> = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "kind" {
@@ -516,7 +516,7 @@ impl<'de> Deserialize<'de> for GentufaBracketFragment {
                                 key: &buffered_key,
                             }
                             .deserialize(
-                                jbotci_tree::GuardedJsonValueDeserializer::new(buffered_value),
+                                jbotci_tree::GuardedContentDeserializer::new(buffered_value),
                             )?;
                         }
                         state = Some(active);
@@ -526,7 +526,7 @@ impl<'de> Deserialize<'de> for GentufaBracketFragment {
                             key: &key,
                         })?;
                     } else {
-                        buffered.push((key, map.next_value::<jbotci_tree::GuardedJsonValue>()?));
+                        buffered.push((key, map.next_value::<jbotci_tree::GuardedContent>()?));
                     }
                 }
 
@@ -13348,27 +13348,73 @@ mod tests {
             }
         }
 
-        let cases = [
+        let tooltip_card = new!(DictionaryTooltipCard {
+            entry_index: None,
+            word: String::from("mi"),
+            known: true,
+            invalid_lojban_word: false,
+            display_word: String::from("mi"),
+            href: String::from("/vlacku?q=mi"),
+            word_type: String::from("cmavo"),
+            word_type_key: String::from("cmavo"),
+            selmaho: Some(String::from("KOhA")),
+            ipa: None,
+            similarity: None,
+            votes: VlackuVoteDisplay::Unscored,
+            rafsi: Vec::new(),
+            glosses: Vec::new(),
+            definition: Vec::new(),
+            notes: Vec::new(),
+            decomposition: Vec::new(),
+            can_add_to_jvozba: false,
+            components: Vec::new(),
+        });
+        let tooltip_json = serde_json::to_string(&tooltip_card).expect("tooltip json");
+        let tooltip_dup_json =
+            tooltip_json.replacen(r#""word":"mi""#, r#""word":"mi","word":"mi""#, 1);
+        assert_ne!(tooltip_json, tooltip_dup_json);
+
+        let cases = vec![
             // Wrong-variant wrong-type field after tag (Astra finding 3).
-            r#"{"kind":"span","children":[],"text":0}"#,
+            String::from(r#"{"kind":"span","children":[],"text":0}"#),
             // Wrong-variant wrong-type and duplicate fields before tag.
-            r#"{"text":0,"text":1,"role":99,"children":[],"kind":"span"}"#,
+            String::from(r#"{"text":0,"text":1,"role":99,"children":[],"kind":"span"}"#),
             // Wrong-variant wrong-type fields on Text, tag last, defaulted `role`.
-            r#"{"children":0,"color":false,"color":1,"href":5,"tooltip":"bad","text":"mi","kind":"text"}"#,
+            String::from(
+                r#"{"children":0,"color":false,"color":1,"href":5,"tooltip":"bad","text":"mi","kind":"text"}"#,
+            ),
             // Nested Span with missing optional fields and tag last.
-            r#"{"children":[{"text":"coi","kind":"text"}],"kind":"span"}"#,
+            String::from(r#"{"children":[{"text":"coi","kind":"text"}],"kind":"span"}"#),
             // Duplicate selected-variant field before, straddling, and after tag -> Err.
-            r#"{"children":[],"children":[],"kind":"span"}"#,
-            r#"{"children":[],"kind":"span","children":[]}"#,
-            r#"{"kind":"span","children":[],"children":[]}"#,
-            r#"{"text":"a","text":"b","kind":"text"}"#,
+            String::from(r#"{"children":[],"children":[],"kind":"span"}"#),
+            String::from(r#"{"children":[],"kind":"span","children":[]}"#),
+            String::from(r#"{"kind":"span","children":[],"children":[]}"#),
+            String::from(r#"{"text":"a","text":"b","kind":"text"}"#),
             // Duplicate or unknown tag -> Err.
-            r#"{"kind":"span","kind":"span","children":[]}"#,
-            r#"{"kind":"unknown","children":[]}"#,
-            r#"{"children":[]}"#,
+            String::from(r#"{"kind":"span","kind":"span","children":[]}"#),
+            String::from(r#"{"kind":"unknown","children":[]}"#),
+            String::from(r#"{"children":[]}"#),
+            // Nested duplicate in buffered `children`, both tag orders -> Err.
+            String::from(
+                r#"{"children":[{"kind":"span","children":[],"children":[]}],"kind":"span"}"#,
+            ),
+            String::from(
+                r#"{"kind":"span","children":[{"kind":"span","children":[],"children":[]}]}"#,
+            ),
+            String::from(
+                r#"{"children":[{"children":[],"children":[],"kind":"span"}],"kind":"span"}"#,
+            ),
+            String::from(
+                r#"{"kind":"span","children":[{"children":[],"children":[],"kind":"span"}]}"#,
+            ),
+            // Valid `tooltip` vs nested duplicate in buffered `tooltip`, both tag orders.
+            format!(r#"{{"tooltip":{tooltip_json},"children":[],"kind":"span"}}"#),
+            format!(r#"{{"kind":"span","tooltip":{tooltip_json},"children":[]}}"#),
+            format!(r#"{{"tooltip":{tooltip_dup_json},"children":[],"kind":"span"}}"#),
+            format!(r#"{{"kind":"span","tooltip":{tooltip_dup_json},"children":[]}}"#),
         ];
 
-        for json in cases {
+        for json in &cases {
             let actual = jbotci_tree::deserialize_json_str::<GentufaBracketFragment>(json);
             let expected =
                 jbotci_tree::deserialize_json_str::<MainDerivedGentufaBracketFragment>(json)
@@ -13380,7 +13426,8 @@ mod tests {
             );
         }
 
-        // Deep wrong-variant field buffered before `kind` drops iteratively on a 2 MiB stack.
+        // Deep wrong-variant field and deep nested duplicate error buffered before `kind`
+        // both survive a 2 MiB stack.
         let handle = std::thread::Builder::new()
             .name("gentufa-fragment-compat-2mib".to_owned())
             .stack_size(2 * 1024 * 1024)
@@ -13397,6 +13444,15 @@ mod tests {
                         tooltip: None,
                         children: Vec::new(),
                     }
+                );
+
+                let deep_nested_dup = format!(
+                    "{{\"children\":[{{\"kind\":\"span\",\"children\":[],\"children\":{deep}}}],\"kind\":\"span\"}}"
+                );
+                assert!(
+                    jbotci_tree::deserialize_json_str::<GentufaBracketFragment>(&deep_nested_dup)
+                        .is_err(),
+                    "deep nested duplicate in buffered children must error and drop iteratively"
                 );
             })
             .expect("spawn 2 MiB thread");

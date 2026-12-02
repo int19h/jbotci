@@ -552,8 +552,15 @@ pub enum ValsiClassification {
 
 impl ValsiClassificationData {
     /// # Safety
-    /// Must only be called from `Drop::drop(&mut self)` immediately before
-    /// field drop glue runs; `self` must never be observed again.
+    /// Must only be called during destruction of `self` — either from
+    /// `Drop::drop(&mut self)` immediately before field drop glue runs, or
+    /// from a terminal release pass in [`Self::flatten_box_slot`] prior to
+    /// `Drop::drop(&mut self)` (which will run this method a second, idempotent
+    /// time before final field destruction).
+    ///
+    /// After return, only repeat destruction release operations and final field
+    /// destruction may inspect `self`; ordinary reads, dereferences, or escape
+    /// to user code are forbidden.
     #[requires(true)]
     #[ensures(true)]
     unsafe fn release_owned_children(&mut self) {
@@ -563,9 +570,13 @@ impl ValsiClassificationData {
                     jbotci_tree::node_drop::enqueue_node(word);
                 }
             }
-            // SAFETY: Caller guarantees `self` is in destruction and will not be observed again.
+            // SAFETY: Caller guarantees `self` is undergoing destruction and
+            // only repeat destruction release passes and final field
+            // destruction may inspect `base` afterwards.
             Self::LerfuWord { base, .. } => unsafe { Self::flatten_box_slot(base) },
-            // SAFETY: Caller guarantees `self` is in destruction and will not be observed again.
+            // SAFETY: Caller guarantees `self` is undergoing destruction and
+            // only repeat destruction release passes and final field
+            // destruction may inspect `left` afterwards.
             Self::ZeiCompound { left, .. } => unsafe { Self::flatten_box_slot(left) },
             Self::PlainWord { .. }
             | Self::QuotedWord { .. }
@@ -576,8 +587,13 @@ impl ValsiClassificationData {
     }
 
     /// # Safety
-    /// Must only be called during destruction (`Drop::drop`) of the owning
-    /// `ValsiClassificationData`; `*slot` must never be observed again.
+    /// Must only be called during destruction of the owning
+    /// `ValsiClassificationData` (inside `Drop::drop` or a terminal release
+    /// pass). After return, `*slot` holds the terminal leaf whose children have
+    /// already been released; only repeat idempotent destruction release
+    /// operations (such as the surviving `Box`'s own `Drop::drop`) and final
+    /// field destruction may inspect `*slot`. Ordinary reads, dereferences, or
+    /// escape to user code are forbidden.
     #[requires(true)]
     #[ensures(true)]
     unsafe fn flatten_box_slot(slot: &mut Box<ValsiClassification>) {
@@ -606,8 +622,12 @@ impl ValsiClassificationData {
                     drop(right);
                 }
                 leaf => {
-                    // SAFETY: Caller guarantees `*slot` is only being destroyed and
-                    // will not be observed after this call returns.
+                    // SAFETY: Caller guarantees `*slot` is undergoing destruction
+                    // and will not be observed by ordinary code. This terminal
+                    // release pass detaches owned children before field drop glue
+                    // later drops the surviving `Box` (which runs
+                    // `release_owned_children` a second, idempotent time before
+                    // final field destruction).
                     unsafe { leaf.release_owned_children() };
                     break;
                 }
@@ -620,8 +640,11 @@ impl Drop for ValsiClassificationData {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        // SAFETY: `drop` runs only during destruction of `self`; no code observes
-        // `self` or its fields after `release_owned_children` returns.
+        // SAFETY: `drop` runs only during destruction of `self`, satisfying
+        // both `drop_tree_node` and `Self::release_owned_children` (whether on
+        // a first pass or as an idempotent repeat pass after `flatten_box_slot`);
+        // only final field drop glue runs afterwards, with no ordinary
+        // observation or escape to user code.
         unsafe { jbotci_tree::node_drop::drop_tree_node(self, Self::release_owned_children) };
     }
 }

@@ -168,6 +168,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "unit iterative max-place continuation merging child maxima directly",
     ),
     (
+        "crates/jbotci-tree/src/lib.rs:ExternalChoice::One",
+        "test-only externally tagged enum variant exercising Recovered replay",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:MainDerivedRecovered::Error",
+        "test-only derived mirror of Recovered::Error",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:MainDerivedRecovered::Prefix",
+        "test-only derived mirror of Recovered::Prefix",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:MainDerivedRecovered::Valid",
+        "test-only derived mirror of Recovered::Valid",
+    ),
+    (
+        "crates/jbotci-tree/src/lib.rs:NestedSpan::Span",
+        "test-only internally tagged enum variant exercising nested duplicate replay",
+    ),
+    (
         "crates/jbotci-tree/src/lib.rs:RecoveredKind::Error",
         "unit tag variant naming Recovered::Error during MapAccess deserialization",
     ),
@@ -178,6 +198,66 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/lib.rs:RecoveredKind::Valid",
         "unit tag variant naming Recovered::Valid during MapAccess deserialization",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Bool",
+        "arbitrary buffered serde boolean value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Bytes",
+        "arbitrary buffered serde byte buffer for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Char",
+        "arbitrary buffered serde char value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Float",
+        "arbitrary buffered serde floating-point value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Map",
+        "arbitrary ordered list of buffered serde map entries preserving duplicate keys",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Newtype",
+        "arbitrary buffered serde newtype payload for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::None",
+        "unit buffered serde None value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Seq",
+        "arbitrary buffered serde sequence of values for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Signed",
+        "arbitrary buffered serde signed 64-bit integer for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Signed128",
+        "arbitrary buffered serde signed 128-bit integer for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Some",
+        "arbitrary buffered serde Some payload for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::String",
+        "arbitrary buffered serde string value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Unit",
+        "unit buffered serde unit/null value for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Unsigned",
+        "arbitrary buffered serde unsigned 64-bit integer for typed replay",
+    ),
+    (
+        "crates/jbotci-tree/src/serde_support.rs:GuardedContentNode::Unsigned128",
+        "arbitrary buffered serde unsigned 128-bit integer for typed replay",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",

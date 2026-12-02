@@ -393,70 +393,408 @@ impl<'de> de::Visitor<'de> for GuardedIgnoredAny {
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn unexpected_json_value(value: &Value) -> de::Unexpected<'_> {
-    match value {
-        Value::Null => de::Unexpected::Unit,
-        Value::Bool(v) => de::Unexpected::Bool(*v),
-        Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                de::Unexpected::Unsigned(u)
-            } else if let Some(i) = n.as_i64() {
-                de::Unexpected::Signed(i)
-            } else if let Some(f) = n.as_f64() {
-                de::Unexpected::Float(f)
-            } else {
-                de::Unexpected::Other("JSON number")
+/// One key/value entry inside a [`GuardedContent`] map, preserving arrival order
+/// and duplicate keys for typed replay.
+#[invariant(true)]
+struct GuardedContentEntry {
+    key: GuardedContent,
+    value: GuardedContent,
+}
+
+#[invariant(true)]
+#[invariant(::Bool(_) => true)]
+#[invariant(::Signed(_) => true)]
+#[invariant(::Signed128(_) => true)]
+#[invariant(::Unsigned(_) => true)]
+#[invariant(::Unsigned128(_) => true)]
+#[invariant(::Float(_) => true)]
+#[invariant(::Char(_) => true)]
+#[invariant(::String(_) => true)]
+#[invariant(::Bytes(_) => true)]
+#[invariant(::None => true)]
+#[invariant(::Some(_) => true)]
+#[invariant(::Unit => true)]
+#[invariant(::Newtype(_) => true)]
+#[invariant(::Seq(_) => true)]
+#[invariant(::Map(_) => true)]
+enum GuardedContentNode {
+    Bool(bool),
+    Signed(i64),
+    Signed128(i128),
+    Unsigned(u64),
+    Unsigned128(u128),
+    Float(f64),
+    Char(char),
+    String(String),
+    Bytes(Vec<u8>),
+    None,
+    Some(Box<GuardedContent>),
+    Unit,
+    Newtype(Box<GuardedContent>),
+    Seq(Vec<GuardedContent>),
+    Map(Vec<GuardedContentEntry>),
+}
+
+/// Owned stack-guarded replay buffer equivalent to serde's internal `Content`.
+///
+/// Preserves map entries in arrival order — including duplicate keys — at every
+/// depth, grows the native stack while decoding and replaying via
+/// [`with_tree_stack`], and tears down nested trees iteratively on drop and on
+/// every error path.
+#[doc(hidden)]
+#[invariant(true)]
+pub struct GuardedContent(GuardedContentNode);
+
+impl GuardedContent {
+    #[requires(true)]
+    #[ensures(true)]
+    fn into_node(mut self) -> GuardedContentNode {
+        std::mem::replace(&mut self.0, GuardedContentNode::Unit)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn detach_children(&mut self, pending: &mut Vec<Self>) {
+        match std::mem::replace(&mut self.0, GuardedContentNode::Unit) {
+            GuardedContentNode::Some(inner) | GuardedContentNode::Newtype(inner) => {
+                pending.push(*inner);
             }
+            GuardedContentNode::Seq(items) => pending.extend(items),
+            GuardedContentNode::Map(entries) => {
+                for entry in entries {
+                    pending.push(entry.key);
+                    pending.push(entry.value);
+                }
+            }
+            GuardedContentNode::Bool(_)
+            | GuardedContentNode::Signed(_)
+            | GuardedContentNode::Signed128(_)
+            | GuardedContentNode::Unsigned(_)
+            | GuardedContentNode::Unsigned128(_)
+            | GuardedContentNode::Float(_)
+            | GuardedContentNode::Char(_)
+            | GuardedContentNode::String(_)
+            | GuardedContentNode::Bytes(_)
+            | GuardedContentNode::None
+            | GuardedContentNode::Unit => {}
         }
-        Value::String(s) => de::Unexpected::Str(s),
-        Value::Array(_) => de::Unexpected::Seq,
-        Value::Object(_) => de::Unexpected::Map,
     }
 }
 
-/// Owned deserializer over [`GuardedJsonValue`] with stack-guarded replay and
-/// iterative teardown of any unconsumed subtree on error.
+impl Drop for GuardedContent {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if !matches!(
+            self.0,
+            GuardedContentNode::Some(_)
+                | GuardedContentNode::Newtype(_)
+                | GuardedContentNode::Seq(_)
+                | GuardedContentNode::Map(_)
+        ) {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.detach_children(&mut pending);
+        while let Some(mut current) = pending.pop() {
+            current.detach_children(&mut pending);
+        }
+    }
+}
+
+impl fmt::Debug for GuardedContent {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        with_tree_stack(|| match &self.0 {
+            GuardedContentNode::Bool(value) => formatter.debug_tuple("Bool").field(value).finish(),
+            GuardedContentNode::Signed(value) => {
+                formatter.debug_tuple("Signed").field(value).finish()
+            }
+            GuardedContentNode::Signed128(value) => {
+                formatter.debug_tuple("Signed128").field(value).finish()
+            }
+            GuardedContentNode::Unsigned(value) => {
+                formatter.debug_tuple("Unsigned").field(value).finish()
+            }
+            GuardedContentNode::Unsigned128(value) => {
+                formatter.debug_tuple("Unsigned128").field(value).finish()
+            }
+            GuardedContentNode::Float(value) => {
+                formatter.debug_tuple("Float").field(value).finish()
+            }
+            GuardedContentNode::Char(value) => formatter.debug_tuple("Char").field(value).finish(),
+            GuardedContentNode::String(value) => {
+                formatter.debug_tuple("String").field(value).finish()
+            }
+            GuardedContentNode::Bytes(value) => {
+                formatter.debug_tuple("Bytes").field(value).finish()
+            }
+            GuardedContentNode::None => formatter.write_str("None"),
+            GuardedContentNode::Some(inner) => formatter.debug_tuple("Some").field(inner).finish(),
+            GuardedContentNode::Unit => formatter.write_str("Unit"),
+            GuardedContentNode::Newtype(inner) => {
+                formatter.debug_tuple("Newtype").field(inner).finish()
+            }
+            GuardedContentNode::Seq(items) => {
+                let mut list = formatter.debug_list();
+                for item in items {
+                    list.entry(item);
+                }
+                list.finish()
+            }
+            GuardedContentNode::Map(entries) => {
+                let mut map = formatter.debug_map();
+                for entry in entries {
+                    map.entry(&entry.key, &entry.value);
+                }
+                map.finish()
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for GuardedContent {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[invariant(true)]
+        struct GuardedContentVisitor;
+
+        impl<'de> de::Visitor<'de> for GuardedContentVisitor {
+            type Value = GuardedContent;
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("any valid value")
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Bool(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Signed(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_i128<E: de::Error>(self, value: i128) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Signed128(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Unsigned(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_u128<E: de::Error>(self, value: u128) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Unsigned128(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Float(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_char<E: de::Error>(self, value: char) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Char(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::String(value.to_owned())))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::String(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Bytes(value.to_vec())))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_byte_buf<E: de::Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Bytes(value)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::None))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_some<D: de::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                Ok(GuardedContent(GuardedContentNode::Some(Box::new(
+                    GuardedContent::deserialize(deserializer)?,
+                ))))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(GuardedContent(GuardedContentNode::Unit))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_newtype_struct<D: de::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                Ok(GuardedContent(GuardedContentNode::Newtype(Box::new(
+                    GuardedContent::deserialize(deserializer)?,
+                ))))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<GuardedContent>()? {
+                    items.push(item);
+                }
+                Ok(GuardedContent(GuardedContentNode::Seq(items)))
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some((key, value)) = map.next_entry::<GuardedContent, GuardedContent>()? {
+                    entries.push(GuardedContentEntry { key, value });
+                }
+                Ok(GuardedContent(GuardedContentNode::Map(entries)))
+            }
+        }
+
+        with_tree_stack(|| deserializer.deserialize_any(GuardedContentVisitor))
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn unexpected_guarded_content(content: &GuardedContent) -> de::Unexpected<'_> {
+    match &content.0 {
+        GuardedContentNode::Bool(value) => de::Unexpected::Bool(*value),
+        GuardedContentNode::Signed(value) => de::Unexpected::Signed(*value),
+        GuardedContentNode::Signed128(_) => de::Unexpected::Other("128-bit signed integer"),
+        GuardedContentNode::Unsigned(value) => de::Unexpected::Unsigned(*value),
+        GuardedContentNode::Unsigned128(_) => de::Unexpected::Other("128-bit unsigned integer"),
+        GuardedContentNode::Float(value) => de::Unexpected::Float(*value),
+        GuardedContentNode::Char(value) => de::Unexpected::Char(*value),
+        GuardedContentNode::String(value) => de::Unexpected::Str(value),
+        GuardedContentNode::Bytes(value) => de::Unexpected::Bytes(value),
+        GuardedContentNode::None | GuardedContentNode::Some(_) => de::Unexpected::Option,
+        GuardedContentNode::Unit => de::Unexpected::Unit,
+        GuardedContentNode::Newtype(_) => de::Unexpected::NewtypeStruct,
+        GuardedContentNode::Seq(_) => de::Unexpected::Seq,
+        GuardedContentNode::Map(_) => de::Unexpected::Map,
+    }
+}
+
+/// Owned deserializer over [`GuardedContent`] with stack-guarded replay,
+/// order- and duplicate-preserving maps, and iterative teardown on every error
+/// path.
 ///
 /// Used by tagged-enum `MapAccess` visitors when input fields arrive before
 /// the `"kind"` tag.
 #[doc(hidden)]
 #[invariant(true)]
 #[derive(Debug)]
-pub struct GuardedJsonValueDeserializer<E> {
-    value: GuardedJsonValue,
+pub struct GuardedContentDeserializer<E> {
+    content: GuardedContent,
     _error: PhantomData<fn() -> E>,
 }
 
-impl<E> GuardedJsonValueDeserializer<E> {
+impl<E> GuardedContentDeserializer<E> {
     #[requires(true)]
     #[ensures(true)]
-    pub fn new(value: GuardedJsonValue) -> Self {
+    pub fn new(content: GuardedContent) -> Self {
         Self {
-            value,
+            content,
             _error: PhantomData,
         }
     }
 }
 
 #[invariant(true)]
-struct GuardedJsonSeqAccess<E> {
-    iter: std::vec::IntoIter<Value>,
-    _error: PhantomData<fn() -> E>,
-}
+struct ExpectedInSeq(usize);
 
-impl<E> Drop for GuardedJsonSeqAccess<E> {
+impl de::Expected for ExpectedInSeq {
     #[requires(true)]
     #[ensures(true)]
-    fn drop(&mut self) {
-        for item in &mut self.iter {
-            drop_json_value(item);
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 1 {
+            formatter.write_str("1 element in sequence")
+        } else {
+            write!(formatter, "{} elements in sequence", self.0)
         }
     }
 }
 
-impl<'de, E: de::Error> de::SeqAccess<'de> for GuardedJsonSeqAccess<E> {
+#[invariant(true)]
+struct ExpectedInMap(usize);
+
+impl de::Expected for ExpectedInMap {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 1 {
+            formatter.write_str("1 element in map")
+        } else {
+            write!(formatter, "{} elements in map", self.0)
+        }
+    }
+}
+
+#[invariant(true)]
+struct GuardedContentSeqAccess<E> {
+    iter: std::vec::IntoIter<GuardedContent>,
+    count: usize,
+    _error: PhantomData<fn() -> E>,
+}
+
+impl<E: de::Error> GuardedContentSeqAccess<E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn end(self) -> Result<(), E> {
+        let remaining = self.iter.len();
+        if remaining == 0 {
+            Ok(())
+        } else {
+            Err(de::Error::invalid_length(
+                self.count + remaining,
+                &ExpectedInSeq(self.count),
+            ))
+        }
+    }
+}
+
+impl<'de, E: de::Error> de::SeqAccess<'de> for GuardedContentSeqAccess<E> {
     type Error = E;
 
     #[requires(true)]
@@ -466,11 +804,11 @@ impl<'de, E: de::Error> de::SeqAccess<'de> for GuardedJsonSeqAccess<E> {
         seed: T,
     ) -> Result<Option<T::Value>, Self::Error> {
         match self.iter.next() {
-            Some(item) => seed
-                .deserialize(GuardedJsonValueDeserializer::new(GuardedJsonValue::new(
-                    item,
-                )))
-                .map(Some),
+            Some(item) => {
+                self.count += 1;
+                seed.deserialize(GuardedContentDeserializer::new(item))
+                    .map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -482,24 +820,48 @@ impl<'de, E: de::Error> de::SeqAccess<'de> for GuardedJsonSeqAccess<E> {
     }
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn visit_content_seq<'de, V: de::Visitor<'de>, E: de::Error>(
+    items: Vec<GuardedContent>,
+    visitor: V,
+) -> Result<V::Value, E> {
+    let mut seq_access = GuardedContentSeqAccess {
+        iter: items.into_iter(),
+        count: 0,
+        _error: PhantomData,
+    };
+    let value = visitor.visit_seq(&mut seq_access)?;
+    seq_access.end()?;
+    Ok(value)
+}
+
 #[invariant(true)]
-struct GuardedJsonMapAccess<E> {
-    iter: serde_json::map::IntoIter,
-    value: Option<GuardedJsonValue>,
+struct GuardedContentMapAccess<E> {
+    iter: std::vec::IntoIter<GuardedContentEntry>,
+    value: Option<GuardedContent>,
+    count: usize,
     _error: PhantomData<fn() -> E>,
 }
 
-impl<E> Drop for GuardedJsonMapAccess<E> {
+impl<E: de::Error> GuardedContentMapAccess<E> {
     #[requires(true)]
     #[ensures(true)]
-    fn drop(&mut self) {
-        for (_, value) in &mut self.iter {
-            drop_json_value(value);
+    fn end(self) -> Result<(), E> {
+        let has_unconsumed_value = usize::from(self.value.is_some());
+        let remaining = self.iter.len() + has_unconsumed_value;
+        if remaining == 0 {
+            Ok(())
+        } else {
+            Err(de::Error::invalid_length(
+                self.count + self.iter.len(),
+                &ExpectedInMap(self.count.saturating_sub(has_unconsumed_value)),
+            ))
         }
     }
 }
 
-impl<'de, E: de::Error> de::MapAccess<'de> for GuardedJsonMapAccess<E> {
+impl<'de, E: de::Error> de::MapAccess<'de> for GuardedContentMapAccess<E> {
     type Error = E;
 
     #[requires(true)]
@@ -509,12 +871,11 @@ impl<'de, E: de::Error> de::MapAccess<'de> for GuardedJsonMapAccess<E> {
         seed: K,
     ) -> Result<Option<K::Value>, Self::Error> {
         match self.iter.next() {
-            Some((key, value)) => {
-                self.value = Some(GuardedJsonValue::new(value));
-                seed.deserialize(GuardedJsonValueDeserializer::new(GuardedJsonValue::new(
-                    Value::String(key),
-                )))
-                .map(Some)
+            Some(entry) => {
+                self.count += 1;
+                self.value = Some(entry.value);
+                seed.deserialize(GuardedContentDeserializer::new(entry.key))
+                    .map(Some)
             }
             None => Ok(None),
         }
@@ -530,7 +891,25 @@ impl<'de, E: de::Error> de::MapAccess<'de> for GuardedJsonMapAccess<E> {
             .value
             .take()
             .ok_or_else(|| de::Error::custom("map value missing"))?;
-        seed.deserialize(GuardedJsonValueDeserializer::new(value))
+        seed.deserialize(GuardedContentDeserializer::new(value))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn next_entry_seed<K: de::DeserializeSeed<'de>, V: de::DeserializeSeed<'de>>(
+        &mut self,
+        kseed: K,
+        vseed: V,
+    ) -> Result<Option<(K::Value, V::Value)>, Self::Error> {
+        match self.iter.next() {
+            Some(entry) => {
+                self.count += 1;
+                let key = kseed.deserialize(GuardedContentDeserializer::new(entry.key))?;
+                let value = vseed.deserialize(GuardedContentDeserializer::new(entry.value))?;
+                Ok(Some((key, value)))
+            }
+            None => Ok(None),
+        }
     }
 
     #[requires(true)]
@@ -540,15 +919,39 @@ impl<'de, E: de::Error> de::MapAccess<'de> for GuardedJsonMapAccess<E> {
     }
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn visit_content_map<'de, V: de::Visitor<'de>, E: de::Error>(
+    entries: Vec<GuardedContentEntry>,
+    visitor: V,
+) -> Result<V::Value, E> {
+    let mut map_access = GuardedContentMapAccess {
+        iter: entries.into_iter(),
+        value: None,
+        count: 0,
+        _error: PhantomData,
+    };
+    let value = visitor.visit_map(&mut map_access)?;
+    map_access.end()?;
+    Ok(value)
+}
+
 #[invariant(true)]
-struct GuardedJsonUnitEnumAccess<E> {
-    variant: String,
+struct GuardedContentEnumAccess<E> {
+    variant: GuardedContent,
+    value: Option<GuardedContent>,
     _error: PhantomData<fn() -> E>,
 }
 
-impl<'de, E: de::Error> de::EnumAccess<'de> for GuardedJsonUnitEnumAccess<E> {
+#[invariant(true)]
+struct GuardedContentVariantAccess<E> {
+    value: Option<GuardedContent>,
+    _error: PhantomData<fn() -> E>,
+}
+
+impl<'de, E: de::Error> de::EnumAccess<'de> for GuardedContentEnumAccess<E> {
     type Error = E;
-    type Variant = Self;
+    type Variant = GuardedContentVariantAccess<E>;
 
     #[requires(true)]
     #[ensures(true)]
@@ -556,90 +959,10 @@ impl<'de, E: de::Error> de::EnumAccess<'de> for GuardedJsonUnitEnumAccess<E> {
         self,
         seed: V,
     ) -> Result<(V::Value, Self::Variant), Self::Error> {
-        let variant = seed.deserialize(GuardedJsonValueDeserializer::new(
-            GuardedJsonValue::new(Value::String(self.variant.clone())),
-        ))?;
-        Ok((variant, self))
-    }
-}
-
-impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedJsonUnitEnumAccess<E> {
-    type Error = E;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn unit_variant(self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn newtype_variant_seed<T: de::DeserializeSeed<'de>>(
-        self,
-        _seed: T,
-    ) -> Result<T::Value, Self::Error> {
-        Err(de::Error::invalid_type(
-            de::Unexpected::UnitVariant,
-            &"newtype variant",
-        ))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn tuple_variant<V: de::Visitor<'de>>(
-        self,
-        _len: usize,
-        _visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        Err(de::Error::invalid_type(
-            de::Unexpected::UnitVariant,
-            &"tuple variant",
-        ))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn struct_variant<V: de::Visitor<'de>>(
-        self,
-        _fields: &'static [&'static str],
-        _visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        Err(de::Error::invalid_type(
-            de::Unexpected::UnitVariant,
-            &"struct variant",
-        ))
-    }
-}
-
-#[invariant(true)]
-struct GuardedJsonMapEnumAccess<E> {
-    key: String,
-    value: GuardedJsonValue,
-    _error: PhantomData<fn() -> E>,
-}
-
-#[invariant(true)]
-struct GuardedJsonMapVariantAccess<E> {
-    value: GuardedJsonValue,
-    _error: PhantomData<fn() -> E>,
-}
-
-impl<'de, E: de::Error> de::EnumAccess<'de> for GuardedJsonMapEnumAccess<E> {
-    type Error = E;
-    type Variant = GuardedJsonMapVariantAccess<E>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn variant_seed<V: de::DeserializeSeed<'de>>(
-        self,
-        seed: V,
-    ) -> Result<(V::Value, Self::Variant), Self::Error> {
-        let variant = seed.deserialize(GuardedJsonValueDeserializer::new(
-            GuardedJsonValue::new(Value::String(self.key)),
-        ))?;
+        let variant = seed.deserialize(GuardedContentDeserializer::new(self.variant))?;
         Ok((
             variant,
-            GuardedJsonMapVariantAccess {
+            GuardedContentVariantAccess {
                 value: self.value,
                 _error: PhantomData,
             },
@@ -647,13 +970,16 @@ impl<'de, E: de::Error> de::EnumAccess<'de> for GuardedJsonMapEnumAccess<E> {
     }
 }
 
-impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedJsonMapVariantAccess<E> {
+impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedContentVariantAccess<E> {
     type Error = E;
 
     #[requires(true)]
     #[ensures(true)]
     fn unit_variant(self) -> Result<(), Self::Error> {
-        de::Deserialize::deserialize(GuardedJsonValueDeserializer::new(self.value))
+        match self.value {
+            Some(value) => de::Deserialize::deserialize(GuardedContentDeserializer::new(value)),
+            None => Ok(()),
+        }
     }
 
     #[requires(true)]
@@ -662,7 +988,13 @@ impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedJsonMapVariantAccess<E
         self,
         seed: T,
     ) -> Result<T::Value, Self::Error> {
-        seed.deserialize(GuardedJsonValueDeserializer::new(self.value))
+        match self.value {
+            Some(value) => seed.deserialize(GuardedContentDeserializer::new(value)),
+            None => Err(de::Error::invalid_type(
+                de::Unexpected::UnitVariant,
+                &"newtype variant",
+            )),
+        }
     }
 
     #[requires(true)]
@@ -672,7 +1004,22 @@ impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedJsonMapVariantAccess<E
         _len: usize,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        de::Deserializer::deserialize_seq(GuardedJsonValueDeserializer::new(self.value), visitor)
+        with_tree_stack(|| match self.value {
+            Some(value) => match value.into_node() {
+                GuardedContentNode::Seq(items) => visit_content_seq(items, visitor),
+                other => {
+                    let other = GuardedContent(other);
+                    Err(de::Error::invalid_type(
+                        unexpected_guarded_content(&other),
+                        &"tuple variant",
+                    ))
+                }
+            },
+            None => Err(de::Error::invalid_type(
+                de::Unexpected::UnitVariant,
+                &"tuple variant",
+            )),
+        })
     }
 
     #[requires(true)]
@@ -682,51 +1029,64 @@ impl<'de, E: de::Error> de::VariantAccess<'de> for GuardedJsonMapVariantAccess<E
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        de::Deserializer::deserialize_map(GuardedJsonValueDeserializer::new(self.value), visitor)
+        with_tree_stack(|| match self.value {
+            Some(value) => match value.into_node() {
+                GuardedContentNode::Map(entries) => visit_content_map(entries, visitor),
+                GuardedContentNode::Seq(items) => visit_content_seq(items, visitor),
+                other => {
+                    let other = GuardedContent(other);
+                    Err(de::Error::invalid_type(
+                        unexpected_guarded_content(&other),
+                        &"struct variant",
+                    ))
+                }
+            },
+            None => Err(de::Error::invalid_type(
+                de::Unexpected::UnitVariant,
+                &"struct variant",
+            )),
+        })
     }
 }
 
-impl<'de, E: de::Error> de::Deserializer<'de> for GuardedJsonValueDeserializer<E> {
+impl<'de, E: de::Error> de::Deserializer<'de> for GuardedContentDeserializer<E> {
     type Error = E;
 
     #[requires(true)]
     #[ensures(true)]
     fn deserialize_any<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        with_tree_stack(|| match self.value.into_inner() {
-            Value::Null => visitor.visit_unit(),
-            Value::Bool(value) => visitor.visit_bool(value),
-            Value::Number(number) => {
-                if let Some(value) = number.as_u64() {
-                    visitor.visit_u64(value)
-                } else if let Some(value) = number.as_i64() {
-                    visitor.visit_i64(value)
-                } else if let Some(value) = number.as_f64() {
-                    visitor.visit_f64(value)
-                } else {
-                    Err(de::Error::custom("unsupported JSON number"))
-                }
+        with_tree_stack(|| match self.content.into_node() {
+            GuardedContentNode::Bool(value) => visitor.visit_bool(value),
+            GuardedContentNode::Signed(value) => visitor.visit_i64(value),
+            GuardedContentNode::Signed128(value) => visitor.visit_i128(value),
+            GuardedContentNode::Unsigned(value) => visitor.visit_u64(value),
+            GuardedContentNode::Unsigned128(value) => visitor.visit_u128(value),
+            GuardedContentNode::Float(value) => visitor.visit_f64(value),
+            GuardedContentNode::Char(value) => visitor.visit_char(value),
+            GuardedContentNode::String(value) => visitor.visit_string(value),
+            GuardedContentNode::Bytes(value) => visitor.visit_byte_buf(value),
+            GuardedContentNode::None => visitor.visit_none(),
+            GuardedContentNode::Some(inner) => {
+                visitor.visit_some(GuardedContentDeserializer::new(*inner))
             }
-            Value::String(value) => visitor.visit_string(value),
-            Value::Array(items) => visitor.visit_seq(GuardedJsonSeqAccess {
-                iter: items.into_iter(),
-                _error: PhantomData,
-            }),
-            Value::Object(entries) => visitor.visit_map(GuardedJsonMapAccess {
-                iter: entries.into_iter(),
-                value: None,
-                _error: PhantomData,
-            }),
+            GuardedContentNode::Unit => visitor.visit_unit(),
+            GuardedContentNode::Newtype(inner) => {
+                visitor.visit_newtype_struct(GuardedContentDeserializer::new(*inner))
+            }
+            GuardedContentNode::Seq(items) => visit_content_seq(items, visitor),
+            GuardedContentNode::Map(entries) => visit_content_map(entries, visitor),
         })
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn deserialize_option<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        with_tree_stack(|| match self.value.into_inner() {
-            Value::Null => visitor.visit_none(),
-            other => visitor.visit_some(GuardedJsonValueDeserializer::new(GuardedJsonValue::new(
-                other,
-            ))),
+        with_tree_stack(|| match self.content.into_node() {
+            GuardedContentNode::None | GuardedContentNode::Unit => visitor.visit_none(),
+            GuardedContentNode::Some(inner) => {
+                visitor.visit_some(GuardedContentDeserializer::new(*inner))
+            }
+            other => visitor.visit_some(GuardedContentDeserializer::new(GuardedContent(other))),
         })
     }
 
@@ -737,7 +1097,14 @@ impl<'de, E: de::Error> de::Deserializer<'de> for GuardedJsonValueDeserializer<E
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        with_tree_stack(|| visitor.visit_newtype_struct(self))
+        with_tree_stack(|| match self.content.into_node() {
+            GuardedContentNode::Newtype(inner) => {
+                visitor.visit_newtype_struct(GuardedContentDeserializer::new(*inner))
+            }
+            other => {
+                visitor.visit_newtype_struct(GuardedContentDeserializer::new(GuardedContent(other)))
+            }
+        })
     }
 
     #[requires(true)]
@@ -748,43 +1115,38 @@ impl<'de, E: de::Error> de::Deserializer<'de> for GuardedJsonValueDeserializer<E
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        with_tree_stack(|| match self.value.into_inner() {
-            Value::String(variant) => visitor.visit_enum(GuardedJsonUnitEnumAccess {
-                variant,
+        with_tree_stack(|| match self.content.into_node() {
+            GuardedContentNode::String(variant) => visitor.visit_enum(GuardedContentEnumAccess {
+                variant: GuardedContent(GuardedContentNode::String(variant)),
+                value: None,
                 _error: PhantomData,
             }),
-            Value::Object(entries) => {
+            GuardedContentNode::Map(entries) => {
                 let mut iter = entries.into_iter();
-                let Some((key, value)) = iter.next() else {
+                let Some(first) = iter.next() else {
                     return Err(de::Error::invalid_value(
                         de::Unexpected::Map,
                         &"map with a single key",
                     ));
                 };
-                let value = GuardedJsonValue::new(value);
-                if let Some((_, extra)) = iter.next() {
-                    drop_json_value(extra);
-                    for (_, rest) in iter {
-                        drop_json_value(rest);
-                    }
+                if iter.next().is_some() {
                     return Err(de::Error::invalid_value(
                         de::Unexpected::Map,
                         &"map with a single key",
                     ));
                 }
-                visitor.visit_enum(GuardedJsonMapEnumAccess {
-                    key,
-                    value,
+                visitor.visit_enum(GuardedContentEnumAccess {
+                    variant: first.key,
+                    value: Some(first.value),
                     _error: PhantomData,
                 })
             }
             other => {
-                let err = Err(de::Error::invalid_type(
-                    unexpected_json_value(&other),
+                let other = GuardedContent(other);
+                Err(de::Error::invalid_type(
+                    unexpected_guarded_content(&other),
                     &"string or map",
-                ));
-                drop_json_value(other);
-                err
+                ))
             }
         })
     }
@@ -795,7 +1157,7 @@ impl<'de, E: de::Error> de::Deserializer<'de> for GuardedJsonValueDeserializer<E
         self,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        drop(self.value);
+        drop(self.content);
         visitor.visit_unit()
     }
 

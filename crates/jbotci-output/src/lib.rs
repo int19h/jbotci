@@ -304,7 +304,7 @@ impl<'de> Deserialize<'de> for BracketSourceFragment {
                 use serde::de::DeserializeSeed as _;
 
                 let mut state: Option<BracketSourceFragmentVariantState> = None;
-                let mut buffered: Vec<(String, GuardedJsonValue)> = Vec::new();
+                let mut buffered: Vec<(String, jbotci_tree::GuardedContent)> = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "kind" {
@@ -319,7 +319,7 @@ impl<'de> Deserialize<'de> for BracketSourceFragment {
                                 key: &buffered_key,
                             }
                             .deserialize(
-                                jbotci_tree::GuardedJsonValueDeserializer::new(buffered_value),
+                                jbotci_tree::GuardedContentDeserializer::new(buffered_value),
                             )?;
                         }
                         state = Some(active);
@@ -329,7 +329,7 @@ impl<'de> Deserialize<'de> for BracketSourceFragment {
                             key: &key,
                         })?;
                     } else {
-                        buffered.push((key, map.next_value::<GuardedJsonValue>()?));
+                        buffered.push((key, map.next_value::<jbotci_tree::GuardedContent>()?));
                     }
                 }
 
@@ -2684,6 +2684,18 @@ mod bounded_output_tests {
             r#"{"kind":"span","kind":"span","children":[]}"#,
             r#"{"kind":"unknown","children":[]}"#,
             r#"{"children":[]}"#,
+            // Nested duplicate in buffered `children`, both tag orders -> Err.
+            r#"{"children":[{"kind":"span","children":[],"children":[]}],"kind":"span"}"#,
+            r#"{"kind":"span","children":[{"kind":"span","children":[],"children":[]}]}"#,
+            r#"{"children":[{"children":[],"children":[],"kind":"span"}],"kind":"span"}"#,
+            r#"{"kind":"span","children":[{"children":[],"children":[],"kind":"span"}]}"#,
+            // Valid `range` vs nested duplicate in buffered `range`, both tag orders.
+            r#"{"range":{"byte-start":0,"byte-end":2},"children":[],"kind":"span"}"#,
+            r#"{"kind":"span","range":{"byte-start":0,"byte-end":2},"children":[]}"#,
+            r#"{"range":{"byte-start":0,"byte-start":0,"byte-end":2},"children":[],"kind":"span"}"#,
+            r#"{"kind":"span","range":{"byte-start":0,"byte-start":0,"byte-end":2},"children":[]}"#,
+            r#"{"range":{"byte-start":0,"byte-start":0,"byte-end":2},"text":"mi","role":"normal","kind":"text"}"#,
+            r#"{"kind":"text","range":{"byte-start":0,"byte-start":0,"byte-end":2},"text":"mi","role":"normal"}"#,
         ];
 
         for json in cases {
@@ -2698,7 +2710,22 @@ mod bounded_output_tests {
             );
         }
 
-        // Deep wrong-variant field buffered before `kind` drops iteratively on a 2 MiB stack.
+        // Nested duplicate inside `Recovered<BracketSourceFragment, ()>` value, both tag orders.
+        for json in [
+            r#"{"value":{"kind":"span","children":[],"children":[]},"kind":"valid"}"#,
+            r#"{"kind":"valid","value":{"kind":"span","children":[],"children":[]}}"#,
+        ] {
+            assert!(
+                jbotci_tree::deserialize_json_str::<
+                    jbotci_tree::Recovered<BracketSourceFragment, ()>,
+                >(json)
+                .is_err(),
+                "Recovered<BracketSourceFragment, ()> must reject nested duplicate on {json}"
+            );
+        }
+
+        // Deep wrong-variant field and deep nested duplicate error buffered before `kind`
+        // both survive a 2 MiB stack.
         let handle = std::thread::Builder::new()
             .name("bracket-fragment-compat-2mib".to_owned())
             .stack_size(2 * 1024 * 1024)
@@ -2714,6 +2741,15 @@ mod bounded_output_tests {
                         constructs: Vec::new(),
                         children: Vec::new(),
                     }
+                );
+
+                let deep_nested_dup = format!(
+                    "{{\"children\":[{{\"kind\":\"span\",\"children\":[],\"children\":{deep}}}],\"kind\":\"span\"}}"
+                );
+                assert!(
+                    jbotci_tree::deserialize_json_str::<BracketSourceFragment>(&deep_nested_dup)
+                        .is_err(),
+                    "deep nested duplicate in buffered children must error and drop iteratively"
                 );
             })
             .expect("spawn 2 MiB thread");
