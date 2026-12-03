@@ -22,33 +22,30 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
         bail!("--trace-limit must be greater than 0");
     }
     let requested_trace_phase = input.trace_phase.map(TracePhase::from);
-    normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
+    let command = CliTraceCommand::Vlasei;
+    let phase = command.phase(requested_trace_phase);
+    normalize_trace_text_input(
+        &mut input.trace,
+        &input.file,
+        &mut input.text,
+        command,
+        phase,
+    );
     validate_vlasei_options(&input, glyphs)?;
     validate_trace_controls(
         &input.trace,
-        new!(CliTraceValidation {
-            command_name: "vlasei",
+        CliTraceValidation {
+            command,
             trace_phase: requested_trace_phase,
             trace_limit_present,
             trace_list: input.trace_list,
-            supports_morphology: true,
-            supports_syntax: false,
-        }),
+        },
     )?;
     if input.trace_list {
-        write_trace_filter_list(
-            stdout,
-            requested_trace_phase.unwrap_or(TracePhase::Morphology),
-            true,
-            false,
-        )?;
+        write_trace_filter_list(stdout, command, phase)?;
         return Ok(CliStatus::Success);
     }
-    let morphology_trace_options = trace_options(
-        &input.trace,
-        requested_trace_phase.unwrap_or(TracePhase::Morphology),
-        trace_limit,
-    )?;
+    let morphology_trace_options = trace_options(&input.trace, phase, trace_limit)?;
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
@@ -62,12 +59,12 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
         &morphology_options,
         Some(SourceId(source_label.clone())),
     );
+    if attempt.result.was_interrupted() {
+        return Err(jbotci_interrupt::Interrupted.into());
+    }
     let attempt = attempt.into_data();
     let trace_stderr = render_cli_trace(attempt.trace.as_ref(), color_policy.stderr);
     let morphology = attempt.result;
-    if morphology.was_interrupted() {
-        return Err(jbotci_interrupt::Interrupted.into());
-    }
     let phoneme_options = phoneme_render_options(input.mark_stress, input.mark_glides, glyphs);
     if !morphology.errors.is_empty() {
         if let Some(rendered) = render_recovered_vlasei_output(

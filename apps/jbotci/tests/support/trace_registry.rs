@@ -253,8 +253,19 @@ fn assert_registry(
             )
             .expect("CLI trace runs");
             let stderr = String::from_utf8(error).expect("trace UTF-8");
+            let event_label = format!("{name} @ ");
             assert!(
-                stderr.contains(&format!(" {name} @")),
+                stderr
+                    .lines()
+                    .any(|line| line
+                        .trim_start()
+                        .split_once(' ')
+                        .is_some_and(|(marker, rest)| {
+                            matches!(
+                                marker,
+                                "->" | "memo" | "ok" | "!!" | "??" | "tok" | "save" | "<-" | "--"
+                            ) && rest.starts_with(&event_label)
+                        })),
                 "CLI filter {name:?} did not record with {sample:?}: {stderr}"
             );
         }

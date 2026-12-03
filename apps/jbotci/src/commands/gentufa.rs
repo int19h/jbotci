@@ -197,7 +197,7 @@ fn analyze_gentufa_input(
 #[requires(trace.limit > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_gentufa(
-    mut input: GentufaInput,
+    input: GentufaInput,
     color_policy: CliColorPolicy,
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
@@ -208,7 +208,6 @@ fn render_gentufa(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaRendered> {
     let render_limits = tool_render_limits(limits);
-    normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
     validate_gentufa_options(&input, glyphs)?;
     let analysis =
         analyze_gentufa_input(&input, color_policy.stderr, trace, stdin_text, cancellation)?;
@@ -625,10 +624,18 @@ mod tests {
         let Command::Gentufa(mut input) = cli.command else {
             panic!("gentufa command");
         };
-        normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
+        let command = CliTraceCommand::Gentufa;
+        let phase = command.phase(input.trace_phase.map(TracePhase::from));
+        normalize_trace_text_input(
+            &mut input.trace,
+            &input.file,
+            &mut input.text,
+            command,
+            phase,
+        );
         validate_gentufa_options(&input, GlyphStyle::Unicode).expect("blocks options validate");
         let trace = CliTraceConfig {
-            phase: TracePhase::Syntax,
+            phase,
             limit: DEFAULT_TRACE_LIMIT,
         };
         let analysis = analyze_gentufa_input(
