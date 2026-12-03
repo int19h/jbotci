@@ -635,7 +635,24 @@ impl CliTraceCommand {
 }
 
 const TRACE_HELP: &str = "Trace at level 1, or use --trace=N or --trace=NAME[:N]";
-const TRACE_LONG_HELP: &str = "A bare --trace traces at level 1. Use --trace=N to set a level or --trace=NAME[:N] to select a filter. Use --trace-list to list filters for the selected phase. A named filter records its own events at every level. A matching construct also records nested events up to level N, which defaults to 3. A matching single event does not select later events.";
+
+macro_rules! trace_long_help {
+    ($($syntax_help:literal,)?) => {
+        concat!(
+            "A bare --trace traces at level 1. Use --trace=N to set a level or \
+             --trace=NAME[:N] to select a filter. Use --trace-list to list filters for the selected phase. \
+             A named filter records its own events at every level. A matching construct also records \
+             nested events up to level N, which defaults to 3. \
+             A matching single event does not select later events.\n\n",
+            "Each report describes one parse attempt. Event limits and failure summaries apply to that attempt.\n\n",
+            "Morphology splits the input into words. If strict segmentation and dialect application succeed, \
+             the strict attempt supplies the report. If either step fails without interruption, \
+             a new segmentation attempt with recovery supplies the report.\n\n",
+            $($syntax_help,)?
+            "If parsing stops on cancellation, the CLI exits without writing a trace."
+        )
+    };
+}
 
 impl From<CliTracePhase> for TracePhase {
     #[requires(true)]
@@ -693,7 +710,7 @@ pub struct VlaseiInput {
         require_equals = true,
         value_parser = parse_trace_spec,
         help = TRACE_HELP,
-        long_help = TRACE_LONG_HELP
+        long_help = trace_long_help!()
     )]
     pub trace: Option<CliParsedTraceSpec>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
@@ -815,7 +832,11 @@ pub struct GentufaInput {
         require_equals = true,
         value_parser = parse_trace_spec,
         help = TRACE_HELP,
-        long_help = TRACE_LONG_HELP
+        long_help = trace_long_help!(
+            "The syntax report can come from the strict parse, a retry, or a recovery trial. \
+             For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.\n\
+             https://github.com/int19h/jbotci/blob/main/crates/jbotci-syntax/src/lib.rs\n\n",
+        )
     )]
     pub trace: Option<CliParsedTraceSpec>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]

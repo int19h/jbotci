@@ -327,14 +327,28 @@ pub struct TraceFailureSummary {
     pub current_context: Option<TraceContext>,
 }
 
-/// The trace of a single parse attempt. When parsing runs several attempts
-/// (a strict parse, a tracked re-parse, recovery trials), each attempt has
-/// its own recorder and the reported trace is one attempt's, not a merge of
-/// all of them. An inline isolated syntax warning probe is not traced: it
-/// runs on a private state to decide a warning, so its rule visits are not
-/// parse visits. Non-isolated lookahead probes (statement-level `warn_if`
-/// probes and grammar assertions) run on the live parser state and do
-/// record their rule visits before rewinding.
+/// The trace of one parse attempt.
+///
+/// # Morphology recovery
+///
+/// The strict attempt segments the input into words and then applies the
+/// selected dialect to those words. Strict success or interruption returns
+/// the strict report. If strict segmentation or dialect application fails,
+/// a new attempt segments the input with recovery. That attempt supplies
+/// the report, even if it is interrupted.
+///
+/// # Syntax recovery
+///
+/// The report can come from the strict parse, a retry, or a recovery trial.
+/// See `jbotci_syntax::SyntaxRecoveryParseAttempt` for the full selection rules.
+///
+/// Reports are never merged. Event limits and failure summaries apply to the
+/// selected attempt only.
+///
+/// An inline isolated syntax warning probe is not traced. It uses private
+/// state to decide a warning. Non-isolated lookahead probes run on the live
+/// parser state and record their rule visits before rewinding. These include
+/// statement-level `warn_if` probes and grammar assertions.
 #[invariant(*phase != TracePhase::All)]
 #[expensive_invariant(events.iter().all(|event| event.phase == *phase), "trace report events must belong to the report phase")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

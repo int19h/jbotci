@@ -1260,6 +1260,56 @@ fn primitive_trace_filters_record_events() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn gentufa_trace_help_explains_attempt_selection() {
+    let help = Cli::try_parse_from(["jbotci", "gentufa", "--help"]).expect_err("help");
+    assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+    let help = help
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_in_order(
+        &help,
+        &[
+            "A bare --trace traces at level 1.",
+            "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
+            "Use --trace-list to list filters for the selected phase.",
+            "Each report describes one parse attempt.",
+            "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
+            "The syntax report can come from the strict parse, a retry, or a recovery trial.",
+            "For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.",
+            "https://github.com/int19h/jbotci/blob/main/crates/jbotci-syntax/src/lib.rs",
+            "If parsing stops on cancellation, the CLI exits without writing a trace.",
+        ],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_trace_help_explains_attempt_selection() {
+    let help = Cli::try_parse_from(["jbotci", "vlasei", "--help"]).expect_err("help");
+    assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+    let help = help
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_in_order(
+        &help,
+        &[
+            "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
+            "Each report describes one parse attempt.",
+            "If strict segmentation and dialect application succeed, the strict attempt supplies the report.",
+            "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
+            "If parsing stops on cancellation, the CLI exits without writing a trace.",
+        ],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn trace_list_prints_known_filters() {
     use jbotci_diagnostics::TraceEntryPoint::{RecoveredMorphology, Syntax};
 

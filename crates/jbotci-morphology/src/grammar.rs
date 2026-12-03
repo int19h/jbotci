@@ -82,6 +82,9 @@ pub(crate) fn segment_words_with_modifiers_and_coverage(
     Segmenter::new(input, options, source_id).segment_coverage()
 }
 
+/// Try strict segmentation and dialect application first.
+/// If either fails without interruption, start a new attempt with recovery.
+/// Return the report from whichever attempt supplies the result.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn segment_words_with_modifiers_recovered_attempt(
@@ -4417,6 +4420,114 @@ mod tests {
     use crate::LujvoParseExpectation;
     use crate::PhonotacticDetailKind;
     use bityzba::requires;
+
+    #[requires(true)]
+    #[ensures(ret.trace.includes(TracePhase::Morphology))]
+    fn traced_morphology_options() -> MorphologyOptions {
+        MorphologyOptions::default().with_trace_options(jbotci_diagnostics::TraceOptions::enabled(
+            TraceLevel::Detailed,
+            None,
+            TracePhase::Morphology,
+            jbotci_diagnostics::DEFAULT_TRACE_LIMIT,
+        ))
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_trace_selection_keeps_strict_success_or_interruption() {
+        let source = "mi klama";
+        let cancellation = jbotci_interrupt::CancellationSource::new();
+        let options = traced_morphology_options().with_cancellation(&cancellation.token());
+        for interrupted in [false, true] {
+            if interrupted {
+                cancellation.cancel();
+            }
+            let strict = Segmenter::new(source, &options, None).segment_attempt();
+            let fallback = Segmenter::new(source, &options, None).segment_recovered_attempt();
+            let actual =
+                crate::segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(
+                    source, &options, None,
+                );
+            assert!(strict.trace.is_some());
+            assert!(fallback.trace.is_some());
+            assert_ne!(strict.trace, fallback.trace);
+            assert_eq!(strict.result.is_err(), interrupted);
+            assert_eq!(actual.result.was_interrupted(), interrupted);
+            assert_eq!(actual.trace, strict.trace);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_trace_selection_replaces_strict_segmentation_or_dialect_failure() {
+        let options = traced_morphology_options();
+        let dialect =
+            jbotci_dialect::parse_dialect_definition("((mi -> do do do do) (do -> ko ko ko ko))")
+                .expect("dialect");
+        let dialect_options = options.clone().with_dialect_definition(&dialect);
+        for (source, options) in [("mi aa klama", &options), ("mi klama", &dialect_options)] {
+            let strict = crate::segment_words_with_modifiers_with_options_and_source_id_attempt(
+                source, options, None,
+            );
+            assert!(strict.result.is_err(), "{source}");
+            if source == "mi klama" {
+                assert!(matches!(
+                    &strict.result,
+                    Err(MorphologyError::DialectExpansion(_))
+                ));
+            }
+            let expected = Segmenter::new(source, options, None).segment_recovered_attempt();
+            let actual =
+                crate::segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(
+                    source, options, None,
+                );
+            assert!(!actual.result.errors.is_empty(), "{source}");
+            assert!(!actual.result.was_interrupted(), "{source}");
+            assert!(expected.trace.is_some(), "{source}");
+            assert_ne!(expected.trace, strict.trace, "{source}");
+            assert_eq!(actual.trace, expected.trace, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_trace_selection_keeps_the_interrupted_recovery_attempt() {
+        use std::sync::atomic::Ordering;
+
+        let source = "mi aa klama";
+        let options = traced_morphology_options();
+        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
+        let strict = Segmenter::new(source, &options.clone().with_cancellation(&counting), None)
+            .segment_attempt();
+        assert!(
+            strict
+                .result
+                .as_ref()
+                .is_err_and(|error| !error.is_interrupted())
+        );
+        // Both token constructors take one clear load. The next load after
+        // strict segmentation is the recovery attempt's first stop check.
+        let tripped =
+            jbotci_interrupt::CancellationToken::trip_after_checks(seen.load(Ordering::Relaxed));
+        let actual =
+            crate::segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(
+                source,
+                &options.clone().with_cancellation(&tripped),
+                None,
+            );
+        let cancelled = jbotci_interrupt::CancellationSource::new();
+        cancelled.cancel();
+        let expected = Segmenter::new(source, &options.with_cancellation(&cancelled.token()), None)
+            .segment_recovered_attempt();
+        assert!(expected.result.was_interrupted());
+        assert!(actual.result.was_interrupted());
+        assert!(expected.trace.is_some());
+        assert_ne!(expected.trace, strict.trace);
+        assert_eq!(actual.trace, expected.trace);
+    }
 
     #[test]
     #[requires(true)]
