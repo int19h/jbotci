@@ -1,0 +1,37 @@
+# Approved exceptions for #953. Give each advisory its own entry.
+# Reviewers approve maintenance exceptions. The owner approves security and soundness exceptions and their renewals.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0253"
+effectiveUntil = 2027-03-01
+reason = "#953, lru 0.16.4. Server defaults activate dioxus-server 0.7.10, which requires ^0.16. Its cache calls pop with String keys. Their destructors do not panic. Reassess key types and upstream constraints."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+effectiveUntil = 2027-03-01
+reason = "#953, glib 0.18.5. Linux native-desktop activates GTK/WebKit and glib ^0.18. No server path exists. Exact indirect VariantStrIter use remains unknown. Local input is trusted. Reassess the GTK/Dioxus transition to glib 0.20 or later."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0097"
+effectiveUntil = 2027-03-01
+reason = "#953, rand 0.7.3. Android native-mobile activates Wry, kuchikiki, selectors, phf_codegen, and phf_generator. The build generator uses seeded SmallRng rather than the affected thread RNG. Reassess generator and logger changes."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-03-01
+reason = "#953, chrono 0.4.45. Maintenance only. The Dioxus server cache and native build dependencies use it. No fixed release exists. Review upstream replacement progress."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0057"
+effectiveUntil = 2027-03-01
+reason = "#953, fxhash 0.2.1. Maintenance only. Android Wry/kuchikiki/selectors uses it. No normal server path or fixed release exists. Review upstream replacement progress."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+effectiveUntil = 2027-03-01
+reason = "#953, paste 1.0.15. Maintenance only. Native-desktop image/ravif/rav1e uses this build macro. No fixed release exists. Review upstream replacement progress."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+effectiveUntil = 2027-03-01
+reason = "#953, proc-macro-error 1.0.4. Maintenance only. Linux desktop GTK/glib build macros use it. No fixed release exists. Review upstream replacement progress."

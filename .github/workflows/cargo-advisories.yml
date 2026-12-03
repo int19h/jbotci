@@ -1,0 +1,92 @@
+name: Cargo advisories
+
+on:
+  pull_request:
+  schedule:
+    - cron: '23 8 * * *'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lockfile-changes:
+    name: Detect Cargo lockfile changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare the PR merge commit with its base
+        id: diff
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.lock'; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            code=$?
+            if [[ "$code" != 1 ]]; then
+              exit "$code"
+            fi
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  advisory-gate:
+    name: Cargo advisory gate
+    needs: lockfile-changes
+    if: needs.lockfile-changes.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Query OSV
+        run: python3 -m tools.cargo_advisories scan "$RUNNER_TEMP/cargo-advisory-scan"
+      - name: Apply the exception policy
+        run: python3 -m tools.cargo_advisories check "$RUNNER_TEMP/cargo-advisory-scan"
+      - name: Save scan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cargo-advisory-pr
+          path: ${{ runner.temp }}/cargo-advisory-scan/logs/
+
+  daily-advisories:
+    name: Daily Cargo advisory scan
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.repository == 'int19h/jbotci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: daily-cargo-advisory-issue
+      cancel-in-progress: false
+    steps:
+      - name: Fetch the public main commit
+        run: |
+          git init --quiet
+          git fetch --no-tags --depth=1 https://github.com/int19h/jbotci.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Query OSV
+        run: python3 -m tools.cargo_advisories scan "$RUNNER_TEMP/cargo-advisory-scan"
+      - name: Update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m tools.cargo_advisories check "$RUNNER_TEMP/cargo-advisory-scan" --track
+      - name: Save scan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cargo-advisory-daily
+          path: ${{ runner.temp }}/cargo-advisory-scan/logs/
