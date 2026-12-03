@@ -273,7 +273,10 @@ fn trace_selection_degraded_tree_reports_failure_without_trials() {
     let data!(SyntaxRecoveryParse::Recovered { parse }) = recovered.result.as_data() else {
         panic!("the driver must return a degraded tree");
     };
-    assert_eq!(parse.errors.as_slice(), [failure.public_error]);
+    assert_eq!(
+        parse.errors.as_slice(),
+        std::slice::from_ref(&failure.public_error),
+    );
     assert_eq!(
         parse.parse_tree.as_ref(),
         &degraded_recovered_text(&tokens, Some(source), &parse.errors),
