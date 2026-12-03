@@ -540,10 +540,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLI progress policy is derived from terminal capability and caller-selected verbosity",
     ),
     (
-        "apps/jbotci/src/lib.rs:CliTraceConfig",
-        "trace limit is validated once at CLI entry and phase is a closed enum",
-    ),
-    (
         "apps/jbotci/src/lib.rs:CuktaInput",
         "CLI cukta input delegates raw mode and target validation to validate_cukta_input",
     ),

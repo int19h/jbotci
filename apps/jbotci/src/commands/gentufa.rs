@@ -38,7 +38,6 @@ fn visible_bracket_rendering(rendered: &str) -> &str {
 
 #[allow(clippy::too_many_arguments)]
 #[requires(diagnostic_terminal_width > 0)]
-#[requires(trace.limit > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
     input: GentufaInput,
@@ -48,7 +47,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
     diagnostic_terminal_width: usize,
-    trace: CliTraceConfig,
+    trace: CliTrace,
     stdin_text: Option<&str>,
     limits: Option<&ToolExecutionLimits>,
     cancellation: &jbotci_interrupt::CancellationToken,
@@ -106,16 +105,16 @@ enum GentufaSyntaxStage {
     },
 }
 
-#[requires(trace.limit > 0)]
+#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn analyze_gentufa_input(
     input: &GentufaInput,
     color_stderr: bool,
-    trace: CliTraceConfig,
+    trace: CliTrace,
     stdin_text: Option<&str>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaAnalysis> {
-    let trace_options = trace_options(input.trace.as_ref(), trace);
+    let trace_options = trace.into_options();
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
@@ -194,7 +193,6 @@ fn analyze_gentufa_input(
 }
 
 #[requires(diagnostic_terminal_width > 0)]
-#[requires(trace.limit > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_gentufa(
     input: GentufaInput,
@@ -202,7 +200,7 @@ fn render_gentufa(
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
     diagnostic_terminal_width: usize,
-    trace: CliTraceConfig,
+    trace: CliTrace,
     stdin_text: Option<&str>,
     limits: Option<&ToolExecutionLimits>,
     cancellation: &jbotci_interrupt::CancellationToken,

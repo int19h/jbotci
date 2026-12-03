@@ -1196,7 +1196,22 @@ fn empty_trace_value_is_an_argument_error() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn trace_filters_keep_level_three_for_nested_detail() {
+fn trace_levels_reject_a_leading_plus_sign() {
+    for flag in ["--trace=+3", "--trace=sumti:+3"] {
+        let error = Cli::try_parse_from(["jbotci", "gentufa", flag, "mi klama"])
+            .expect_err("trace levels use digits only");
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+        assert!(
+            error.to_string().contains("invalid trace level `+3`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn named_trace_specs_parse_with_default_level_three() {
     use jbotci_diagnostics::TraceEntryPoint::{RecoveredMorphology, Syntax};
 
     for filter in jbotci_syntax::SYNTAX_TRACE_FILTERS
@@ -1274,7 +1289,7 @@ fn gentufa_trace_help_explains_attempt_selection() {
             "A bare --trace traces at level 1.",
             "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
             "Use --trace-list to list filters for the selected phase.",
-            "Each report describes one parse attempt.",
+            "Each report describes one parse attempt. Reports are never merged.",
             "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
             "The syntax report can come from the strict parse, a retry, or a recovery trial.",
             "For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.",
@@ -1299,12 +1314,13 @@ fn vlasei_trace_help_explains_attempt_selection() {
         &help,
         &[
             "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
-            "Each report describes one parse attempt.",
+            "Each report describes one parse attempt. Reports are never merged.",
             "If strict segmentation and dialect application succeed, the strict attempt supplies the report.",
             "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
             "If parsing stops on cancellation, the CLI exits without writing a trace.",
         ],
     );
+    assert!(!help.contains("SyntaxRecoveryParseAttempt"), "{help}");
 }
 
 #[test]
@@ -1522,6 +1538,10 @@ fn trace_context_flags_require_trace_or_trace_list() {
         (
             ["jbotci", "gentufa", "--trace-limit", "3", "coi"].as_slice(),
             "`--trace-limit` requires `--trace`",
+        ),
+        (
+            ["jbotci", "gentufa", "--trace", "--trace-limit", "0", "coi"].as_slice(),
+            "--trace-limit must be greater than 0",
         ),
         (
             list_with_filter.as_slice(),

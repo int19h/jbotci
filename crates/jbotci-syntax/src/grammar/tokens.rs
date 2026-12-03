@@ -21,11 +21,23 @@ use crate::{
 };
 
 #[requires(true)]
+#[ensures(!ret.is_empty())]
+pub(super) fn cmavo_trace_label(cmavo: Cmavo) -> &'static str {
+    cmavo.canonical_text()
+}
+
+#[requires(true)]
+#[ensures(!ret.is_empty())]
+pub(super) fn selmaho_trace_label(selmaho: Selmaho) -> &'static str {
+    selmaho.name()
+}
+
+#[requires(true)]
 #[ensures(true)]
 pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
     token_matching(
         "cmavo",
-        cmavo.canonical_text(),
+        cmavo_trace_label(cmavo),
         vec![new!(SyntaxExpectedToken::Cmavo(cmavo))],
         move |word, state| parser_word_is_cmavo(state, word, cmavo),
     )
@@ -36,7 +48,7 @@ pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
 pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> {
     token_matching_with_experimental_context(
         selmaho.name(),
-        selmaho.name(),
+        selmaho_trace_label(selmaho),
         vec![new!(SyntaxExpectedToken::Selmaho(selmaho))],
         ExperimentalCmavoContext::Selmaho(selmaho),
         move |word, state| parser_word_is_selmaho(state, word, selmaho),

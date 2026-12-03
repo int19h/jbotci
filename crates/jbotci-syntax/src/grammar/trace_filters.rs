@@ -4,6 +4,7 @@ use bityzba::{new, requires};
 use jbotci_diagnostics::{TraceEntryPoint, TraceEventKind, TraceFilterRegistration};
 
 use super::generated::generated_model::{SYNTAX_GRAMMAR_RULES, SyntaxGrammarRecoveryExpr};
+use super::tokens::{cmavo_trace_label, selmaho_trace_label};
 use crate::SyntaxWordCategory;
 
 #[requires(true)]
@@ -44,10 +45,10 @@ fn collect_terminal_labels(expr: &SyntaxGrammarRecoveryExpr, names: &mut BTreeSe
     use SyntaxGrammarRecoveryExpr::*;
     match expr {
         Cmavo(word) => {
-            names.insert(word.canonical_text());
+            names.insert(cmavo_trace_label(*word));
         }
         Selmaho(class) => {
-            names.insert(class.name());
+            names.insert(selmaho_trace_label(*class));
         }
         WordCategory(category) => {
             names.insert(category.trace_label());
