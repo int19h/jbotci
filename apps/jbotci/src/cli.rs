@@ -284,35 +284,12 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
             diagnostic_terminal_width,
             cancellation,
         ),
-        Command::Gentufa(mut input) => {
-            let command = CliTraceCommand::Gentufa;
+        Command::Gentufa(input) => {
             let glyphs = cli_glyph_style(input.ascii);
             let diagnostic_detail = cli_diagnostic_detail(input.detailed_errors);
-            let trace_limit = input.trace_limit.unwrap_or(DEFAULT_TRACE_LIMIT);
-            let trace_limit_present = input.trace_limit.is_some();
-            if trace_limit == 0 {
-                bail!("--trace-limit must be greater than 0");
-            }
-            let requested_trace_phase = input.trace_phase.map(TracePhase::from);
-            let phase = command.phase(requested_trace_phase);
-            normalize_trace_text_input(
-                &mut input.trace,
-                &input.file,
-                &mut input.text,
-                command,
-                phase,
-            );
-            validate_trace_controls(
-                &input.trace,
-                CliTraceValidation {
-                    command,
-                    trace_phase: requested_trace_phase,
-                    trace_limit_present,
-                    trace_list: input.trace_list,
-                },
-            )?;
+            let trace = input.trace_config()?;
             if input.trace_list {
-                write_trace_filter_list(stdout, command, phase)?;
+                write_trace_filter_list(stdout, CliTraceCommand::Gentufa, trace.phase)?;
                 return Ok(CliStatus::Success);
             }
             run_gentufa(
@@ -323,10 +300,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 diagnostic_detail,
                 glyphs,
                 diagnostic_terminal_width,
-                CliTraceConfig {
-                    phase,
-                    limit: trace_limit,
-                },
+                trace,
                 stdin_text,
                 limits,
                 cancellation,
@@ -380,7 +354,7 @@ fn command_supports_benchmark(command: &Command) -> bool {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn benchmark_stdin_text(command: &Command) -> Result<Option<String>> {
-    if benchmark_command_reads_stdin(command) {
+    if benchmark_command_reads_stdin(command)? {
         read_text_input(None, &[], None).map(Some)
     } else {
         Ok(None)
@@ -388,52 +362,21 @@ fn benchmark_stdin_text(command: &Command) -> Result<Option<String>> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn benchmark_command_reads_stdin(command: &Command) -> bool {
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn benchmark_command_reads_stdin(command: &Command) -> Result<bool> {
     match command {
-        Command::Vlasei(input) => vlasei_input_reads_stdin(input),
-        Command::Gentufa(input) => gentufa_input_reads_stdin(input),
-        _ => false,
+        Command::Vlasei(input)
+            if !input.trace_list && input.file.is_none() && input.text.is_empty() =>
+        {
+            input.trace_config().map(|_| true)
+        }
+        Command::Gentufa(input)
+            if !input.trace_list && input.file.is_none() && input.text.is_empty() =>
+        {
+            input.trace_config().map(|_| true)
+        }
+        _ => Ok(false),
     }
-}
-
-#[requires(true)]
-#[ensures(input.file.is_some() -> !ret)]
-fn vlasei_input_reads_stdin(input: &VlaseiInput) -> bool {
-    if input.trace_list {
-        return false;
-    }
-    let command = CliTraceCommand::Vlasei;
-    let phase = command.phase(input.trace_phase.map(TracePhase::from));
-    trace_text_input_reads_stdin(&input.file, &input.text, &input.trace, command, phase)
-}
-
-#[requires(true)]
-#[ensures(input.file.is_some() -> !ret)]
-fn gentufa_input_reads_stdin(input: &GentufaInput) -> bool {
-    if input.trace_list {
-        return false;
-    }
-    let command = CliTraceCommand::Gentufa;
-    let phase = command.phase(input.trace_phase.map(TracePhase::from));
-    trace_text_input_reads_stdin(&input.file, &input.text, &input.trace, command, phase)
-}
-
-#[requires(true)]
-#[ensures(file.is_some() -> !ret)]
-fn trace_text_input_reads_stdin(
-    file: &Option<PathBuf>,
-    text: &[String],
-    trace: &Option<Option<String>>,
-    command: CliTraceCommand,
-    phase: TracePhase,
-) -> bool {
-    file.is_none()
-        && text.is_empty()
-        && trace
-            .as_ref()
-            .and_then(Option::as_deref)
-            .is_none_or(|spec| trace_spec_can_stand_alone(spec, command, phase))
 }
 
 #[cfg(test)]
@@ -450,28 +393,31 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn trace_benchmark_stdin_follows_command_and_phase() {
-        for (command, phase, name, reads_stdin) in [
-            ("vlasei", None, "doi", false),
-            ("vlasei", Some("all"), "sumti", false),
-            ("vlasei", None, "GISMU", true),
-            ("gentufa", Some("morphology"), "doi", false),
-            ("gentufa", Some("morphology"), "doi:3", false),
-            ("gentufa", None, "GISMU", false),
-            ("gentufa", None, "doi", true),
-            ("gentufa", None, "doi:3", true),
-            ("gentufa", Some("all"), "GISMU", true),
+    fn trace_benchmark_stdin_follows_parsed_text() {
+        for (command, filter, unavailable) in [
+            ("gentufa", "--trace=doi", "--trace=GISMU"),
+            ("vlasei", "--trace=CMAVO", "--trace=doi"),
         ] {
-            let mut args = vec!["jbotci", command, "--benchmark", "2", "--trace", name];
-            if let Some(phase) = phase {
-                args.extend(["--trace-phase", phase]);
+            for (args, reads_stdin) in [
+                (["--trace", "doi"].as_slice(), false),
+                (&[filter], true),
+                (&["--trace-list"], false),
+                (&[filter, "--file", "text.txt"], false),
+            ] {
+                let mut cli_args = vec!["jbotci", command, "--benchmark", "2"];
+                cli_args.extend(args);
+                let cli = Cli::try_parse_from(cli_args).expect("benchmark trace args parse");
+                assert_eq!(
+                    benchmark_command_reads_stdin(&cli.command).expect("valid trace"),
+                    reads_stdin,
+                    "{args:?}"
+                );
             }
-            let cli = Cli::try_parse_from(&args).expect("benchmark trace args parse");
-            assert_eq!(
-                benchmark_command_reads_stdin(&cli.command),
-                reads_stdin,
-                "{args:?}"
-            );
+            let cli = Cli::try_parse_from(["jbotci", command, "--benchmark", "2", unavailable])
+                .expect("benchmark filter syntax parses");
+            let error =
+                benchmark_stdin_text(&cli.command).expect_err("reject before reading stdin");
+            assert!(error.to_string().contains("unavailable"));
         }
     }
 

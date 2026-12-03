@@ -8,18 +8,6 @@ use jbotci_search::vlacku::{INVALID_LOJBAN_WORD_CARD_MESSAGE, INVALID_LOJBAN_WOR
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-// Use this for named CLI filters so a registry rename fails before execution.
-#[requires(true)]
-#[ensures(ret == spec)]
-fn known_syntax_trace_spec(spec: &str) -> &str {
-    let name = spec.split_once(':').map_or(spec, |(name, _)| name);
-    assert!(
-        is_known_trace_filter(name, CliTraceCommand::Gentufa, TracePhase::Syntax),
-        "unknown trace filter in test: {name}"
-    );
-    spec
-}
-
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -1157,8 +1145,7 @@ fn parses_trace_options_and_aliases() {
         "all",
         "--trace-limit",
         "7",
-        "--trace",
-        known_syntax_trace_spec("sumti:3"),
+        "--trace=sumti:3",
         "mi",
         "klama",
     ])
@@ -1168,59 +1155,77 @@ fn parses_trace_options_and_aliases() {
     };
     assert_eq!(input.trace_phase, Some(CliTracePhase::All));
     assert_eq!(input.trace_limit, Some(7));
-    assert_eq!(
-        input.trace,
-        Some(Some(known_syntax_trace_spec("sumti:3").to_owned()))
-    );
+    let trace = input.trace.expect("syntax trace");
+    assert_eq!(trace.level, TraceLevel::All);
+    assert_eq!(trace.filter.expect("named filter").name, "sumti");
     assert_eq!(input.text, vec!["mi".to_owned(), "klama".to_owned()]);
 
-    let alias_cli =
-        Cli::try_parse_from(["jbotci", "vlasei", "--plivei", "2", "coi"]).expect("alias");
+    let alias_cli = Cli::try_parse_from(["jbotci", "vlasei", "--plivei=2", "coi"]).expect("alias");
     let Command::Vlasei(input) = alias_cli.command else {
         panic!("expected vlasei command")
     };
-    assert_eq!(input.trace, Some(Some("2".to_owned())));
+    let trace = input.trace.expect("morphology trace");
+    assert_eq!(trace.level, TraceLevel::Detailed);
+    assert!(trace.filter.is_none());
     assert_eq!(input.text, vec!["coi".to_owned()]);
 
-    let bare = trace_options(&Some(None), TracePhase::Syntax, 7).expect("bare trace");
-    assert!(bare.enabled);
-    assert_eq!(bare.level, TraceLevel::Top);
-    assert_eq!(bare.phase, TracePhase::Syntax);
-    assert_eq!(bare.limit, 7);
-    assert!(trace_options(&Some(Some("5".to_owned())), TracePhase::Syntax, 7).is_err());
-}
-
-#[test]
-#[should_panic(expected = "unknown trace filter in test")]
-#[requires(true)]
-#[ensures(true)]
-fn trace_test_helper_rejects_unknown_filter() {
-    known_syntax_trace_spec("argument:3");
+    assert_eq!(
+        Cli::try_parse_from(["jbotci", "gentufa", "--trace=5", "mi klama"])
+            .expect_err("invalid trace level")
+            .kind(),
+        ErrorKind::ValueValidation
+    );
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn bare_trace_filters_keep_level_three_for_nested_detail() {
-    for filter in jbotci_syntax::SYNTAX_TRACE_FILTERS
-        .iter()
-        .chain(jbotci_morphology::MORPHOLOGY_TRACE_FILTERS.iter())
-    {
-        let name = filter.name;
-        if !is_known_trace_filter(name, CliTraceCommand::Gentufa, TracePhase::All) {
-            continue;
+fn empty_trace_value_is_an_argument_error() {
+    for command in ["gentufa", "vlasei"] {
+        for flag in ["--trace=", "--plivei="] {
+            for text in [None, Some("mi")] {
+                let args = ["jbotci", command, flag].into_iter().chain(text);
+                let error = Cli::try_parse_from(args).expect_err("empty trace value");
+                assert_eq!(error.kind(), ErrorKind::ValueValidation);
+                assert!(error.to_string().contains("empty value"), "{error}");
+            }
         }
-        let options = trace_options(&Some(Some(name.to_owned())), TracePhase::All, 100)
-            .expect("known bare filter");
-        assert_eq!(options.level, TraceLevel::All, "{name}");
-        assert_eq!(options.filter.as_ref().expect("filter").name, name);
     }
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn bare_primitive_trace_filters_record_events() {
+fn trace_filters_keep_level_three_for_nested_detail() {
+    use jbotci_diagnostics::TraceEntryPoint::{RecoveredMorphology, Syntax};
+
+    for filter in jbotci_syntax::SYNTAX_TRACE_FILTERS
+        .iter()
+        .chain(jbotci_morphology::MORPHOLOGY_TRACE_FILTERS.iter())
+    {
+        let name = filter.name;
+        if !filter
+            .entry_points
+            .iter()
+            .any(|entry| matches!(entry, Syntax | RecoveredMorphology))
+        {
+            continue;
+        }
+        let spec = format!("--trace={name}");
+        let cli = Cli::try_parse_from(["jbotci", "gentufa", &spec]).expect("named trace");
+        let Command::Gentufa(input) = cli.command else {
+            panic!("expected gentufa command")
+        };
+        let trace = input.trace.expect("trace options");
+        assert_eq!(trace.level, TraceLevel::All, "{name}");
+        assert_eq!(trace.filter.expect("named filter").name, name);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn primitive_trace_filters_record_events() {
     run_on_normal_stack(|| {
         for (name, marker, source) in [
             ("token", "tok token @", "mi klama"),
@@ -1233,45 +1238,19 @@ fn bare_primitive_trace_filters_record_events() {
             ),
             ("SELBRI WORD", "SELBRI WORD @", "mi klama"),
         ] {
-            let bare = run_cli_capture(
-                &[
-                    "jbotci",
-                    "gentufa",
-                    "--trace",
-                    known_syntax_trace_spec(name),
-                    source,
-                ],
-                false,
-            );
-            let explicit_spec = format!("{name}:4");
-            let explicit = run_cli_capture(
-                &[
-                    "jbotci",
-                    "gentufa",
-                    "--trace",
-                    known_syntax_trace_spec(&explicit_spec),
-                    source,
-                ],
-                false,
-            );
-            assert_eq!(bare.status, CliStatus::Success);
-            assert_eq!(bare.stdout, explicit.stdout);
-            assert_eq!(bare.stderr, explicit.stderr);
-            assert!(bare.stderr.contains(marker), "{}", bare.stderr);
-            let lower_spec = format!("{name}:3");
-            let lower = run_cli_capture(
-                &[
-                    "jbotci",
-                    "gentufa",
-                    "--trace",
-                    known_syntax_trace_spec(&lower_spec),
-                    source,
-                ],
-                false,
-            );
+            let implicit_spec = format!("--trace={name}");
+            let implicit = run_cli_capture(&["jbotci", "gentufa", &implicit_spec, source], false);
+            let explicit_spec = format!("--trace={name}:4");
+            let explicit = run_cli_capture(&["jbotci", "gentufa", &explicit_spec, source], false);
+            assert_eq!(implicit.status, CliStatus::Success);
+            assert_eq!(implicit.stdout, explicit.stdout);
+            assert_eq!(implicit.stderr, explicit.stderr);
+            assert!(implicit.stderr.contains(marker), "{}", implicit.stderr);
+            let lower_spec = format!("--trace={name}:3");
+            let lower = run_cli_capture(&["jbotci", "gentufa", &lower_spec, source], false);
             assert_eq!(lower.status, CliStatus::Success);
             assert_eq!(
-                lower.stderr, bare.stderr,
+                lower.stderr, implicit.stderr,
                 "matching events bypass the level gate"
             );
         }
@@ -1344,9 +1323,10 @@ fn trace_list_prints_known_filters() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn trace_names_from_inactive_phases_are_input_text() {
+fn bare_trace_leaves_following_words_as_input_text() {
     run_on_normal_stack(|| {
         for (command, phase, word, event) in [
+            ("gentufa", None, "doi", "-> text @"),
             ("vlasei", None, "doi", "-- CMAVO @ 0..3: doi"),
             ("vlasei", None, "cu", "-- CMAVO @ 0..2: cu"),
             ("vlasei", None, "sumti", "-- GISMU @ 0..5: sumti"),
@@ -1359,11 +1339,22 @@ fn trace_names_from_inactive_phases_are_input_text() {
                 args.extend(["--trace-phase", phase]);
             }
             let mut explicit = args.clone();
-            explicit.extend(["--trace", "1", word]);
-            args.extend(["--trace", word]);
-            for stdin_text in ["", "mi klama", "mi cu klama"] {
-                let actual = run_cli_capture_with_stdin(&args, stdin_text);
-                let expected = run_cli_capture_with_stdin(&explicit, stdin_text);
+            explicit.extend(["--trace=1", word]);
+            for flag in ["--trace", "--plivei"] {
+                let mut bare = args.clone();
+                bare.extend([flag, word]);
+                let cli = Cli::try_parse_from(&bare).expect("trace flag and positional text");
+                let (trace, text) = match cli.command {
+                    Command::Gentufa(input) => (input.trace, input.text),
+                    Command::Vlasei(input) => (input.trace, input.text),
+                    _ => panic!("expected trace command"),
+                };
+                assert_eq!(text, [word], "{bare:?}");
+                let trace = trace.expect("bare trace");
+                assert_eq!(trace.level, TraceLevel::Top);
+                assert!(trace.filter.is_none());
+                let actual = run_cli_capture_with_stdin(&bare, "mi klama");
+                let expected = run_cli_capture_with_stdin(&explicit, "mi klama");
                 assert_eq!(actual.status, expected.status, "{args:?}");
                 assert_eq!(actual.stdout, expected.stdout, "{args:?}");
                 assert_eq!(actual.stderr, expected.stderr, "{args:?}");
@@ -1376,14 +1367,9 @@ fn trace_names_from_inactive_phases_are_input_text() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn lone_syntax_trace_name_uses_stdin_in_the_default_phase() {
+fn named_trace_with_equals_uses_stdin_without_positional_text() {
     run_on_normal_stack(|| {
-        let args = [
-            "jbotci",
-            "gentufa",
-            "--trace",
-            known_syntax_trace_spec("doi"),
-        ];
+        let args = ["jbotci", "gentufa", "--trace=doi"];
         let empty = run_cli_capture_with_stdin(&args, "");
         assert_eq!(empty.status, CliStatus::Success);
         assert_eq!(empty.stdout, "Text {}\n");
@@ -1391,26 +1377,80 @@ fn lone_syntax_trace_name_uses_stdin_in_the_default_phase() {
 
         let source = "mi klama";
         let piped = run_cli_capture_with_stdin(&args, source);
-        let explicit = run_cli_capture(
-            &[
-                "jbotci",
-                "gentufa",
-                "--trace",
-                known_syntax_trace_spec("doi"),
-                source,
-            ],
-            false,
-        );
+        let explicit = run_cli_capture(&["jbotci", "gentufa", "--trace=doi", source], false);
         assert_eq!(piped.status, CliStatus::Success);
         assert_eq!(piped.stdout, explicit.stdout);
         assert_eq!(piped.stderr, explicit.stderr);
         assert!(piped.stderr.contains("!! doi @ 0..2: expected doi"));
 
-        let positional = run_cli_capture(&["jbotci", "gentufa", "--trace", "--", "doi"], false);
-        let unambiguous = run_cli_capture(&["jbotci", "gentufa", "--trace", "1", "doi"], false);
-        assert_eq!(positional.stdout, unambiguous.stdout);
-        assert_eq!(positional.stderr, unambiguous.stderr);
+        let morphology =
+            run_cli_capture_with_stdin(&["jbotci", "vlasei", "--plivei=CMAVO:1"], "doi");
+        assert_eq!(morphology.stdout, "doĭ\n");
+        assert!(morphology.stderr.contains("-- CMAVO @ 0..3: doi"));
     });
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn explicit_trace_filter_must_exist_in_the_command_and_phase() {
+    for (command, phase, flag, name, effective_phase) in [
+        ("gentufa", None, "--trace=GISMU", "GISMU", "syntax"),
+        ("gentufa", None, "--trace=argument:3", "argument", "syntax"),
+        (
+            "gentufa",
+            Some("morphology"),
+            "--trace=doi",
+            "doi",
+            "morphology",
+        ),
+        (
+            "gentufa",
+            Some("morphology"),
+            "--trace=cu",
+            "cu",
+            "morphology",
+        ),
+        ("vlasei", None, "--trace=doi", "doi", "morphology"),
+        ("vlasei", None, "--trace=cu", "cu", "morphology"),
+        ("vlasei", Some("all"), "--plivei=sumti:3", "sumti", "all"),
+        (
+            "vlasei",
+            None,
+            "--trace=morphology display",
+            "morphology display",
+            "morphology",
+        ),
+    ] {
+        let mut args = vec!["jbotci", command, flag];
+        if let Some(phase) = phase {
+            args.extend(["--trace-phase", phase]);
+        }
+        let cli = Cli::try_parse_from(&args).expect("filter syntax parses");
+        let mut output = Vec::new();
+        let mut stderr = Vec::new();
+        let error = run_cli_with_stdin_and_width(
+            cli,
+            &mut output,
+            &mut stderr,
+            CliColorPolicy::same(false),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            "mi klama",
+        )
+        .expect_err("unavailable filter");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("trace filter `{name}`")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("for `{command}` in the {effective_phase} phase")),
+            "{message}"
+        );
+        assert!(message.contains("--trace-list"), "{message}");
+        assert!(output.is_empty());
+        assert!(stderr.is_empty());
+    }
 }
 
 #[test]
@@ -1421,8 +1461,7 @@ fn trace_context_flags_require_trace_or_trace_list() {
         "jbotci",
         "gentufa",
         "--trace-list",
-        "--trace",
-        known_syntax_trace_spec("sumti:3"),
+        "--trace=sumti:3",
         "coi",
     ];
     let cases = [
@@ -3017,7 +3056,12 @@ fn gentufa_trace_writes_to_stderr_and_keeps_json_stdout_clean() {
         let _: serde_json::Value = serde_json::from_str(&plain.stdout).expect("valid JSON");
         for phase in [None, Some("all"), Some("syntax"), Some("morphology")] {
             let mut args = vec![
-                "jbotci", "gentufa", "--trace", "1", "--turtai", "json", "mi klama",
+                "jbotci",
+                "gentufa",
+                "--trace=1",
+                "--turtai",
+                "json",
+                "mi klama",
             ];
             if let Some(phase) = phase {
                 args.extend(["--trace-phase", phase]);
@@ -3294,7 +3338,7 @@ fn bare_trace_before_text_uses_default_trace_level() {
     run_on_normal_stack(|| {
         let source = "gleki ku klama zei klama";
         let bare = run_cli_capture(&["jbotci", "gentufa", "--trace", source], false);
-        let explicit = run_cli_capture(&["jbotci", "gentufa", "--trace", "1", source], false);
+        let explicit = run_cli_capture(&["jbotci", "gentufa", "--trace=1", source], false);
         assert_eq!(bare.status, CliStatus::Failure);
         assert_eq!(bare.status, explicit.status);
         assert_eq!(bare.stdout, explicit.stdout);
@@ -3332,15 +3376,9 @@ fn trace_color_policy_controls_ansi() {
                 false,
             ),
         ] {
-            let cli = Cli::try_parse_from([
-                "jbotci",
-                "gentufa",
-                color,
-                "--trace",
-                known_syntax_trace_spec("sumti:3"),
-                "mi klama",
-            ])
-            .expect("color trace parses");
+            let cli =
+                Cli::try_parse_from(["jbotci", "gentufa", color, "--trace=sumti:3", "mi klama"])
+                    .expect("color trace parses");
             let mut error = Vec::new();
             let status = run_cli_with_color_policy_and_width(
                 cli,
@@ -3418,7 +3456,7 @@ fn vlasei_detailed_morphology_errors_show_detail_note() {
 #[requires(true)]
 #[ensures(true)]
 fn vlasei_trace_writes_morphology_stderr() {
-    let cli = Cli::try_parse_from(["jbotci", "vlasei", "--trace", "1", "melxi,or."])
+    let cli = Cli::try_parse_from(["jbotci", "vlasei", "--trace=1", "melxi,or."])
         .expect("vlasei trace parses");
     let mut output = Vec::new();
     let mut error = Vec::new();

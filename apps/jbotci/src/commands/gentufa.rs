@@ -115,7 +115,7 @@ fn analyze_gentufa_input(
     stdin_text: Option<&str>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaAnalysis> {
-    let trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
+    let trace_options = trace_options(input.trace.as_ref(), trace);
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
@@ -621,23 +621,11 @@ mod tests {
     #[ensures(true)]
     fn cli_blocks_layout(args: &[&str]) -> GentufaBlocksLayout {
         let cli = Cli::try_parse_from(args).expect("CLI args parse");
-        let Command::Gentufa(mut input) = cli.command else {
+        let Command::Gentufa(input) = cli.command else {
             panic!("gentufa command");
         };
-        let command = CliTraceCommand::Gentufa;
-        let phase = command.phase(input.trace_phase.map(TracePhase::from));
-        normalize_trace_text_input(
-            &mut input.trace,
-            &input.file,
-            &mut input.text,
-            command,
-            phase,
-        );
         validate_gentufa_options(&input, GlyphStyle::Unicode).expect("blocks options validate");
-        let trace = CliTraceConfig {
-            phase,
-            limit: DEFAULT_TRACE_LIMIT,
-        };
+        let trace = input.trace_config().expect("trace controls validate");
         let analysis = analyze_gentufa_input(
             &input,
             false,

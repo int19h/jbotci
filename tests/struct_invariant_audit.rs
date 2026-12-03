@@ -528,10 +528,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "trace limit is validated once at CLI entry and phase is a closed enum",
     ),
     (
-        "apps/jbotci/src/lib.rs:CliTraceValidation",
-        "trace controls can represent conflicting CLI flags so validation can report them",
-    ),
-    (
         "apps/jbotci/src/lib.rs:CuktaInput",
         "CLI cukta input delegates raw mode and target validation to validate_cukta_input",
     ),

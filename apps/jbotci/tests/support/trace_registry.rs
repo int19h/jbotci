@@ -236,7 +236,8 @@ fn assert_registry(
             } else {
                 "vlasei"
             };
-            let mut args = vec!["jbotci", command, "--trace", &name];
+            let spec = format!("--trace={name}");
+            let mut args = vec!["jbotci", command, &spec];
             if let Some(dialect) = sample.dialect {
                 args.extend(["--dialect", dialect]);
             }

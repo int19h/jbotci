@@ -4,7 +4,7 @@ use super::super::*;
 #[requires(diagnostic_terminal_width > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
-    mut input: VlaseiInput,
+    input: VlaseiInput,
     stdout: &mut WOut,
     stderr: &mut WErr,
     color_policy: CliColorPolicy,
@@ -16,36 +16,13 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     let render_limits = tool_render_limits(limits);
     let glyphs = cli_glyph_style(input.ascii);
     let diagnostic_detail = cli_diagnostic_detail(input.detailed_errors);
-    let trace_limit = input.trace_limit.unwrap_or(DEFAULT_TRACE_LIMIT);
-    let trace_limit_present = input.trace_limit.is_some();
-    if trace_limit == 0 {
-        bail!("--trace-limit must be greater than 0");
-    }
-    let requested_trace_phase = input.trace_phase.map(TracePhase::from);
-    let command = CliTraceCommand::Vlasei;
-    let phase = command.phase(requested_trace_phase);
-    normalize_trace_text_input(
-        &mut input.trace,
-        &input.file,
-        &mut input.text,
-        command,
-        phase,
-    );
+    let trace = input.trace_config()?;
     validate_vlasei_options(&input, glyphs)?;
-    validate_trace_controls(
-        &input.trace,
-        CliTraceValidation {
-            command,
-            trace_phase: requested_trace_phase,
-            trace_limit_present,
-            trace_list: input.trace_list,
-        },
-    )?;
     if input.trace_list {
-        write_trace_filter_list(stdout, command, phase)?;
+        write_trace_filter_list(stdout, CliTraceCommand::Vlasei, trace.phase)?;
         return Ok(CliStatus::Success);
     }
-    let morphology_trace_options = trace_options(&input.trace, phase, trace_limit)?;
+    let morphology_trace_options = trace_options(input.trace.as_ref(), trace);
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
