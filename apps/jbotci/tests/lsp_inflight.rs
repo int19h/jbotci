@@ -28,8 +28,8 @@ use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{thread, time};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
@@ -131,11 +131,11 @@ impl RunningServer {
 
     #[requires(true)]
     #[ensures(true)]
-    fn try_wait(&self) -> Option<ExitStatus> {
+    fn wait_until(&self, deadline: Instant) -> Option<ExitStatus> {
         self.process
             .lock()
             .expect("server process lock poisoned")
-            .try_wait()
+            .wait_until(deadline)
             .expect("poll LSP server")
     }
 
@@ -148,7 +148,7 @@ impl RunningServer {
     #[requires(true)]
     #[ensures(true)]
     fn stop(&self) {
-        // `try_wait` can panic while it holds this lock.
+        // A wait can panic while it holds this lock.
         // Recover the poison so cleanup does not hide that panic.
         self.process
             .lock()
@@ -538,18 +538,15 @@ fn drive_stdio_server(
     write_message(&mut stdin, &notification_message("exit", Value::Null));
     drop(stdin);
 
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = server.try_wait() {
-            break status;
-        }
-        assert!(
-            started.elapsed() < EXIT_DEADLINE,
-            "LSP server did not exit. stderr: {}",
-            server.stderr_text(),
-        );
-        thread::sleep(time::Duration::from_millis(20));
-    };
+    let status = server
+        .wait_until(Instant::now() + EXIT_DEADLINE)
+        .unwrap_or_else(|| {
+            panic!(
+                "LSP server did not exit within {} seconds. stderr: {}",
+                EXIT_DEADLINE.as_secs(),
+                server.stderr_text(),
+            )
+        });
     assert!(
         status.success(),
         "LSP exit status {status}. stderr: {}",
