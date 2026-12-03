@@ -279,10 +279,6 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow["on"]["pull_request"], {"types": ["opened", "synchronize", "reopened", "edited"]})
         self.assertEqual(self.workflow["permissions"], {})
         detector = self.jobs["lockfile-changes"]
-        self.assertEqual(
-            detector["if"],
-            "github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null)",
-        )
         self.assertEqual(self.jobs["daily-advisories"]["permissions"], {"issues": "write"})
         self.assertEqual(self.jobs["advisory-gate"]["permissions"], {"contents": "read"})
         self.assertEqual(detector["permissions"], {"contents": "read"})
@@ -290,6 +286,20 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             for step in job["steps"]:
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+
+    def test_every_pr_event_can_run_the_gate_when_lockfiles_change(self):
+        detector = self.jobs["lockfile-changes"]
+        self.assertEqual(detector["if"], "github.event_name == 'pull_request'")
+        self.assertNotIn("needs", detector)
+        self.assertTrue(all("if" not in step for step in detector["steps"]))
+
+        advisory = self.jobs["advisory-gate"]
+        self.assertEqual(advisory["needs"], "lockfile-changes")
+        self.assertEqual(advisory["if"], "needs.lockfile-changes.outputs.changed == 'true'")
+        self.assertEqual(
+            [(step["name"], step["if"]) for step in advisory["steps"] if "if" in step],
+            [("Save scan evidence", "always()")],
+        )
 
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
@@ -328,8 +338,6 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         return output.read_text(encoding="utf-8")
 
     def test_lockfile_diff_uses_the_pr_merge_base_side(self):
-        self.assertEqual(self.jobs["advisory-gate"]["needs"], "lockfile-changes")
-        self.assertEqual(self.jobs["advisory-gate"]["if"], "needs.lockfile-changes.outputs.changed == 'true'")
         for relative in ("README.md", "Cargo.lock", "vendor/wrapped/Cargo.lock"):
             with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
