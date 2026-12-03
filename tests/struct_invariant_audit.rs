@@ -1184,6 +1184,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "text sizes are produced by usvg bounding boxes and checked by focused renderer tests",
     ),
     (
+        "crates/jbotci-gimfihi/src/lib.rs:RestoreCandidateVisitBudget",
+        "The test guard saves any prior candidate-visit budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiCandidate",
         "gimfihi candidates are generated only after morphology validation and scoring",
     ),
