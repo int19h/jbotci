@@ -1292,9 +1292,11 @@ fn recovered_struct_conversion_impl(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
             ) -> Result<#valid_ty, RecoveryError> {
-                #destructure
-                #(#field_conversions)*
-                Ok(#construct)
+                ::jbotci_tree::with_tree_stack(|| {
+                    #destructure
+                    #(#field_conversions)*
+                    Ok(#construct)
+                })
             }
         }
     })
@@ -1431,9 +1433,11 @@ fn recovered_enum_conversion_impl(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
             ) -> Result<#valid_ty, RecoveryError> {
-                match *self {
-                    #(#arms,)*
-                }
+                ::jbotci_tree::with_tree_stack(|| {
+                    match *self {
+                        #(#arms,)*
+                    }
+                })
             }
         }
     })
@@ -1488,19 +1492,23 @@ fn recovered_struct_from_valid_impl(
     Ok(quote! {
         impl #ident {
             pub fn from_valid(value: #valid_ty) -> Self {
-                *Self::from_valid_boxed(Box::new(value))
+                ::jbotci_tree::with_tree_stack(|| *Self::from_valid_boxed(Box::new(value)))
             }
 
             pub fn from_valid_boxed(value: Box<#valid_ty>) -> Box<Self> {
-                #boxed_destructure
-                #(#conversions)*
-                Box::new(#construct)
+                ::jbotci_tree::with_tree_stack(|| {
+                    #boxed_destructure
+                    #(#conversions)*
+                    Box::new(#construct)
+                })
             }
 
             pub(crate) fn from_valid_unboxed(value: #valid_ty) -> Self {
-                #destructure
-                #(#conversions)*
-                #construct
+                ::jbotci_tree::with_tree_stack(|| {
+                    #destructure
+                    #(#conversions)*
+                    #construct
+                })
             }
         }
     })
@@ -1699,19 +1707,23 @@ fn recovered_enum_from_valid_impl(
     Ok(quote! {
         impl #enum_ident {
             pub fn from_valid(value: #valid_ty) -> Self {
-                *Self::from_valid_boxed(Box::new(value))
+                ::jbotci_tree::with_tree_stack(|| *Self::from_valid_boxed(Box::new(value)))
             }
 
             pub fn from_valid_boxed(value: Box<#valid_ty>) -> Box<Self> {
-                Box::new(match #boxed_match_value {
-                    #(#arms,)*
+                ::jbotci_tree::with_tree_stack(|| {
+                    Box::new(match #boxed_match_value {
+                        #(#arms,)*
+                    })
                 })
             }
 
             pub(crate) fn from_valid_unboxed(value: #valid_ty) -> Self {
-                match #match_value {
-                    #(#arms,)*
-                }
+                ::jbotci_tree::with_tree_stack(|| {
+                    match #match_value {
+                        #(#arms,)*
+                    }
+                })
             }
         }
     })
@@ -2769,7 +2781,7 @@ fn wrapper_trait_impls(
                 where
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
                 {
-                    match self {
+                    ::jbotci_tree::with_tree_stack_unit(|| match self {
                         ::jbotci_tree::Recovered::Valid(value) => value.visit_in_order(visitor),
                         ::jbotci_tree::Recovered::Error(item) => visitor.visit_recovered_error(item),
                         ::jbotci_tree::Recovered::Prefix(prefix) => {
@@ -2778,7 +2790,7 @@ fn wrapper_trait_impls(
                             }
                             prefix.value.visit_in_order(visitor);
                         }
-                    }
+                    })
                 }
 
                 fn path_to_node_from<'tree>(
@@ -2828,13 +2840,16 @@ fn wrapper_trait_impls(
                 where
                     V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
                 {
-                    self.value.visit_in_order(visitor);
-                    if !self.free_modifiers.is_empty() {
-                        let field_ref = ::jbotci_tree::FieldRef::new(Some("free_modifiers"), 1, false);
-                        visitor.enter_field(field_ref);
-                        self.free_modifiers.visit_in_order(visitor);
-                        visitor.exit_field(field_ref);
-                    }
+                    ::jbotci_tree::with_tree_stack_unit(|| {
+                        self.value.visit_in_order(visitor);
+                        if !self.free_modifiers.is_empty() {
+                            let field_ref =
+                                ::jbotci_tree::FieldRef::new(Some("free_modifiers"), 1, false);
+                            visitor.enter_field(field_ref);
+                            self.free_modifiers.visit_in_order(visitor);
+                            visitor.exit_field(field_ref);
+                        }
+                    })
                 }
 
                 fn path_to_node_from<'tree>(
@@ -2885,7 +2900,9 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                (**self).visit_in_order(visitor);
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    (**self).visit_in_order(visitor);
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -2913,7 +2930,9 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                (**self).visit_in_order(visitor);
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    (**self).visit_in_order(visitor);
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -2941,9 +2960,11 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                if let Some(value) = self {
-                    value.visit_in_order(visitor);
-                }
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    if let Some(value) = self {
+                        value.visit_in_order(visitor);
+                    }
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -2969,10 +2990,12 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_sequence();
-                self.0.visit_in_order(visitor);
-                self.1.visit_in_order(visitor);
-                visitor.exit_sequence();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_sequence();
+                    self.0.visit_in_order(visitor);
+                    self.1.visit_in_order(visitor);
+                    visitor.exit_sequence();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3011,12 +3034,14 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_chain();
-                self.first.visit_in_order(visitor);
-                for link in &self.links {
-                    link.visit_in_order(visitor);
-                }
-                visitor.exit_chain();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_chain();
+                    self.first.visit_in_order(visitor);
+                    for link in &self.links {
+                        link.visit_in_order(visitor);
+                    }
+                    visitor.exit_chain();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3058,12 +3083,14 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_chain();
-                self.first.visit_in_order(visitor);
-                for link in &self.links {
-                    link.visit_in_order(visitor);
-                }
-                visitor.exit_chain();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_chain();
+                    self.first.visit_in_order(visitor);
+                    for link in &self.links {
+                        link.visit_in_order(visitor);
+                    }
+                    visitor.exit_chain();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3105,11 +3132,13 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_sequence();
-                for value in self {
-                    value.visit_in_order(visitor);
-                }
-                visitor.exit_sequence();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_sequence();
+                    for value in self {
+                        value.visit_in_order(visitor);
+                    }
+                    visitor.exit_sequence();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3142,11 +3171,13 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_sequence();
-                for value in self {
-                    value.visit_in_order(visitor);
-                }
-                visitor.exit_sequence();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_sequence();
+                    for value in self {
+                        value.visit_in_order(visitor);
+                    }
+                    visitor.exit_sequence();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3183,11 +3214,13 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_sequence();
-                for value in self {
-                    value.visit_in_order(visitor);
-                }
-                visitor.exit_sequence();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_sequence();
+                    for value in self {
+                        value.visit_in_order(visitor);
+                    }
+                    visitor.exit_sequence();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -3224,11 +3257,13 @@ fn wrapper_trait_impls(
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                visitor.enter_sequence();
-                for value in self {
-                    value.visit_in_order(visitor);
-                }
-                visitor.exit_sequence();
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    visitor.enter_sequence();
+                    for value in self {
+                        value.visit_in_order(visitor);
+                    }
+                    visitor.exit_sequence();
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -4113,12 +4148,14 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                let node = NodeRef::#ident(self);
-                visitor.enter_node(node);
-                if visitor.should_descend(node) {
-                    #(#visits)*
-                }
-                visitor.exit_node(node);
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    let node = NodeRef::#ident(self);
+                    visitor.enter_node(node);
+                    if visitor.should_descend(node) {
+                        #(#visits)*
+                    }
+                    visitor.exit_node(node);
+                })
             }
 
             fn path_to_node_from<'tree>(
@@ -4317,9 +4354,11 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
             where
                 V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
             {
-                match #match_value {
-                    #(#visit_arms)*
-                }
+                ::jbotci_tree::with_tree_stack_unit(|| {
+                    match #match_value {
+                        #(#visit_arms)*
+                    }
+                })
             }
 
             fn path_to_node_from<'tree>(

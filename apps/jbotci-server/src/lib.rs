@@ -5967,6 +5967,171 @@ mod tests {
         assert_eq!(response_text(response).await, "static contents");
         std::fs::remove_dir_all(public_dir).unwrap();
     }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn rest_gentufa_source_boundary_and_utf16_counting() {
+        let public_dir = test_static_dir();
+        let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
+
+        // The policy test covers admission at exactly 4,000 UTF-16 units.
+        // These endpoint cases test rejection before computation, without
+        // depending on whether an admitted input finishes before its deadline.
+        let over_ascii = serde_json::to_string(&GentufaWebRequest {
+            text: "a".repeat(4_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(over_ascii))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceField.to_string()
+        );
+
+        let over_utf16 = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(2_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(over_utf16))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceField.to_string()
+        );
+
+        let split_over = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(1_500),
+            options: jbotci_web_core::GentufaWebOptions {
+                dialect: Some("a".repeat(1_001)),
+                ..Default::default()
+            },
+        })
+        .expect("request JSON");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(split_over))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceTotal.to_string()
+        );
+
+        std::fs::remove_dir_all(public_dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn external_json_recursion_boundary_and_ignored_unknown_fields() {
+        let nested_127 = format!("{}0{}", "[".repeat(127), "]".repeat(127));
+        let nested_128 = format!("{}0{}", "[".repeat(128), "]".repeat(128));
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&nested_127).is_ok(),
+            "ordinary serde_json accepts 127 nested arrays"
+        );
+        let err = serde_json::from_str::<serde_json::Value>(&nested_128)
+            .expect_err("ordinary serde_json rejects 128 nested arrays");
+        assert!(
+            err.to_string().contains("recursion limit"),
+            "unexpected error: {err}"
+        );
+
+        let public_dir = test_static_dir();
+        let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
+
+        // Unknown REST fields use serde_json iterative skipping and do not hit
+        // the materialized-value budget.
+        let options = serde_json::to_string(&jbotci_web_core::GentufaWebOptions::default())
+            .expect("options JSON");
+        let rest_ignored =
+            format!(r#"{{"text":"mi klama","options":{options},"ignored":{nested_128}}}"#);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(rest_ignored))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // MCP `params` materializes into `serde_json::Value` inside one outer
+        // JSON object, so 126 nested arrays fit the 128 budget and 127 fail.
+        let nested_126 = format!("{}0{}", "[".repeat(126), "]".repeat(126));
+        let mcp_ok = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{nested_126}}}"#);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(mcp_ok))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mcp_over =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{nested_127}}}"#);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(mcp_over))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response_text(response).await;
+        assert!(
+            body.contains("recursion limit"),
+            "expected recursion limit error, got {body}"
+        );
+
+        std::fs::remove_dir_all(public_dir).unwrap();
+    }
 }
 
 #[cfg(test)]
