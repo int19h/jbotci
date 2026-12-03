@@ -493,8 +493,11 @@ mod tests {
 
         #[requires(true)]
         #[ensures(true)]
-        fn assert_cutoff_sampled(&self) {
-            assert_eq!(self.reads.load(std::sync::atomic::Ordering::Relaxed), 3);
+        fn assert_samples(&self, expected: usize) {
+            assert_eq!(
+                self.reads.load(std::sync::atomic::Ordering::Relaxed),
+                expected
+            );
         }
     }
 
@@ -616,7 +619,7 @@ mod tests {
         let mut child = StuckChild::stuck();
         let clock = ReapClock::new(Duration::from_millis(100));
         let reap = reap_after_kill(&mut child, clock.cutoff, false, &clock);
-        clock.assert_cutoff_sampled();
+        clock.assert_samples(3);
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -637,7 +640,7 @@ mod tests {
         let mut child = StuckChild::refused();
         let clock = ReapClock::new(Duration::from_millis(100));
         let reap = reap_after_kill(&mut child, clock.cutoff, false, &clock);
-        clock.assert_cutoff_sampled();
+        clock.assert_samples(3);
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -783,7 +786,7 @@ mod tests {
         let mut child = StuckChild::stuck();
         let clock = ReapClock::new(Duration::from_millis(40));
         let reap = reap_after_kill(&mut child, clock.cutoff, true, &clock);
-        clock.assert_cutoff_sampled();
+        clock.assert_samples(3);
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -805,14 +808,9 @@ mod tests {
     fn a_poll_error_ends_the_reap_once() {
         let mut child = StuckChild::stuck();
         child.poll_error = Some(ErrorKind::Other);
-        let started = Instant::now();
-        let reap = reap_after_kill(
-            &mut child,
-            Instant::now() + Duration::from_secs(30),
-            false,
-            &SystemClock,
-        );
-        let elapsed = started.elapsed();
+        let clock = ReapClock::new(Duration::from_secs(1));
+        let reap = reap_after_kill(&mut child, clock.cutoff, false, &clock);
+        clock.assert_samples(1);
         assert!(!reap.is_reaped());
         let failure_text = reap
             .failure_text()
@@ -838,10 +836,6 @@ mod tests {
         assert_eq!(
             child.kills, 0,
             "an initial poll error must not kill a possibly reused pid"
-        );
-        assert!(
-            elapsed < Duration::from_millis(200),
-            "the reap ran for {elapsed:?}"
         );
     }
 
@@ -906,7 +900,7 @@ mod tests {
             false,
             &clock,
         );
-        clock.assert_cutoff_sampled();
+        clock.assert_samples(3);
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
