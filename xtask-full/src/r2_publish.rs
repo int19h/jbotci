@@ -2417,7 +2417,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn timeout_stops_the_child_and_its_grandchild() {
-        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+        let root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target"));
+        fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
         let pids_file = temporary.path.join("pids");
         let timeout = Duration::from_secs(5);
@@ -2484,7 +2487,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_times_out_when_a_grandchild_leaves_the_group() {
-        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+        let root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target"));
+        fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
         let detached = DetachedGrandchild(temporary.path.join("grandchild"));
         let clock = TestClock::new();
