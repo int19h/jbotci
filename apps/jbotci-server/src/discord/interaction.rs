@@ -2217,7 +2217,7 @@ mod tests {
         );
         let service = DiscordService::new(config, tools);
         let api = service.api.clone().with_script(script);
-        Arc::new(service.with_data(data! { api }))
+        Arc::new(service.with_data(data! { api: api }))
     }
 
     /// What the fake Discord does with the next write.

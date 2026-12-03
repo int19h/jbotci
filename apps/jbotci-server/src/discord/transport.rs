@@ -419,7 +419,7 @@ impl DiscordApi {
             agent: self.sender.agent.clone(),
             script: Some(script),
         };
-        self.with_data(data! { sender })
+        self.with_data(data! { sender: sender })
     }
 
     #[requires(true)]

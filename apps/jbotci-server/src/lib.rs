@@ -3284,8 +3284,8 @@ mod tests {
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let processed = Arc::new(AtomicUsize::new(0));
             let policy = ServerPolicy::default();
-            let work = policy.work.with_data(data! { compute_workers: 2 });
-            let execution = ServerExecution::new(policy.with_data(data! { work }));
+            let work = policy.work.with_data(bityzba::data! { compute_workers: 2 });
+            let execution = ServerExecution::new(policy.with_data(bityzba::data! { work: work }));
             let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), {
                 let processed = Arc::clone(&processed);
                 move || {
