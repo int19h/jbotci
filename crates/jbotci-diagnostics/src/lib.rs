@@ -304,27 +304,50 @@ pub struct TraceFailureSummary {
     pub current_context: Option<TraceContext>,
 }
 
-/// The trace of one parse attempt, not the whole recovery search.
+/// The trace of one parse attempt.
 ///
-/// Syntax recovery selects the report as follows:
+/// # Morphology recovery
 ///
-/// - Strict success returns the strict report.
-/// - Strict failure triggers a tracked retry that collects recovery checkpoints.
-///   Its report replaces the first strict report, even if the retry stops.
-/// - A selected successful recovery trial returns its own report. A saved
-///   successful trial can win after later trials run.
-/// - Each rejected trial in the main search replaces the retained report.
-///   Selected progress then replaces it with the report of that progress trial.
-/// - Final fallback success returns its own report. Failed final fallback
-///   trials leave the retained report unchanged.
-/// - A degraded tree returns the retained report. Without a replacement,
-///   this is the tracked strict retry report, not necessarily the last trial.
-/// - Interruption during strict parsing or its tracked retry returns that
-///   attempt's report. Interruption during recovery returns the retained
-///   report, which need not describe the interrupted trial.
+/// The strict attempt segments the input into words and then applies the
+/// selected dialect to those words. Strict success or interruption returns
+/// the strict report. If strict segmentation or dialect application fails,
+/// a new attempt segments the input with recovery. That attempt supplies
+/// the report, even if it is interrupted.
 ///
-/// Reports are never merged. Event limits and failure summaries describe only
-/// the selected attempt, so a report cannot explain all recovery decisions.
+/// # Syntax recovery
+///
+/// The parser first tries to parse without error recovery. If that succeeds or
+/// is interrupted, it returns that report. Otherwise it repeats the strict
+/// parse to record where recovery can resume. That retry supplies the initial
+/// report for recovery, or the returned report if the retry succeeds or stops.
+///
+/// For each syntax error, the parser tries to resume by skipping input or
+/// marking a missing part. If those trials do not help, the parser can also
+/// try skipping to the end of input
+/// for that error. In either case, each rejected trial replaces the report
+/// held so far. If the parser accepts a trial that reaches a later error, it
+/// keeps that trial's report when it moves on to the next error.
+///
+/// A trial that completes the parse with all recovery steps applied can
+/// supply the returned tree and report. Some trials can start skipping
+/// before the error position chosen for that trial. The parser can save a
+/// success at that position while it tries earlier starts. If the saved trial
+/// wins, the parser returns the report from that trial.
+///
+/// After the search for errors ends, the parser can try one last pass.
+/// This pass requires a selected recovery step for an earlier error and
+/// room under the current statement's error limit. It keeps earlier steps
+/// and tries skipping from the current error to the end of input. Only a selected success supplies
+/// a new report. Failed or interrupted trials leave the current report in place.
+///
+/// If recovery stops on cancellation, it returns the report it held at the
+/// time. A saved success or a trial that reached a later error supplies its
+/// report only if the parser selects it. If recovery ends without a successful
+/// trial, the parser builds a tree from the input and errors found so far.
+/// It returns that tree with the report it holds at that point.
+///
+/// Reports are never merged. Event limits and failure summaries apply to the
+/// selected attempt only.
 ///
 /// An inline isolated syntax warning probe is not traced. It uses private
 /// state to decide a warning. Non-isolated lookahead probes run on the live

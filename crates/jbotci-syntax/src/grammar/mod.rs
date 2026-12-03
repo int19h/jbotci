@@ -4665,7 +4665,7 @@ fn recover_after_strict_failure(
                                 );
                                 rejected_exact_sites.push(directive);
                             }
-                            // Retain the latest rejected main-search trial unless a winner replaces it.
+                            // A rejected trial for this error replaces the report held so far.
                             trace = attempt_trace;
                         }
                     }
@@ -4799,7 +4799,7 @@ fn recover_after_strict_failure(
                 .expect("the per-statement recovery error count does not overflow");
         }
         failure = next_failure;
-        // Selected progress supplies the report for the next recovery round.
+        // This trial supplies the report when recovery moves to the next error.
         trace = progress_trace;
         if trial_reached_continuation_cut {
             continuation_cut_reached = true;
@@ -4843,13 +4843,13 @@ fn recover_after_strict_failure(
         ParseStop::Cancelled => cancelled = true,
         ParseStop::Continue => {}
     }
-    // Recovery interruption keeps the retained report, not the interrupted trial.
+    // Recovery interruption returns the report held before the interrupted trial.
     if cancelled && !continuation_time_limit_exhausted {
         return new!(RecoveryParseOutcome::Interrupted { trace });
     }
 
     recovery_session.clear_memo();
-    // Degradation keeps the last retained report. Failed final trials do not replace it.
+    // The last pass can replace the report only by returning a successful parse.
     let parse_tree = degraded_recovered_text(&tokens, source, &errors);
     if !continuation_time_limit_exhausted
         && continuation_time_limit.is_none()
@@ -5165,7 +5165,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
             return None;
         }
         let RecoveryTrialClassification::AcceptedSuccess { trial, .. } = classification else {
-            // Failed final trials leave the caller's retained report unchanged.
+            // Only a complete recovery in this pass can supply a new report.
             continue;
         };
         if trial.directives == trial_directives {
@@ -5201,7 +5201,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
                     Vec::new()
                 };
             recovery_session.clear_memo();
-            // Final fallback success wins with its own report and recovered tree.
+            // This last pass supplies the selected report and tree together.
             return Some(recovered_success(
                 parsed,
                 errors,

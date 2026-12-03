@@ -81,6 +81,9 @@ pub(crate) fn segment_words_with_modifiers_and_coverage(
     Segmenter::new(input, options, source_id).segment_coverage()
 }
 
+/// Try strict segmentation and dialect application first.
+/// If either fails without interruption, start a new attempt with recovery.
+/// Return the report from whichever attempt supplies the result.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn segment_words_with_modifiers_recovered_attempt(

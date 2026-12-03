@@ -673,7 +673,13 @@ pub struct VlaseiInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        help = "Trace one attempt at splitting the input into words",
+        long_help = "If strict segmentation and dialect application succeed, the strict attempt \
+ supplies the report. If either step fails without interruption, a new segmentation \
+ attempt with recovery supplies the report. Event limits and failure summaries apply \
+ to the selected attempt. \
+ If parsing stops on cancellation, the CLI exits without writing a trace."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
@@ -780,20 +786,31 @@ pub struct GentufaInput {
         value_name = "SPEC",
         num_args = 0..=1,
         default_missing_value = "1",
-        help = "Trace one attempt per phase, not the whole recovery search",
-        long_help = "Each trace report describes one parse attempt, not the whole recovery search.\n\n\
-Syntax trace selection: strict success returns the strict report. After strict failure, \
- a tracked retry collects recovery checkpoints and replaces the first report. \
- A selected successful recovery trial returns its own report, even if later trials ran. \
- Each rejected trial in the main search replaces the retained report. Selected progress \
- then replaces it with its own report.\n\n\
-Final fallback success returns its own report. Failed final fallback trials leave the \
- retained report unchanged. A degraded tree returns the retained report, or the tracked \
- retry report if no trial replaced it.\n\n\
-Interruption during strict parsing or its tracked retry returns that attempt's report. \
- During recovery, interruption returns the retained report, not necessarily the interrupted \
- or last attempted trial. The CLI exits without rendering a trace on interruption.\n\n\
-Reports are never merged. Event limits and failure summaries apply to the selected attempt only."
+        help = "Trace one attempt per phase",
+        long_help = "Each report describes one parse attempt. Reports are never merged. \
+ Event limits and failure summaries apply to the selected attempt.\n\n\
+Morphology splits the input into words. If strict segmentation and dialect application \
+ succeed, the strict attempt supplies the report. If either step fails without \
+ interruption, a new segmentation attempt with recovery supplies the report.\n\n\
+Syntax first tries a parse without recovery. If it succeeds, that attempt supplies the \
+ report. After strict failure, syntax repeats the parse to record where recovery can resume. \
+ The retry supplies the initial report for recovery.\n\n\
+For each syntax error, the parser tries to resume by skipping input or marking a missing \
+ part. It can also try skipping to the end for that error. Each rejected trial for that error replaces \
+ the report held so far. If an accepted trial reaches a later error, its report \
+ replaces the earlier one when the parser moves on to that error.\n\n\
+A selected trial that completes the parse with all recovery steps applied supplies \
+ its own report. Some skips can start before the error position chosen for the trial. \
+ The parser can save a success at that position while it tries earlier starts. If the saved success \
+ wins, its report is returned.\n\n\
+After the search for errors ends, the parser can try one last pass. This requires a selected \
+ recovery step for an earlier error and room under the current statement's error limit. \
+ It keeps earlier steps and tries skipping from the current error to the end of input. Only a selected success \
+ in this last pass replaces the report. Failed trials in this pass leave the report held so far in place. \
+ If the parser cannot finish, it builds a tree from the input and errors found so far. \
+ It returns that tree with the report it holds at that point.\n\n\
+If recovery is interrupted, trials still waiting for selection leave the report in place. \
+ If parsing stops on cancellation, the CLI exits without writing a trace."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
