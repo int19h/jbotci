@@ -438,24 +438,26 @@ fn trace_selection_degraded_tree_keeps_the_rejected_resume_to_end_report() {
     };
     let expected = trace.expect("rejected trial report");
 
-    // Give the driver a distinguishable strict report for the same input.
-    // Without this, the two attempts can record the same events.
-    let detailed = fixture
+    // Use a one-event limit to distinguish the tracked report from the
+    // rejected trial. Both attempts can record the same parser events.
+    assert!(expected.events.len() > 1);
+    let limited = fixture
         .options
         .clone()
         .with_trace_options(crate::TraceOptions::enabled(
-            TraceLevel::Detailed,
+            TraceLevel::Top,
             None,
             TracePhase::Syntax,
-            100_000,
+            1,
         ));
     let tracked = generated::generated_model::parse_entry_detailed_tracked_attempt(
         SyntaxParseEntry::Text,
         &fixture.tokens,
-        &detailed,
+        &limited,
     );
     assert!(tracked.result.is_err());
     let retained = tracked.trace.as_ref().expect("tracked strict report");
+    assert!(retained.truncated);
     assert!(retained != &expected);
     fixture
         .with_data(data! { tracked_trace: retained.clone() })
