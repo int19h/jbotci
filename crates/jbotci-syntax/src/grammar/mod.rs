@@ -11779,3 +11779,6 @@ mod tests {
 
 #[cfg(test)]
 mod trace_selection_tests;
+
+#[cfg(test)]
+mod dialect_recovery_tests;
