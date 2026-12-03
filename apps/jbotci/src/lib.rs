@@ -147,16 +147,6 @@ pub mod test_harness {
         )
     }
 
-    #[requires(limit > 0)]
-    #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-    pub fn trace_options(
-        trace: &Option<Option<String>>,
-        phase: TracePhase,
-        limit: usize,
-    ) -> anyhow::Result<TraceOptions> {
-        super::trace_options(trace, phase, limit)
-    }
-
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn render_vlacku_output(
@@ -209,7 +199,8 @@ use jbotci_cll::{
     embedded_cll_site,
 };
 use jbotci_diagnostics::{
-    DEFAULT_TRACE_LIMIT, Diagnostic, TraceFilter, TraceLevel, TraceOptions, TracePhase, TraceReport,
+    DEFAULT_TRACE_LIMIT, Diagnostic, TraceEntryPoint, TraceFilter, TraceFilterRegistration,
+    TraceLevel, TraceOptions, TracePhase, TraceReport,
 };
 use jbotci_dialect::{DialectDefinition, DialectSettings, parse_dialect_selection_formula};
 use jbotci_embeddings::native::{
@@ -610,16 +601,41 @@ pub struct CliTraceConfig {
     pub limit: usize,
 }
 
-#[invariant(!self.command_name.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CliTraceValidation {
-    pub command_name: &'static str,
-    pub trace_phase: Option<TracePhase>,
-    pub trace_limit_present: bool,
-    pub trace_list: bool,
-    pub supports_morphology: bool,
-    pub supports_syntax: bool,
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliTraceCommand {
+    Gentufa,
+    Vlasei,
 }
+
+impl CliTraceCommand {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gentufa => "gentufa",
+            Self::Vlasei => "vlasei",
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(requested.is_some() -> Some(ret) == requested)]
+    fn phase(self, requested: Option<TracePhase>) -> TracePhase {
+        requested.unwrap_or(match self {
+            Self::Gentufa => TracePhase::Syntax,
+            Self::Vlasei => TracePhase::Morphology,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn supports_phase(self, phase: TracePhase) -> bool {
+        self == Self::Gentufa || phase != TracePhase::Syntax
+    }
+}
+
+const TRACE_HELP: &str = "Trace at level 1, or use --trace=N or --trace=NAME[:N]";
+const TRACE_LONG_HELP: &str = "A bare --trace traces at level 1. Use --trace=N to set a level or --trace=NAME[:N] to select a filter. Use --trace-list to list filters for the selected phase. A named filter records its own events at every level. A matching construct also records nested events up to level N, which defaults to 3. A matching single event does not select later events.";
 
 impl From<CliTracePhase> for TracePhase {
     #[requires(true)]
@@ -673,9 +689,13 @@ pub struct VlaseiInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        require_equals = true,
+        value_parser = parse_trace_spec,
+        help = TRACE_HELP,
+        long_help = TRACE_LONG_HELP
     )]
-    pub trace: Option<Option<String>>,
+    pub trace: Option<CliParsedTraceSpec>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
     pub dialect: Option<String>,
     #[arg(
@@ -697,6 +717,18 @@ pub struct VlaseiInput {
 }
 
 impl VlaseiInput {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|config| config.limit > 0) || ret.is_err())]
+    fn trace_config(&self) -> Result<CliTraceConfig> {
+        cli_trace_config(
+            self.trace.as_ref(),
+            CliTraceCommand::Vlasei,
+            self.trace_phase,
+            self.trace_limit,
+            self.trace_list,
+        )
+    }
+
     #[requires(true)]
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     pub fn read_text_with_stdin(&self, stdin_text: Option<&str>) -> Result<String> {
@@ -779,9 +811,13 @@ pub struct GentufaInput {
         alias = "plivei",
         value_name = "SPEC",
         num_args = 0..=1,
-        default_missing_value = "1"
+        default_missing_value = "1",
+        require_equals = true,
+        value_parser = parse_trace_spec,
+        help = TRACE_HELP,
+        long_help = TRACE_LONG_HELP
     )]
-    pub trace: Option<Option<String>>,
+    pub trace: Option<CliParsedTraceSpec>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
     pub dialect: Option<String>,
     #[arg(long = "show-defs")]
@@ -829,6 +865,18 @@ struct GentufaRendered {
 }
 
 impl GentufaInput {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_ok_and(|config| config.limit > 0) || ret.is_err())]
+    fn trace_config(&self) -> Result<CliTraceConfig> {
+        cli_trace_config(
+            self.trace.as_ref(),
+            CliTraceCommand::Gentufa,
+            self.trace_phase,
+            self.trace_limit,
+            self.trace_list,
+        )
+    }
+
     #[requires(true)]
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     pub fn read_text_with_stdin(&self, stdin_text: Option<&str>) -> Result<String> {
@@ -1462,19 +1510,12 @@ fn morphology_warning_diagnostics(
         .collect()
 }
 
-#[requires(limit > 0)]
-#[ensures(ret.as_ref().is_ok_and(|options| trace.is_none() == !options.enabled) || ret.is_err())]
-fn trace_options(
-    trace: &Option<Option<String>>,
-    phase: TracePhase,
-    limit: usize,
-) -> Result<TraceOptions> {
-    let Some(spec) = trace else {
-        return Ok(TraceOptions::disabled());
-    };
-    let spec = spec.as_deref().unwrap_or("1");
-    let spec = parse_trace_spec(spec)?;
-    Ok(TraceOptions::enabled(spec.level, spec.filter, phase, limit))
+#[requires(config.limit > 0)]
+#[ensures(ret.enabled == trace.is_some())]
+fn trace_options(trace: Option<&CliParsedTraceSpec>, config: CliTraceConfig) -> TraceOptions {
+    trace.map_or_else(TraceOptions::disabled, |spec| {
+        TraceOptions::enabled(spec.level, spec.filter.clone(), config.phase, config.limit)
+    })
 }
 
 #[requires(true)]
@@ -1495,7 +1536,7 @@ fn parse_trace_spec(spec: &str) -> Result<CliParsedTraceSpec> {
     }
     if let Some((filter, level)) = spec.split_once(':') {
         if filter.is_empty() || level.is_empty() {
-            bail!("invalid trace specification `{spec}`; use N, rule, or rule:N");
+            bail!("invalid trace specification `{spec}`. Use --trace=N or --trace=NAME[:N]");
         }
         let value = level
             .parse::<u8>()
@@ -1513,100 +1554,55 @@ fn parse_trace_spec(spec: &str) -> Result<CliParsedTraceSpec> {
 }
 
 #[requires(true)]
-#[ensures(trace.as_ref().is_none_or(|value| value.as_ref().is_none_or(|text| !text.is_empty())))]
-fn normalize_trace_text_input(
-    trace: &mut Option<Option<String>>,
-    file: &Option<PathBuf>,
-    text: &mut Vec<String>,
-) {
-    let Some(Some(spec)) = trace.as_ref() else {
-        return;
-    };
-    if file.is_some() || !text.is_empty() || trace_spec_can_stand_alone(spec) {
-        return;
-    }
-    let text_arg = spec.clone();
-    *trace = Some(None);
-    text.push(text_arg);
-}
-
-#[requires(true)]
-#[ensures(spec.is_empty() -> !ret)]
-fn trace_spec_can_stand_alone(spec: &str) -> bool {
-    if spec.is_empty() {
-        return false;
-    }
-    if spec
-        .parse::<u8>()
-        .is_ok_and(|value| TraceLevel::from_number(value).is_ok())
-    {
-        return true;
-    }
-    if let Some((filter, level)) = spec.split_once(':') {
-        return !filter.is_empty()
-            && level
-                .parse::<u8>()
-                .is_ok_and(|value| TraceLevel::from_number(value).is_ok())
-            && is_known_trace_filter(filter);
-    }
-    is_known_trace_filter(spec)
-}
-
-#[requires(true)]
 #[ensures(ret -> !name.is_empty())]
-fn is_known_trace_filter(name: &str) -> bool {
-    SYNTAX_TRACE_FILTERS.contains(&name) || MORPHOLOGY_TRACE_FILTERS.contains(&name)
+fn is_known_trace_filter(name: &str, command: CliTraceCommand, phase: TracePhase) -> bool {
+    cli_trace_filter_groups(command, phase)
+        .flat_map(|(_, filters)| filters)
+        .any(|filter| filter.name == name)
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn validate_trace_controls(
-    trace: &Option<Option<String>>,
-    options: CliTraceValidation,
-) -> Result<()> {
+#[ensures(ret.as_ref().is_ok_and(|config| config.limit > 0) || ret.is_err())]
+fn cli_trace_config(
+    trace: Option<&CliParsedTraceSpec>,
+    command: CliTraceCommand,
+    requested_phase: Option<CliTracePhase>,
+    trace_limit: Option<usize>,
+    trace_list: bool,
+) -> Result<CliTraceConfig> {
+    let limit = trace_limit.unwrap_or(DEFAULT_TRACE_LIMIT);
+    if limit == 0 {
+        bail!("--trace-limit must be greater than 0");
+    }
     let trace_enabled = trace.is_some();
-    if options.trace_list && trace_enabled {
+    if trace_list && trace_enabled {
         bail!("`--trace-list` cannot be combined with `--trace`");
     }
-    if options.trace_limit_present && !trace_enabled {
+    if trace_limit.is_some() && !trace_enabled {
         bail!("`--trace-limit` requires `--trace`");
     }
-    if options.trace_phase.is_some() && !trace_enabled && !options.trace_list {
+    if requested_phase.is_some() && !trace_enabled && !trace_list {
         bail!("`--trace-phase` requires `--trace` or `--trace-list`");
     }
-    if options.trace_list && !options.supports_morphology && !options.supports_syntax {
-        bail!(
-            "`--trace-list` is not supported with `{}`",
-            options.command_name
-        );
-    }
-    if trace_enabled && !options.supports_morphology && !options.supports_syntax {
-        bail!("`--trace` is not supported with `{}`", options.command_name);
-    }
-    if let Some(phase) = options.trace_phase
-        && !trace_phase_supported(phase, options.supports_morphology, options.supports_syntax)
-    {
+    let phase = command.phase(requested_phase.map(TracePhase::from));
+    if !command.supports_phase(phase) {
         bail!(
             "`--trace-phase {}` is not supported with `{}`",
             trace_phase_argument(phase),
-            options.command_name
+            command.name()
         );
     }
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(matches!(phase, TracePhase::All) && (supports_morphology || supports_syntax) -> ret)]
-fn trace_phase_supported(
-    phase: TracePhase,
-    supports_morphology: bool,
-    supports_syntax: bool,
-) -> bool {
-    match phase {
-        TracePhase::Morphology => supports_morphology,
-        TracePhase::Syntax => supports_syntax,
-        TracePhase::All => supports_morphology || supports_syntax,
+    if let Some(filter) = trace.and_then(|spec| spec.filter.as_ref())
+        && !is_known_trace_filter(&filter.name, command, phase)
+    {
+        bail!(
+            "trace filter `{}` is unavailable for `{}` in the {} phase. Use `--trace-list` with the same phase to see available filters.",
+            filter.name,
+            command.name(),
+            trace_phase_argument(phase),
+        );
     }
+    Ok(CliTraceConfig { phase, limit })
 }
 
 #[requires(true)]
@@ -1623,41 +1619,53 @@ fn trace_phase_argument(phase: TracePhase) -> &'static str {
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn write_trace_filter_list<W: Write>(
     stdout: &mut W,
+    command: CliTraceCommand,
     phase: TracePhase,
-    supports_morphology: bool,
-    supports_syntax: bool,
 ) -> Result<()> {
-    match phase {
-        TracePhase::Morphology if supports_morphology => {
-            write_trace_filter_group(stdout, "morphology", MORPHOLOGY_TRACE_FILTERS)?
-        }
-        TracePhase::Syntax if supports_syntax => {
-            write_trace_filter_group(stdout, "syntax", SYNTAX_TRACE_FILTERS)?
-        }
-        TracePhase::All => {
-            if supports_morphology {
-                write_trace_filter_group(stdout, "morphology", MORPHOLOGY_TRACE_FILTERS)?;
-            }
-            if supports_syntax {
-                write_trace_filter_group(stdout, "syntax", SYNTAX_TRACE_FILTERS)?;
-            }
-        }
-        TracePhase::Morphology | TracePhase::Syntax => {
-            bail!("unsupported trace phase `{}`", trace_phase_argument(phase));
+    for (group_phase, filters) in cli_trace_filter_groups(command, phase) {
+        writeln!(stdout, "{}:", trace_phase_argument(group_phase))?;
+        for filter in filters {
+            writeln!(stdout, "- {}", filter.name)?;
         }
     }
     Ok(())
 }
 
-#[requires(!title.is_empty())]
-#[requires(names.iter().all(|name| !name.is_empty()))]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn write_trace_filter_group<W: Write>(stdout: &mut W, title: &str, names: &[&str]) -> Result<()> {
-    writeln!(stdout, "{title}:")?;
-    for name in names {
-        writeln!(stdout, "- {name}")?;
-    }
-    Ok(())
+#[requires(true)]
+#[ensures(true)]
+fn cli_trace_filter_groups(
+    command: CliTraceCommand,
+    phase: TracePhase,
+) -> impl Iterator<
+    Item = (
+        TracePhase,
+        impl Iterator<Item = &'static TraceFilterRegistration>,
+    ),
+> {
+    [
+        (
+            TracePhase::Morphology,
+            TraceEntryPoint::RecoveredMorphology,
+            MORPHOLOGY_TRACE_FILTERS.as_slice(),
+        ),
+        (
+            TracePhase::Syntax,
+            TraceEntryPoint::Syntax,
+            SYNTAX_TRACE_FILTERS.as_slice(),
+        ),
+    ]
+    .into_iter()
+    .filter(move |(group_phase, _, _)| {
+        command.supports_phase(*group_phase) && phase.includes(*group_phase)
+    })
+    .map(|(group_phase, entry_point, filters)| {
+        (
+            group_phase,
+            filters
+                .iter()
+                .filter(move |filter| filter.entry_points.contains(&entry_point)),
+        )
+    })
 }
 
 #[requires(true)]

@@ -672,6 +672,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test process owner reaps its child and joins its readers in Drop, so both states are valid",
     ),
     (
+        "apps/jbotci/tests/support/trace_registry.rs:TraceSample",
+        "The sample can contain empty source text. The dialect parser reads any supplied dialect string.",
+    ),
+    (
         "crates/bityzba/tests/contract_scanner/complete/src/lib.rs:ImplType",
         "contract scanner fixture intentionally contains accepted no-op markers",
     ),

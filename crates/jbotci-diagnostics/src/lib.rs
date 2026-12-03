@@ -132,6 +132,29 @@ pub enum TraceOptionError {
     InvalidLevel { value: u8 },
 }
 
+/// A public parser entry point that can return a trace report.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceEntryPoint {
+    Syntax,
+    Morphology,
+    RecoveredMorphology,
+    DisplayMorphology,
+}
+
+/// A recorded label and the public entry points that can emit it.
+#[invariant(!name.is_empty())]
+#[invariant(!entry_points.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceFilterRegistration {
+    pub name: &'static str,
+    pub entry_points: &'static [TraceEntryPoint],
+}
+
+/// A label that selects its own events at every trace level.
+///
+/// A matching construct also selects nested events up to the requested level.
+/// A matching single event does not open a scope for later events.
 #[invariant(!name.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TraceFilter {
@@ -481,18 +504,17 @@ impl TraceRecorderState {
     }
 
     #[requires(true)]
-    #[ensures(!label.is_empty() && level <= self.options.level && self.filter_active_or_matches(label) -> ret)]
+    #[ensures(label.is_empty() -> !ret)]
+    #[ensures(!label.is_empty() && self.options.filter.as_ref().is_some_and(|filter| filter.name == label) -> ret)]
     fn should_record(&self, level: TraceLevel, label: &str) -> bool {
-        !label.is_empty() && level <= self.options.level && self.filter_active_or_matches(label)
-    }
-
-    #[requires(!label.is_empty())]
-    #[ensures(self.options.filter.is_none() -> ret)]
-    fn filter_active_or_matches(&self, label: &str) -> bool {
-        match &self.options.filter {
-            None => true,
-            Some(filter) => self.trigger_depth.is_some() || filter.name == label,
-        }
+        !label.is_empty()
+            && match &self.options.filter {
+                None => level <= self.options.level,
+                Some(filter) => {
+                    filter.name == label
+                        || (self.trigger_depth.is_some() && level <= self.options.level)
+                }
+            }
     }
 
     #[requires(kind != TraceEventKind::ConstructReplayed)]
@@ -572,10 +594,7 @@ impl TraceRecorderState {
             .filter
             .as_ref()
             .is_some_and(|filter| filter.name == label && self.trigger_depth.is_none());
-        let should_record = !label.is_empty()
-            && level <= self.options.level
-            && (self.options.filter.is_none() || self.trigger_depth.is_some() || starts_filter);
-        if !should_record {
+        if !self.should_record(level, label) {
             return;
         }
         if starts_filter {
@@ -1706,6 +1725,106 @@ mod tests {
         let entered_round_trip: TraceEvent =
             serde_json::from_str(&entered_json).expect("deserialize enter JSON");
         assert_eq!(entered_round_trip, entered);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn trace_filter_owns_high_level_events_and_limits_nested_detail() {
+        for phase in [TracePhase::Syntax, TracePhase::Morphology] {
+            let mut recorder = TraceRecorder::new(
+                TraceOptions::enabled(
+                    TraceLevel::Top,
+                    Some(TraceFilter::new("selected".to_owned())),
+                    phase,
+                    100,
+                ),
+                phase,
+            );
+            recorder.record_with_detail(
+                TraceLevel::Primitives,
+                TraceEventKind::Token,
+                "selected",
+                0,
+                1,
+                || None,
+            );
+            recorder.record_with_detail(
+                TraceLevel::Top,
+                TraceEventKind::Token,
+                "outside",
+                0,
+                1,
+                || panic!("a leaf must not open the filter"),
+            );
+            recorder.enter_construct(TraceLevel::Primitives, "selected", 0, 1);
+            recorder.record_with_detail(
+                TraceLevel::Top,
+                TraceEventKind::Token,
+                "nested",
+                0,
+                1,
+                || None,
+            );
+            recorder.record_with_detail(
+                TraceLevel::Detailed,
+                TraceEventKind::Token,
+                "too detailed",
+                0,
+                1,
+                || panic!("nested detail must respect the level"),
+            );
+            recorder.enter_construct(TraceLevel::Primitives, "selected", 0, 1);
+            recorder.record_replayed(
+                TraceLevel::Primitives,
+                "selected",
+                "rule",
+                TraceReplayOutcome::Success,
+                0,
+                1,
+            );
+            recorder.exit_construct(
+                TraceLevel::Primitives,
+                TraceEventKind::ConstructSuccess,
+                "selected",
+                0,
+                1,
+                || None,
+            );
+            recorder.exit_construct(
+                TraceLevel::Primitives,
+                TraceEventKind::ConstructSuccess,
+                "selected",
+                0,
+                1,
+                || None,
+            );
+            recorder.record_with_detail(
+                TraceLevel::Top,
+                TraceEventKind::Token,
+                "outside",
+                0,
+                1,
+                || panic!("the filter must close"),
+            );
+            let report = recorder.finish().expect("enabled");
+            assert_eq!(
+                report
+                    .events
+                    .iter()
+                    .map(|event| (event.label.as_str(), event.depth))
+                    .collect::<Vec<_>>(),
+                [
+                    ("selected", 0),
+                    ("selected", 0),
+                    ("nested", 1),
+                    ("selected", 1),
+                    ("selected", 2),
+                    ("selected", 1),
+                    ("selected", 0),
+                ]
+            );
+        }
     }
 
     #[test]

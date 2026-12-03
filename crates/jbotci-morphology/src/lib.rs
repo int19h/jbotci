@@ -45,6 +45,7 @@ mod lujvo;
 mod segment;
 mod surface;
 mod syntax_eq;
+mod trace;
 pub mod tree;
 
 #[cfg(test)]
@@ -153,28 +154,10 @@ impl StringEnumMetadata for Selmaho {
     }
 }
 
-pub const MORPHOLOGY_TRACE_FILTERS: &[&str] = &[
-    "morphology",
-    "segment",
-    "digit sequence",
-    "LOhU quote",
-    "ZOI quote",
-    "single-word quote",
-    "ZO quote",
-    "FAhO",
-    "BU attachment",
-    "SI erasure",
-    "SA erasure",
-    "SU erasure",
-    "ZEI lujvo",
-    "word",
-    "CMAVO",
-    "CMAVO prefix",
-    "GISMU",
-    "LUJVO",
-    "FUHIVLA",
-    "CMEVLA",
-];
+/// Recorded morphology labels and the entry points that emit them.
+pub static MORPHOLOGY_TRACE_FILTERS: std::sync::LazyLock<
+    Vec<jbotci_diagnostics::TraceFilterRegistration>,
+> = std::sync::LazyLock::new(trace::registry);
 
 /// Latin letters and marks that stand for the Lojban apostrophe.
 ///
