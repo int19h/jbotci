@@ -494,6 +494,39 @@ fn trace_selection_keeps_progress_after_the_last_pass_fails() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn trace_selection_discards_a_rejected_last_pass_report() {
+    let fixture = RecoveryTraceFixture::new("mi ku .i mi poi mi be ku'o", 2);
+    let first = fixture.candidates(&fixture.failure, 0).remove(0);
+    let (result, progress_checks) = fixture.counted_trial(&[first]);
+    let RecoveryTrialClassification::AcceptedProgress { trial: progress } = result else {
+        panic!("the first skip must reach the second error");
+    };
+    let retained = progress.trace.as_ref().expect("committed progress report");
+
+    let candidates = select_final_recovery_directives(&fixture.tokens, &progress.failure, 1);
+    let mut chain = progress.directives.clone();
+    chain.push(candidates[0].clone());
+    let (result, rejected_checks) = fixture.counted_trial(&chain);
+    let RecoveryTrialClassification::Rejected { trace } = result else {
+        panic!("the first trial in the last pass must fail");
+    };
+    let rejected = trace.expect("rejected last-pass report");
+    assert!(&rejected != retained);
+
+    // Stop in the next trial before it can hide a report from the first.
+    // Count the start of recovery, both checks around each finished trial,
+    // and the check before the interrupted trial.
+    *chain.last_mut().expect("last-pass skip") = candidates[1].clone();
+    fixture.assert_interruption_inside_trial(
+        &chain,
+        progress_checks + rejected_checks + 6,
+        retained,
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn trace_selection_discards_progress_when_its_completion_replay_stops() {
     let source = "mi ku .i do";
     let words = segment_words_with_modifiers(source).expect("words");
