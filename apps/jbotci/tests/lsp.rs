@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::panic::AssertUnwindSafe;
 use std::process::{ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,9 @@ fn finish_lsp_watchdog(
         Ok(None) => send.expect(send_label),
     }
 }
+
+const LSP_MESSAGE_TIMEOUT: Duration = Duration::from_secs(60);
+const DIAGNOSTIC_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const DOCUMENT_URI: &str = "file:///encoding.jbo";
 const INVALID_TEXT: &str = "zoi gy 𝙰«a gy ku";
@@ -113,8 +116,18 @@ impl LspClient {
     #[requires(!method.is_empty())]
     #[ensures(ret.is_null() || ret.is_object() || ret.is_array())]
     fn request(&mut self, method: &str, params: Value) -> Value {
+        self.request_until(method, params, Instant::now() + LSP_MESSAGE_TIMEOUT)
+    }
+
+    #[requires(!method.is_empty())]
+    #[ensures(ret.is_null() || ret.is_object() || ret.is_array())]
+    fn request_until(&mut self, method: &str, params: Value, deadline: Instant) -> Value {
+        assert!(
+            Instant::now() < deadline,
+            "LSP timed out waiting for a response to {method}"
+        );
         let id = self.start_request(method, params);
-        self.response(id)
+        self.response(id, method, deadline)
     }
 
     #[requires(!method.is_empty())]
@@ -132,10 +145,13 @@ impl LspClient {
     }
 
     #[requires(id > 0 && id < self.next_id)]
+    #[requires(!method.is_empty())]
     #[ensures(ret.is_null() || ret.is_object() || ret.is_array())]
-    fn response(&mut self, id: u64) -> Value {
+    fn response(&mut self, id: u64, method: &str, deadline: Instant) -> Value {
         loop {
-            let message = self.read();
+            let message = next_message_until(&self.messages, deadline).unwrap_or_else(|| {
+                panic!("LSP timed out waiting for a response to {method} (request {id})")
+            });
             if self.respond_to_server_request(&message) {
                 continue;
             }
@@ -160,10 +176,12 @@ impl LspClient {
     }
 
     #[requires(!method.is_empty())]
-    #[ensures(ret.is_object())]
-    fn next_notification(&mut self, method: &str) -> Value {
+    #[requires(!expected.is_empty())]
+    #[ensures(ret.get("method").and_then(Value::as_str) == Some(method))]
+    fn next_notification(&mut self, method: &str, expected: &str, deadline: Instant) -> Value {
         loop {
-            let message = self.read();
+            let message = next_message_until(&self.messages, deadline)
+                .unwrap_or_else(|| panic!("LSP timed out waiting for {expected} ({method})"));
             if self.respond_to_server_request(&message) {
                 continue;
             }
@@ -201,31 +219,6 @@ impl LspClient {
     }
 
     #[requires(true)]
-    #[ensures(ret.is_object())]
-    fn read(&mut self) -> Value {
-        self.messages
-            .recv()
-            .expect("LSP server closed stdout before a response")
-    }
-
-    /// Read one message when it arrives before `timeout`.
-    ///
-    /// The reader thread owns the buffered stdout.
-    /// This call waits on the channel.
-    /// A quiet server returns none.
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_none_or(|message| message.is_object()))]
-    fn next_message_within(&mut self, timeout: Duration) -> Option<Value> {
-        match self.messages.recv_timeout(timeout) {
-            Ok(message) => Some(message),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("LSP server closed stdout before a response");
-            }
-        }
-    }
-
-    #[requires(true)]
     #[ensures(true)]
     fn shutdown(mut self) {
         assert_eq!(self.request("shutdown", Value::Null), Value::Null);
@@ -251,6 +244,21 @@ impl LspClient {
             .expect("read LSP stderr");
         assert!(status.success(), "LSP exit {status}: {stderr}");
         assert!(stderr.is_empty(), "unexpected LSP stderr: {stderr}");
+    }
+}
+
+/// The reader thread owns stdout. The caller waits on the channel.
+/// Return a message only if this wait observes it before the deadline.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|message| message.is_object()))]
+fn next_message_until(messages: &mpsc::Receiver<Value>, deadline: Instant) -> Option<Value> {
+    let remaining = jbotci_interrupt::remaining_before(Instant::now(), deadline)?;
+    match messages.recv_timeout(remaining) {
+        Ok(message) if Instant::now() < deadline => Some(message),
+        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("LSP server closed stdout before a response");
+        }
     }
 }
 
@@ -459,13 +467,28 @@ fn open_document_text(client: &mut LspClient, uri: &str, version: i32, text: &st
 #[requires(true)]
 #[ensures(ret.is_object())]
 fn pull_diagnostics(client: &mut LspClient, previous_result_id: Option<&str>) -> Value {
-    client.request(
+    pull_diagnostics_until(
+        client,
+        previous_result_id,
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.is_object())]
+fn pull_diagnostics_until(
+    client: &mut LspClient,
+    previous_result_id: Option<&str>,
+    deadline: Instant,
+) -> Value {
+    client.request_until(
         "textDocument/diagnostic",
         json!({
             "textDocument": { "uri": DOCUMENT_URI },
             "identifier": "jbotci",
             "previousResultId": previous_result_id
         }),
+        deadline,
     )
 }
 
@@ -505,12 +528,19 @@ fn folding_ranges(client: &mut LspClient, uri: &str) -> Value {
 #[requires(!uri.is_empty())]
 #[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
 fn completion(client: &mut LspClient, uri: &str, character: u64) -> Value {
-    client.request(
+    completion_until(client, uri, character, Instant::now() + LSP_MESSAGE_TIMEOUT)
+}
+
+#[requires(!uri.is_empty())]
+#[ensures(ret.is_object() && ret["isIncomplete"].is_boolean() && ret["items"].is_array())]
+fn completion_until(client: &mut LspClient, uri: &str, character: u64, deadline: Instant) -> Value {
+    client.request_until(
         "textDocument/completion",
         json!({
             "textDocument": { "uri": uri },
             "position": { "line": 0, "character": character }
         }),
+        deadline,
     )
 }
 
@@ -870,9 +900,10 @@ fn assert_pull_round_trip(position_encoding: &str, error_start: u64, error_end: 
     // runner cannot transition from `:2:provisional` to `:2:confirmed` between
     // the two requests.
     if clean_result_id.ends_with(":2:provisional") {
-        let confirmation_deadline = Instant::now() + Duration::from_secs(30);
+        let confirmation_deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
         loop {
-            let report = pull_diagnostics(&mut client, Some(&clean_result_id));
+            let report =
+                pull_diagnostics_until(&mut client, Some(&clean_result_id), confirmation_deadline);
             if let Some(result_id) = report["resultId"].as_str()
                 && result_id.ends_with(":2:confirmed")
             {
@@ -881,11 +912,10 @@ fn assert_pull_round_trip(position_encoding: &str, error_start: u64, error_end: 
                 clean_result_id = result_id.to_owned();
                 break;
             }
-            assert!(
-                Instant::now() < confirmation_deadline,
-                "version 2 did not confirm within the hang limit; last report: {report}",
+            thread::sleep(
+                Duration::from_millis(10)
+                    .min(confirmation_deadline.saturating_duration_since(Instant::now())),
             );
-            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -1000,15 +1030,16 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
         .to_owned();
     assert!(provisional_id.ends_with(":2:provisional"));
 
-    let confirmation_deadline = Instant::now() + Duration::from_secs(30);
+    let confirmation_deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
     let confirmed = loop {
-        let report = client.request(
+        let report = client.request_until(
             "textDocument/diagnostic",
             json!({
                 "textDocument": { "uri": URI },
                 "identifier": "jbotci",
                 "previousResultId": &provisional_id
             }),
+            confirmation_deadline,
         );
         if report["resultId"]
             .as_str()
@@ -1016,11 +1047,10 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
         {
             break report;
         }
-        assert!(
-            Instant::now() < confirmation_deadline,
-            "confirmation must complete within the CI-twin boundary; last report: {report}",
+        thread::sleep(
+            Duration::from_millis(10)
+                .min(confirmation_deadline.saturating_duration_since(Instant::now())),
         );
-        thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(provisional["items"], confirmed["items"]);
     client.shutdown();
@@ -1077,10 +1107,14 @@ fn shutdown_is_orderly_during_background_confirmation() {
     // The confirming phase starts at the 200 ms debounce deadline.
     // A watchdog kills the server if shutdown does not return in time.
     thread::sleep(Duration::from_millis(205));
+    let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     let (disarm_sender, watchdog) =
         spawn_shutdown_watchdog(Arc::clone(&client.process), SHUTDOWN_TIMEOUT);
 
-    assert_eq!(client.request("shutdown", Value::Null), Value::Null);
+    assert_eq!(
+        client.request_until("shutdown", Value::Null, shutdown_deadline),
+        Value::Null
+    );
     // The join is inspected first.
     // A watchdog panic or timeout is reported even when the disarm send fails.
     let send_result = disarm_sender.send(());
@@ -1364,9 +1398,8 @@ fn timing_error_heavy_completion_meets_6500_ms() {
     let mut client = LspClient::spawn();
     initialize(&mut client, "utf-16", true);
     open_document_text(&mut client, DOCUMENT_URI, 1, &text);
-    let started = Instant::now();
-    let _result = completion(&mut client, DOCUMENT_URI, cursor as u64);
-    assert!(started.elapsed() < Duration::from_millis(6_500));
+    let deadline = Instant::now() + Duration::from_millis(6_500);
+    completion_until(&mut client, DOCUMENT_URI, cursor as u64, deadline);
     client.shutdown();
 }
 
@@ -1395,6 +1428,7 @@ fn shutdown_completes_during_an_in_flight_completion() {
     // A watchdog kills the server if shutdown does not return in time.
     // A regression that wedges the protocol loop therefore fails in bounded
     // time instead of hanging the entire test process.
+    let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     let (disarm_sender, watchdog) =
         spawn_shutdown_watchdog(Arc::clone(&client.process), SHUTDOWN_TIMEOUT);
 
@@ -1406,7 +1440,10 @@ fn shutdown_completes_during_an_in_flight_completion() {
         }),
     );
     let shutdown_id = client.start_request("shutdown", Value::Null);
-    assert_eq!(client.response(shutdown_id), Value::Null);
+    assert_eq!(
+        client.response(shutdown_id, "shutdown", shutdown_deadline),
+        Value::Null
+    );
 
     // The join is inspected first.
     // A watchdog panic or timeout is reported even when the disarm send fails.
@@ -1533,7 +1570,11 @@ fn legacy_structure_inlay_options_emit_a_deprecation_warning() {
             }
         })),
     );
-    let warning = client.next_notification("window/logMessage");
+    let warning = client.next_notification(
+        "window/logMessage",
+        "the deprecation warning",
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    );
     assert_eq!(warning["params"]["type"], 2);
     assert_eq!(
         warning["params"]["message"],
@@ -1717,7 +1758,11 @@ fn clients_without_pull_support_receive_push_diagnostics_and_close_clears_them()
     initialize(&mut client, "utf-8", false);
     open_document(&mut client, 5);
 
-    let first = client.next_notification("textDocument/publishDiagnostics");
+    let first = client.next_notification(
+        "textDocument/publishDiagnostics",
+        "the opening diagnostics",
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    );
     assert_eq!(first["params"]["uri"], DOCUMENT_URI);
     assert_eq!(first["params"]["version"], 5);
     assert!(
@@ -1739,7 +1784,11 @@ fn clients_without_pull_support_receive_push_diagnostics_and_close_clears_them()
             }]
         }),
     );
-    let clean = client.next_notification("textDocument/publishDiagnostics");
+    let clean = client.next_notification(
+        "textDocument/publishDiagnostics",
+        "the version 6 diagnostics",
+        Instant::now() + LSP_MESSAGE_TIMEOUT,
+    );
     assert_eq!(clean["params"]["version"], 6);
     assert_eq!(clean["params"]["diagnostics"], json!([]));
 
@@ -1750,8 +1799,13 @@ fn clients_without_pull_support_receive_push_diagnostics_and_close_clears_them()
     // Background confirmation for version 6 may emit a second clean push
     // before `didClose` is processed; skip that version-6 confirmation and
     // verify the version-less close notification that follows it.
+    let close_deadline = Instant::now() + DIAGNOSTIC_SETTLE_TIMEOUT;
     let closed = loop {
-        let notification = client.next_notification("textDocument/publishDiagnostics");
+        let notification = client.next_notification(
+            "textDocument/publishDiagnostics",
+            "the close diagnostics notification",
+            close_deadline,
+        );
         assert_eq!(notification["params"]["uri"], DOCUMENT_URI);
         assert_eq!(notification["params"]["diagnostics"], json!([]));
         if notification["params"].get("version") == Some(&json!(6)) {
@@ -1783,12 +1837,9 @@ fn two_frames_in_one_write_both_arrive_before_the_timeout() {
 
     let (messages, reader_thread) = lsp_frame::spawn_lsp_reader(reader);
     let mut guard = test_process::ReaderGuard::new(writer, reader_thread);
-    let first = messages
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the first frame arrives");
-    let second = messages
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the second frame arrives from the buffer");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let first = next_message_until(&messages, deadline).expect("the first LSP frame arrives");
+    let second = next_message_until(&messages, deadline).expect("the second LSP frame arrives");
     assert_eq!(first["id"], 1);
     assert_eq!(second["id"], 2);
     guard.finish();
@@ -1889,13 +1940,8 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
                 "previousResultId": null
             }),
         );
-        let round_deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < round_deadline {
-            let Some(message) = client
-                .next_message_within(round_deadline.saturating_duration_since(Instant::now()))
-            else {
-                break;
-            };
+        let round_deadline = deadline.min(Instant::now() + Duration::from_secs(30));
+        while let Some(message) = next_message_until(&client.messages, round_deadline) {
             if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh")
             {
                 refreshes.push(message);
@@ -1917,10 +1963,8 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         "version 4 confirms while the first refresh is unanswered"
     );
     let second_refresh_deadline = Instant::now() + Duration::from_secs(15);
-    while refreshes.len() < 2 && Instant::now() < second_refresh_deadline {
-        let Some(message) = client
-            .next_message_within(second_refresh_deadline.saturating_duration_since(Instant::now()))
-        else {
+    while refreshes.len() < 2 {
+        let Some(message) = next_message_until(&client.messages, second_refresh_deadline) else {
             break;
         };
         if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh") {
@@ -1941,12 +1985,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
         }));
     }
     let replay_deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < replay_deadline {
-        let Some(message) =
-            client.next_message_within(replay_deadline.saturating_duration_since(Instant::now()))
-        else {
-            break;
-        };
+    while let Some(message) = next_message_until(&client.messages, replay_deadline) {
         assert_ne!(
             message.get("method").and_then(Value::as_str),
             Some("workspace/diagnostic/refresh"),
@@ -1960,12 +1999,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
 #[ensures(ret.as_ref().is_none_or(|message| message.is_object()))]
 fn next_refresh_within(client: &mut LspClient, timeout: Duration) -> Option<Value> {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let Some(message) =
-            client.next_message_within(deadline.saturating_duration_since(Instant::now()))
-        else {
-            return None;
-        };
+    while let Some(message) = next_message_until(&client.messages, deadline) {
         if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh") {
             return Some(message);
         }
@@ -2101,26 +2135,11 @@ fn server_survives_socketpair_stdio() {
     parent.write_all(&body).expect("write body");
     parent.flush().expect("flush initialize");
 
-    let mut reader = BufReader::new(parent.try_clone().expect("clone socket for reads"));
-    let mut content_length = None;
-    loop {
-        let mut header = String::new();
-        let read = reader.read_line(&mut header).expect("read response header");
-        assert_ne!(read, 0, "server closed the socket before responding");
-        if header == "\r\n" || header == "\n" {
-            break;
-        }
-        if let Some(value) = header
-            .strip_prefix("Content-Length:")
-            .map(str::trim)
-            .and_then(|value| value.parse::<usize>().ok())
-        {
-            content_length = Some(value);
-        }
-    }
-    let mut body = vec![0_u8; content_length.expect("Content-Length header")];
-    reader.read_exact(&mut body).expect("read response body");
-    let response: Value = serde_json::from_slice(&body).expect("parse response");
+    let (messages, reader) =
+        lsp_frame::spawn_lsp_reader(parent.try_clone().expect("clone socket for reads"));
+    process.add_reader(reader);
+    let response = next_message_until(&messages, Instant::now() + LSP_MESSAGE_TIMEOUT)
+        .expect("LSP timed out waiting for the socketpair initialize response");
     assert_eq!(response["id"], 1);
     assert_eq!(
         response["result"]["capabilities"]["positionEncoding"],
@@ -2131,4 +2150,5 @@ fn server_survives_socketpair_stdio() {
     // One bounded stop reaps it.
     // A stop error fails this test.
     process.kill_and_wait();
+    process.join_readers_strict();
 }
