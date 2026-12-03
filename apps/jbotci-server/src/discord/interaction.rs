@@ -43,7 +43,7 @@ use super::request::{BuildTag, PublishedRequest, Revision, Snowflake};
 use super::schema::{CommandDecodeError, decode_command};
 use super::transport::{DiscordApi, InteractionToken, TransportError};
 use crate::ToolServices;
-use crate::work::{WorkGovernor, WorkKeepalive};
+use crate::work::{WorkError, WorkGovernor, WorkKeepalive};
 
 /// How long opening a form may take. Discord drops an interaction that is not
 /// answered within three seconds, and only an immediate answer can be a form.
