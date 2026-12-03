@@ -12,6 +12,8 @@ mod grammar;
 
 #[cfg(test)]
 mod cancellation_tests;
+#[cfg(test)]
+pub(crate) use grammar::with_parse_stop_budget;
 #[cfg(feature = "expensive_contracts")]
 #[doc(hidden)]
 pub use grammar::with_recovery_reachability_instrumentation;
@@ -67,6 +69,7 @@ pub struct ContinuationTestClock {
 impl ContinuationTestClock {
     #[requires(true)]
     #[ensures(grammar::continuation_test_elapsed() == Some(elapsed))]
+    #[ensures(ret.previous == old(grammar::continuation_test_elapsed()))]
     pub fn elapsed(elapsed: Duration) -> Self {
         let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
         Self { previous }
@@ -83,6 +86,37 @@ impl Drop for ContinuationTestClock {
     }
 }
 
+#[cfg(all(test, feature = "continuation_test_clock"))]
+mod continuation_clock_tests {
+    use std::time::Duration;
+
+    use bityzba::{ensures, requires};
+
+    use super::ContinuationTestClock;
+    use super::grammar;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_nested_guard_restores_the_outer_clock() {
+        assert_eq!(grammar::continuation_test_elapsed(), None);
+        let outer = ContinuationTestClock::elapsed(Duration::from_secs(1));
+        assert_eq!(
+            grammar::continuation_test_elapsed(),
+            Some(Duration::from_secs(1))
+        );
+        let inner = ContinuationTestClock::elapsed(Duration::ZERO);
+        assert_eq!(grammar::continuation_test_elapsed(), Some(Duration::ZERO));
+        drop(inner);
+        assert_eq!(
+            grammar::continuation_test_elapsed(),
+            Some(Duration::from_secs(1))
+        );
+        drop(outer);
+        assert_eq!(grammar::continuation_test_elapsed(), None);
+    }
+}
+
 /// Parser work counts recorded since the last read.
 ///
 /// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
@@ -90,8 +124,9 @@ impl Drop for ContinuationTestClock {
 /// syntax-memo stores. Normal builds do not compile these counters.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
+#[invariant(*recovery_memo_stores <= *syntax_memo_stores)]
+#[invariant(*trials == 0 -> *recovery_memo_stores == 0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 pub struct ParserWork {
     pub trials: u64,
     pub recovery_memo_stores: u64,

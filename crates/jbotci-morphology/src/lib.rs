@@ -47,7 +47,7 @@ mod surface;
 mod syntax_eq;
 pub mod tree;
 
-#[cfg(feature = "cmevla_boundary_counter")]
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[doc(hidden)]
 pub use grammar::with_cmevla_boundary_budget;
 

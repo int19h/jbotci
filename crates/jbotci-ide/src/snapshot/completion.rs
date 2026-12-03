@@ -1259,7 +1259,11 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(
+        work.trials <= limit.trials
+            && work.recovery_memo_stores <= limit.recovery_memo_stores
+            && work.syntax_memo_stores <= limit.syntax_memo_stores
+    )]
     fn assert_parser_work_at_most(work: ParserWork, limit: ParserWork) {
         assert!(
             work.trials <= limit.trials
@@ -2072,14 +2076,18 @@ mod tests {
         );
         let items = complete_items(result);
         // #1191 measured 0 trials, 0 recovery stores, and 58_725 syntax stores.
-        // No recovery work is needed. Allow 10% more syntax stores.
+        // No recovery work is needed. The syntax cap is ceil(1.1 * 58_725).
+        assert!(
+            work.syntax_memo_stores > 0,
+            "the syntax memo counter recorded no stores"
+        );
         assert_parser_work_at_most(
             work,
-            ParserWork {
+            new!(ParserWork {
                 trials: 0,
                 recovery_memo_stores: 0,
-                syntax_memo_stores: 64_600,
-            },
+                syntax_memo_stores: 64_598,
+            }),
         );
         assert_eq!(items.len(), 28_747);
     }
@@ -2214,13 +2222,22 @@ mod tests {
         let items = complete_items(result);
         // #1191 measured 15 trials, 9_670 recovery stores, and 31_215 syntax stores.
         // Allow one more trial and 10% more memo stores.
+        assert!(work.trials > 0, "the trial counter recorded no trials");
+        assert!(
+            work.recovery_memo_stores > 0,
+            "the recovery memo counter recorded no stores"
+        );
+        assert!(
+            work.syntax_memo_stores > 0,
+            "the syntax memo counter recorded no stores"
+        );
         assert_parser_work_at_most(
             work,
-            ParserWork {
+            new!(ParserWork {
                 trials: 16,
                 recovery_memo_stores: 10_637,
                 syntax_memo_stores: 34_337,
-            },
+            }),
         );
         assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
@@ -2248,13 +2265,22 @@ mod tests {
         let items = complete_items(result);
         // #1191 measured 2 trials, 194_951 recovery stores, and 221_124 syntax stores.
         // Allow one more trial and 10% more memo stores.
+        assert!(work.trials > 0, "the trial counter recorded no trials");
+        assert!(
+            work.recovery_memo_stores > 0,
+            "the recovery memo counter recorded no stores"
+        );
+        assert!(
+            work.syntax_memo_stores > 0,
+            "the syntax memo counter recorded no stores"
+        );
         assert_parser_work_at_most(
             work,
-            ParserWork {
+            new!(ParserWork {
                 trials: 3,
                 recovery_memo_stores: 214_447,
                 syntax_memo_stores: 243_237,
-            },
+            }),
         );
         assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
@@ -2321,6 +2347,11 @@ mod tests {
     fn pre_cancelled_completion_skips_prefix_recognition() {
         let snapshot = DocumentSnapshot::new("mi klama le zarci".to_owned(), 1);
         let cursor = "mi klama le za".chars().count();
+        let (open, visits) = jbotci_morphology::with_cmevla_boundary_budget(usize::MAX, || {
+            snapshot.completions_cancellable(cursor, &CompletionCancellationToken::new())
+        });
+        assert!(visits > 0, "a clear token reaches prefix recognition");
+        let _ = open;
         let cancellation = CompletionCancellationToken::new();
         cancellation.cancel();
 

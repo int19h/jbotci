@@ -2092,6 +2092,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParseStopBudget",
+        "The test guard saves any prior parse-stop budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",
         "test clock stores the previous elapsed value so Drop can restore it; every duration is valid",
     ),
@@ -2102,10 +2106,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:ParseOptions",
         "parse options are independent caller-selected controls",
-    ),
-    (
-        "crates/jbotci-syntax/src/lib.rs:ParserWork",
-        "parser work counts are three independent totals read by tests",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:RecoveredSyntaxErrorIndexVisitor",

@@ -24,18 +24,18 @@ use crate::{
     morphology_error_recovery_start,
 };
 
-#[cfg(feature = "cmevla_boundary_counter")]
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
 thread_local! {
     static CMEVLA_BOUNDARIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(feature = "cmevla_boundary_counter")]
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[invariant(true)]
 struct RestoreCmevlaBoundaryBudget {
     previous: Option<usize>,
 }
 
-#[cfg(feature = "cmevla_boundary_counter")]
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
 impl Drop for RestoreCmevlaBoundaryBudget {
     #[requires(true)]
     #[ensures(CMEVLA_BOUNDARIES_LEFT.with(|remaining| remaining.get() == self.previous))]
@@ -46,9 +46,10 @@ impl Drop for RestoreCmevlaBoundaryBudget {
 
 /// Run one test with a limit on the number of cmevla boundaries it visits.
 /// Return the result and the number of visits.
-#[cfg(feature = "cmevla_boundary_counter")]
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
+#[ensures(CMEVLA_BOUNDARIES_LEFT.with(std::cell::Cell::get) == old(CMEVLA_BOUNDARIES_LEFT.with(std::cell::Cell::get)))]
 pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
     let previous = CMEVLA_BOUNDARIES_LEFT.with(|remaining| remaining.replace(Some(limit)));
     let _restore = RestoreCmevlaBoundaryBudget { previous };
@@ -1849,7 +1850,7 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
-            #[cfg(feature = "cmevla_boundary_counter")]
+            #[cfg(any(test, feature = "cmevla_boundary_counter"))]
             CMEVLA_BOUNDARIES_LEFT.with(|budget| {
                 if let Some(remaining) = budget.get() {
                     budget.set(Some(

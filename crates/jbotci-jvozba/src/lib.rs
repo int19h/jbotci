@@ -3522,15 +3522,14 @@ mod tests {
         }
     }
 
-    /// Copies of `zbasu` before the closing `y` in the slow-loop test.
+    /// Copies of `zbasu` before the closing `y` in the mid-loop test.
     ///
-    /// Release time of `build_best_jvozba_detailed` on this one word with a
-    /// clear token is 74.39 s. The build decomposes the word before it can
-    /// ask for a second piece. That decomposition is the long morphology.
-    /// The test trips at check 1,000 and does not repeat that run.
+    /// 500 copies plus `y` are 2,501 letters. Each letter is one word end.
+    /// Decomposition scans those ends before it can ask for a second piece.
+    /// A missing poll visits every end. 2,501 ends exceed `SLOW_LOOP_TRIP`,
+    /// so the visit budget fails.
     const SLOW_ZBASU_COPIES: usize = 500;
     const SLOW_LOOP_TRIP: usize = 1_000;
-    const SLOW_LOOP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
     #[test]
     #[requires(true)]
@@ -3551,20 +3550,18 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_zbasu_query_quickly() {
+    fn a_mid_loop_trip_stops_a_long_zbasu_query() {
         let dictionary = jbotci_dictionary_data::english();
         let inputs = [JvozbaInput::Word(format!(
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        let started = std::time::Instant::now();
         let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "jvozba kept running for {elapsed:?}; a missing loop check decomposes the whole word"
-        );
+        let (result, visits) =
+            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
+            });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
             "the early trip must be an interrupt, not a finished refusal"

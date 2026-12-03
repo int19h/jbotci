@@ -1748,7 +1748,8 @@ thread_local! {
 /// Return similarity tables started since the last read, then reset to zero.
 #[cfg(test)]
 #[requires(true)]
-#[ensures(SOUND_RANK_TABLES.with(|tables| tables.get() == 0))]
+#[ensures(ret == old(SOUND_RANK_TABLES.with(std::cell::Cell::get)))]
+#[ensures(SOUND_RANK_TABLES.with(std::cell::Cell::get) == 0)]
 fn take_sound_rank_tables() -> usize {
     SOUND_RANK_TABLES.with(|tables| tables.replace(0))
 }
@@ -6705,30 +6706,35 @@ mod tests {
         );
     }
 
-    /// Copies of `zbasu` before the closing `y` in the slow-loop test.
+    /// Copies of `zbasu` before the closing `y` in the lujvo test.
     ///
-    /// Release time of this lujvo query with a clear token is 66.04 s. The
-    /// time is the morphology of the query. The test trips at check 1,000
-    /// and does not repeat that run.
+    /// 400 copies plus `y` are 2,001 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 2,001 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_ZBASU_COPIES: usize = 400;
     /// Copies of `zbasu` before the closing `y` in the sound-mode test.
     ///
-    /// Release time of this sound query with a clear token is 90.02 s. The
-    /// time is query segmentation, before ranking. The test trips at check
-    /// 1,000 and does not repeat that run.
+    /// 700 copies plus `y` are 3,501 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 3,501 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_SOUND_ZBASU_COPIES: usize = 700;
     /// Copies of `a` inside brackets in the sound-ranking test.
     ///
-    /// Release time of ranking this bracketed query with a clear token is
-    /// 88.19 s. Preparation is outside that time. The test trips at check
-    /// 1,000 and does not repeat that run.
-    const SLOW_BRACKETED_A_COPIES: usize = 16_500;
+    /// One `a` is one IPA phone. The English sound index has 31,384 entries.
+    /// The loop polls once per entry and counts a table when the entry is
+    /// scored. The entry filter does not read the query length, so one `a`
+    /// scores the same entries as a long query. A missing poll counts more
+    /// tables than `SLOW_LOOP_TRIP`. One phone still writes cells, so the
+    /// cell count stays above zero.
+    const SLOW_BRACKETED_A_COPIES: usize = 1;
     /// Copies of `zbasu` before the closing `y` in the vote-filter test.
     ///
-    /// Release time of the vote-filter lexical scan on this query with a
-    /// clear token is 103.53 s. That scan is the whole query, and it runs
-    /// before the later lookup. The test trips at check 1,000 and does not
-    /// repeat that run.
+    /// 900 copies plus `y` are 4,501 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 4,501 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_VALSI_ZBASU_COPIES: usize = 900;
     // Each boundary visit follows a clear cancellation poll. The visits
     // cannot outnumber the clear polls that the trip allows.
@@ -6850,7 +6856,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_bracketed_sound_query_quickly() {
+    fn a_mid_loop_trip_stops_a_bracketed_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(SLOW_BRACKETED_A_COPIES));
         let clear = CancellationToken::never();
