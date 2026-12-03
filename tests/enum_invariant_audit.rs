@@ -72,6 +72,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The payload retains a typed role, proof, or failure reason.",
     ),
     (
+        "crates/jbotci-interrupt/src/process.rs:ChildPoll::Exited",
+        "The variant carries the child's own exit status.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/process.rs:WaitStep::Finished",
+        "The variant carries the status observed before the deadline.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionIncompleteReason::Grammar",
         "The cause is an already typed continuation error with no further constraint.",
     ),
@@ -885,6 +893,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "apps/jbotci/src/tool.rs:ToolGentufaFormat::Json",
+        "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
+    ),
+    (
+        "apps/jbotci/src/tool.rs:ToolGentufaFormat::Plain",
         "MCP/Discord gentufa output format is a closed selector mapped directly to CLI render formats",
     ),
     (
@@ -1986,6 +1998,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/lib.rs:MorphologyError::UnterminatedZoiQuote",
         "diagnostic enum records rejected quote input",
+    ),
+    (
+        "crates/jbotci-morphology/src/trace.rs:MorphologyTraceLabel::WordKind",
+        "Every WordKind has a trace label. The variant carries only the word kind.",
     ),
     (
         "crates/jbotci-morphology/src/tree.rs:LujvoPart::Hyphen",

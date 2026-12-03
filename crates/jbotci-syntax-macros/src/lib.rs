@@ -547,6 +547,7 @@ fn parse_tree_model_block(input: ParseStream<'_>) -> Result<syn::File> {
     }
     Ok(syn::File {
         shebang: None,
+        frontmatter: None,
         attrs,
         items,
     })

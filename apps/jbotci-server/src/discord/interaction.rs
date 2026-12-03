@@ -43,7 +43,7 @@ use super::request::{BuildTag, PublishedRequest, Revision, Snowflake};
 use super::schema::{CommandDecodeError, decode_command};
 use super::transport::{DiscordApi, InteractionToken, TransportError};
 use crate::ToolServices;
-use crate::work::{WorkGovernor, WorkKeepalive};
+use crate::work::{WorkError, WorkGovernor, WorkKeepalive};
 
 /// How long opening a form may take. Discord drops an interaction that is not
 /// answered within three seconds, and only an immediate answer can be a form.
@@ -1215,9 +1215,8 @@ impl DiscordService {
                     .ok_or(StateError::NoSettings)?;
                 let api = self.api.clone();
                 let bytes = self
-                    .governor
-                    .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                        api.fetch_attachment(&url, SOURCE_ATTACHMENT_CAP, remaining_at(deadline))
+                    .run_discord_request(deadline, keepalive, move |remaining| {
+                        api.fetch_attachment(&url, SOURCE_ATTACHMENT_CAP, remaining)
                     })
                     .await
                     .map_err(|_| StateError::SourceUnavailable)?
@@ -1267,12 +1266,11 @@ impl DiscordService {
         let application_id = target.application_id.clone();
         let token = target.token.clone();
         match self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 // What is left is measured where the call is made, not where
                 // it was queued: time spent waiting for a lane belongs to the
                 // same deadline and must not be granted twice.
-                api.get_original(&application_id, &token, remaining_at(deadline))
+                api.get_original(&application_id, &token, remaining)
             })
             .await
         {
@@ -1297,9 +1295,8 @@ impl DiscordService {
         let token = target.token.clone();
         let payload = payload.clone();
         match self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                api.edit_original(&application_id, &token, &payload, remaining_at(deadline))
+            .run_discord_request(deadline, keepalive, move |remaining| {
+                api.edit_original(&application_id, &token, &payload, remaining)
             })
             .await
         {
@@ -1410,14 +1407,8 @@ impl DiscordService {
         let api = self.api.clone();
         let target = target.clone();
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                api.create_refusal_followup(
-                    &target.application_id,
-                    &target.token,
-                    code,
-                    remaining_at(deadline),
-                )
+            .run_discord_request(deadline, keepalive, move |remaining| {
+                api.create_refusal_followup(&target.application_id, &target.token, code, remaining)
             })
             .await;
     }
@@ -1446,13 +1437,12 @@ impl DiscordService {
         let api = self.api.clone();
         let target_owned = target.clone();
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 api.edit_original_refusal(
                     &target_owned.application_id,
                     &target_owned.token,
                     code,
-                    remaining_at(deadline),
+                    remaining,
                 )
             })
             .await;
@@ -1511,8 +1501,7 @@ impl DiscordService {
             }
         };
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 api.create_ephemeral_followup(
                     &application_id,
                     &token,
@@ -1520,10 +1509,34 @@ impl DiscordService {
                     detail
                         .as_ref()
                         .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
-                    remaining_at(deadline),
+                    remaining,
                 )
             })
             .await;
+    }
+
+    /// Time in the queue counts against the budget for the send.
+    /// If the budget expires after the job starts, skip the send.
+    /// The fetch lane reports that case as `WorkError::TimedOut`.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn run_discord_request<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        keepalive: Option<WorkKeepalive>,
+        request: impl FnOnce(Duration) -> Result<T, TransportError> + Send + 'static,
+    ) -> Result<Result<T, TransportError>, WorkError> {
+        let clock = crate::execution::TokioClock::capture();
+        self.governor
+            .run_fetch_keeping(deadline, keepalive, move |_| {
+                let now = jbotci_interrupt::Clock::now(&clock);
+                let remaining = jbotci_interrupt::remaining_before(now, deadline.into_std())
+                    .ok_or(WorkError::WaitTimedOut {
+                        lane: crate::work::WorkLane::Fetch,
+                    })?;
+                Ok(request(remaining))
+            })
+            .await?
     }
 }
 
@@ -1582,15 +1595,6 @@ fn private_note(
         return Err(jbotci_output::budget::OutputLimitError { limit });
     }
     Ok((content, Some(detail)))
-}
-
-/// What is left of one absolute deadline. Called from inside the admitted
-/// worker so that waiting in the queue and talking to Discord share a single
-/// budget rather than each being given the whole of it.
-#[requires(true)]
-#[ensures(true)]
-fn remaining_at(deadline: Instant) -> Duration {
-    deadline.saturating_duration_since(Instant::now())
 }
 
 /// What running work holds onto for as long as it actually runs, whoever is
@@ -2111,6 +2115,113 @@ mod tests {
     const APPLICATION: &str = "111111111111111111";
     const MESSAGE: &str = "999999999999999999";
 
+    #[invariant(!timeout.is_zero())]
+    #[derive(Debug, Clone)]
+    struct DeadlineSend {
+        method: ureq::http::Method,
+        timeout: Duration,
+        content: Option<String>,
+    }
+
+    #[invariant(true)]
+    #[derive(Debug, Default)]
+    struct DeadlineScript {
+        sends: Mutex<Vec<DeadlineSend>>,
+        sent: tokio::sync::Notify,
+        patch: Mutex<Option<mpsc::Receiver<()>>>,
+        followup: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl DeadlineScript {
+        #[requires(true)]
+        #[ensures(ret.iter().all(|send| send.method == *method))]
+        fn sends(&self, method: &ureq::http::Method) -> Vec<DeadlineSend> {
+            self.sends
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|send| send.method == *method)
+                .cloned()
+                .collect()
+        }
+
+        #[requires(true)]
+        #[ensures(ret.method == method)]
+        async fn first_send(&self, method: ureq::http::Method) -> DeadlineSend {
+            loop {
+                let sent = self.sent.notified();
+                if let Some(send) = self.sends(&method).into_iter().next() {
+                    return send;
+                }
+                sent.await;
+            }
+        }
+    }
+
+    #[bityzba::contract_trait]
+    impl super::super::transport::DiscordScript for DeadlineScript {
+        fn send(
+            &self,
+            method: ureq::http::Method,
+            timeout: Duration,
+            bytes: &[u8],
+        ) -> ureq::http::Response<ureq::Body> {
+            use ureq::http::Method;
+            let (reply, gate, content) = match method {
+                Method::GET => (
+                    json!({ "id": MESSAGE, "components": [], "attachments": [] }),
+                    None,
+                    None,
+                ),
+                Method::PATCH => (
+                    json!({ "id": MESSAGE }),
+                    self.patch.lock().unwrap().take(),
+                    None,
+                ),
+                Method::POST => {
+                    let payload: Value = serde_json::from_slice(bytes).unwrap();
+                    let content = payload["content"].as_str().unwrap().to_owned();
+                    (
+                        json!({ "id": "1" }),
+                        self.followup.lock().unwrap().take(),
+                        Some(content),
+                    )
+                }
+                _ => panic!("unexpected method {method}"),
+            };
+            self.sends.lock().unwrap().push(new!(DeadlineSend {
+                method,
+                timeout,
+                content
+            }));
+            self.sent.notify_one();
+            if let Some(gate) = gate {
+                let _ = gate.recv();
+            }
+            ureq::http::Response::new(ureq::Body::builder().data(reply.to_string().into_bytes()))
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deadline_service(
+        policy: crate::ServerPolicy,
+        script: Arc<DeadlineScript>,
+    ) -> Arc<DiscordService> {
+        let config = new!(DiscordConfig {
+            public_key: "00".repeat(32),
+            api_base: "http://127.0.0.1:1".to_owned(),
+            public_base_url: "https://jbotci.app".to_owned(),
+        });
+        let tools = ToolServices::with_worker_and_execution(
+            crate::execution::ServerExecution::new(policy),
+            || |_job| panic!("Discord delivery tests do not dispatch embedding jobs"),
+        );
+        let service = DiscordService::new(config, tools);
+        let api = service.api.clone().with_script(script);
+        Arc::new(service.with_data(data! { api: api }))
+    }
+
     /// What the fake Discord does with the next write.
     #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2125,7 +2236,6 @@ mod tests {
         AppliedThenLost,
         /// The write is lost, and nothing changes.
         LostAndNotApplied,
-        Stall,
         /// Publish the page, then wait for the test to release its response.
         AppliedThenHeld,
     }
@@ -2137,11 +2247,18 @@ mod tests {
         reads: Mutex<VecDeque<Reply>>,
         writes: Mutex<VecDeque<Reply>>,
         recorded: Mutex<Vec<(String, Value)>>,
-        followup_times: Mutex<Vec<Instant>>,
-        stall_followup: std::sync::atomic::AtomicBool,
         replacement: Mutex<Option<Value>>,
         held_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
         patch_applied: tokio::sync::Notify,
+    }
+
+    /// A route that panics inside the handler.
+    /// The catch-panic layer stores that panic.
+    #[allow(unreachable_code)]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_stub_panic() {
+        panic!("discord handler sentinel");
     }
 
     /// A Discord that answers on localhost and remembers what it was asked.
@@ -2150,40 +2267,242 @@ mod tests {
     struct FakeDiscord {
         base_url: String,
         state: Arc<FakeState>,
+        server: Option<tokio::task::JoinHandle<()>>,
+        failures: crate::stub_failure::StubFailures,
+    }
+
+    impl Drop for FakeDiscord {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            // Drop does not enter the runtime.
+            // A current-thread runtime and a multi-thread runtime abort the task and report the same slot.
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+            self.failures.report();
+        }
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_port_scan_reports_permission_denied() {
+        let mut calls = 0_u32;
+        let error = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+            calls += 1;
+            async move {
+                assert_eq!(port, 18800);
+                Err::<(), _>(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected permission",
+                ))
+            }
+        })
+        .await
+        .expect_err("permission denied is not a missing port");
+        assert_eq!(calls, 1);
+        assert!(error.contains("127.0.0.1:18800"), "{error}");
+        assert!(error.contains("injected permission"), "{error}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_port_scan_retries_the_same_port_after_an_interrupt() {
+        let mut calls = 0_u32;
+        let port = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+            calls += 1;
+            async move {
+                if calls == 1 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "injected interrupt",
+                    ))
+                } else {
+                    Ok(port)
+                }
+            }
+        })
+        .await
+        .expect("an interrupt retries the same port");
+        assert_eq!(port, 18800);
+        assert_eq!(calls, 2);
+    }
+
+    const DISCORD_STUB_LABEL: &str = "the discord stub server";
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_cancellation_is_normal() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_shutdown_stops_the_stub() {
+        let mut discord = FakeDiscord::start().await;
+        discord.shutdown().await;
+        assert!(discord.server.is_none());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_shutdown_reports_a_server_panic() {
+        let task = tokio::spawn(async { panic!("discord stub sentinel") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        crate::stub_failure::shutdown_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_drop_on_a_current_thread_runtime_does_not_panic() {
+        let discord = FakeDiscord::start().await;
+        drop(discord);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_drop_reports_a_handler_panic_on_a_current_thread_runtime() {
+        let discord = FakeDiscord::start().await;
+        let address = discord
+            .base_url
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .expect("host:port")
+            .to_owned();
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("the peer connects");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        crate::delivery::tests::write_keeping_offset(
+            &mut stream,
+            b"GET /panic HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            deadline,
+        )
+        .await
+        .expect("the peer writes");
+        let mut bytes = Vec::new();
+        crate::delivery::tests::read_status_line_keeping_bytes(&mut stream, &mut bytes, deadline)
+            .await
+            .expect("the stub answers");
+        let response = String::from_utf8_lossy(&bytes);
+        let status_line = response.split("\r\n").next().expect("a status line");
+        assert!(status_line.starts_with("HTTP/1.1 500"), "{response}");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(discord)));
+        let message = caught.expect_err("the handler panic reaches drop");
+        let reported =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
+        assert!(reported.contains("discord handler sentinel"), "{reported}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discord_drop_during_unwind_does_not_abort() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                let _discord = FakeDiscord::start().await;
+                panic!("discord drop unwind sentinel");
+            });
+        }));
+        let message = result.expect_err("the sentinel panic is caught");
+        let text =
+            jbotci_interrupt::panic_message(message.as_ref(), "the discord stub server panicked");
+        assert!(text.contains("discord drop unwind sentinel"), "{text}");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_panic_is_a_failure() {
+        let task = tokio::spawn(async { panic!("discord stub sentinel") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "discord stub sentinel")]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn discord_server_teardown_awaits_a_running_task() {
+        let task = tokio::spawn(async {
+            tokio::task::yield_now().await;
+            panic!("discord stub sentinel");
+        });
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "the server task is still running");
+        crate::stub_failure::await_stub_server(task, DISCORD_STUB_LABEL).await;
     }
 
     impl FakeDiscord {
+        /// Stop the stub server.
+        /// A handler failure is reported here.
+        /// Drop reports the same failure when a test does not call this method.
+        #[requires(true)]
+        #[ensures(self.server.is_none())]
+        async fn shutdown(&mut self) {
+            if let Some(server) = self.server.take() {
+                crate::stub_failure::shutdown_stub_server(server, DISCORD_STUB_LABEL).await;
+            }
+            self.failures.report();
+        }
+
         #[requires(true)]
         #[ensures(true)]
         async fn start() -> Self {
+            static NEXT_STUB_ID: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let stub_id = NEXT_STUB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let prefix = format!("/stub-{stub_id}");
             let state = Arc::new(FakeState::default());
+            let failures = crate::stub_failure::StubFailures::new();
             let router = Router::new()
                 .route(
-                    "/webhooks/{application}/{token}/messages/@original",
+                    &format!("{prefix}/webhooks/{{application}}/{{token}}/messages/@original"),
                     get(read_original).patch(write_original),
                 )
                 .route(
-                    "/webhooks/{application}/{token}",
+                    &format!("{prefix}/webhooks/{{application}}/{{token}}"),
                     axum::routing::post(followup),
                 )
-                .with_state(Arc::clone(&state));
-            let mut selected = None;
-            for port in 18800..=18899 {
-                if let Ok(listener) =
-                    tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await
-                {
-                    selected = Some(listener);
-                    break;
-                }
-            }
-            let listener = selected.expect("a free jbotci test port");
+                .route("/panic", get(discord_stub_panic))
+                .with_state(Arc::clone(&state))
+                .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+                    failures.on_panic(),
+                ));
+            let listener = xtask_common::stub_io::scan_local_port_async(18800, 18899, |port| {
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
             let address = listener.local_addr().expect("an address");
-            tokio::spawn(async move {
+            let server = tokio::spawn(async move {
                 let _ = axum::serve(listener, router).await;
             });
             Self {
-                base_url: format!("http://{address}"),
+                base_url: format!("http://{address}{prefix}"),
                 state,
+                server: Some(server),
+                failures,
             }
         }
 
@@ -2276,8 +2595,7 @@ mod tests {
             Some(Reply::Failed)
             | Some(Reply::LostAndNotApplied)
             | Some(Reply::AppliedThenLost)
-            | Some(Reply::AppliedThenHeld)
-            | Some(Reply::Stall) => {
+            | Some(Reply::AppliedThenHeld) => {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "lost").into_response();
             }
             Some(Reply::Ok) | None => {}
@@ -2308,7 +2626,6 @@ mod tests {
         let planned = state.writes.lock().expect("state").pop_front();
         let message = discord_message(&payload);
         match planned {
-            Some(Reply::Stall) => std::future::pending().await,
             Some(Reply::Failed) => {
                 (axum::http::StatusCode::BAD_REQUEST, "rejected").into_response()
             }
@@ -2349,7 +2666,6 @@ mod tests {
         headers: axum::http::HeaderMap,
         body: axum::body::Bytes,
     ) -> axum::response::Response {
-        state.followup_times.lock().unwrap().push(Instant::now());
         let mut payload = payload_json(&headers, &body);
         // Discord refuses a message whose content is longer than this; the
         // fake refuses it too, so a test cannot pass on a note that would not
@@ -2368,12 +2684,6 @@ mod tests {
             .lock()
             .expect("state")
             .push(("POST followup".to_owned(), payload));
-        if state
-            .stall_followup
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return std::future::pending().await;
-        }
         axum::Json(json!({ "id": "1" })).into_response()
     }
 
@@ -2526,7 +2836,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn preflight_overload_uses_reserved_delivery_without_compute_admission() {
@@ -2537,19 +2847,21 @@ mod tests {
         let error = ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
             lane: WorkLane::Compute,
         }));
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            service.publish_failure(
-                &failure_target(),
-                &malformed_jvozba_request(),
-                &error,
-                Instant::now() + Duration::from_secs(5),
-                None,
-                None,
-            ),
-        )
-        .await
-        .expect("an overload refusal needs no compute slot");
+        let started = Instant::now();
+        wait_for_worker(service.publish_failure(
+            &failure_target(),
+            &malformed_jvozba_request(),
+            &error,
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
+        assert_eq!(
+            Instant::now(),
+            started,
+            "an overload refusal must not wait on compute or any timer"
+        );
         let text = discord.original().unwrap().to_string();
         assert!(
             text.contains(crate::error::ServerErrorCode::Busy.message()),
@@ -2566,7 +2878,7 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn editable_worker_failure_retains_admission() {
@@ -2595,22 +2907,32 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn failure_patch_keeps_compute_admission_across_adapters() {
         use crate::AppState;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
         for ordinary in [false, true] {
-            let discord = FakeDiscord::start().await;
             let policy = crate::ServerPolicy::default();
             let work = policy
                 .work
                 .with_data(data! {compute_workers: 1, compute_queue: 0});
-            let policy = policy.with_data(data! { work: work, deadline: Duration::from_secs(2),
-            error_delivery: Duration::from_millis(100) });
-            let service = service_with_policy(&discord, policy);
-            discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
-            discord.plan_writes(&[Reply::Stall]);
+            let policy = policy.with_data(data! {
+                work: work,
+                deadline: Duration::from_secs(2),
+                error_delivery: Duration::from_secs(1),
+            });
+            let budget = policy.deadline;
+            let (release_patch, patch) = mpsc::channel();
+            let script = Arc::new(DeadlineScript {
+                patch: Mutex::new(Some(patch)),
+                ..DeadlineScript::default()
+            });
+            let service = deadline_service(policy, Arc::clone(&script));
             let published = malformed_jvozba_request();
             let delivery = if ordinary {
                 let context = service.tools.execution.admit(None).await.unwrap();
@@ -2650,13 +2972,12 @@ mod tests {
                     .await;
                 None
             };
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while discord.count("PATCH") == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("the failure PATCH starts");
+            assert_eq!(
+                wait_for_worker(script.first_send(Method::PATCH))
+                    .await
+                    .timeout,
+                budget,
+            );
             let state = Arc::new(new!(AppState {
                 base_path: "/".to_owned(),
                 public_dir: std::path::PathBuf::from("/build/jbotci/scratch/issue-945"),
@@ -2668,41 +2989,44 @@ mod tests {
                 text: "mi klama".to_owned(),
                 options: Default::default(),
             };
-            let response = crate::gentufa(
-                axum::Extension(state.clone()),
-                axum::Extension(crate::delivery::OperationDeadline(
-                    Instant::now() + Duration::from_secs(2),
-                )),
-                axum::Json(rest_request()),
-            )
-            .await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "REST cannot enter while the failure PATCH is pending, ordinary={ordinary}"
-            );
-            assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
-            drop(response);
-            tokio::time::timeout(Duration::from_secs(5), async {
+            let far = Duration::from_secs(3600);
+            let request = || {
+                crate::gentufa(
+                    axum::Extension(state.clone()),
+                    axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
+                    axum::Json(rest_request()),
+                )
+            };
+            for expired in [false, true] {
+                if expired {
+                    tokio::time::advance(budget).await;
+                    let followup = wait_for_worker(script.first_send(Method::POST)).await;
+                    assert_eq!(
+                        followup.content.as_deref(),
+                        Some(crate::error::ServerErrorCode::Deadline.message())
+                    );
+                }
+                let response = request().await;
+                assert_eq!(
+                    response.status(),
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+                assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
+            }
+            release_patch.send(()).unwrap();
+            wait_for_worker(async {
                 while service.tools.execution.governor.snapshot().compute_active != 0 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::task::yield_now().await;
                 }
             })
-            .await
-            .expect("delivery expiry releases admission");
-            if let Some(delivery) = delivery {
-                delivery.await.unwrap();
-            }
-            let response = crate::gentufa(
-                axum::Extension(state),
-                axum::Extension(crate::delivery::OperationDeadline(
-                    Instant::now() + Duration::from_secs(2),
-                )),
-                axum::Json(rest_request()),
-            )
             .await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            if let Some(delivery) = delivery {
+                wait_for_worker(delivery).await.unwrap();
+            }
+            assert_eq!(request().await.status(), axum::http::StatusCode::OK);
+            assert_eq!(script.sends(&Method::PATCH).len(), 1);
         }
+        hold.release().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2728,7 +3052,7 @@ mod tests {
         assert!(message["attachments"].as_array().unwrap().is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn operation_failure_counts_its_reason_and_text_attachment() {
@@ -2761,7 +3085,7 @@ mod tests {
                     &failure_target(),
                     &request,
                     &error,
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + Duration::from_secs(3600),
                     None,
                     None,
                 )
@@ -2777,16 +3101,21 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn read_failures_extend_delivery_only_for_typed_work_errors() {
-        let discord = FakeDiscord::start().await;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
+        let script = Arc::new(DeadlineScript::default());
         let policy = crate::ServerPolicy::default().with_data(data! {
-            error_delivery: Duration::from_millis(500),
+            error_delivery: Duration::from_secs(10),
         });
-        let service = service_with_policy(&discord, policy);
-        let original = Instant::now() - Duration::from_millis(10);
+        let service = deadline_service(policy, Arc::clone(&script));
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let original = Instant::now() - Duration::from_secs(1);
         service
             .report_rest_error(
                 &failure_target(),
@@ -2798,22 +3127,25 @@ mod tests {
                 None,
             )
             .await;
-        assert!(discord.private_messages().is_empty());
-        service
-            .report_rest_error(
-                &failure_target(),
-                "typed read failure",
-                &RestError::Lane(WorkError::TimedOut {
-                    lane: WorkLane::Fetch,
-                }),
-                original,
-                None,
-            )
-            .await;
+        assert!(script.sends(&Method::POST).is_empty());
+        wait_for_worker(service.report_rest_error(
+            &failure_target(),
+            "typed read failure",
+            &RestError::Lane(WorkError::TimedOut {
+                lane: WorkLane::Fetch,
+            }),
+            original,
+            None,
+        ))
+        .await;
+        let sends = script.sends(&Method::POST);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].timeout, Duration::from_secs(9));
         assert_eq!(
-            discord.private_messages(),
-            [crate::error::ServerErrorCode::Deadline.message()]
+            sends[0].content.as_deref(),
+            Some(crate::error::ServerErrorCode::Deadline.message())
         );
+        tokio::time::advance(Duration::from_secs(9)).await;
         service
             .report_rest_error(
                 &failure_target(),
@@ -2821,59 +3153,67 @@ mod tests {
                 &RestError::Lane(WorkError::Overloaded {
                     lane: WorkLane::Fetch,
                 }),
-                original - Duration::from_secs(1),
+                original,
                 None,
             )
             .await;
-        assert_eq!(discord.private_messages().len(), 1);
+        assert_eq!(script.sends(&Method::POST).len(), 1);
+        hold.release().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn stalled_patch_reports_only_a_coded_error_inside_the_original_window() {
-        let discord = FakeDiscord::start().await;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
-            deadline: Duration::from_secs(1),
+            deadline: Duration::from_secs(2),
+            error_delivery: Duration::from_secs(1),
         });
         let operation_time = policy.deadline;
         let delivery_time = policy.error_delivery;
-        let service = service_with_policy(&discord, policy);
-        discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
-        discord.plan_writes(&[Reply::Stall]);
-        discord
-            .state
-            .stall_followup
-            .store(true, std::sync::atomic::Ordering::Release);
+        let (release_patch, patch) = mpsc::channel();
+        let (release_followup, followup) = mpsc::channel();
+        let script = Arc::new(DeadlineScript {
+            patch: Mutex::new(Some(patch)),
+            followup: Mutex::new(Some(followup)),
+            ..DeadlineScript::default()
+        });
+        let service = deadline_service(policy, Arc::clone(&script));
         let original = Instant::now() + operation_time;
-        let window_end = original + delivery_time;
-        tokio::time::timeout(
-            operation_time + delivery_time + Duration::from_secs(1),
-            service.write_and_confirm(
-                &failure_target(),
-                &text_only_payload("normal result").unwrap(),
-                original,
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(discord.count("PATCH"), 1);
-        let messages = discord.private_messages();
-        assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(
-            matches!(messages[0].as_str(), text if text == crate::error::ServerErrorCode::Deadline.message() || text == crate::error::ServerErrorCode::Busy.message())
+        let write_task = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .write_and_confirm(
+                        &failure_target(),
+                        &text_only_payload("normal result").unwrap(),
+                        original,
+                        None,
+                    )
+                    .await;
+            })
+        };
+        assert_eq!(
+            wait_for_worker(script.first_send(Method::PATCH))
+                .await
+                .timeout,
+            operation_time
         );
-        assert!(
-            discord
-                .state
-                .followup_times
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|time| *time <= window_end)
+        tokio::time::advance(operation_time).await;
+        let followup = wait_for_worker(script.first_send(Method::POST)).await;
+        assert_eq!(followup.timeout, delivery_time);
+        assert_eq!(
+            followup.content.as_deref(),
+            Some(crate::error::ServerErrorCode::Deadline.message())
         );
-        tokio::time::sleep_until(window_end + Duration::from_millis(30)).await;
+        tokio::time::advance(delivery_time).await;
+        wait_for_worker(write_task).await.unwrap();
+        assert_eq!(script.sends(&Method::PATCH).len(), 1);
+
         service
             .report_privately(&failure_target(), "ordinary failure", None, original, None)
             .await;
@@ -2885,12 +3225,10 @@ mod tests {
                 None,
             )
             .await;
-        assert_eq!(
-            discord.private_messages(),
-            messages,
-            "the expired window cannot start a new follow-up"
-        );
-        assert!(discord.private_details().is_empty());
+        assert_eq!(script.sends(&Method::POST).len(), 1);
+        release_patch.send(()).unwrap();
+        release_followup.send(()).unwrap();
+        hold.release().await;
     }
 
     #[requires(!subcommand.is_empty())]
@@ -3136,11 +3474,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn quiet(discord: &FakeDiscord, service: &DiscordService) {
-        tokio::time::timeout(Duration::from_secs(6), service.recent.wait_until_idle())
+        xtask_common::stub_io::try_wait_for_worker(service.recent.wait_until_idle())
             .await
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|message| {
                 panic!(
-                    "deliveries did not finish: {:?}",
+                    "{message}; deliveries did not finish: {:?}",
                     discord
                         .requests()
                         .iter()
@@ -3678,7 +4016,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn an_initial_failure_becomes_the_message_it_promised() {
@@ -3702,21 +4040,20 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let admission = service.tools.execution.admit(None).await.unwrap();
-        service
-            .publish_failure(
-                &target,
-                &published,
-                &ResultError::Operation {
-                    error: OperationError::Internal {
-                        message: "operation failed".to_owned(),
-                    },
-                    context: admission,
+        wait_for_worker(service.publish_failure(
+            &target,
+            &published,
+            &ResultError::Operation {
+                error: OperationError::Internal {
+                    message: "operation failed".to_owned(),
                 },
-                Instant::now() + Duration::from_secs(1),
-                None,
-                None,
-            )
-            .await;
+                context: admission,
+            },
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
         settle(&discord, &service, 1).await;
 
         let message = discord.original().expect("a message");
@@ -3745,7 +4082,7 @@ mod tests {
         assert_eq!(source, "mi klama", "the failed request reopens as it was");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn a_failure_never_replaces_a_result_that_was_already_published() {
@@ -3775,18 +4112,17 @@ mod tests {
             token: InteractionToken::parse("test-token").expect("a token"),
         };
         let writes = discord.count("PATCH");
-        service
-            .publish_failure(
-                &target,
-                &state,
-                &ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
-                    lane: WorkLane::Compute,
-                })),
-                Instant::now() + Duration::from_secs(1),
-                None,
-                None,
-            )
-            .await;
+        wait_for_worker(service.publish_failure(
+            &target,
+            &state,
+            &ResultError::Preflight(PreflightError::Admission(WorkError::Overloaded {
+                lane: WorkLane::Compute,
+            })),
+            Instant::now() + Duration::from_secs(3600),
+            None,
+            None,
+        ))
+        .await;
         quiet(&discord, &service).await;
         assert_eq!(discord.count("PATCH"), writes, "nothing was written");
         assert_eq!(
@@ -4307,15 +4643,11 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         *discord.state.held_reply.lock().expect("state") = Some(release.clone());
         discord.plan_writes(&[Reply::AppliedThenHeld]);
+        let patch_applied = discord.state.patch_applied.notified();
         service
             .handle(&command("500", "vlacku", vec![option("query", "kla*")]))
             .await;
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            discord.state.patch_applied.notified(),
-        )
-        .await
-        .unwrap();
+        wait_for_worker(patch_applied).await;
         let first = discord.original().expect("the visible page");
         assert_eq!(
             service.tools.execution.governor.snapshot().compute_active,

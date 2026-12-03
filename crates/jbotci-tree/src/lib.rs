@@ -22,6 +22,105 @@ use vec1::Vec1;
 pub use jbotci_tree_macros::tree_model;
 pub mod view;
 
+/// Reserve for one recursive tree edge in debug builds (see [`with_tree_stack`]).
+///
+/// The 128 KiB reserve gives headroom over measured debug node frames, leaf
+/// helpers, allocator calls, and contracts.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+const TREE_STACK_RED_ZONE: usize = 128 * 1024;
+
+/// Reserve for one recursive tree edge in release builds (see [`with_tree_stack`]).
+///
+/// This 64 KiB reserve matches the release syntax parser reserve.
+#[cfg(all(not(debug_assertions), not(target_arch = "wasm32")))]
+const TREE_STACK_RED_ZONE: usize = 64 * 1024;
+
+/// Fresh stack size when a recursive tree edge reaches [`TREE_STACK_RED_ZONE`].
+#[cfg(not(target_arch = "wasm32"))]
+const TREE_STACK_SIZE: usize = 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+fn grow_tree_stack(callback: &mut dyn FnMut()) {
+    stacker::grow(TREE_STACK_SIZE, callback);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+#[requires(true)]
+#[ensures(true)]
+#[allow(unreachable_code)]
+fn missing_tree_stack_result() -> ! {
+    unreachable!("tree stack helper runs callback once")
+}
+
+/// Run one tree step on a stack that can hold the next frame.
+///
+/// On native targets, `with_tree_stack` runs `body` on the current stack while
+/// at least [`TREE_STACK_RED_ZONE`] bytes remain (128 KiB in debug builds,
+/// 64 KiB in release builds). Otherwise it grows into a 1 MiB auxiliary stack
+/// segment through `stacker::grow`. On `wasm32`, `body` runs directly on the
+/// host stack.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        return body();
+    }
+    let mut body = Some(body);
+    let mut result = None;
+    grow_tree_stack(&mut || {
+        if let Some(body) = body.take() {
+            result = Some(body());
+        }
+    });
+    match result {
+        Some(value) => value,
+        None => missing_tree_stack_result(),
+    }
+}
+
+/// Run one tree step on the host stack on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack<R>(body: impl FnOnce() -> R) -> R {
+    body()
+}
+
+/// Run one unit-returning tree step on a stack that can hold the next frame.
+///
+/// The cold path passes `body` as `&mut dyn FnMut()` so unit traversals do not
+/// allocate `Option` storage or an adapter closure.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    if matches!(stacker::remaining_stack(), Some(remaining) if remaining >= TREE_STACK_RED_ZONE) {
+        body();
+    } else {
+        grow_tree_stack(&mut body);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+pub fn with_tree_stack_unit(mut body: impl FnMut()) {
+    body();
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chain<E, Links> {
@@ -772,6 +871,16 @@ pub trait TreeVisitor<'tree> {
     #[ensures(true)]
     fn enter_node(&mut self, _node: Self::Node) {}
 
+    /// Return `false` to skip visiting the children of `node`.
+    ///
+    /// [`TreeNode::visit_in_order`] still calls [`Self::exit_node`] for `node`
+    /// so entered node frames remain balanced.
+    #[requires(true)]
+    #[ensures(true)]
+    fn should_descend(&mut self, _node: Self::Node) -> bool {
+        true
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn exit_node(&mut self, _node: Self::Node) {}
@@ -1312,6 +1421,110 @@ mod tests {
         let mut visitor = NodeKindVisitor::default();
         WrappedNode::Unit.visit_in_order(&mut visitor);
         assert_eq!(visitor.nodes, vec![("Unit", true)]);
+    }
+
+    #[invariant(true)]
+    #[derive(Default)]
+    struct SkippingVisitor {
+        skip_constructor: &'static str,
+        events: Vec<String>,
+    }
+
+    impl<'tree> TreeVisitor<'tree> for SkippingVisitor {
+        type Node = NodeRef<'tree>;
+        type Atom = AtomRef<'tree>;
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn enter_node(&mut self, node: Self::Node) {
+            self.events
+                .push(format!("enter:{}", node.constructor_name()));
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn should_descend(&mut self, node: Self::Node) -> bool {
+            node.constructor_name() != self.skip_constructor
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn exit_node(&mut self, node: Self::Node) {
+            self.events
+                .push(format!("exit:{}", node.constructor_name()));
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn visit_atom(&mut self, atom: Self::Atom) {
+            let AtomRef::String(text) = atom;
+            self.events.push(format!("atom:{text}"));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn should_descend_false_skips_children_and_balances_exit_for_structs_and_enums() {
+        let mut struct_visitor = SkippingVisitor {
+            skip_constructor: "PairNode",
+            events: Vec::new(),
+        };
+        sample_pair_node().visit_in_order(&mut struct_visitor);
+        assert_eq!(
+            struct_visitor.events,
+            vec!["enter:PairNode", "exit:PairNode"]
+        );
+
+        let mut leaf_visitor = SkippingVisitor {
+            skip_constructor: "LeafNode",
+            events: Vec::new(),
+        };
+        WrappedNode::Named {
+            left: LeafNode {
+                text: "left".to_owned(),
+            },
+            right: LeafNode {
+                text: "right".to_owned(),
+            },
+        }
+        .visit_in_order(&mut leaf_visitor);
+        assert_eq!(
+            leaf_visitor.events,
+            vec![
+                "enter:Named",
+                "enter:LeafNode",
+                "exit:LeafNode",
+                "enter:LeafNode",
+                "exit:LeafNode",
+                "exit:Named",
+            ]
+        );
+
+        let mut named_visitor = SkippingVisitor {
+            skip_constructor: "Named",
+            events: Vec::new(),
+        };
+        WrappedNode::Named {
+            left: LeafNode {
+                text: "left".to_owned(),
+            },
+            right: LeafNode {
+                text: "right".to_owned(),
+            },
+        }
+        .visit_in_order(&mut named_visitor);
+        assert_eq!(named_visitor.events, vec!["enter:Named", "exit:Named"]);
+
+        let mut tuple_visitor = SkippingVisitor {
+            skip_constructor: "Tuple",
+            events: Vec::new(),
+        };
+        WrappedNode::Tuple(LeafNode {
+            text: "tuple".to_owned(),
+        })
+        .visit_in_order(&mut tuple_visitor);
+        assert_eq!(tuple_visitor.events, vec!["enter:Tuple", "exit:Tuple"]);
     }
 
     #[test]

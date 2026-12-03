@@ -1267,8 +1267,7 @@ fn string_literal(value: &str) -> Literal {
 #[requires(true)]
 #[ensures(ret.len() == 64)]
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 #[requires(true)]

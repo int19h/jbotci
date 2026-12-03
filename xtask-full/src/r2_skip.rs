@@ -295,13 +295,23 @@ fn local_proof(path: &Path) -> Result<LocalProof> {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn local_proof_with(path: &Path, mut observe: impl FnMut(&[u8])) -> Result<LocalProof> {
+pub(super) fn local_proof_with(path: &Path, observe: impl FnMut(&[u8])) -> Result<LocalProof> {
     let mut file = fs::File::open(path)?;
+    local_proof_from_reader(&mut file, observe)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn local_proof_from_reader(
+    reader: &mut impl Read,
+    mut observe: impl FnMut(&[u8]),
+) -> Result<LocalProof> {
     let mut digest = Md5::new();
     let mut size = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let count = file.read(&mut buffer)?;
+        // A local file read does not retry an interrupt.
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -537,6 +547,22 @@ mod tests {
 
     static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_interrupted_local_read_is_returned() {
+        // A local file read does not retry.
+        // The first interrupt is returned from the local proof reader loop.
+        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(b"abc");
+        let error =
+            local_proof_from_reader(&mut reader, |_| {}).expect_err("an interrupt is returned");
+        let io_error = error
+            .downcast_ref::<std::io::Error>()
+            .expect("the error keeps the io::Error cause");
+        assert_eq!(io_error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(reader.index(), 0);
+    }
+
     #[invariant(true)]
     struct Files {
         root: std::path::PathBuf,
@@ -631,11 +657,7 @@ mod tests {
     #[ensures(true)]
     fn metadata(object: &R2UploadObject) -> LiveMetadata {
         let local = local_proof(&object.local_path).unwrap();
-        let digest = local
-            .md5
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = base16ct::lower::encode_string(&local.md5);
         LiveMetadata {
             key: object.object_key.clone(),
             size: Some(local.size),
@@ -787,7 +809,9 @@ mod tests {
         wrong.http_metadata.as_mut().unwrap().content_encoding = Some("gzip".to_owned());
         variants.push(wrong);
         let mut wrong = original.clone();
-        wrong.etag = Some(format!("{:x}", Md5::digest(b"validated original bytes")));
+        wrong.etag = Some(base16ct::lower::encode_string(&Md5::digest(
+            b"validated original bytes",
+        )));
         variants.push(wrong);
         let mut wrong = original.clone();
         wrong.etag = Some(format!("\"{}\"", original.etag.unwrap()));

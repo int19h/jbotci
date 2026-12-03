@@ -153,6 +153,32 @@ fn run_cli_with_color_policy_and_terminal_widths_and_progress<WOut: Write, WErr:
     )
 }
 
+/// Run one parsed command with `stdin_text` instead of the process stdin.
+///
+/// The caller passes no positional text, so the source label is `<stdin>`.
+#[requires(diagnostic_terminal_width > 0)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+pub(super) fn run_cli_with_stdin_text<WOut: Write, WErr: Write>(
+    cli: Cli,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+    color_policy: CliColorPolicy,
+    diagnostic_terminal_width: usize,
+    stdin_text: &str,
+) -> Result<CliStatus> {
+    let color_policy = color_policy.with_choice(cli.color);
+    run_cli_command(
+        cli.command,
+        stdout,
+        stderr,
+        color_policy,
+        diagnostic_terminal_width,
+        None,
+        CliProgressPolicy::disabled(),
+        Some(stdin_text),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 #[requires(diagnostic_terminal_width > 0)]
 #[requires(output_terminal_width.is_none_or(|width| width > 0))]
@@ -258,34 +284,12 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
             diagnostic_terminal_width,
             cancellation,
         ),
-        Command::Gentufa(mut input) => {
+        Command::Gentufa(input) => {
             let glyphs = cli_glyph_style(input.ascii);
             let diagnostic_detail = cli_diagnostic_detail(input.detailed_errors);
-            let trace_limit = input.trace_limit.unwrap_or(DEFAULT_TRACE_LIMIT);
-            let trace_limit_present = input.trace_limit.is_some();
-            if trace_limit == 0 {
-                bail!("--trace-limit must be greater than 0");
-            }
-            let requested_trace_phase = input.trace_phase.map(TracePhase::from);
-            normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
-            validate_trace_controls(
-                &input.trace,
-                new!(CliTraceValidation {
-                    command_name: "gentufa",
-                    trace_phase: requested_trace_phase,
-                    trace_limit_present,
-                    trace_list: input.trace_list,
-                    supports_morphology: true,
-                    supports_syntax: true,
-                }),
-            )?;
+            let trace = input.trace_config()?;
             if input.trace_list {
-                write_trace_filter_list(
-                    stdout,
-                    requested_trace_phase.unwrap_or(TracePhase::Syntax),
-                    true,
-                    true,
-                )?;
+                write_trace_filter_list(stdout, CliTraceCommand::Gentufa, trace.phase)?;
                 return Ok(CliStatus::Success);
             }
             run_gentufa(
@@ -296,10 +300,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
                 diagnostic_detail,
                 glyphs,
                 diagnostic_terminal_width,
-                CliTraceConfig {
-                    phase: requested_trace_phase.unwrap_or(TracePhase::Syntax),
-                    limit: trace_limit,
-                },
+                trace,
                 stdin_text,
                 limits,
                 cancellation,
@@ -353,7 +354,7 @@ fn command_supports_benchmark(command: &Command) -> bool {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn benchmark_stdin_text(command: &Command) -> Result<Option<String>> {
-    if benchmark_command_reads_stdin(command) {
+    if benchmark_command_reads_stdin(command)? {
         read_text_input(None, &[], None).map(Some)
     } else {
         Ok(None)
@@ -361,42 +362,155 @@ fn benchmark_stdin_text(command: &Command) -> Result<Option<String>> {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn benchmark_command_reads_stdin(command: &Command) -> bool {
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn benchmark_command_reads_stdin(command: &Command) -> Result<bool> {
     match command {
-        Command::Vlasei(input) => vlasei_input_reads_stdin(input),
-        Command::Gentufa(input) => gentufa_input_reads_stdin(input),
-        _ => false,
+        Command::Vlasei(input)
+            if !input.trace_list && input.file.is_none() && input.text.is_empty() =>
+        {
+            input.trace_config().map(|_| true)
+        }
+        Command::Gentufa(input)
+            if !input.trace_list && input.file.is_none() && input.text.is_empty() =>
+        {
+            input.trace_config().map(|_| true)
+        }
+        _ => Ok(false),
     }
 }
 
-#[requires(true)]
-#[ensures(input.file.is_some() -> !ret)]
-fn vlasei_input_reads_stdin(input: &VlaseiInput) -> bool {
-    if input.trace_list {
-        return false;
-    }
-    trace_text_input_reads_stdin(&input.file, &input.text, &input.trace)
-}
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
 
-#[requires(true)]
-#[ensures(input.file.is_some() -> !ret)]
-fn gentufa_input_reads_stdin(input: &GentufaInput) -> bool {
-    if input.trace_list {
-        return false;
-    }
-    trace_text_input_reads_stdin(&input.file, &input.text, &input.trace)
-}
+    #[allow(unused_imports)]
+    use bityzba::{ensures, new, requires};
+    use jbotci_jvozba::JvozbaBuildLimits;
+    use jbotci_output::budget::{ByteLimit, RenderLimits};
 
-#[requires(true)]
-#[ensures(file.is_some() -> !ret)]
-fn trace_text_input_reads_stdin(
-    file: &Option<PathBuf>,
-    text: &[String],
-    trace: &Option<Option<String>>,
-) -> bool {
-    let mut normalized_trace = trace.clone();
-    let mut normalized_text = text.to_owned();
-    normalize_trace_text_input(&mut normalized_trace, file, &mut normalized_text);
-    file.is_none() && normalized_text.is_empty()
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn trace_benchmark_stdin_follows_parsed_text() {
+        for (command, filter, unavailable) in [
+            ("gentufa", "--trace=doi", "--trace=GISMU"),
+            ("vlasei", "--trace=CMAVO", "--trace=doi"),
+        ] {
+            for (args, reads_stdin) in [
+                (["--trace", "doi"].as_slice(), false),
+                (&[filter], true),
+                (&["--trace-list"], false),
+                (&[filter, "--file", "text.txt"], false),
+            ] {
+                let mut cli_args = vec!["jbotci", command, "--benchmark", "2"];
+                cli_args.extend(args);
+                let cli = Cli::try_parse_from(cli_args).expect("benchmark trace args parse");
+                assert_eq!(
+                    benchmark_command_reads_stdin(&cli.command).expect("valid trace"),
+                    reads_stdin,
+                    "{args:?}"
+                );
+            }
+            let cli = Cli::try_parse_from(["jbotci", command, "--benchmark", "2", unavailable])
+                .expect("benchmark filter syntax parses");
+            let error =
+                benchmark_stdin_text(&cli.command).expect_err("reject before reading stdin");
+            assert!(error.to_string().contains("unavailable"));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlasei_raw_compact_probe_fits_between_printed_size_and_old_json_charge() {
+        let stdin_text = format!("mi {} klama", "\u{0001}".repeat(1000));
+        let cli = Cli::try_parse_from([
+            "jbotci",
+            "--color=never",
+            "vlasei",
+            "--turtai",
+            "raw",
+            "--indent",
+            "0",
+        ])
+        .expect("vlasei CLI args parse");
+        let mut unrestricted_stdout = Vec::new();
+        let mut unrestricted_stderr = Vec::new();
+        let status = run_cli_with_stdin_text(
+            cli.clone(),
+            &mut unrestricted_stdout,
+            &mut unrestricted_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            &stdin_text,
+        )
+        .expect("unrestricted vlasei raw run succeeds");
+        assert_eq!(status, CliStatus::Failure);
+        let printed_len = unrestricted_stdout.len();
+        // Each U+0001 cost 6 bytes under the old JSON charge (6,000+ bytes) vs
+        // 5 bytes under Rust Debug (`\u{1}`), so the printed output is strictly
+        // smaller than the old JSON charge.
+        assert!(printed_len < 6_000, "unexpected printed size {printed_len}");
+
+        let limit = ByteLimit::new((printed_len + 6_000) / 2).expect("positive limit");
+        let limits = ToolExecutionLimits {
+            render: RenderLimits::new(limit, limit),
+            entries: NonZeroUsize::new(8).expect("positive count"),
+            jvozba: JvozbaBuildLimits::unlimited(),
+            diagram: new!(jbotci_gentufa::GentufaRenderLimits {
+                max_blocks: 64,
+                max_columns: 64,
+                max_pixels: 4_000_000,
+                max_bytes: 4_000_000,
+            }),
+        };
+        let mut bounded_stdout = Vec::new();
+        let mut bounded_stderr = Vec::new();
+        let bounded_status = run_cli_command_with_tool_context(
+            cli.command.clone(),
+            &mut bounded_stdout,
+            &mut bounded_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            None,
+            CliProgressPolicy::disabled(),
+            Some(&stdin_text),
+            None,
+            Some(&limits),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("vlasei raw compact output must fit a limit between printed size and old charge");
+        assert_eq!(bounded_status, CliStatus::Failure);
+        assert_eq!(bounded_stdout, unrestricted_stdout);
+
+        let too_small = ByteLimit::new(printed_len - 1).expect("positive smaller limit");
+        let tight_limits = ToolExecutionLimits {
+            render: RenderLimits::new(too_small, too_small),
+            ..limits
+        };
+        let mut tight_stdout = Vec::new();
+        let mut tight_stderr = Vec::new();
+        let error = run_cli_command_with_tool_context(
+            cli.command,
+            &mut tight_stdout,
+            &mut tight_stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            None,
+            CliProgressPolicy::disabled(),
+            Some(&stdin_text),
+            None,
+            Some(&tight_limits),
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect_err("a limit below the printed raw output must fail");
+        assert!(
+            error
+                .downcast_ref::<jbotci_output::OutputError>()
+                .is_some_and(|err| matches!(err, jbotci_output::OutputError::Limit { .. })),
+            "expected OutputError::Limit, got: {error:?}"
+        );
+    }
 }

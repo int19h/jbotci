@@ -1,10 +1,14 @@
-//! Cooperative cancellation shared by morphology, syntax, semantics, and rendering.
+//! Cooperative cancellation, and native process stops.
 //!
 //! The value those crates load is an atomic flag. It does not read a clock:
 //! `std::time::Instant` panics on `wasm32-unknown-unknown`. The owner sets the
 //! flag when a deadline passes. A check in a hot loop is one acquire load.
 //! Callers that have no deadline hold [`CancellationToken::never`], whose flag
 //! stays clear for the life of the process.
+//!
+//! Native targets also stop a child process. The stop can signal one process
+//! group, then reap the leader until a deadline. `wasm32-unknown-unknown` does
+//! not see those types.
 
 use std::fmt;
 #[cfg(feature = "cancellation_test_hook")]
@@ -13,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, requires};
+use bityzba::{contract_trait, ensures, invariant, new, requires};
 
 /// Flag shared by one computation and the owner that may stop it.
 ///
@@ -230,6 +234,19 @@ pub fn assert_exit_check<T: fmt::Debug, E: fmt::Debug>(
     assert!(interrupted(&error));
     run(&CancellationToken::trip_after_checks(n)).expect("one more clear load finishes the call")
 }
+
+mod support;
+pub use support::{panic_message, read_retrying_interrupt};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+pub use clock::{Clock, SystemClock, remaining_before};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod process;
+#[cfg(not(target_arch = "wasm32"))]
+pub use process::*;
 
 #[cfg(test)]
 mod tests {

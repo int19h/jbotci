@@ -703,12 +703,15 @@ impl<'tokens> SyntaxParseError<'tokens> {
     pub(super) fn with_rule_context_from_progress(
         self,
         construct: &'static str,
-        start_byte: usize,
+        full_start_byte: usize,
         advanced: bool,
     ) -> Self {
+        // `full_start_byte` and the error span are both full-token byte
+        // positions, so this comparison and the context span built from
+        // them mix no position kinds (#1174).
         let error_start = self.span.start;
-        if advanced && error_start >= start_byte {
-            self.with_rule_context(construct, Span::from(start_byte..error_start))
+        if advanced && error_start >= full_start_byte {
+            self.with_rule_context(construct, Span::from(full_start_byte..error_start))
         } else {
             self.with_rule_start_label(construct)
         }

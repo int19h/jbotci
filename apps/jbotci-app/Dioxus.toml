@@ -33,6 +33,8 @@ level = "z"
 # Binaryen's function sharing adds forwarding calls at each parser nesting level,
 # exhausting Safari/JSC's native stack. Keep the other -Oz passes, but retain
 # complete function bodies instead of introducing those extra frames (#913).
+# Dioxus 0.7.10 changes hotpatch binary selection, not this optimization path:
+# https://github.com/DioxusLabs/dioxus/pull/5720
 extra_features = ["--skip-pass", "merge-similar-functions"]
 
 [web.watcher]

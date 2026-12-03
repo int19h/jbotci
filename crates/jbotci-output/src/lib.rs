@@ -7,7 +7,9 @@ mod brackets;
 #[cfg(test)]
 mod cancellation_tests;
 pub use brackets::{
-    pretty_generated_model_brackets_with_limit, pretty_morphology_brackets_with_limit,
+    pretty_generated_model_brackets_with_limit,
+    pretty_generated_model_source_fragment_pair_with_options,
+    pretty_generated_model_text_with_limit, pretty_morphology_brackets_with_limit,
 };
 pub mod budget;
 mod diagnostics;
@@ -19,6 +21,7 @@ mod places;
 mod recovered;
 mod references;
 mod sexpr;
+mod styled;
 mod surface;
 mod trace;
 mod tree;
@@ -62,8 +65,9 @@ pub use recovered::{
     pretty_recovered_morphology_tree_with_options,
     pretty_recovered_syntax_bracket_source_fragments_with_options,
     pretty_recovered_syntax_brackets_with_limit, pretty_recovered_syntax_brackets_with_options,
-    pretty_recovered_syntax_error_region_brackets_with_options, pretty_recovered_syntax_raw,
-    pretty_recovered_syntax_raw_with_limit, pretty_recovered_syntax_tree_with_limit,
+    pretty_recovered_syntax_raw, pretty_recovered_syntax_raw_with_limit,
+    pretty_recovered_syntax_source_fragment_pair_with_options,
+    pretty_recovered_syntax_text_with_limit, pretty_recovered_syntax_tree_with_limit,
     pretty_recovered_syntax_tree_with_options, raw_with_limit,
 };
 pub use references::{
@@ -73,6 +77,7 @@ pub use references::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use sexpr::TextLayout;
 pub use surface::{
     LujvoFragmentKind, LujvoFragmentRenderError, phoneme_render_options_for_script,
     render_lojban_text_for_script, render_lojban_text_for_script_with_options,
@@ -1887,6 +1892,75 @@ mod bounded_output_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn own_output_compatibility_for_cadga() {
+        let tiny = ByteLimit::new(8).expect("positive tiny limit");
+        let unlimited = ByteLimit::new(usize::MAX).expect("positive unlimited limit");
+        let cadga = "cadga fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo lo ka ce'u xendo ije cnikansa ro lo jmive kei ta'i lo racli";
+        let cadga_words =
+            jbotci_morphology::segment_words_with_modifiers(cadga).expect("cadga morphology");
+        let cadga_recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &cadga_words,
+            cadga,
+            &jbotci_syntax::ParseOptions::default(),
+        )
+        .expect("cadga recovered parse");
+
+        let cadga_compact = compact_recovered_syntax_json_string_with_options(
+            &cadga_recovered,
+            cadga,
+            JsonRenderOptions::default(),
+        )
+        .expect("cadga compact recovered json");
+        let cadga_compact_value: Value =
+            serde_json::from_str(&cadga_compact).expect("cadga compact json decodes");
+        assert!(cadga_compact_value.is_object());
+
+        let cadga_verbose = serde_json::to_string(&cadga_recovered.parse_tree)
+            .expect("cadga verbose recovered json");
+        let mut de = serde_json::Deserializer::from_str(&cadga_verbose);
+        de.disable_recursion_limit();
+        let decoded_cadga: jbotci_syntax::generated_model::recovered::TextSyntax =
+            serde::Deserialize::deserialize(serde_stacker::Deserializer::new(&mut de))
+                .expect("cadga verbose recovered json round-trips");
+        // Source IDs are local metadata and do not cross the wire.
+        assert_eq!(
+            serde_json::to_string(&decoded_cadga).expect("serialize decoded recovered tree"),
+            cadga_verbose
+        );
+
+        let cadga_brackets = pretty_recovered_syntax_brackets_with_options(
+            &cadga_recovered,
+            cadga,
+            BracketRenderOptions::default(),
+        );
+        let cadga_brackets = cadga_brackets.expect("render output");
+        assert!(cadga_brackets.contains("cádga"), "{cadga_brackets}");
+        let cadga_tree = pretty_recovered_syntax_tree_with_options(
+            &cadga_recovered,
+            cadga,
+            TreeRenderOptions::default(),
+        );
+        let cadga_tree = cadga_tree.expect("render output");
+        assert!(cadga_tree.contains("cádga"), "{cadga_tree}");
+
+        assert!(matches!(
+            compact_recovered_syntax_json_string_with_limits(
+                &cadga_recovered,
+                cadga,
+                JsonRenderOptions::default(),
+                tiny,
+                unlimited,
+            ),
+            Err(OutputError::Limit { .. })
+        ));
+        drop(decoded_cadga);
+        drop(cadga_compact_value);
+        drop(cadga_recovered);
     }
 
     #[test]

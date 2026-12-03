@@ -48,17 +48,73 @@ pub mod generated_model {
 }
 pub use generated_model::{ExperimentalConstruct, TextSyntax};
 
-pub const SYNTAX_TRACE_FILTERS: &[&str] = &[
-    "text",
-    "statement",
-    "subbridi",
-    "selbri",
-    "term",
-    "sumti",
-    "free modifier",
-    "token",
-    "rewind",
-];
+/// Freeze the continuation deadline for one test.
+///
+/// The product still passes its own deadline duration. This clock replaces the
+/// elapsed time that the parser compares against that duration. Dropping this
+/// guard restores the previous test clock value. Normal builds do not compile
+/// this clock.
+#[cfg(feature = "continuation_test_clock")]
+#[doc(hidden)]
+#[must_use]
+#[derive(Debug)]
+#[invariant(true)]
+pub struct ContinuationTestClock {
+    previous: Option<Duration>,
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn elapsed(elapsed: Duration) -> Self {
+        let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
+        Self { previous }
+    }
+}
+
+#[cfg(feature = "continuation_test_clock")]
+impl Drop for ContinuationTestClock {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let previous = self.previous;
+        let _ = grammar::replace_continuation_test_elapsed(previous);
+    }
+}
+
+/// Parser work counts recorded since the last read.
+///
+/// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
+/// the recovery memo. `syntax_memo_stores` counts strict and recovered
+/// syntax-memo stores. Normal builds do not compile these counters.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[invariant(true)]
+pub struct ParserWork {
+    pub trials: u64,
+    pub recovery_memo_stores: u64,
+    pub syntax_memo_stores: u64,
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(true)]
+pub fn take_parser_work() -> ParserWork {
+    let (trials, recovery_memo_stores) = grammar::take_recovery_work();
+    ParserWork {
+        trials,
+        recovery_memo_stores,
+        syntax_memo_stores: grammar::take_syntax_memo_stores(),
+    }
+}
+
+/// Labels emitted by the syntax attempt APIs, derived from grammar metadata.
+pub static SYNTAX_TRACE_FILTERS: std::sync::LazyLock<
+    Vec<jbotci_diagnostics::TraceFilterRegistration>,
+> = std::sync::LazyLock::new(grammar::trace_filter_registry);
 
 /// Granularity for partitioning the formal top-level units of a text token stream.
 #[invariant(true)]
@@ -566,6 +622,10 @@ pub struct RecoveredSyntaxParse {
     pub warnings: Vec<SyntaxWarning>,
 }
 
+/// A recovered-tree result with one selected attempt's trace.
+///
+/// The trace follows the selection rules on [`SyntaxRecoveryParseAttempt`].
+/// It does not describe the whole recovery search.
 #[derive(Debug, Clone)]
 #[invariant(true)]
 pub struct RecoveredSyntaxParseAttempt {
@@ -590,6 +650,40 @@ pub enum SyntaxRecoveryParse {
     Interrupted,
 }
 
+/// A syntax result with one selected attempt's trace.
+///
+/// The parser first tries to parse without error recovery. If that succeeds or
+/// is interrupted, it returns that report. Otherwise it repeats the strict
+/// parse to record where recovery can resume. That retry supplies the initial
+/// report for recovery, or the returned report if the retry succeeds or stops.
+///
+/// For each syntax error, the parser tries to resume by skipping input or
+/// marking a missing part. If those trials do not help, the parser can also
+/// try skipping to the end of input
+/// for that error. In either case, each rejected trial replaces the report
+/// held so far. If the parser accepts a trial that reaches a later error, it
+/// keeps that trial's report when it moves on to the next error.
+///
+/// A trial that completes the parse with all recovery steps applied can
+/// supply the returned tree and report. Some trials can start skipping
+/// before the error position chosen for that trial. The parser can save a
+/// success at that position while it tries earlier starts. If the saved trial
+/// wins, the parser returns the report from that trial.
+///
+/// After the search for errors ends, the parser can try one last pass.
+/// This pass requires a selected recovery step for an earlier error and
+/// room under the current statement's error limit. It keeps earlier steps
+/// and tries skipping from the current error to the end of input. Only a selected success supplies
+/// a new report. Failed or interrupted trials leave the current report in place.
+///
+/// If recovery stops on cancellation, it returns the report it held at the
+/// time. A saved success or a trial that reached a later error supplies its
+/// report only if the parser selects it. If recovery ends without a successful
+/// trial, the parser builds a tree from the input and errors found so far.
+/// It returns that tree with the report it holds at that point.
+///
+/// Reports are never merged. Limits and failure summaries apply to the
+/// selected attempt only. See [`TraceReport`] for which parser probes are traced.
 #[invariant(true)]
 #[derive(Debug, Clone)]
 pub struct SyntaxRecoveryParseAttempt {
@@ -851,6 +945,15 @@ pub enum SyntaxWordCategory {
 }
 
 impl SyntaxWordCategory {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub(crate) fn trace_label(self) -> &'static str {
+        match self {
+            Self::ReplacementQuote => "LOhAI/LEhAI quote",
+            _ => self.display_name(),
+        }
+    }
+
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub fn display_name(self) -> &'static str {
@@ -3092,6 +3195,10 @@ pub fn parse_syntax_tree_recovered_with_source_and_options(
     parse_syntax_tree_recovered_with_source_and_options_attempt(words, source, options).result
 }
 
+/// Parse a recovered tree and retain one attempt report.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
+/// not describe the whole recovery search, and it is not necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(match &ret.result {
@@ -3113,6 +3220,10 @@ pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
     )
 }
 
+/// Parse strictly, then recover if needed, and retain one attempt report.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It does
+/// not describe the whole recovery search, and it is not necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3131,6 +3242,9 @@ pub fn parse_syntax_tree_with_recovery_with_source_and_options_attempt(
 
 /// Parse `words` from the grammar rule `entry`, strictly and then with recovery, as
 /// [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`] does for a text.
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
+/// one attempt, not the whole recovery search or necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(syntax_recovery_parse_conserves_word_spans(words, &ret.result))]
@@ -3168,6 +3282,9 @@ pub fn parse_syntax_entry_with_source_and_options_attempt(
 /// This preserves attached BAhE and indicator structure when a recovered tree
 /// reparses a skipped token run. Callers starting from morphology words should
 /// use [`parse_syntax_tree_with_recovery_with_source_and_options_attempt`].
+///
+/// The report follows [`SyntaxRecoveryParseAttempt`] selection rules. It covers
+/// one attempt, not the whole recovery search or necessarily the last trial.
 #[requires(true)]
 #[ensures(true)]
 pub fn parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
@@ -3993,6 +4110,202 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn rule_context_label_starts_at_full_token_span_with_bahe() {
+        // #1174: the "while parsing description" context must start at the
+        // full span of the rule's first token (`ba'e le`), not at the core
+        // word (`le`).
+        for source in ["mi viska ba'e le ku", "mi viska ba'e le ui ku"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let error =
+                parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                    .expect_err("source should have a syntax error");
+            let SyntaxError::Parse {
+                byte_end, contexts, ..
+            } = &error
+            else {
+                panic!("expected syntax parse error");
+            };
+            let bahe_start = source.find("ba'e").expect("source has ba'e");
+            let description = contexts
+                .iter()
+                .find(|context| context.construct == "description")
+                .unwrap_or_else(|| panic!("{source}: description context missing: {contexts:?}"));
+            assert_eq!(
+                description.byte_start, bahe_start,
+                "{source}: description context must start at the full token span"
+            );
+            assert_eq!(description.byte_end, *byte_end, "{source}");
+            let diagnostic = error.to_diagnostic(None, source);
+            let label = diagnostic
+                .labels
+                .iter()
+                .find(|label| label.message == "while parsing description")
+                .expect("description diagnostic label");
+            assert_eq!(label.span.byte_start, bahe_start, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rule_context_errors_match_with_and_without_bahe() {
+        // #1174: comparing the whole error for each text with and without
+        // `ba'e`, after mapping every byte at an exact token boundary to
+        // its token location, pins the rule-context positions. A byte
+        // inside a token keeps its own `inside(k)` value, so a core-word
+        // start does not look like the token's full start — on main the
+        // emphasized texts report exactly such inside bytes, and this
+        // test fails there (round-3 Medium 1). No public input is known
+        // where main instead drops to the plain start label: an error at
+        // a rule's first token comes from a terminal that rewound to the
+        // rule start, so the exit cursor has not advanced and the
+        // no-progress plain label is the intended branch there.
+        for (plain, emphasized) in [
+            ("mi klama .i ku", "mi klama .i ba'e ku"),
+            ("mi viska le ku", "mi viska ba'e le ku"),
+            ("mi klama le ku", "mi klama ba'e le ku"),
+        ] {
+            assert_eq!(
+                error_mapped_to_token_locations(emphasized),
+                error_mapped_to_token_locations(plain),
+                "{emphasized:?} must report the same error as {plain:?}"
+            );
+        }
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(true)]
+    fn error_mapped_to_token_locations(source: &str) -> String {
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+        let error =
+            parse_syntax_tree_with_source_and_options(&words, source, &ParseOptions::default())
+                .expect_err("source should have a syntax error");
+        let SyntaxError::Parse {
+            kind,
+            byte_start,
+            byte_end,
+            reason,
+            expected,
+            expectations,
+            contexts,
+        } = &error
+        else {
+            panic!("expected syntax parse error for {source:?}");
+        };
+        let tokens = grammar::syntax_tokens(&words);
+        let spans: Vec<(usize, usize)> = tokens
+            .iter()
+            .map(|token| {
+                let source_spans = token.source_spans();
+                (
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_start)
+                        .min()
+                        .expect("syntax tokens have source spans"),
+                    source_spans
+                        .iter()
+                        .map(|span| span.byte_end)
+                        .max()
+                        .expect("syntax tokens have source spans"),
+                )
+            })
+            .collect();
+        // Only an exact token boundary maps to a location: a full span
+        // start, or the full end of the last token. Any other byte keeps
+        // its own value, `inside(k)` for the token that contains it, so
+        // a core-word start inside a token cannot pass for its full
+        // start (round-3 Medium 1).
+        let location = |byte: usize| -> String {
+            if let Some(index) = spans.iter().position(|(start, _end)| byte == *start) {
+                return index.to_string();
+            }
+            if byte == spans.last().map(|(_start, end)| *end).unwrap_or(0) {
+                return spans.len().to_string();
+            }
+            match spans
+                .iter()
+                .position(|(start, end)| *start < byte && byte < *end)
+            {
+                Some(index) => format!("inside({index})"),
+                None => format!("between({byte})"),
+            }
+        };
+        let mapped_contexts: Vec<String> = contexts
+            .iter()
+            .map(|context| {
+                format!(
+                    "{}@{}..{}",
+                    context.construct,
+                    location(context.byte_start),
+                    location(context.byte_end)
+                )
+            })
+            .collect();
+        format!(
+            "kind={kind:?} span={}..{} reason={reason} expected={expected:?} \
+             expectations={expectations:?} contexts={mapped_contexts:?}",
+            location(*byte_start),
+            location(*byte_end)
+        )
+    }
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_trace_spans_use_full_token_span() {
+        // #1176: a terminal success and a terminal failure on the same token
+        // must report the same (full) span, including a leading `ba'e` and a
+        // trailing indicator.
+        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ));
+        // (source, full span of the emphasized/indicated token)
+        for (source, full_start, full_end) in
+            [("ba'e mi klama", 0usize, 7usize), ("mi klama ui", 3, 11)]
+        {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
+            let attempt = parse_syntax_tree_with_source_and_options_attempt_inner(
+                &words,
+                Some(source),
+                &traced_options,
+            );
+            let trace = attempt
+                .trace
+                .as_ref()
+                .expect("the traced strict parse reports its events");
+            let successes: Vec<_> = trace
+                .events
+                .iter()
+                .filter(|event| event.kind == TraceEventKind::TerminalSuccess)
+                .collect();
+            assert!(
+                successes
+                    .iter()
+                    .any(|event| { event.byte_start == full_start && event.byte_end == full_end }),
+                "{source}: no terminal success reports the full token span \
+                 {full_start}..{full_end}: {successes:?}"
+            );
+            // A failure on the same token starts at the same full-token
+            // boundary: failures never agreed with the old core-word
+            // successes, whose starts were inside the token.
+            assert!(
+                trace.events.iter().any(|failure| {
+                    failure.kind == TraceEventKind::TerminalFailure
+                        && failure.byte_start == full_start
+                }),
+                "{source}: no terminal failure starts at the full token span start {full_start}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn bahe_moi_recovers_like_moi_with_bahe_kept() {
         // #1168 (Low 1): `complete_before_boundary` now takes the boundary
         // byte from the token's full span start, so an emphasized boundary
@@ -4032,9 +4345,77 @@ mod tests {
             emphasized_probe.valid_tokens, plain_probe.valid_tokens,
             "same valid tokens in order"
         );
+        // The ordered sequence of recovered items (valid tokens, skipped
+        // runs and missing items, in tree order) is the same too, and the
+        // start bytes in tree order never decrease — the property the
+        // renderers' span sort relies on. A missing item's core-start
+        // span on main breaks it (round-3 Medium 1).
+        assert_eq!(
+            emphasized_probe.ordered_kinds, plain_probe.ordered_kinds,
+            "same recovered items in tree order"
+        );
+        assert!(
+            emphasized_probe
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized_probe.ordered_starts
+        );
         assert!(
             format!("{:?}", emphasized.parse_tree).contains("Emphasized"),
             "the ba'e is kept in the recovered tree"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn missing_item_spans_use_full_token_boundaries() {
+        // Round-2 Medium 2 (#1174): a missing recovery item's zero-width
+        // span is the full start of the token it belongs to (including a
+        // leading `ba'e`), or the full end of the last token at the end of
+        // input (including a trailing indicator) — never a byte inside the
+        // token. These pins fail on the core-start offsets of main.
+        for (source, missing) in [
+            ("lo ba'e ku", vec![(3usize, 3usize)]),
+            ("lo ui", vec![(5, 5)]),
+            ("mi klama le ui", vec![(14, 14)]),
+        ] {
+            let probe = recovered_syntax_probe(source);
+            assert_eq!(probe.missing_spans, missing, "{source}: missing item spans");
+        }
+        // The missing item in `lo ba'e ku` also orders before the skipped
+        // `ku` token, exactly as in `lo ku`, and the item start bytes in
+        // tree order never decrease — the property the renderers' span
+        // sort relies on. On main this is `0, 8, 3` (round-3 Medium 1).
+        let emphasized = recovered_syntax_probe("lo ba'e ku");
+        let plain = recovered_syntax_probe("lo ku");
+        assert_eq!(
+            emphasized.ordered_kinds, plain.ordered_kinds,
+            "same recovered items in tree order"
+        );
+        assert_eq!(
+            emphasized.ordered_kinds,
+            vec![
+                "token:lo".to_owned(),
+                "missing".to_owned(),
+                "token:ku".to_owned()
+            ],
+            "the missing item precedes the skipped ku token"
+        );
+        assert_eq!(
+            emphasized.ordered_starts,
+            vec![0, 3, 3],
+            "item starts in tree order"
+        );
+        assert!(
+            emphasized
+                .ordered_starts
+                .windows(2)
+                .all(|starts| starts[0] <= starts[1]),
+            "recovered item starts must not decrease in tree order: {:?}",
+            emphasized.ordered_starts
         );
     }
 
@@ -5513,6 +5894,9 @@ mod tests {
         valid_spans: Vec<(usize, usize)>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[invariant(valid_tokens.iter().all(|token| !token.is_empty()))]
@@ -5524,6 +5908,9 @@ mod tests {
         valid_tokens: Vec<String>,
         recovery_spans: Vec<(usize, usize)>,
         missing_count: usize,
+        ordered_kinds: Vec<String>,
+        missing_spans: Vec<(usize, usize)>,
+        ordered_starts: Vec<usize>,
     }
 
     #[requires(true)]
@@ -5551,6 +5938,9 @@ mod tests {
             valid_tokens: visitor.valid_tokens,
             recovery_spans: visitor.recovery_spans,
             missing_count: visitor.missing_count,
+            ordered_kinds: visitor.ordered_kinds,
+            missing_spans: visitor.missing_spans,
+            ordered_starts: visitor.ordered_starts,
         })
     }
 
@@ -5565,11 +5955,22 @@ mod tests {
             if let Some(span) = token.core_word().byte_range() {
                 self.valid_spans.push((span.start, span.end));
             }
+            // The token's full span start, in tree order: this is the byte
+            // a renderer sorts this item by, so a core-start position on a
+            // neighbouring recovery item shows up here as a decrease.
+            let full_start = token
+                .source_spans()
+                .iter()
+                .map(|span| span.byte_start)
+                .min()
+                .unwrap_or_default();
             let token = token.core_word().to_string();
             let token = token
                 .split_once(':')
                 .map_or(token.as_str(), |(_kind, text)| text)
                 .to_owned();
+            self.ordered_kinds.push(format!("token:{token}"));
+            self.ordered_starts.push(full_start);
             self.valid_tokens.push(token);
         }
 
@@ -5579,12 +5980,28 @@ mod tests {
         where
             E: jbotci_tree::RecoveryItemState + serde::Serialize,
         {
-            if item.recovery_item_kind() == jbotci_tree::RecoveryItemKind::Missing {
+            let kind = item.recovery_item_kind();
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
                 self.missing_count += 1;
             }
+            let mut spans = Vec::new();
             item.visit_source_spans(&mut |span| {
-                self.recovery_spans.push((span.byte_start, span.byte_end));
+                spans.push((span.byte_start, span.byte_end));
             });
+            self.ordered_kinds.push(match kind {
+                jbotci_tree::RecoveryItemKind::Missing => "missing".to_owned(),
+                jbotci_tree::RecoveryItemKind::Invalid => "invalid".to_owned(),
+            });
+            self.ordered_starts.push(
+                spans
+                    .first()
+                    .map(|(start, _end)| *start)
+                    .unwrap_or_default(),
+            );
+            if kind == jbotci_tree::RecoveryItemKind::Missing {
+                self.missing_spans.extend(spans.iter().copied());
+            }
+            self.recovery_spans.extend(spans);
         }
     }
 
@@ -5654,6 +6071,91 @@ mod tests {
     fn syntax_error_for_source(source: &str) -> SyntaxError {
         let words = jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
         parse_syntax_tree(&words).expect_err("source should have a syntax error")
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_progress_suhi_retains_item_and_strict_rejects() {
+        for source in ["su'i", "su'i re"] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+            assert!(
+                parse_syntax_tree(&words).is_err(),
+                "strict parser rejects {source:?}"
+            );
+            let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                source,
+                &ParseOptions::default(),
+            )
+            .expect("recovered parse succeeds without empty-repetition panic");
+            assert!(
+                !recovered.errors.is_empty(),
+                "recovered parse of {source:?} records syntax errors"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_syntax_parses_and_drops_on_2_mib_thread() {
+        let handle = std::thread::Builder::new()
+            .name("syntax-nested-2mib".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for copies in [32usize, 128] {
+                    let source = format!("mi klama {}ku", "lo nu mi klama ".repeat(copies));
+                    let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                        .expect("nested input has valid morphology");
+                    let strict =
+                        parse_syntax_tree(&words).expect("strict nested parse returns a tree");
+                    drop(strict);
+                    let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        &source,
+                        &ParseOptions::default(),
+                    )
+                    .expect("recovered nested parse returns a tree");
+                    assert!(
+                        recovered.errors.is_empty(),
+                        "valid nested input at n={copies} has zero recovery errors"
+                    );
+                    drop(recovered);
+                }
+
+                let cadga = "cadga fa lo nu ro lo prenu goi ko'a cu troci lo nu ko'a tarti lo lo ka ce'u xendo ije cnikansa ro lo jmive kei ta'i lo racli";
+                let words = jbotci_morphology::segment_words_with_modifiers(cadga)
+                    .expect("cadga input has valid morphology");
+                let strict_err = parse_syntax_tree(&words).expect_err("strict cadga fails");
+                drop(strict_err);
+
+                let recovered = parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    cadga,
+                    &ParseOptions::default(),
+                )
+                .expect("recovered cadga parse succeeds");
+                assert_eq!(recovered.errors.len(), 2);
+                drop(recovered);
+
+                let token = CancellationToken::trip_after_checks(100);
+                let cancelled = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    cadga,
+                    &ParseOptions::default().with_cancellation(&token),
+                );
+                assert!(matches!(
+                    cancelled.result.as_data(),
+                    SyntaxRecoveryParseData::Interrupted
+                ));
+                drop(cancelled);
+            })
+            .expect("spawn 2 MiB thread for nested syntax parser test");
+        handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     }
 
     #[requires(!construct.is_empty())]

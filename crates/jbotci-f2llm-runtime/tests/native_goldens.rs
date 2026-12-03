@@ -204,7 +204,7 @@ fn all_vendored_native_goldens() {
                 "name": name,
                 "token_ids": windows.iter().flatten().copied().collect::<Vec<_>>(),
                 "windows": windows,
-                "embedding_f32le_hex": lower_hex(&bytes),
+                "embedding_f32le_hex": base16ct::lower::encode_string(&bytes),
                 "embedding_f32le_sha256": Sha256Digest::of_bytes(&bytes).as_str(),
                 "reference_cosine": cosine,
             }));
@@ -426,18 +426,6 @@ fn f32le_bytes(values: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.len() == bytes.len() * 2)]
-fn lower_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(DIGITS[(byte >> 4) as usize] as char);
-        encoded.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    encoded
 }
 
 #[requires(true)]

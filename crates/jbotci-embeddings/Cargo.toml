@@ -21,6 +21,7 @@ metal = ["native-llama", "llama-cpp-sys-4/metal"]
 native-cpu = ["native-llama", "llama-cpp-sys-4/native"]
 
 [dependencies]
+base16ct.workspace = true
 bityzba.workspace = true
 brotli.workspace = true
 directories.workspace = true
@@ -29,6 +30,7 @@ jbotci-dictionary.workspace = true
 jbotci-dictionary-data.workspace = true
 jbotci-embedding-inputs.workspace = true
 jbotci-f2llm-core.workspace = true
+jbotci-interrupt.workspace = true
 llama-cpp-4 = { workspace = true, optional = true }
 llama-cpp-sys-4 = { workspace = true, optional = true }
 serde.workspace = true
@@ -44,10 +46,14 @@ bityzba = { workspace = true, features = ["contract_scanner"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 jbotci-f2llm-runtime.workspace = true
 jbotci-search.workspace = true
 tempfile.workspace = true
+xtask-common = { workspace = true, features = ["stub_io"] }
 
 [lints]
 workspace = true

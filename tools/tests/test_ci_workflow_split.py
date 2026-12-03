@@ -128,7 +128,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
                     self.assertEqual(workflow.count(f"path: ${{{{ env.{variable} }}}}"), 2)
                 if lane == "deploy":
                     self.assertEqual(exported["DIOXUS_HOME"], str(Path(temporary) / "dioxus-home"))
-                    self.assertEqual(exported["DIOXUS_CLI_ROOT"], str(Path(temporary) / "dioxus-cli/0.7.9"))
+                    self.assertEqual(exported["DIOXUS_CLI_ROOT"], str(Path(temporary) / "dioxus-cli/0.7.10"))
                     self.assertEqual(workflow.count("path: ${{ env.DIOXUS_CLI_ROOT }}"), 2)
 
     def test_native_cmake_cannot_discover_the_checkout_from_cache_paths(self) -> None:

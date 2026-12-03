@@ -29,7 +29,7 @@ pub use jbotci_embedding_inputs::{
     DEFAULT_MODEL_REVISION, RETRIEVAL_DOCUMENT_PREFIX, RETRIEVAL_QUERY_PREFIX, VLACKU_CORPUS_ID,
     build_retrieval_document_input, build_retrieval_query_input, cll_embedding_input,
     cll_fingerprint, dictionary_embedding_input, dictionary_embedding_kind, dictionary_fingerprint,
-    lowercase_hex, sha256_hex_bytes,
+    sha256_hex_bytes,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -874,7 +874,7 @@ fn sha256_hex_file_with_progress(
             ));
         }
     }
-    Ok(lowercase_hex(hasher.finalize()))
+    Ok(base16ct::lower::encode_string(&hasher.finalize()))
 }
 
 /// Return the norm only for a finite, nonzero vector of the expected dimension.
@@ -2100,12 +2100,15 @@ fn stream_reader_to_file_with_progress<R: Read>(
         ));
     }
     loop {
-        let read = reader
-            .read(buffer)
-            .map_err(|source_error| EmbeddingError::Io {
-                context: format!("failed to read `{source}`"),
-                source: source_error,
-            })?;
+        let read = match jbotci_interrupt::read_retrying_interrupt(reader, buffer) {
+            Ok(count) => count,
+            Err(error) => {
+                return Err(EmbeddingError::Io {
+                    context: format!("failed to read `{source}`"),
+                    source: error,
+                });
+            }
+        };
         if read == 0 {
             break;
         }
@@ -3401,11 +3404,19 @@ fn fetch_json_url<T: DeserializeOwned>(url: &str) -> Result<T, EmbeddingError> {
         .map_err(|source| EmbeddingError::Http {
             message: format!("failed to fetch `{url}`: {source}"),
         })?;
-    serde_json::from_reader(response.into_body().into_reader()).map_err(|source| {
-        EmbeddingError::Json {
-            context: format!("failed to parse `{url}`"),
+    let mut reader = response.into_body().into_reader();
+    let mut bytes = Vec::new();
+    // `read_to_end` retries an interrupt inside std.
+    // A local file does not use this path.
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|source| EmbeddingError::Io {
+            context: format!("failed to read `{url}`"),
             source,
-        }
+        })?;
+    serde_json::from_slice(&bytes).map_err(|source| EmbeddingError::Json {
+        context: format!("failed to parse `{url}`"),
+        source,
     })
 }
 
@@ -3927,7 +3938,7 @@ fn vector_shard_manifest_fingerprint(shards: &[VectorShardManifest]) -> String {
         hasher.update(shard.sha256.as_bytes());
         hasher.update([0]);
     }
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]
@@ -5181,6 +5192,36 @@ mod tests {
             b"new"
         );
         assert!(!source.exists());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stream_reader_retries_an_interrupted_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let destination = dir.path().join("model.bin");
+        let partial = dir.path().join("model.bin.downloadInProgress");
+        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(b"Z");
+        let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+        let mut progress = |_event: SetupProgress| {};
+        let loaded = stream_reader_to_file_with_progress(
+            &mut reader,
+            "http://example.test/model",
+            &partial,
+            &destination,
+            Some(1),
+            SetupProgressPhase::DownloadingModel,
+            "Downloading model",
+            "Downloading embedding model.",
+            &mut buffer,
+            &mut progress,
+        )
+        .expect("an interrupt is retried");
+        assert_eq!(loaded, 1);
+        assert_eq!(std::fs::read(&destination).expect("the file"), b"Z");
+        assert!(!partial.exists());
+        assert!(reader.is_exhausted());
+        assert_eq!(reader.index(), 1);
     }
 
     #[test]

@@ -372,7 +372,7 @@ impl<'tokens, 'parse> Checkpoint<'tokens, 'parse> {
 pub(crate) trait Inspector<'tokens> {
     #[requires(true)]
     #[ensures(true)]
-    fn on_token(&mut self, token: &Token);
+    fn on_token(&mut self, token: &Token, span: SimpleSpan);
 
     #[requires(true)]
     #[ensures(true)]
@@ -460,7 +460,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
             index: self.cursor.index + 1,
             last_end: Some(token.span.end),
         });
-        self.state.on_token(&token.inner);
+        self.state.on_token(&token.inner, token.span);
         Some(token.into_inner())
     }
 
@@ -513,14 +513,24 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
 
     /// The full span start of the token at `location` (including emphasis
     /// and indicators attached to it), or the end of input past the last
-    /// token. For callers that need a boundary byte, not a span.
+    /// token. For callers that need a boundary byte, not a span. This is
+    /// delegated to the one source for a location's full start, the
+    /// parser state's location offset table, so the two cannot drift
+    /// apart (round-2 Low 2).
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == self.input.tokens.get(location).map_or(self.input.eoi.end, |token| token.span.start))]
     pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
-        self.input
-            .tokens
-            .get(location)
-            .map_or(self.input.eoi.end, |token| token.span.start)
+        self.state.byte_offset_for_location(location)
+    }
+
+    /// The ordered full span of the tokens read since `before`, for the
+    /// trace events of one terminal attempt: the success and both failure
+    /// branches report this one span, so they agree by construction.
+    #[requires(before.inner.index <= self.cursor.index)]
+    #[ensures(ret.start <= ret.end)]
+    pub(crate) fn token_span_since(&self, before: &Cursor<'tokens, 'parse>) -> SimpleSpan {
+        let span = self.span_since(before);
+        SimpleSpan::from(span.start.min(span.end)..span.start.max(span.end))
     }
 
     #[requires(true)]
@@ -1429,7 +1439,7 @@ impl<'tokens, O> Parser<'tokens, O> for Recursive<'tokens, O> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
+            call_with_parser_stack(|| {
                 self.node
                     .upgrade()
                     .expect("recursive parser family owner is not retained")
@@ -1457,7 +1467,7 @@ impl<'tokens, O> Parser<'tokens, O> for Recursive<'tokens, O> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
+            call_with_parser_stack(|| {
                 self.node
                     .upgrade()
                     .expect("recursive parser family owner is not retained")
@@ -1468,6 +1478,41 @@ impl<'tokens, O> Parser<'tokens, O> for Recursive<'tokens, O> {
             })
         }
     }
+}
+
+/// Run one recursive parser body on a stack that can hold the next frame span.
+///
+/// `stacker::maybe_grow` runs the body on the current stack while at least
+/// `red_zone` bytes remain. The bytes from this call to the next one are the
+/// frame span. A debug build with rustc 1.100.0 measured that span on nested
+/// `lo nu mi klama`, `cadga`, `lenumakumokau`, and repeated `lo` inputs. The
+/// largest span was 188,864 bytes, and the largest step between samples was
+/// 133,088 bytes. The debug reserve is 256 KiB. The release reserve stays at
+/// 64 KiB. A fresh segment is 1 MiB.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+#[requires(true)]
+#[ensures(true)]
+fn call_with_parser_stack<R>(body: impl FnOnce() -> R) -> R {
+    let (red_zone, stack_size) = parser_stack_allocation();
+    stacker::maybe_grow(red_zone, stack_size, body)
+}
+
+/// Reserve and fresh-stack size for one recursive parser edge.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+#[inline(always)]
+#[requires(true)]
+#[ensures(ret.0 == 256 * 1024 && ret.1 == 1024 * 1024)]
+fn parser_stack_allocation() -> (usize, usize) {
+    (256 * 1024, 1024 * 1024)
+}
+
+#[cfg(all(not(debug_assertions), not(target_arch = "wasm32")))]
+#[inline(always)]
+#[requires(true)]
+#[ensures(ret.0 == 64 * 1024 && ret.1 == 1024 * 1024)]
+fn parser_stack_allocation() -> (usize, usize) {
+    (64 * 1024, 1024 * 1024)
 }
 
 /// An exported root parser that keeps its entire recursive family alive.

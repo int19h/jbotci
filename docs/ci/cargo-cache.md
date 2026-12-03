@@ -222,6 +222,10 @@ Those tests use toolchain files with Unix line endings (LF) and Windows line end
 ## Dioxus wrapper
 
 `dx` is the Dioxus command.
+The pinned CLI is 0.7.10. Its wrapper and nightly graph probe remain active.
+The [Cargo fingerprint fix](https://github.com/DioxusLabs/dioxus/pull/6137) targets the upstream main branch, not the 0.7.10 release.
+That fix does not replace our content records for restored CI caches.
+The [0.7.10 release](https://github.com/DioxusLabs/dioxus/releases/tag/v0.7.10) only fixes hotpatch package naming.
 Before the traced command starts, the trace looks up `dx` on `PATH`.
 The trace reads the Dioxus CLI version from the Render image workflow.
 The workflow file must contain one `DIOXUS_CLI_VERSION` declaration.

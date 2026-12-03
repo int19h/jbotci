@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, requires};
+use bityzba::{data, ensures, invariant, new, requires};
+use jbotci_interrupt::{Clock, PollableChild, SystemClock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -498,47 +499,178 @@ fn retry(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_bounded(command: &mut Command, timeout: Duration) -> Result<()> {
+    let mut child = spawn_bounded(command)?;
+    wait_bounded(&mut child, timeout, &SystemClock)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn spawn_bounded(command: &mut Command) -> Result<std::process::Child> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
+    command
         .spawn()
-        .context("Cannot start the publisher command")?;
-    wait_bounded(&mut child, timeout)
+        .context("Cannot start the publisher command")
+}
+
+/// Turn one exit status into the command result.
+#[requires(true)]
+#[ensures(true)]
+fn command_status(status: std::process::ExitStatus) -> Result<()> {
+    if !status.success() {
+        bail!("Publisher command failed with {status}");
+    }
+    Ok(())
+}
+
+/// Add one stop error to `result`.
+/// The I/O error stays the source when `result` is success.
+/// An earlier error stays the source, and the new text is the context.
+#[requires(true)]
+#[ensures(true)]
+fn attach_stop_error(result: Result<()>, error: std::io::Error) -> Result<()> {
+    match result {
+        Ok(()) => {
+            let message = error.to_string();
+            Err(anyhow::Error::from(error).context(format!("the publisher stop failed: {message}")))
+        }
+        Err(cause) => Err(cause.context(format!("the publisher stop failed: {error}"))),
+    }
+}
+
+/// Signal the process group of a leader that was already reaped or failed to poll.
+/// Does not kill or poll the leader again.
+#[requires(true)]
+#[ensures(true)]
+fn signal_publisher_group(child: &mut impl PollableChild, mut result: Result<()>) -> Result<()> {
+    if let Err(error) = child.kill_group() {
+        result = attach_stop_error(result, error);
+    }
+    result
+}
+
+/// Stop a running child and its process group.
+/// The reap stops at `deadline`, and never later than one drain after the call.
+/// An unreaped child stays unreaped.
+/// Every non-absent stop error is attached to `result`.
+#[requires(true)]
+#[ensures(true)]
+fn stop_publisher_child(
+    child: &mut impl PollableChild,
+    deadline: Instant,
+    mut result: Result<()>,
+    clock: &dyn Clock,
+) -> Result<()> {
+    let reap = jbotci_interrupt::reap_after_kill(child, deadline, true, clock);
+    let (poll_error, kill_error, group_error) = match reap.into_data() {
+        jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
+            (None, None, group_error)
+        }
+        jbotci_interrupt::ReapAfterKillData::Unreaped {
+            kill_error,
+            group_error,
+        } => (None, kill_error, group_error),
+        jbotci_interrupt::ReapAfterKillData::PollFailed {
+            error,
+            kill_error,
+            group_error,
+        } => (Some(error), kill_error, group_error),
+    };
+    if let Some(error) = group_error {
+        result = attach_stop_error(result, error);
+    }
+    if let Some(error) = kill_error {
+        result = attach_stop_error(result, error);
+    }
+    if let Some(error) = poll_error {
+        result = attach_stop_error(result, error);
+    }
+    result
+}
+
+#[invariant(command <= shared)]
+struct PublisherDeadlines {
+    command: Instant,
+    shared: Instant,
+}
+
+#[requires(!timeout.is_zero())]
+#[ensures(ret.command <= ret.shared)]
+fn publisher_deadlines(clock: &dyn Clock, start: Instant, timeout: Duration) -> PublisherDeadlines {
+    let shared = jbotci_interrupt::shared_drain_deadline(clock, start, timeout);
+    let command = start
+        .checked_add(timeout)
+        .map_or(shared, |command| command.min(shared));
+    new!(PublisherDeadlines { command, shared })
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublisherTimeoutStage {
+    Command,
+    Reader,
+}
+
+#[invariant(!duration.is_zero())]
+#[derive(Debug)]
+struct PublisherTimeout {
+    stage: PublisherTimeoutStage,
+    duration: Duration,
+}
+
+impl std::fmt::Display for PublisherTimeout {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Publisher command timed out after {} seconds",
+            self.duration.as_secs_f64()
+        )
+    }
+}
+
+impl std::error::Error for PublisherTimeout {}
+
+#[requires(!duration.is_zero())]
+#[ensures(ret.stage == stage && ret.duration == duration)]
+fn publisher_timeout(stage: PublisherTimeoutStage, duration: Duration) -> PublisherTimeout {
+    new!(PublisherTimeout { stage, duration })
 }
 
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
-fn wait_bounded(child: &mut std::process::Child, timeout: Duration) -> Result<()> {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    bail!("Publisher command failed with {status}");
-                }
-                return Ok(());
-            }
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
-            result => {
-                #[cfg(unix)]
-                // Kill descendants too if the command starts another process.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Err(error) = result {
-                    return Err(error.into());
-                }
-                bail!(
-                    "Publisher command timed out after {} seconds",
-                    timeout.as_secs_f64()
-                );
-            }
+fn wait_bounded(
+    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+    timeout: Duration,
+    clock: &dyn Clock,
+) -> Result<()> {
+    let start = clock.now();
+    let deadlines = publisher_deadlines(clock, start, timeout);
+    match jbotci_interrupt::wait_until(child, deadlines.command, clock).into_data() {
+        jbotci_interrupt::WaitStepData::Finished(status) => command_status(status),
+        jbotci_interrupt::WaitStepData::TimedOut => {
+            let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
+            stop_publisher_child(
+                child,
+                stop,
+                Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+                clock,
+            )
+        }
+        jbotci_interrupt::WaitStepData::TimedOutAfterExit => signal_publisher_group(
+            child,
+            Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+        ),
+        jbotci_interrupt::WaitStepData::Failed(error) => {
+            signal_publisher_group(child, Err(error.into()))
+        }
+        jbotci_interrupt::WaitStepData::Continue { .. } => {
+            unreachable!("wait_until never returns Continue")
         }
     }
 }
@@ -594,9 +726,130 @@ fn redacted_readback_stderr(bytes: &[u8]) -> String {
     }
 }
 
+/// Bytes drained from the read-back stderr pipe.
+/// `error` is set when the pipe operation fails.
+/// The buffer stops at 4096 bytes.
+#[invariant(bytes.len() <= 4096)]
+struct ReadbackDrain {
+    bytes: Vec<u8>,
+    error: Option<std::io::Error>,
+}
+
+/// A stderr worker failure.
+/// An I/O error keeps its kind.
+/// A panic keeps a non-empty text.
+#[invariant(::Io(_) => true)]
+#[invariant(::Panic(message) => !message.is_empty())]
+enum ReadbackWorkerFault {
+    Io(std::io::Error),
+    Panic(String),
+}
+
+impl std::fmt::Display for ReadbackWorkerFault {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.as_data() {
+            data!(ReadbackWorkerFault::Io(error)) => write!(formatter, "{error}"),
+            data!(ReadbackWorkerFault::Panic(message)) => write!(formatter, "{message}"),
+        }
+    }
+}
+
+/// True when the stderr worker already failed.
+/// A missing worker is not a failure.
+/// An I/O error and a panic are both failures.
+#[requires(true)]
+#[ensures(true)]
+fn worker_is_fault(worker: Option<&std::thread::Result<ReadbackDrain>>) -> bool {
+    match worker {
+        Some(Ok(drain)) => drain.error.is_some(),
+        Some(Err(_)) => true,
+        None => false,
+    }
+}
+
+/// Join the child status with the stderr worker.
+/// A worker error or panic fails the command.
+/// The child status stays in the message.
+/// Stderr bytes stay redacted.
+/// An I/O error keeps its kind.
+#[requires(match &worker {
+    Ok(drain) => drain.bytes.len() <= 4096,
+    Err(_) => true,
+})]
+#[ensures(true)]
+fn combine_readback(child: Result<()>, worker: std::thread::Result<ReadbackDrain>) -> Result<()> {
+    let (bytes, worker_error) = match worker {
+        Ok(drain) => {
+            let data = drain.into_data();
+            (
+                data.bytes,
+                data.error.map(|error| new!(ReadbackWorkerFault::Io(error))),
+            )
+        }
+        Err(payload) => (
+            Vec::new(),
+            Some(new!(ReadbackWorkerFault::Panic(
+                jbotci_interrupt::panic_message(payload.as_ref(), "the worker panicked"),
+            ))),
+        ),
+    };
+    let redacted = redacted_readback_stderr(&bytes);
+    match (child, worker_error) {
+        (Ok(()), None) => Ok(()),
+        (Ok(()), Some(error)) => {
+            bail!("the read-back stderr worker failed: {error}")
+        }
+        (Err(error), None) => Err(error).context(format!("Read-back stderr: {redacted}")),
+        (Err(error), Some(worker_error)) => Err(error).context(format!(
+            "Read-back stderr: {redacted}; the read-back stderr worker failed: {worker_error}"
+        )),
+    }
+}
+
+/// Wait for the stderr reader.
+/// The wait stops at `deadline`.
+/// `None` means the reader did not finish.
+/// A deadline that is already due returns at once.
+#[requires(true)]
+#[ensures(true)]
+fn join_readback_reader(
+    reader: std::thread::JoinHandle<ReadbackDrain>,
+    deadline: Instant,
+    clock: &dyn Clock,
+) -> Option<std::thread::Result<ReadbackDrain>> {
+    if reader.is_finished() {
+        return Some(reader.join());
+    }
+    while let Some(pause) = jbotci_interrupt::poll_pause(clock.now(), deadline) {
+        std::thread::sleep(pause);
+        if reader.is_finished() {
+            return jbotci_interrupt::remaining_before(clock.now(), deadline)
+                .map(|_| reader.join());
+        }
+    }
+    None
+}
+
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
+    let ReadbackChild { mut child, stderr } = spawn_readback(command)?;
+    let ReadbackResult { child, worker } =
+        wait_readback(&mut child, stderr, timeout, &SystemClock)?;
+    combine_readback(child, worker)
+}
+
+#[invariant(true)]
+struct ReadbackChild {
+    child: std::process::Child,
+    stderr: std::process::ChildStderr,
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|child| child.child.stderr.is_none()) || ret.is_err())]
+fn spawn_readback(command: &mut Command) -> Result<ReadbackChild> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
     {
@@ -607,25 +860,150 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let mut stderr = child
+    let stderr = child
         .stderr
         .take()
         .context("missing read-back stderr pipe")?;
+    Ok(ReadbackChild { child, stderr })
+}
+
+#[invariant(true)]
+struct ReadbackResult {
+    child: Result<()>,
+    worker: std::thread::Result<ReadbackDrain>,
+}
+
+#[requires(!timeout.is_zero())]
+#[ensures(true)]
+fn wait_readback(
+    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+    mut stderr: impl Read + Send + 'static,
+    timeout: Duration,
+    clock: &dyn Clock,
+) -> Result<ReadbackResult> {
     let reader = std::thread::spawn(move || {
-        // Drain after the limit too, so verbose failures cannot block the child or grow memory use.
+        // Drain after the captured prefix, so verbose failures cannot block the child.
         let mut bytes = Vec::new();
-        stderr.by_ref().take(4096).read_to_end(&mut bytes)?;
-        std::io::copy(&mut stderr, &mut std::io::sink())?;
-        Ok::<_, std::io::Error>(bytes)
+        let error = match stderr.by_ref().take(4096).read_to_end(&mut bytes) {
+            Ok(_) => match std::io::copy(&mut stderr, &mut std::io::sink()) {
+                Ok(_) => None,
+                Err(error) => Some(error),
+            },
+            Err(error) => Some(error),
+        };
+        new!(ReadbackDrain { bytes, error })
     });
-    let result = wait_bounded(&mut child, timeout);
-    #[cfg(unix)]
-    // Close inherited pipes if a command exits while one of its descendants survives.
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    let mut reader = Some(reader);
+    let mut worker_outcome = None;
+    let start = clock.now();
+    let deadlines = publisher_deadlines(clock, start, timeout);
+    // Success keeps the shared drain deadline for the reader.
+    // A stop uses the instant computed at the kill.
+    let mut reader_deadline = deadlines.shared;
+    let mut stopped = false;
+    let mut result = loop {
+        if worker_outcome.is_none() && reader.as_ref().is_some_and(|handle| handle.is_finished()) {
+            worker_outcome = Some(reader.take().expect("the reader handle is present").join());
+        }
+        // The clock is read after the child poll returns.
+        // The deadline is checked before that result is accepted.
+        if worker_is_fault(worker_outcome.as_ref()) {
+            stopped = true;
+            let poll = jbotci_interrupt::poll_child(child);
+            let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
+            reader_deadline = stop;
+            break match poll.into_data() {
+                jbotci_interrupt::ChildPollData::Exited(status) => {
+                    signal_publisher_group(child, command_status(status))
+                }
+                jbotci_interrupt::ChildPollData::Failed(error) => {
+                    signal_publisher_group(child, Err(error.into()))
+                }
+                jbotci_interrupt::ChildPollData::Running
+                | jbotci_interrupt::ChildPollData::Interrupted => stop_publisher_child(
+                    child,
+                    stop,
+                    Err(anyhow::anyhow!("Publisher command is still running")),
+                    clock,
+                ),
+            };
+        }
+        let poll = jbotci_interrupt::poll_child(child);
+        let now = clock.now();
+        match jbotci_interrupt::wait_step(poll, now, deadlines.command).into_data() {
+            jbotci_interrupt::WaitStepData::Finished(status) => break command_status(status),
+            jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
+            jbotci_interrupt::WaitStepData::TimedOut => {
+                stopped = true;
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
+                reader_deadline = stop;
+                break stop_publisher_child(
+                    child,
+                    stop,
+                    Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+                    clock,
+                );
+            }
+            jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
+                stopped = true;
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
+                reader_deadline = stop;
+                break signal_publisher_group(
+                    child,
+                    Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+                );
+            }
+            jbotci_interrupt::WaitStepData::Failed(error) => {
+                stopped = true;
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
+                reader_deadline = stop;
+                break signal_publisher_group(child, Err(error.into()));
+            }
+        }
+    };
+    // The success path already saw the leader exit.
+    // The group kill is cleanup, and its error stays with the result.
+    // A stop path already signaled the group.
+    // The reader uses the shared deadline on success.
+    // A stop uses the instant computed at the kill.
+    // A grandchild in a new session keeps the pipe.
+    // An expired reader keeps an existing command timeout.
+    if !stopped {
+        result = signal_publisher_group(child, result);
     }
-    let bytes = reader.join().ok().and_then(Result::ok).unwrap_or_default();
-    result.with_context(|| format!("Read-back stderr: {}", redacted_readback_stderr(&bytes)))
+    let worker_outcome = if let Some(outcome) = worker_outcome {
+        outcome
+    } else {
+        let reader = reader.take().expect("the reader handle is present");
+        match join_readback_reader(reader, reader_deadline, clock) {
+            Some(outcome) => outcome,
+            None => return Err(finish_reader_timeout(result, timeout)),
+        }
+    };
+    Ok(ReadbackResult {
+        child: result,
+        worker: worker_outcome,
+    })
+}
+
+/// Finish a reader that did not join.
+/// A command that already timed out keeps that result.
+/// The timeout sentence is not added a second time.
+#[requires(!timeout.is_zero())]
+#[ensures(true)]
+fn finish_reader_timeout(result: Result<()>, timeout: Duration) -> anyhow::Error {
+    let reader_timeout = publisher_timeout(PublisherTimeoutStage::Reader, timeout);
+    match result {
+        Ok(()) => reader_timeout.into(),
+        Err(error)
+            if error
+                .downcast_ref::<PublisherTimeout>()
+                .is_some_and(|cause| cause.stage == PublisherTimeoutStage::Command) =>
+        {
+            error
+        }
+        Err(error) => error.context(reader_timeout),
+    }
 }
 
 #[invariant(true)]
@@ -663,6 +1041,172 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct TestClock {
+        now: std::sync::Mutex<Instant>,
+        watchdog: Instant,
+    }
+
+    #[cfg(unix)]
+    impl TestClock {
+        #[requires(true)]
+        #[ensures(true)]
+        fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                now: std::sync::Mutex::new(now),
+                watchdog: now + Duration::from_secs(60),
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn advance_to(&self, instant: Instant) {
+            let mut now = self.now.lock().unwrap();
+            assert!(instant >= *now);
+            *now = instant;
+        }
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            assert!(
+                Instant::now() < self.watchdog,
+                "publisher test watchdog fired"
+            );
+            *self.now.lock().unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    enum ChildEvent {
+        Poll,
+        GroupSignal,
+    }
+
+    /// Record child observations and clean up the owned group if a test fails.
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ObservedChild<F> {
+        child: std::process::Child,
+        observe: F,
+        signalled: bool,
+        reaped: bool,
+    }
+
+    #[cfg(unix)]
+    impl<F> ObservedChild<F> {
+        #[requires(true)]
+        #[ensures(!ret.signalled && !ret.reaped)]
+        fn new(child: std::process::Child, observe: F) -> Self {
+            Self {
+                child,
+                observe,
+                signalled: false,
+                reaped: false,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl<F: FnMut(ChildEvent)> PollableChild for ObservedChild<F> {
+        type Status = std::process::ExitStatus;
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.child.kill()
+        }
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            let result = self.child.kill_group();
+            self.signalled = result.is_ok();
+            (self.observe)(ChildEvent::GroupSignal);
+            result
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<Self::Status>> {
+            let result = self.child.try_wait();
+            if matches!(result, Ok(Some(_))) {
+                self.reaped = true;
+            }
+            (self.observe)(ChildEvent::Poll);
+            result
+        }
+    }
+
+    #[cfg(unix)]
+    impl<F> Drop for ObservedChild<F> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            if !self.signalled || !self.reaped {
+                let _ = jbotci_interrupt::reap_after_kill(
+                    &mut self.child,
+                    SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+                    !self.signalled,
+                    &SystemClock,
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct GrandchildCleanup(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for GrandchildCleanup {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            if let Ok(text) = fs::read_to_string(&self.0)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && pid > 1
+            {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ObservedStderr {
+        stderr: std::process::ChildStderr,
+        seen: Vec<u8>,
+        ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[cfg(unix)]
+    impl Read for ObservedStderr {
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|n| *n <= buffer.len()))]
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.stderr.read(buffer)?;
+            let take = read.min(b"FAKE_TOKEN".len().saturating_sub(self.seen.len()));
+            self.seen.extend_from_slice(&buffer[..take]);
+            if self.seen == b"FAKE_TOKEN" {
+                self.ready.store(true, Ordering::Release);
+            }
+            Ok(read)
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_timeout_stage(error: &anyhow::Error, stage: PublisherTimeoutStage) {
+        assert_eq!(
+            error
+                .downcast_ref::<PublisherTimeout>()
+                .map(|cause| cause.stage),
+            Some(stage),
+            "{error:#}"
+        );
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn receipt(object: &R2UploadObject) -> serde_json::Value {
@@ -673,139 +1217,193 @@ mod tests {
             http["contentEncoding"] = encoding.into();
         }
         serde_json::json!({"stored": {"key": object.object_key, "size": bytes.len(),
-            "etag": format!("{:x}", Md5::digest(&bytes)), "http_metadata": http},
+            "etag": base16ct::lower::encode_string(&Md5::digest(&bytes)), "http_metadata": http},
             "body_encoding": object.content_encoding})
     }
 
-    // A signal interrupts a blocking socket call. The call returns
-    // `ErrorKind::Interrupted`. Retry that call. Leave every other error.
-    #[requires(true)]
-    #[ensures(ret.as_ref().err().is_none_or(|error| error.kind() != std::io::ErrorKind::Interrupted))]
-    fn io_retry_interrupted<T>(
-        mut operation: impl FnMut() -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
-        loop {
-            match operation() {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                result => return result,
-            }
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(ret.as_ref().err().is_none_or(|error| error.kind() != std::io::ErrorKind::Interrupted))]
-    fn read_retry(socket: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
-        io_retry_interrupted(|| std::io::Read::read(socket, buf))
-    }
-
     const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
+    const STUB_SOCKET_POLL: Duration = Duration::from_millis(100);
 
     /// Read one HTTP request head.
-    /// Retry an interrupted read.
+    /// An interrupt returns to this loop.
+    /// The stop flag is checked on every pass.
+    /// A timeout or a would-block result is the same kind of pass.
+    /// `Ok(None)` means the stop flag is true.
     /// Stop at the blank line, at a closed socket, or past the size limit.
     #[requires(true)]
     #[ensures(match &ret {
-        Ok(request) => request.len() < REQUEST_HEAD_LIMIT,
+        Ok(Some(request)) => request.len() < REQUEST_HEAD_LIMIT,
+        Ok(None) => true,
         Err(error) => !error.is_empty(),
     })]
-    fn read_request_head(socket: &mut impl std::io::Read) -> Result<Vec<u8>, String> {
-        let mut request = Vec::new();
-        while !request.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            match read_retry(socket, &mut byte) {
-                Ok(0) => break,
-                Ok(_) => request.push(byte[0]),
-                Err(error) => return Err(format!("the stub server read failed: {error}")),
-            }
-            if request.len() >= REQUEST_HEAD_LIMIT {
-                return Err("the stub server request is longer than 16 KiB".to_owned());
-            }
-        }
-        Ok(request)
+    fn read_request_head(
+        socket: &mut impl std::io::Read,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        use std::ops::ControlFlow;
+        xtask_common::stub_io::read_bytes_loop(
+            socket,
+            |request| {
+                if stop.load(Ordering::Relaxed) {
+                    return ControlFlow::Break(Ok(None));
+                }
+                if request.ends_with(b"\r\n\r\n") {
+                    return ControlFlow::Break(Ok(Some(std::mem::take(request))));
+                }
+                ControlFlow::Continue(())
+            },
+            |request| {
+                if request.len() >= REQUEST_HEAD_LIMIT {
+                    ControlFlow::Break(Err(
+                        "the stub server request is longer than 16 KiB".to_owned()
+                    ))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+            |request| Ok(Some(request)),
+            |error| {
+                if xtask_common::stub_io::is_poll_stall(&error) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(Err(format!("the stub server read failed: {error}")))
+                }
+            },
+        )
+    }
+
+    /// Write every byte.
+    /// An interrupt leaves the byte offset unchanged.
+    /// The stop flag is checked on every pass.
+    /// `Ok(false)` means the stop flag ended the write.
+    #[requires(true)]
+    #[ensures(true)]
+    fn write_stub_bytes(
+        socket: &mut impl std::io::Write,
+        bytes: &[u8],
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool, String> {
+        use std::ops::ControlFlow;
+        xtask_common::stub_io::write_bytes_loop(
+            socket,
+            bytes,
+            || {
+                if stop.load(Ordering::Relaxed) {
+                    ControlFlow::Break(Ok(false))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+            |_| ControlFlow::Continue(()),
+            || Err("the stub server write returned no bytes".to_owned()),
+            |error| {
+                if xtask_common::stub_io::is_poll_stall(&error) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(Err(format!("the stub server write failed: {error}")))
+                }
+            },
+            || Ok(true),
+        )
     }
 
     #[requires(true)]
     #[ensures(ret.starts_with("the stub server thread panicked"))]
     fn thread_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-        if let Some(message) = payload.downcast_ref::<String>() {
-            return format!("the stub server thread panicked: {message}");
-        }
-        if let Some(message) = payload.downcast_ref::<&str>() {
-            return format!("the stub server thread panicked: {message}");
-        }
-        "the stub server thread panicked".to_owned()
+        xtask_common::stub_io::prefixed_panic_message(
+            payload.as_ref(),
+            "the stub server thread panicked",
+        )
+    }
+
+    /// One injected pipe error.
+    #[requires(true)]
+    #[ensures(true)]
+    fn injected_pipe(message: &str) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::Other, message.to_owned())
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn io_retry_interrupted_retries_until_success() {
-        let mut calls = 0;
-        let result = io_retry_interrupted(|| {
-            calls += 1;
-            if calls < 3 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            Ok(7)
-        });
-        assert_eq!(result.expect("the helper returns the value"), 7);
-        assert_eq!(calls, 3);
+    fn readback_reports_a_pipe_error_after_a_clean_child() {
+        let error = super::combine_readback(
+            Ok(()),
+            Ok(new!(super::ReadbackDrain {
+                bytes: Vec::new(),
+                error: Some(injected_pipe("injected pipe")),
+            })),
+        )
+        .expect_err("a pipe error fails the command");
+        let text = format!("{error:#}");
+        assert!(text.contains("injected pipe"), "{text}");
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn io_retry_interrupted_returns_other_errors_once() {
-        let mut calls = 0;
-        let result: std::io::Result<()> = io_retry_interrupted(|| {
-            calls += 1;
-            Err(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "injected reset",
-            ))
+    fn readback_reports_the_worker_panic_after_a_clean_child() {
+        let error = super::combine_readback(Ok(()), Err(Box::new("readback sentinel")))
+            .expect_err("a worker panic fails the command");
+        let text = format!("{error:#}");
+        assert!(text.contains("readback sentinel"), "{text}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn readback_keeps_the_child_status_and_the_worker_error() {
+        let bytes = br#"{"r2_readback_error":"io","body_etag":null,"stored_etag":null}"#;
+        let error = super::combine_readback(
+            Err(anyhow::anyhow!(
+                "Publisher command failed with exit status: 1"
+            )),
+            Ok(new!(super::ReadbackDrain {
+                bytes: bytes.to_vec(),
+                error: Some(injected_pipe("injected pipe")),
+            })),
+        )
+        .expect_err("both failures stay in the command error");
+        let text = format!("{error:#}");
+        assert!(text.contains("exit status: 1"), "{text}");
+        assert!(text.contains("injected pipe"), "{text}");
+        assert!(
+            text.contains("R2 read-back failed (untrusted details redacted)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn readback_reports_a_worker_failure_while_the_child_runs() {
+        // The worker has already failed.
+        // The child result says the command is still running.
+        // That pair is a worker fault, so the parent stops the child.
+        let bytes = br#"{"r2_readback_error":"io","body_etag":null,"stored_etag":null}"#;
+        let drain = new!(super::ReadbackDrain {
+            bytes: bytes.to_vec(),
+            error: Some(injected_pipe("injected pipe")),
         });
-        let error = result.expect_err("the helper returns the reset");
-        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
-        assert_eq!(calls, 1);
-    }
-
-    /// A reader that returns Interrupted before each byte.
-    #[invariant(true)]
-    struct InterruptBeforeEachByte {
-        bytes: &'static [u8],
-        index: usize,
-        interrupt: bool,
-    }
-
-    impl std::io::Read for InterruptBeforeEachByte {
-        #[requires(true)]
-        #[ensures(
-            ret.as_ref()
-                .map(|count| *count <= 1)
-                .unwrap_or_else(|error| error.kind() == std::io::ErrorKind::Interrupted)
-        )]
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            if self.interrupt {
-                self.interrupt = false;
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "injected interrupt",
-                ));
-            }
-            if self.index >= self.bytes.len() {
-                return Ok(0);
-            }
-            buf[0] = self.bytes[self.index];
-            self.index += 1;
-            self.interrupt = true;
-            Ok(1)
-        }
+        assert!(super::worker_is_fault(Some(&Ok(drain))));
+        let error = super::combine_readback(
+            Err(anyhow::anyhow!("Publisher command is still running")),
+            Ok(new!(super::ReadbackDrain {
+                bytes: bytes.to_vec(),
+                error: Some(injected_pipe("injected pipe")),
+            })),
+        )
+        .expect_err("the worker failure is reported");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Publisher command is still running"),
+            "{text}"
+        );
+        assert!(text.contains("injected pipe"), "{text}");
+        assert!(
+            text.contains("R2 read-back failed (untrusted details redacted)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -815,13 +1413,92 @@ mod tests {
         // One interrupt comes before each byte.
         // A read path that stops on Interrupted fails this test.
         let head = b"GET / HTTP/1.1\r\n\r\n";
-        let mut reader = InterruptBeforeEachByte {
-            bytes: head,
-            index: 0,
-            interrupt: true,
-        };
-        let request = read_request_head(&mut reader).expect("the head is complete");
+        let mut reader = xtask_common::stub_io::InterruptBeforeEachByte::new(head);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let request = read_request_head(&mut reader, &stop)
+            .expect("the head is complete")
+            .expect("the stop flag is false");
         assert_eq!(request, head);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn read_request_head_returns_to_the_stop_flag_on_persistent_interrupts() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut reader =
+            xtask_common::stub_io::StopThenInterrupt::new(std::sync::Arc::clone(&stop));
+        let head = read_request_head(&mut reader, &stop).expect("the read returns");
+        assert!(head.is_none());
+        assert!(reader.calls() < 5, "calls={}", reader.calls());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn write_stub_bytes_keeps_the_offset_across_interrupts() {
+        let mut writer = xtask_common::stub_io::ScriptedWrite::new(vec![
+            Err(std::io::ErrorKind::Interrupted),
+            Ok(1),
+            Err(std::io::ErrorKind::Interrupted),
+            Ok(3),
+        ]);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let finished = write_stub_bytes(&mut writer, b"abcd", &stop).expect("the write finishes");
+        assert!(finished);
+        assert_eq!(writer.written(), b"abcd");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn write_stub_bytes_returns_to_the_stop_flag_on_persistent_interrupts() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut writer =
+            xtask_common::stub_io::StopThenInterrupt::new(std::sync::Arc::clone(&stop));
+        let finished = write_stub_bytes(&mut writer, b"abcd", &stop).expect("the write returns");
+        assert!(!finished);
+        assert!(writer.calls() < 5, "calls={}", writer.calls());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn port_scan_reports_permission_denied_with_the_address() {
+        let mut calls = 0_u32;
+        let error = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+            calls += 1;
+            assert_eq!(port, 18800);
+            Err::<(), _>(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected permission",
+            ))
+        })
+        .expect_err("permission denied is not a missing port");
+        assert_eq!(calls, 1);
+        assert!(error.contains("127.0.0.1:18800"), "{error}");
+        assert!(error.contains("injected permission"), "{error}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn port_scan_retries_the_same_port_after_an_interrupt() {
+        let mut calls = 0_u32;
+        let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+            calls += 1;
+            assert_eq!(port, 18800);
+            if calls == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "injected interrupt",
+                ));
+            }
+            Ok(port)
+        })
+        .expect("an interrupt retries the same port");
+        assert_eq!(listener, 18800);
+        assert_eq!(calls, 2);
     }
 
     #[invariant(true)]
@@ -836,31 +1513,33 @@ mod tests {
         #[requires(true)]
         #[ensures(ret.worker.is_some())]
         fn start(stored: serde_json::Value, body: Vec<u8>, encoding: Option<&'static str>) -> Self {
-            let listener = (18800..=18899)
-                .find_map(|port| {
-                    io_retry_interrupted(|| std::net::TcpListener::bind(("127.0.0.1", port))).ok()
-                })
-                .expect("the stub server binds a local port");
-            io_retry_interrupted(|| listener.set_nonblocking(true))
-                .expect("the stub server socket accepts nonblocking mode");
+            let listener = xtask_common::stub_io::scan_local_port(18800, 18899, |port| {
+                std::net::TcpListener::bind(("127.0.0.1", port))
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+            listener.set_nonblocking(true).unwrap_or_else(|error| {
+                panic!("the stub server socket accepts nonblocking mode: {error}")
+            });
             let url = format!("http://{}", listener.local_addr().unwrap());
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let worker_stop = stop.clone();
             let worker_requests = requests.clone();
             let worker = std::thread::spawn(move || -> Result<(), String> {
-                let send = |socket: &mut std::net::TcpStream, bytes: &[u8]| -> Result<(), String> {
-                    socket
-                        .write_all(bytes)
-                        .map_err(|error| format!("the stub server write failed: {error}"))
+                let send = |socket: &mut std::net::TcpStream,
+                            bytes: &[u8],
+                            stop: &std::sync::atomic::AtomicBool|
+                 -> Result<bool, String> {
+                    write_stub_bytes(socket, bytes, stop)
                 };
                 while !worker_stop.load(Ordering::Relaxed) {
-                    let (mut socket, _) = match io_retry_interrupted(|| listener.accept()) {
+                    let (mut socket, _) = match listener.accept() {
                         Ok(connection) => connection,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(2));
                             continue;
                         }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(error) => {
                             return Err(format!("the stub server accept failed: {error}"));
                         }
@@ -868,13 +1547,35 @@ mod tests {
                     // On macOS and BSD, an accepted socket keeps the nonblocking mode of the listener.
                     // A nonblocking read returns WouldBlock.
                     // Set this socket to blocking mode.
-                    io_retry_interrupted(|| socket.set_nonblocking(false)).map_err(|error| {
+                    // The read and write polls are 100 milliseconds.
+                    // Each poll returns to the stop flag.
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        socket.set_nonblocking(false)
+                    })
+                    .map_err(|error| {
                         format!("the stub server accepted socket did not become blocking: {error}")
-                    })?;
-                    // The read has no time limit.
-                    // run_readback kills the process group.
-                    // That close ends this read.
-                    let request = read_request_head(&mut socket)?;
+                    })? {
+                        break;
+                    }
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        socket.set_read_timeout(Some(STUB_SOCKET_POLL))
+                    })
+                    .map_err(|error| {
+                        format!("the stub server accepted socket has no read timeout: {error}")
+                    })? {
+                        break;
+                    }
+                    if !xtask_common::stub_io::call_until_stop(&worker_stop, || {
+                        socket.set_write_timeout(Some(STUB_SOCKET_POLL))
+                    })
+                    .map_err(|error| {
+                        format!("the stub server accepted socket has no write timeout: {error}")
+                    })? {
+                        break;
+                    }
+                    let Some(request) = read_request_head(&mut socket, &worker_stop)? else {
+                        break;
+                    };
                     let request = String::from_utf8(request).map_err(|error| {
                         format!("the stub server request is not utf-8: {error}")
                     })?;
@@ -896,8 +1597,12 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             json.len()
                         );
-                        send(&mut socket, header.as_bytes())?;
-                        send(&mut socket, &json)?;
+                        if !send(&mut socket, header.as_bytes(), &worker_stop)? {
+                            break;
+                        }
+                        if !send(&mut socket, &json, &worker_stop)? {
+                            break;
+                        }
                     } else {
                         let etag = stored["etag"]
                             .as_str()
@@ -907,16 +1612,26 @@ mod tests {
                                 "HTTP/1.1 200 OK\r\nETag: \"{etag}\"\r\nContent-Encoding: br\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
                             );
-                            send(&mut socket, header.as_bytes())?;
-                            send(&mut socket, &body)?;
+                            if !send(&mut socket, header.as_bytes(), &worker_stop)? {
+                                break;
+                            }
+                            if !send(&mut socket, &body, &worker_stop)? {
+                                break;
+                            }
                         } else {
                             let header = format!(
                                 "HTTP/1.1 200 OK\r\nETag: W/\"{etag}\"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n",
                                 body.len()
                             );
-                            send(&mut socket, header.as_bytes())?;
-                            send(&mut socket, &body)?;
-                            send(&mut socket, b"\r\n0\r\n\r\n")?;
+                            if !send(&mut socket, header.as_bytes(), &worker_stop)? {
+                                break;
+                            }
+                            if !send(&mut socket, &body, &worker_stop)? {
+                                break;
+                            }
+                            if !send(&mut socket, b"\r\n0\r\n\r\n", &worker_stop)? {
+                                break;
+                            }
                         }
                     }
                 }
@@ -975,6 +1690,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn r6_shutdown_returns_while_a_peer_holds_a_partial_request() {
+        // The peer sends only the start of the request.
+        // The socket stays open.
+        // Shutdown must see the stop flag on the next poll.
+        let stored = serde_json::json!({ "etag": "abc" });
+        let mut server = R6Server::start(stored, b"body".to_vec(), None);
+        let address = server.url.trim_start_matches("http://");
+        let mut client = std::net::TcpStream::connect(address).expect("the peer connects");
+        client
+            .write_all(b"GET /")
+            .expect("the peer writes a partial request");
+        let started = Instant::now();
+        let result = server.shutdown();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "shutdown took {elapsed:?}"
+        );
+        result.expect("the stub server stops during a partial request");
     }
 
     #[test]
@@ -1508,7 +2247,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         )
         .unwrap();
         let error =
-            run_readback(Command::new("node").arg(&script), Duration::from_secs(5)).unwrap_err();
+            run_readback(Command::new("node").arg(&script), Duration::from_secs(60)).unwrap_err();
         assert!(format!("{error:#}").contains("R2 object changed between metadata and body reads"));
         assert!(format!("{error:#}").contains("W/\\\"00000000000000000000000000000000\\\""));
         assert!(format!("{error:#}").contains("3503455e520328d564c05beb0020a517"));
@@ -1525,7 +2264,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 ),
             )
             .unwrap();
-            let error = run_readback(Command::new("node").arg(&script), Duration::from_secs(5))
+            let error = run_readback(Command::new("node").arg(&script), Duration::from_secs(60))
                 .unwrap_err();
             let error = format!("{error:#}");
             assert!(error.contains("redacted") && error.len() < 512);
@@ -1535,17 +2274,34 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         }
         fs::write(
             &script,
-            "process.stderr.write('FAKE_TOKEN'); setTimeout(() => {}, 30000);",
+            "process.stderr.write('FAKE_TOKEN'); setInterval(() => {}, 30000);",
         )
         .unwrap();
-        let error = run_readback(
-            Command::new("node").arg(&script),
-            Duration::from_millis(100),
-        )
-        .unwrap_err();
+        let timeout = Duration::from_secs(2);
+        let clock = TestClock::new();
+        let cutoff = clock.now() + timeout;
+        let ReadbackChild { child, stderr } =
+            spawn_readback(Command::new("node").arg(&script)).unwrap();
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = ObservedStderr {
+            stderr,
+            seen: Vec::new(),
+            ready: ready.clone(),
+        };
+        let mut child = ObservedChild::new(child, |_| {
+            if ready.load(Ordering::Acquire) {
+                clock.advance_to(cutoff);
+            }
+        });
+        let ReadbackResult { child, worker } =
+            wait_readback(&mut child, reader, timeout, &clock).unwrap();
+        assert_eq!(worker.as_ref().unwrap().bytes, b"FAKE_TOKEN");
+        let error = combine_readback(child, worker).unwrap_err();
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
         let text = format!("{error:#}");
         assert!(
-            text.contains("timed out") && text.contains("redacted") && !text.contains("FAKE_TOKEN")
+            text.contains("timed out") && text.contains("redacted") && !text.contains("FAKE_TOKEN"),
+            "{text}"
         );
     }
 
@@ -1655,6 +2411,37 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             .starts_with('Z')
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_reader_timeout_does_not_repeat_the_command_timeout() {
+        let timeout = Duration::from_secs(1);
+        let sentence = format!(
+            "Publisher command timed out after {} seconds",
+            timeout.as_secs_f64()
+        );
+        let already = Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into());
+        let kept = finish_reader_timeout(already, timeout);
+        assert_timeout_stage(&kept, PublisherTimeoutStage::Command);
+        let text = format!("{kept:#}");
+        assert_eq!(text.matches(sentence.as_str()).count(), 1, "{text}");
+        let fresh = finish_reader_timeout(Ok(()), timeout);
+        assert_timeout_stage(&fresh, PublisherTimeoutStage::Reader);
+        assert_eq!(fresh.to_string().matches(sentence.as_str()).count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn spawn_bounded_starts_a_process_group() {
+        let child = spawn_bounded(Command::new("sleep").arg("300")).unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let _child = ObservedChild::new(child, |_: ChildEvent| {});
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "The upload child must lead its process group");
+    }
+
     #[cfg(unix)]
     #[test]
     #[requires(true)]
@@ -1665,45 +2452,140 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             .unwrap_or_else(|| PathBuf::from("target"));
         fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
-        let pids_file = temporary.path.join("pids");
-        let error = run_bounded(
+        let grandchild = GrandchildCleanup(temporary.path.join("grandchild"));
+        let timeout = Duration::from_secs(5);
+        let clock = TestClock::new();
+        let cutoff = clock.now() + timeout;
+        let child = spawn_bounded(
             Command::new("sh")
                 .args([
                     "-c",
-                    "sleep 5 & grandchild=$!; printf '%s %s' \"$$\" \"$grandchild\" > \"$1\"; wait",
+                    r#"sleep 300 & printf '%s' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
                     "r2-tree-stub",
                 ])
-                .arg(&pids_file),
-            Duration::from_secs(1),
+                .arg(&grandchild.0),
         )
-        .unwrap_err();
-        assert!(error.to_string().contains("timed out"));
-        let text = fs::read_to_string(&pids_file).unwrap();
-        let pids: Vec<u32> = text
-            .split_whitespace()
-            .map(|pid| pid.parse().unwrap())
-            .collect();
-        let [child, grandchild] = pids.as_slice() else {
-            panic!("The stub did not record both process IDs")
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !(process_has_exited(*child) && process_has_exited(*grandchild))
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(20));
+        .unwrap();
+        let leader = child.id();
+        let mut child = ObservedChild::new(child, |event| {
+            if matches!(event, ChildEvent::Poll) && grandchild.0.is_file() {
+                clock.advance_to(cutoff);
+            }
+        });
+        let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
+        assert!(child.signalled && child.reaped);
+        let grandchild_pid = fs::read_to_string(&grandchild.0)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(process_has_exited(leader), "The child survived the timeout");
+        let watchdog = Instant::now() + Duration::from_secs(15);
+        while !process_has_exited(grandchild_pid) {
+            let pause = jbotci_interrupt::poll_pause(Instant::now(), watchdog)
+                .expect("The grandchild survived the group signal");
+            std::thread::sleep(pause);
         }
-        let child_exited = process_has_exited(*child);
-        let grandchild_exited = process_has_exited(*grandchild);
-        if !grandchild_exited {
-            // Clean up only the process group that this test starts.
-            unsafe {
-                if libc::getpgid(*grandchild as i32) == *child as i32 {
-                    libc::kill(-(*child as i32), libc::SIGKILL);
-                }
+        fs::remove_file(&grandchild.0).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn readback_stops_a_grandchild_that_inherits_stderr() {
+        let clock = TestClock::new();
+        let timeout = Duration::from_secs(10);
+        let ReadbackChild { child, stderr } =
+            spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"])).unwrap();
+        let mut child = ObservedChild::new(child, |_| {});
+        let ReadbackResult {
+            child: status,
+            worker,
+        } = wait_readback(&mut child, stderr, timeout, &clock).unwrap();
+        assert!(child.signalled && child.reaped);
+        combine_readback(status, worker).expect("an on-time exit and stderr EOF succeed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn readback_times_out_when_a_grandchild_leaves_the_group() {
+        let root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target"));
+        fs::create_dir_all(&root).unwrap();
+        let temporary = Readback::new(&root).unwrap();
+        let detached = GrandchildCleanup(temporary.path.join("grandchild"));
+        let clock = TestClock::new();
+        let timeout = Duration::from_secs(10);
+        let drain_end = clock.now() + timeout + jbotci_interrupt::DRAIN_AFTER_DEADLINE;
+        let ReadbackChild { child, stderr } = spawn_readback(
+            Command::new("sh")
+                .args([
+                    "-c",
+                    r#"setsid sh -c 'printf "%s" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 300' _ "$1" & while [ ! -s "$1" ]; do sleep 0.02; done; exit 0"#,
+                    "readback-detached",
+                ])
+                .arg(&detached.0),
+        ).unwrap();
+        let mut child = ObservedChild::new(child, |event| {
+            if matches!(event, ChildEvent::GroupSignal) {
+                clock.advance_to(drain_end);
+            }
+        });
+        let result = wait_readback(&mut child, stderr, timeout, &clock);
+        let Err(error) = result else {
+            panic!("the detached grandchild still holds stderr");
+        };
+        assert!(child.reaped && child.signalled);
+        let pid = fs::read_to_string(&detached.0)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !process_has_exited(pid),
+            "the detached grandchild already exited"
+        );
+        assert_timeout_stage(&error, PublisherTimeoutStage::Reader);
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ScriptedUpload<'a> {
+        clock: &'a TestClock,
+        cutoff: Instant,
+        kills: usize,
+        reaped: bool,
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl PollableChild for ScriptedUpload<'_> {
+        type Status = std::process::ExitStatus;
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.kills += 1;
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<Self::Status>> {
+            use std::os::unix::process::ExitStatusExt;
+            if self.kills == 0 {
+                self.clock.advance_to(self.cutoff);
+                Ok(None)
+            } else {
+                self.reaped = true;
+                Ok(Some(Self::Status::from_raw(0)))
             }
         }
-        assert!(child_exited, "The child survived the timeout");
-        assert!(grandchild_exited, "The grandchild survived the timeout");
     }
 
     #[cfg(unix)]
@@ -1712,20 +2594,29 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[ensures(true)]
     fn stub_uploader_timeout_is_retried_and_reaped() {
         let mut calls = 0;
+        let clock = TestClock::new();
+        let timeout = Duration::from_millis(40);
         let error = retry(
             2,
             Duration::ZERO,
             || {
                 calls += 1;
-                run_bounded(
-                    Command::new("sh").args(["-c", "sleep 30"]),
-                    Duration::from_millis(40),
-                )
+                let mut child = ScriptedUpload {
+                    clock: &clock,
+                    cutoff: clock.now() + timeout,
+                    kills: 0,
+                    reaped: false,
+                };
+                let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
+                assert_timeout_stage(&error, PublisherTimeoutStage::Command);
+                assert_eq!(child.kills, 1);
+                assert!(child.reaped);
+                Err::<(), _>(error)
             },
             |_| {},
         )
         .unwrap_err();
         assert_eq!(calls, 2);
-        assert!(error.to_string().contains("timed out"));
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
     }
 }

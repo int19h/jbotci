@@ -57,10 +57,13 @@ vec1.workspace = true
 bityzba = { workspace = true, features = ["contract_scanner"] }
 
 [dev-dependencies]
+base16ct.workspace = true
 futures-channel.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 roxmltree.workspace = true
+tower-http = { workspace = true, features = ["catch-panic"] }
+xtask-common = { workspace = true, features = ["stub_io"] }
 
 [lints]
 workspace = true

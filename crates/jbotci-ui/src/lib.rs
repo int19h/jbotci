@@ -35,12 +35,12 @@ use jbotci_web_core::{
     CuktaWebView, DictionaryTooltipCard, EntryIndex, FAVICON_ASSET_PATH, GIMFIHI_MAX_COUNT,
     GIMFIHI_MAX_WEIGHT, GIMFIHI_MIN_WEIGHT, GentufaBlock, GentufaBlocksLayout,
     GentufaBracketFragment, GentufaCell, GentufaError, GentufaScript, GentufaSuccess,
-    GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions, GentufaWebRequest, GentufaWebResult,
-    GentufaWebState, GentufaWebViewMode, GimfihiCandidate, GimfihiOutput, GimfihiPreset,
-    GimfihiPresetOption, GimfihiScorer, GimfihiWebResult, GimfihiWebSource, GimfihiWebState,
-    GismuShape, MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData, RafsiCandidate,
-    RafsiClaimKind, ReferenceLabel, ReferenceMarker, ReferenceMarkerRole, ReferenceTooltip,
-    ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
+    GentufaTextOutput, GentufaTreeGuide, GentufaTreeRow, GentufaWebOptions, GentufaWebRequest,
+    GentufaWebResult, GentufaWebState, GentufaWebViewMode, GimfihiCandidate, GimfihiOutput,
+    GimfihiPreset, GimfihiPresetOption, GimfihiScorer, GimfihiWebResult, GimfihiWebSource,
+    GimfihiWebState, GismuShape, MANIFEST_ASSET_PATH, PageMeta, RafsiAvailabilityData,
+    RafsiCandidate, RafsiClaimKind, ReferenceLabel, ReferenceMarker, ReferenceMarkerRole,
+    ReferenceTooltip, ReferenceTooltipInline, ReferenceTooltipInlineData, ReferenceTooltipRow,
     VLACKU_WEB_DEFAULT_COUNT, VLACKU_WEB_MAX_COUNT, VlackuCompositionPiece,
     VlackuCompositionPieceKind, VlackuDictionaryCountNode, VlackuDictionaryInfo, VlackuInline,
     VlackuInlineData, VlackuJvozbaItem, VlackuJvozbaItemKind, VlackuJvozbaMode, VlackuJvozbaOutput,
@@ -143,6 +143,7 @@ const _: Asset = asset!(
     AssetOptions::js().with_module(true).with_hash_suffix(false)
 );
 // The embedding worker imports these dynamically, so keep explicit asset pins for Dioxus.
+// Dioxus 0.7.10 still discovers registered assets, not arbitrary dynamic JavaScript imports.
 const ORT_WASM_MIN_MJS: Asset = asset!("/assets/ort/ort.wasm.min.mjs");
 const ORT_WASM_SIMD_THREADED_MJS: Asset = asset!("/assets/ort/ort-wasm-simd-threaded.mjs");
 const ORT_WASM_SIMD_THREADED_WASM: Asset = asset!("/assets/ort/ort-wasm-simd-threaded.wasm");
