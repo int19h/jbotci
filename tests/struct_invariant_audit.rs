@@ -8,6 +8,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-interrupt/src/clock.rs:SystemClock",
+        "The OS clock adapter holds no state.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:TokioClock",
+        "Any captured Tokio handle identifies a source of time.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/transport.rs:DiscordSender",
+        "The sender holds its HTTP client and can hold a script in tests.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:DeadlineScript",
+        "The script records requests and holds optional response gates. Any sequence is valid.",
+    ),
+    (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
         "The fixture uses a validated model key and a nonzero backend dimension. Any index path can produce a normal load error.",
     ),
