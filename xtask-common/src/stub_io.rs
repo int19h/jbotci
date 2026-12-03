@@ -552,6 +552,7 @@ impl StopOnceChild {
             &mut self.child,
             std::time::Instant::now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
             false,
+            &jbotci_interrupt::SystemClock,
         ))
     }
 }

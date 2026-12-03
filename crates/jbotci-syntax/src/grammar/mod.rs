@@ -32,6 +32,8 @@ use crate::{
     SyntaxWarning, Token, WithIndicators, WithIndicatorsData,
 };
 
+mod trace_filters;
+pub(crate) use trace_filters::trace_filter_registry;
 mod baseline_quantifier;
 mod baseline_relative;
 mod baseline_tag;
@@ -3993,7 +3995,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
     #[requires(true)]
     #[ensures(true)]
     fn on_token(&mut self, token: &Token, span: SimpleSpan) {
-        if !self.trace_should_record(TraceLevel::Primitives, "token") {
+        if !self.trace_should_record(TraceLevel::Primitives, TraceEventKind::Token.name()) {
             return;
         }
         // The span that `next` read this token with: the full `SpannedToken`
@@ -4002,7 +4004,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Token,
-            "token",
+            TraceEventKind::Token.name(),
             span.start,
             span.end,
             || Some(trace_word_label(token)),
@@ -4024,7 +4026,8 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
                     completed_recovery_boundary_location: trial.completed_boundary_location,
                 })
             }),
-            trace_save: self.trace_should_record(TraceLevel::Primitives, "save"),
+            trace_save: self
+                .trace_should_record(TraceLevel::Primitives, TraceEventKind::Save.name()),
         }
     }
 
@@ -4035,7 +4038,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
             self.trace_event(
                 TraceLevel::Primitives,
                 TraceEventKind::Save,
-                "save",
+                TraceEventKind::Save.name(),
                 0,
                 0,
                 || None,
@@ -4044,7 +4047,7 @@ impl<'tokens> Inspector<'tokens> for ParserState<'tokens> {
         self.trace_event(
             TraceLevel::Primitives,
             TraceEventKind::Rewind,
-            "rewind",
+            TraceEventKind::Rewind.name(),
             0,
             0,
             || None,
@@ -4351,15 +4354,18 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         parse_stop(&options.cancellation, None),
         ParseStop::Cancelled
     ) {
+        // No retry ran, so interruption keeps the strict attempt report.
         return SyntaxRecoveryParseAttempt {
             result: new!(SyntaxRecoveryParse::Interrupted),
             trace: strict_attempt.trace,
         };
     }
     if let Ok(parsed) = strict_attempt.result {
+        // Strict success wins because recovery is unnecessary.
         return valid_syntax_recovery_attempt(parsed, &tokens, options, strict_attempt.trace);
     }
 
+    // The checkpoint-producing retry replaces the failed strict report.
     let tracked_attempt =
         generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options);
     let data!(
@@ -4373,6 +4379,7 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         parse_stop(&options.cancellation, None),
         ParseStop::Cancelled
     ) {
+        // The tracked retry now owns the report, even when it stops.
         return SyntaxRecoveryParseAttempt {
             result: new!(SyntaxRecoveryParse::Interrupted),
             trace,
@@ -4692,6 +4699,7 @@ fn recover_after_strict_failure(
                                         continuation_expectations
                                     };
                                 recovery_session.clear_memo();
+                                // This selected success supplies the report for the returned tree.
                                 return recovered_success(
                                     parsed,
                                     &errors,
@@ -4700,6 +4708,7 @@ fn recover_after_strict_failure(
                                     continuation_sentinel_index.is_some(),
                                 );
                             }
+                            // Keep the report with its saved success, even while later trials run.
                             if exact_position_success.is_none() {
                                 exact_position_success = Some(new!(RecoverySuccessTrial {
                                     parsed,
@@ -4752,6 +4761,7 @@ fn recover_after_strict_failure(
                                 );
                                 rejected_exact_sites.push(directive);
                             }
+                            // A rejected trial for this error replaces the report held so far.
                             trace = attempt_trace;
                         }
                     }
@@ -4815,6 +4825,7 @@ fn recover_after_strict_failure(
                 continuation_expectations
             };
             recovery_session.clear_memo();
+            // The saved success wins, so its report replaces later rejected reports.
             return recovered_success(
                 parsed,
                 &errors,
@@ -4884,6 +4895,7 @@ fn recover_after_strict_failure(
                 .expect("the per-statement recovery error count does not overflow");
         }
         failure = next_failure;
+        // This trial supplies the report when recovery moves to the next error.
         trace = progress_trace;
         if trial_reached_continuation_cut {
             continuation_cut_reached = true;
@@ -4927,11 +4939,13 @@ fn recover_after_strict_failure(
         ParseStop::Cancelled => cancelled = true,
         ParseStop::Continue => {}
     }
+    // Recovery interruption returns the report held before the interrupted trial.
     if cancelled && !continuation_time_limit_exhausted {
         return new!(RecoveryParseOutcome::Interrupted { trace });
     }
 
     recovery_session.clear_memo();
+    // The last pass can replace the report only by returning a successful parse.
     let parse_tree = degraded_recovered_text(&tokens, source, &errors);
     if !continuation_time_limit_exhausted
         && continuation_time_limit.is_none()
@@ -5299,6 +5313,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
             return None;
         }
         let RecoveryTrialClassification::AcceptedSuccess { trial, .. } = classification else {
+            // Only a complete recovery in this pass can supply a new report.
             continue;
         };
         if trial.directives == trial_directives {
@@ -5334,6 +5349,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
                     Vec::new()
                 };
             recovery_session.clear_memo();
+            // This last pass supplies the selected report and tree together.
             return Some(recovered_success(
                 parsed,
                 errors,
@@ -11760,3 +11776,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod trace_selection_tests;

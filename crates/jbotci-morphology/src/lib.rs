@@ -45,6 +45,7 @@ mod lujvo;
 mod segment;
 mod surface;
 mod syntax_eq;
+mod trace;
 pub mod tree;
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
@@ -157,28 +158,10 @@ impl StringEnumMetadata for Selmaho {
     }
 }
 
-pub const MORPHOLOGY_TRACE_FILTERS: &[&str] = &[
-    "morphology",
-    "segment",
-    "digit sequence",
-    "LOhU quote",
-    "ZOI quote",
-    "single-word quote",
-    "ZO quote",
-    "FAhO",
-    "BU attachment",
-    "SI erasure",
-    "SA erasure",
-    "SU erasure",
-    "ZEI lujvo",
-    "word",
-    "CMAVO",
-    "CMAVO prefix",
-    "GISMU",
-    "LUJVO",
-    "FUHIVLA",
-    "CMEVLA",
-];
+/// Recorded morphology labels and the entry points that emit them.
+pub static MORPHOLOGY_TRACE_FILTERS: std::sync::LazyLock<
+    Vec<jbotci_diagnostics::TraceFilterRegistration>,
+> = std::sync::LazyLock::new(trace::registry);
 
 /// Latin letters and marks that stand for the Lojban apostrophe.
 ///
@@ -380,6 +363,13 @@ impl RecoveredMorphologySegmentation {
     }
 }
 
+/// A morphology result with one selected attempt's trace.
+///
+/// Strict segmentation splits the input into words. The strict attempt
+/// supplies the report if segmentation and dialect application succeed, or
+/// if strict segmentation is interrupted. If either step fails for another
+/// reason, a fresh segmentation attempt with recovery supplies the report.
+/// That attempt also supplies the report if recovery is interrupted.
 #[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
 #[derive(Debug, Clone)]
 pub struct RecoveredMorphologySegmentAttempt {
@@ -2731,6 +2721,7 @@ pub fn segment_words_with_modifiers(input: &str) -> Result<Vec<WordLike>, Morpho
     )
 }
 
+/// Segment words with recovery and return the segmentation result.
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_with_modifiers_recovered(input: &str) -> RecoveredMorphologySegmentation {
@@ -3025,6 +3016,9 @@ pub fn segment_words_with_modifiers_with_options_and_source_id_attempt(
     })
 }
 
+/// Segment words with recovery and return the segmentation result.
+/// See [`segment_words_with_modifiers_recovered_with_options_and_source_id_attempt`]
+/// to get the selected attempt report with the result.
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_with_modifiers_recovered_with_options_and_source_id(
@@ -3039,6 +3033,8 @@ pub fn segment_words_with_modifiers_recovered_with_options_and_source_id(
     .result
 }
 
+/// Segment words strictly, then start a fresh attempt with recovery if needed.
+/// The returned trace follows the rules on [`RecoveredMorphologySegmentAttempt`].
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(

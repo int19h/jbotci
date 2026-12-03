@@ -6,7 +6,8 @@
 //
 // Fetch, compile, instantiate, or main can fail before that call.
 // A panic or a trap is the same kind of failure.
-// The Dioxus glue drops the promise for that work.
+// The dx 0.7.10 glue still drops the promise for that work.
+// The 0.7.10 hotpatch fix (#5720) does not change web module initialization.
 // Nothing else handles the rejection.
 // This file listens for unhandledrejection during the import window.
 // Before the ready call, only module startup runs in the worker.

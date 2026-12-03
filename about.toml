@@ -36,7 +36,8 @@ ignore-dev-dependencies = true
 # cargo-about 0.9.1 can directly ignore unpublished workspace crates. The
 # Markdown template filters the remaining first-party workspace crates while
 # retaining the vendored third-party llama-cpp-sys-4 workspace member. It also
-# excludes exact package versions reachable only from non-shipped workspace
-# tooling, as verified against the CLI, server, and app/web artifact roots.
+# excludes exact package versions outside the CLI, server, and app artifact graphs.
+# Regenerate with cargo about generate --locked --workspace
+# --features jbotci-app/web,jbotci-app/native-desktop about.hbs.
 [private]
 ignore = true

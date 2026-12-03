@@ -54,7 +54,7 @@ pub(super) fn pa_word<'tokens>() -> BoxedParser<'tokens, Token> {
 pub(super) fn relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
     token_matching(
         "selbri word",
-        "SELBRI WORD",
+        SyntaxWordCategory::SelbriWord.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(
             SyntaxWordCategory::SelbriWord,
         ))],
@@ -67,7 +67,7 @@ pub(super) fn relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
 pub(super) fn cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
     token_matching(
         "CMEVLA",
-        "CMEVLA",
+        SyntaxWordCategory::Cmevla.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(
             SyntaxWordCategory::Cmevla
         ))],

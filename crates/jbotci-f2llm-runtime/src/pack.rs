@@ -1,7 +1,6 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, requires};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{ArtifactManifestDigest, ArtifactPath, Sha256Digest, WEB_VECTOR_PACK_SCHEMA_VERSION};
 
@@ -309,7 +308,7 @@ pub struct WebVectorPackManifestV2 {
             .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
 )]
 pub fn short_hash(digest: &Sha256Digest) -> String {
-    format!("{:x}", Sha256::digest(digest.as_str().as_bytes()))[..12].to_owned()
+    Sha256Digest::of_bytes(digest.as_str().as_bytes()).as_str()[..12].to_owned()
 }
 
 /// Derives the D2 artifact-identity segment from exact published manifest bytes.

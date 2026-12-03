@@ -188,7 +188,9 @@ impl Sha256Digest {
     #[requires(true)]
     #[ensures(ret.len() == 64)]
     pub fn of_bytes(bytes: &[u8]) -> Self {
-        new!(Sha256Digest(format!("{:x}", Sha256::digest(bytes))))
+        new!(Sha256Digest(base16ct::lower::encode_string(
+            &Sha256::digest(bytes)
+        )))
     }
 
     #[requires(true)]

@@ -39,7 +39,7 @@ The executable is written to `target/release/jbotci` (or
 `target/release/jbotci.exe` on Windows).
 
 The CLI 0.3.0 release workflow uses Rust 1.100.0 for all five targets.
-The minimum supported Rust version remains 1.95.
+The minimum supported Rust version is 1.96, as required by math-core 0.9.0.
 
 ## Screenshots
 
@@ -76,8 +76,11 @@ cargo xtask render-docker-build
 cargo xtask render-docker-run --engine podman
 ```
 
-Use the web release wrappers instead of raw `dx` release commands while Dioxus
-0.7.x needs `--debug-symbols=false` to avoid the wasm-opt DWARF abort.
+Use Dioxus CLI 0.7.10 with the 0.7.10 libraries.
+CLI 0.7.11 is a CLI-only release, but its version check reports this library pair as incompatible.
+Use the web release wrappers instead of raw `dx` release commands.
+CLI 0.7.10 still needs `--debug-symbols=false` to avoid the wasm-opt DWARF abort.
+Its [hotpatch fix](https://github.com/DioxusLabs/dioxus/pull/5720) does not change the web compilation pipeline.
 
 `dist-server` produces the Dioxus server bundle shape used for deployment:
 `<out>/server` plus `<out>/public`. The Render Docker path builds that bundle
