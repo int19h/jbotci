@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use bityzba::{contract_trait, ensures, invariant, requires};
+use bityzba::{contract_trait, invariant, requires};
 
 /// Every sample from one clock must use the same timeline.
 #[contract_trait]

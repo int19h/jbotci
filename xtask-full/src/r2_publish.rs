@@ -2444,7 +2444,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
         assert_timeout_stage(&error, PublisherTimeoutStage::Command);
         assert!(child.signalled && child.reaped);
-        let text = fs::read_to_string(pids_file).unwrap();
+        let text = fs::read_to_string(&pids_file).unwrap();
         let pids: Vec<u32> = text
             .split_whitespace()
             .map(|pid| pid.parse().unwrap())
