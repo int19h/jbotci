@@ -211,10 +211,7 @@ fn construct_tuple_struct(
         )
         .to_compile_error();
     }
-    let arg = args
-        .pop()
-        .expect("single tuple field argument")
-        .into_value();
+    let arg = args.pop().expect("single tuple field argument");
     match mode {
         ConstructionMode::Panicking => quote! {
             #type_path::__bityzba_from_tuple_field(#arg)

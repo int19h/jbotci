@@ -12,7 +12,8 @@ publish = false
 [features]
 app = []
 expensive_contracts = []
-# Dioxus chooses the first default-member binary before applying platform flags.
+# dx 0.7.10 still chooses the first default-member binary before applying platform flags.
+# Upstream #5720 fixes hotpatch crate naming, not target selection.
 # Keep `web` as the only renderer-named feature so bare `dx build` infers web;
 # explicit desktop/mobile flags can still select features that enable those Dioxus renderers.
 web = ["app", "dioxus/web", "jbotci-ui/web"]

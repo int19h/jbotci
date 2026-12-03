@@ -14,6 +14,7 @@ use crate::segment::{
     next_non_comma_index, parse_explicit_stress_nucleus_end, starts_with_nucleus,
     syllable_has_explicit_stress, text_chars,
 };
+use crate::trace::MorphologyTraceLabel;
 use crate::{
     Cmavo, ExpectedWordDetailKind, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
     MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
@@ -340,11 +341,11 @@ enum SegmentMode {
 
 impl SegmentMode {
     #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    fn trace_label(self) -> &'static str {
+    #[ensures(true)]
+    fn trace_label(self) -> MorphologyTraceLabel {
         match self {
-            Self::Morphology => "segment",
-            Self::Display => "display segment",
+            Self::Morphology => MorphologyTraceLabel::Segment,
+            Self::Display => MorphologyTraceLabel::DisplaySegment,
         }
     }
 
@@ -488,7 +489,7 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_attempt(mut self) -> MorphologySegmentAttempt {
-        self.trace_step(TraceLevel::Top, "morphology", 0, 0, || None);
+        self.trace_step(TraceLevel::Top, MorphologyTraceLabel::Strict, 0, 0, || None);
         let result = self.segment_words();
         self.push_ignored_characters_advice();
         let trace = self.trace.finish();
@@ -502,7 +503,13 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_recovered_attempt(mut self) -> RecoveredMorphologySegmentAttempt {
-        self.trace_step(TraceLevel::Top, "morphology recovered", 0, 0, || None);
+        self.trace_step(
+            TraceLevel::Top,
+            MorphologyTraceLabel::Recovered,
+            0,
+            0,
+            || None,
+        );
         let result = self.segment_words_recovered();
         let trace = self.trace.finish();
         new!(RecoveredMorphologySegmentAttempt { result, trace })
@@ -536,7 +543,9 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_display_attempt(mut self) -> MorphologySegmentAttempt {
-        self.trace_step(TraceLevel::Top, "morphology display", 0, 0, || None);
+        self.trace_step(TraceLevel::Top, MorphologyTraceLabel::Display, 0, 0, || {
+            None
+        });
         let result = self.segment_display();
         self.push_ignored_characters_advice();
         let trace = self.trace.finish();
@@ -881,7 +890,7 @@ impl<'a> Segmenter<'a> {
     fn trace_step(
         &mut self,
         level: TraceLevel,
-        label: &str,
+        label: MorphologyTraceLabel,
         start: usize,
         end: usize,
         detail: impl FnOnce() -> Option<String>,
@@ -891,7 +900,7 @@ impl<'a> Segmenter<'a> {
         self.trace.record_with_detail(
             level,
             TraceEventKind::MorphologyStep,
-            label,
+            label.name(),
             byte_start,
             byte_end,
             detail,
@@ -902,7 +911,7 @@ impl<'a> Segmenter<'a> {
     #[ensures(true)]
     fn trace_failure(
         &mut self,
-        label: &str,
+        label: MorphologyTraceLabel,
         start: usize,
         end: usize,
         detail: impl FnOnce() -> Option<String>,
@@ -912,7 +921,7 @@ impl<'a> Segmenter<'a> {
         self.trace.record_with_detail(
             TraceLevel::Top,
             TraceEventKind::MorphologyFailure,
-            label,
+            label.name(),
             byte_start,
             byte_end,
             detail,
@@ -924,11 +933,11 @@ impl<'a> Segmenter<'a> {
     fn trace_slice_detail(
         &self,
         level: TraceLevel,
-        label: &str,
+        label: MorphologyTraceLabel,
         start: usize,
         end: usize,
     ) -> Option<String> {
-        if self.trace.should_record(level, label) {
+        if self.trace.should_record(level, label.name()) {
             Some(self.slice(start, end).to_owned())
         } else {
             None
@@ -1009,13 +1018,13 @@ impl<'a> Segmenter<'a> {
             if self.is_digit_sequence_candidate(self.index, candidate_end) {
                 let detail = self.trace_slice_detail(
                     TraceLevel::Detailed,
-                    "digit sequence",
+                    MorphologyTraceLabel::Digits,
                     self.index,
                     candidate_end,
                 );
                 self.trace_step(
                     TraceLevel::Detailed,
-                    "digit sequence",
+                    MorphologyTraceLabel::Digits,
                     self.index,
                     candidate_end,
                     move || detail,
@@ -1043,7 +1052,7 @@ impl<'a> Segmenter<'a> {
             if matches!(word.as_data(), data!(WordLike::ReplacementQuote { .. })) {
                 self.trace_step(
                     TraceLevel::Detailed,
-                    "replacement quote",
+                    MorphologyTraceLabel::Replacement,
                     start,
                     self.index,
                     || None,
@@ -1054,7 +1063,7 @@ impl<'a> Segmenter<'a> {
         if quote_opener_kind == Some(QuoteOpenerKind::QuotedWords) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "LOhU quote",
+                MorphologyTraceLabel::Lohu,
                 start,
                 self.index,
                 || None,
@@ -1062,15 +1071,19 @@ impl<'a> Segmenter<'a> {
             return self.lohu_quote(word);
         }
         if quote_opener_kind == Some(QuoteOpenerKind::DelimitedNonLojban) {
-            self.trace_step(TraceLevel::Detailed, "ZOI quote", start, self.index, || {
-                None
-            });
+            self.trace_step(
+                TraceLevel::Detailed,
+                MorphologyTraceLabel::Zoi,
+                start,
+                self.index,
+                || None,
+            );
             return self.zoi_quote(word);
         }
         if quote_opener_kind == Some(QuoteOpenerKind::SingleWord) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "single-word quote",
+                MorphologyTraceLabel::SingleWord,
                 start,
                 self.index,
                 || None,
@@ -1079,9 +1092,9 @@ impl<'a> Segmenter<'a> {
         }
         if quote_opener_kind == Some(QuoteOpenerKind::ParsedWord) {
             let trace_label = if word_cmavo == Some(Cmavo::Zo) {
-                "ZO quote"
+                MorphologyTraceLabel::Zo
             } else {
-                "MAhOI quote"
+                MorphologyTraceLabel::Mahoi
             };
             self.trace_step(TraceLevel::Detailed, trace_label, start, self.index, || {
                 None
@@ -1089,7 +1102,13 @@ impl<'a> Segmenter<'a> {
             return self.parsed_word_quote(word);
         }
         if mode.consumes_faho() && word_cmavo == Some(Cmavo::Faho) {
-            self.trace_step(TraceLevel::Detailed, "FAhO", start, self.index, || None);
+            self.trace_step(
+                TraceLevel::Detailed,
+                MorphologyTraceLabel::Faho,
+                start,
+                self.index,
+                || None,
+            );
             if self.source_spans.is_some() {
                 self.faho_terminator = word.source_spans().into_iter().next().cloned();
             }
@@ -1163,7 +1182,7 @@ impl<'a> Segmenter<'a> {
         if token_cmavo == Some(Cmavo::Bu) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "BU attachment",
+                MorphologyTraceLabel::Bu,
                 self.index,
                 self.index,
                 || None,
@@ -1174,7 +1193,7 @@ impl<'a> Segmenter<'a> {
         if token_cmavo == Some(Cmavo::Si) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "SI erasure",
+                MorphologyTraceLabel::Si,
                 self.index,
                 self.index,
                 || None,
@@ -1188,7 +1207,7 @@ impl<'a> Segmenter<'a> {
         if token_cmavo == Some(Cmavo::Sa) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "SA erasure",
+                MorphologyTraceLabel::Sa,
                 self.index,
                 self.index,
                 || None,
@@ -1198,7 +1217,7 @@ impl<'a> Segmenter<'a> {
         if token_cmavo == Some(Cmavo::Su) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "SU erasure",
+                MorphologyTraceLabel::Su,
                 self.index,
                 self.index,
                 || None,
@@ -1209,7 +1228,7 @@ impl<'a> Segmenter<'a> {
         if token_cmavo == Some(Cmavo::Zei) {
             self.trace_step(
                 TraceLevel::Detailed,
-                "ZEI lujvo",
+                MorphologyTraceLabel::Zei,
                 self.index,
                 self.index,
                 || None,
@@ -1246,7 +1265,7 @@ impl<'a> Segmenter<'a> {
             self.index = end;
             self.trace_step(
                 TraceLevel::Top,
-                word_kind_trace_label(kind),
+                MorphologyTraceLabel::WordKind { kind },
                 start,
                 end,
                 || Some(raw.to_owned()),
@@ -1266,9 +1285,12 @@ impl<'a> Segmenter<'a> {
         if let Some((invalid_index, invalid_char)) =
             self.first_invalid_word_char(start, candidate_end)
         {
-            self.trace_failure("word", invalid_index, invalid_index + 1, || {
-                Some(format!("unsupported character `{invalid_char}`"))
-            });
+            self.trace_failure(
+                MorphologyTraceLabel::Failure,
+                invalid_index,
+                invalid_index + 1,
+                || Some(format!("unsupported character `{invalid_char}`")),
+            );
             return Err(self.invalid_span_with_detail(
                 MorphologyErrorKind::InvalidCharacter,
                 invalid_index,
@@ -1279,7 +1301,7 @@ impl<'a> Segmenter<'a> {
         }
         let normalized = crate::segment::normalize_word_with_options(raw, self.options);
         if normalized.is_empty() {
-            self.trace_failure("word", start, error_end, || {
+            self.trace_failure(MorphologyTraceLabel::Failure, start, error_end, || {
                 Some("no valid morphology characters".to_owned())
             });
             return Err(self.invalid_span(
@@ -1301,7 +1323,12 @@ impl<'a> Segmenter<'a> {
         // `error_end` is already the trimmed candidate. `failed_at` is `start`
         // or an index strictly inside that span, so the span cannot be empty.
         let error = self.invalid_word_error(error_start, error_end);
-        self.trace_failure("word", error_start, error_end, || Some(error.to_string()));
+        self.trace_failure(
+            MorphologyTraceLabel::Failure,
+            error_start,
+            error_end,
+            || Some(error.to_string()),
+        );
         Err(error)
     }
 
@@ -3377,18 +3404,6 @@ impl<'a> Segmenter<'a> {
         end: usize,
     ) -> Option<MorphologyContext> {
         (start < end).then(|| MorphologyContext::new(kind, start, end))
-    }
-}
-
-#[requires(true)]
-#[ensures(!ret.is_empty())]
-fn word_kind_trace_label(kind: WordKind) -> &'static str {
-    match kind {
-        WordKind::Cmavo => "CMAVO",
-        WordKind::Gismu => "GISMU",
-        WordKind::Lujvo => "LUJVO",
-        WordKind::Fuhivla => "FUHIVLA",
-        WordKind::Cmevla => "CMEVLA",
     }
 }
 

@@ -43,7 +43,7 @@ use super::request::{BuildTag, PublishedRequest, Revision, Snowflake};
 use super::schema::{CommandDecodeError, decode_command};
 use super::transport::{DiscordApi, InteractionToken, TransportError};
 use crate::ToolServices;
-use crate::work::{WorkGovernor, WorkKeepalive};
+use crate::work::{WorkError, WorkGovernor, WorkKeepalive};
 
 /// How long opening a form may take. Discord drops an interaction that is not
 /// answered within three seconds, and only an immediate answer can be a form.
@@ -1215,9 +1215,8 @@ impl DiscordService {
                     .ok_or(StateError::NoSettings)?;
                 let api = self.api.clone();
                 let bytes = self
-                    .governor
-                    .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                        api.fetch_attachment(&url, SOURCE_ATTACHMENT_CAP, remaining_at(deadline))
+                    .run_discord_request(deadline, keepalive, move |remaining| {
+                        api.fetch_attachment(&url, SOURCE_ATTACHMENT_CAP, remaining)
                     })
                     .await
                     .map_err(|_| StateError::SourceUnavailable)?
@@ -1267,12 +1266,11 @@ impl DiscordService {
         let application_id = target.application_id.clone();
         let token = target.token.clone();
         match self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 // What is left is measured where the call is made, not where
                 // it was queued: time spent waiting for a lane belongs to the
                 // same deadline and must not be granted twice.
-                api.get_original(&application_id, &token, remaining_at(deadline))
+                api.get_original(&application_id, &token, remaining)
             })
             .await
         {
@@ -1297,9 +1295,8 @@ impl DiscordService {
         let token = target.token.clone();
         let payload = payload.clone();
         match self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                api.edit_original(&application_id, &token, &payload, remaining_at(deadline))
+            .run_discord_request(deadline, keepalive, move |remaining| {
+                api.edit_original(&application_id, &token, &payload, remaining)
             })
             .await
         {
@@ -1410,14 +1407,8 @@ impl DiscordService {
         let api = self.api.clone();
         let target = target.clone();
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
-                api.create_refusal_followup(
-                    &target.application_id,
-                    &target.token,
-                    code,
-                    remaining_at(deadline),
-                )
+            .run_discord_request(deadline, keepalive, move |remaining| {
+                api.create_refusal_followup(&target.application_id, &target.token, code, remaining)
             })
             .await;
     }
@@ -1446,13 +1437,12 @@ impl DiscordService {
         let api = self.api.clone();
         let target_owned = target.clone();
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 api.edit_original_refusal(
                     &target_owned.application_id,
                     &target_owned.token,
                     code,
-                    remaining_at(deadline),
+                    remaining,
                 )
             })
             .await;
@@ -1511,8 +1501,7 @@ impl DiscordService {
             }
         };
         let _ = self
-            .governor
-            .run_fetch_keeping(deadline, keepalive, move |_cancellation| {
+            .run_discord_request(deadline, keepalive, move |remaining| {
                 api.create_ephemeral_followup(
                     &application_id,
                     &token,
@@ -1520,10 +1509,34 @@ impl DiscordService {
                     detail
                         .as_ref()
                         .map(|bytes| (PRIVATE_DETAIL_FILENAME, bytes.as_slice())),
-                    remaining_at(deadline),
+                    remaining,
                 )
             })
             .await;
+    }
+
+    /// Time in the queue counts against the budget for the send.
+    /// If the budget expires after the job starts, skip the send.
+    /// The fetch lane reports that case as `WorkError::TimedOut`.
+    #[requires(true)]
+    #[ensures(true)]
+    async fn run_discord_request<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        keepalive: Option<WorkKeepalive>,
+        request: impl FnOnce(Duration) -> Result<T, TransportError> + Send + 'static,
+    ) -> Result<Result<T, TransportError>, WorkError> {
+        let clock = crate::execution::TokioClock::capture();
+        self.governor
+            .run_fetch_keeping(deadline, keepalive, move |_| {
+                let now = jbotci_interrupt::Clock::now(&clock);
+                let remaining = jbotci_interrupt::remaining_before(now, deadline.into_std())
+                    .ok_or(WorkError::WaitTimedOut {
+                        lane: crate::work::WorkLane::Fetch,
+                    })?;
+                Ok(request(remaining))
+            })
+            .await?
     }
 }
 
@@ -1582,15 +1595,6 @@ fn private_note(
         return Err(jbotci_output::budget::OutputLimitError { limit });
     }
     Ok((content, Some(detail)))
-}
-
-/// What is left of one absolute deadline. Called from inside the admitted
-/// worker so that waiting in the queue and talking to Discord share a single
-/// budget rather than each being given the whole of it.
-#[requires(true)]
-#[ensures(true)]
-fn remaining_at(deadline: Instant) -> Duration {
-    deadline.saturating_duration_since(Instant::now())
 }
 
 /// What running work holds onto for as long as it actually runs, whoever is
@@ -2111,6 +2115,113 @@ mod tests {
     const APPLICATION: &str = "111111111111111111";
     const MESSAGE: &str = "999999999999999999";
 
+    #[invariant(!timeout.is_zero())]
+    #[derive(Debug, Clone)]
+    struct DeadlineSend {
+        method: ureq::http::Method,
+        timeout: Duration,
+        content: Option<String>,
+    }
+
+    #[invariant(true)]
+    #[derive(Debug, Default)]
+    struct DeadlineScript {
+        sends: Mutex<Vec<DeadlineSend>>,
+        sent: tokio::sync::Notify,
+        patch: Mutex<Option<mpsc::Receiver<()>>>,
+        followup: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl DeadlineScript {
+        #[requires(true)]
+        #[ensures(ret.iter().all(|send| send.method == *method))]
+        fn sends(&self, method: &ureq::http::Method) -> Vec<DeadlineSend> {
+            self.sends
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|send| send.method == *method)
+                .cloned()
+                .collect()
+        }
+
+        #[requires(true)]
+        #[ensures(ret.method == method)]
+        async fn first_send(&self, method: ureq::http::Method) -> DeadlineSend {
+            loop {
+                let sent = self.sent.notified();
+                if let Some(send) = self.sends(&method).into_iter().next() {
+                    return send;
+                }
+                sent.await;
+            }
+        }
+    }
+
+    #[bityzba::contract_trait]
+    impl super::super::transport::DiscordScript for DeadlineScript {
+        fn send(
+            &self,
+            method: ureq::http::Method,
+            timeout: Duration,
+            bytes: &[u8],
+        ) -> ureq::http::Response<ureq::Body> {
+            use ureq::http::Method;
+            let (reply, gate, content) = match method {
+                Method::GET => (
+                    json!({ "id": MESSAGE, "components": [], "attachments": [] }),
+                    None,
+                    None,
+                ),
+                Method::PATCH => (
+                    json!({ "id": MESSAGE }),
+                    self.patch.lock().unwrap().take(),
+                    None,
+                ),
+                Method::POST => {
+                    let payload: Value = serde_json::from_slice(bytes).unwrap();
+                    let content = payload["content"].as_str().unwrap().to_owned();
+                    (
+                        json!({ "id": "1" }),
+                        self.followup.lock().unwrap().take(),
+                        Some(content),
+                    )
+                }
+                _ => panic!("unexpected method {method}"),
+            };
+            self.sends.lock().unwrap().push(new!(DeadlineSend {
+                method,
+                timeout,
+                content
+            }));
+            self.sent.notify_one();
+            if let Some(gate) = gate {
+                let _ = gate.recv();
+            }
+            ureq::http::Response::new(ureq::Body::builder().data(reply.to_string().into_bytes()))
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deadline_service(
+        policy: crate::ServerPolicy,
+        script: Arc<DeadlineScript>,
+    ) -> Arc<DiscordService> {
+        let config = new!(DiscordConfig {
+            public_key: "00".repeat(32),
+            api_base: "http://127.0.0.1:1".to_owned(),
+            public_base_url: "https://jbotci.app".to_owned(),
+        });
+        let tools = ToolServices::with_worker_and_execution(
+            crate::execution::ServerExecution::new(policy),
+            || |_job| panic!("Discord delivery tests do not dispatch embedding jobs"),
+        );
+        let service = DiscordService::new(config, tools);
+        let api = service.api.clone().with_script(script);
+        Arc::new(service.with_data(data! { api: api }))
+    }
+
     /// What the fake Discord does with the next write.
     #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2125,7 +2236,6 @@ mod tests {
         AppliedThenLost,
         /// The write is lost, and nothing changes.
         LostAndNotApplied,
-        Stall,
         /// Publish the page, then wait for the test to release its response.
         AppliedThenHeld,
     }
@@ -2137,15 +2247,9 @@ mod tests {
         reads: Mutex<VecDeque<Reply>>,
         writes: Mutex<VecDeque<Reply>>,
         recorded: Mutex<Vec<(String, Value)>>,
-        followup_times: Mutex<Vec<Instant>>,
-        stall_followup: std::sync::atomic::AtomicBool,
         replacement: Mutex<Option<Value>>,
         held_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
-        patch_started: tokio::sync::Notify,
         patch_applied: tokio::sync::Notify,
-        release_stalled_patch: tokio::sync::Notify,
-        followup_started: tokio::sync::Notify,
-        release_stalled_followup: tokio::sync::Notify,
     }
 
     /// A route that panics inside the handler.
@@ -2491,8 +2595,7 @@ mod tests {
             Some(Reply::Failed)
             | Some(Reply::LostAndNotApplied)
             | Some(Reply::AppliedThenLost)
-            | Some(Reply::AppliedThenHeld)
-            | Some(Reply::Stall) => {
+            | Some(Reply::AppliedThenHeld) => {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "lost").into_response();
             }
             Some(Reply::Ok) | None => {}
@@ -2520,18 +2623,9 @@ mod tests {
             .lock()
             .expect("state")
             .push(("PATCH @original".to_owned(), payload.clone()));
-        state.patch_started.notify_one();
         let planned = state.writes.lock().expect("state").pop_front();
         let message = discord_message(&payload);
         match planned {
-            Some(Reply::Stall) => {
-                state.release_stalled_patch.notified().await;
-                (
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "stall released",
-                )
-                    .into_response()
-            }
             Some(Reply::Failed) => {
                 (axum::http::StatusCode::BAD_REQUEST, "rejected").into_response()
             }
@@ -2572,7 +2666,6 @@ mod tests {
         headers: axum::http::HeaderMap,
         body: axum::body::Bytes,
     ) -> axum::response::Response {
-        state.followup_times.lock().unwrap().push(Instant::now());
         let mut payload = payload_json(&headers, &body);
         // Discord refuses a message whose content is longer than this; the
         // fake refuses it too, so a test cannot pass on a note that would not
@@ -2591,18 +2684,6 @@ mod tests {
             .lock()
             .expect("state")
             .push(("POST followup".to_owned(), payload));
-        state.followup_started.notify_one();
-        if state
-            .stall_followup
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            state.release_stalled_followup.notified().await;
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "stall released",
-            )
-                .into_response();
-        }
         axum::Json(json!({ "id": "1" })).into_response()
     }
 
@@ -2831,22 +2912,28 @@ mod tests {
     #[ensures(true)]
     async fn failure_patch_keeps_compute_admission_across_adapters() {
         use crate::AppState;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
         for ordinary in [false, true] {
-            let mut discord = FakeDiscord::start().await;
             let policy = crate::ServerPolicy::default();
             let work = policy
                 .work
                 .with_data(data! {compute_workers: 1, compute_queue: 0});
             let policy = policy.with_data(data! {
                 work: work,
-                deadline: Duration::from_secs(3600),
-                error_delivery: Duration::from_secs(60),
+                deadline: Duration::from_secs(2),
+                error_delivery: Duration::from_secs(1),
             });
-            let service = service_with_policy(&discord, policy);
-            discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
-            discord.plan_writes(&[Reply::Stall]);
+            let budget = policy.deadline;
+            let (release_patch, patch) = mpsc::channel();
+            let script = Arc::new(DeadlineScript {
+                patch: Mutex::new(Some(patch)),
+                ..DeadlineScript::default()
+            });
+            let service = deadline_service(policy, Arc::clone(&script));
             let published = malformed_jvozba_request();
-            let patch_started = discord.state.patch_started.notified();
             let delivery = if ordinary {
                 let context = service.tools.execution.admit(None).await.unwrap();
                 let deadline = context.deadline;
@@ -2885,8 +2972,12 @@ mod tests {
                     .await;
                 None
             };
-            wait_for_worker(patch_started).await;
-            assert_eq!(discord.count("PATCH"), 1);
+            assert_eq!(
+                wait_for_worker(script.first_send(Method::PATCH))
+                    .await
+                    .timeout,
+                budget,
+            );
             let state = Arc::new(new!(AppState {
                 base_path: "/".to_owned(),
                 public_dir: std::path::PathBuf::from("/build/jbotci/scratch/issue-945"),
@@ -2899,21 +2990,30 @@ mod tests {
                 options: Default::default(),
             };
             let far = Duration::from_secs(3600);
-            let response = crate::gentufa(
-                axum::Extension(state.clone()),
-                axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
-                axum::Json(rest_request()),
-            )
-            .await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "REST cannot enter while the failure PATCH is pending, ordinary={ordinary}"
-            );
-            assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
-            drop(response);
-            tokio::time::advance(Duration::from_secs(3661)).await;
-            discord.state.release_stalled_patch.notify_one();
+            let request = || {
+                crate::gentufa(
+                    axum::Extension(state.clone()),
+                    axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
+                    axum::Json(rest_request()),
+                )
+            };
+            for expired in [false, true] {
+                if expired {
+                    tokio::time::advance(budget).await;
+                    let followup = wait_for_worker(script.first_send(Method::POST)).await;
+                    assert_eq!(
+                        followup.content.as_deref(),
+                        Some(crate::error::ServerErrorCode::Deadline.message())
+                    );
+                }
+                let response = request().await;
+                assert_eq!(
+                    response.status(),
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+                assert_eq!(response.headers()["x-jbotci-error"], "server_busy");
+            }
+            release_patch.send(()).unwrap();
             wait_for_worker(async {
                 while service.tools.execution.governor.snapshot().compute_active != 0 {
                     tokio::task::yield_now().await;
@@ -2922,18 +3022,11 @@ mod tests {
             .await;
             if let Some(delivery) = delivery {
                 wait_for_worker(delivery).await.unwrap();
-            } else {
-                quiet(&discord, &service).await;
             }
-            let response = crate::gentufa(
-                axum::Extension(state),
-                axum::Extension(crate::delivery::OperationDeadline(Instant::now() + far)),
-                axum::Json(rest_request()),
-            )
-            .await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK);
-            discord.shutdown().await;
+            assert_eq!(request().await.status(), axum::http::StatusCode::OK);
+            assert_eq!(script.sends(&Method::PATCH).len(), 1);
         }
+        hold.release().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3012,14 +3105,15 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     async fn read_failures_extend_delivery_only_for_typed_work_errors() {
-        // `read_failures_extend_delivery_only_for_typed_work_errors` still
-        // passes the remaining window (~9 s) to `ureq` as a real-time
-        // `timeout_global` until the Discord transport seam is added (#1184).
-        let discord = FakeDiscord::start().await;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
+        let script = Arc::new(DeadlineScript::default());
         let policy = crate::ServerPolicy::default().with_data(data! {
             error_delivery: Duration::from_secs(10),
         });
-        let service = service_with_policy(&discord, policy);
+        let service = deadline_service(policy, Arc::clone(&script));
         tokio::time::advance(Duration::from_secs(20)).await;
         let original = Instant::now() - Duration::from_secs(1);
         service
@@ -3033,7 +3127,7 @@ mod tests {
                 None,
             )
             .await;
-        assert!(discord.private_messages().is_empty());
+        assert!(script.sends(&Method::POST).is_empty());
         wait_for_worker(service.report_rest_error(
             &failure_target(),
             "typed read failure",
@@ -3044,10 +3138,14 @@ mod tests {
             None,
         ))
         .await;
+        let sends = script.sends(&Method::POST);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].timeout, Duration::from_secs(9));
         assert_eq!(
-            discord.private_messages(),
-            [crate::error::ServerErrorCode::Deadline.message()]
+            sends[0].content.as_deref(),
+            Some(crate::error::ServerErrorCode::Deadline.message())
         );
+        tokio::time::advance(Duration::from_secs(9)).await;
         service
             .report_rest_error(
                 &failure_target(),
@@ -3055,39 +3153,37 @@ mod tests {
                 &RestError::Lane(WorkError::Overloaded {
                     lane: WorkLane::Fetch,
                 }),
-                original - Duration::from_secs(10),
+                original,
                 None,
             )
             .await;
-        assert_eq!(discord.private_messages().len(), 1);
+        assert_eq!(script.sends(&Method::POST).len(), 1);
+        hold.release().await;
     }
 
     #[tokio::test(start_paused = true)]
     #[requires(true)]
     #[ensures(true)]
     async fn stalled_patch_reports_only_a_coded_error_inside_the_original_window() {
-        // `stalled_patch_reports_only_a_coded_error_inside_the_original_window`
-        // uses far test deadlines so `ureq` never races a 1 s `timeout_global`;
-        // product `RECEIVE_TIMEOUT` (15 s) in `transport.rs` still applies on
-        // the real clock until the Discord transport seam is added (#1184).
-        let mut discord = FakeDiscord::start().await;
+        use ureq::http::Method;
+        use xtask_common::stub_io::PausedClockHold;
+
+        let hold = PausedClockHold::acquire().await;
         let policy = crate::ServerPolicy::default().with_data(data! {
-            deadline: Duration::from_secs(3600),
-            error_delivery: Duration::from_secs(60),
+            deadline: Duration::from_secs(2),
+            error_delivery: Duration::from_secs(1),
         });
         let operation_time = policy.deadline;
         let delivery_time = policy.error_delivery;
-        let service = service_with_policy(&discord, policy);
-        discord.publish(json!({ "id": MESSAGE, "components": [], "attachments": [] }));
-        discord.plan_writes(&[Reply::Stall]);
-        discord
-            .state
-            .stall_followup
-            .store(true, std::sync::atomic::Ordering::Release);
+        let (release_patch, patch) = mpsc::channel();
+        let (release_followup, followup) = mpsc::channel();
+        let script = Arc::new(DeadlineScript {
+            patch: Mutex::new(Some(patch)),
+            followup: Mutex::new(Some(followup)),
+            ..DeadlineScript::default()
+        });
+        let service = deadline_service(policy, Arc::clone(&script));
         let original = Instant::now() + operation_time;
-        let window_end = original + delivery_time;
-        let patch_started = discord.state.patch_started.notified();
-        let followup_started = discord.state.followup_started.notified();
         let write_task = {
             let service = service.clone();
             tokio::spawn(async move {
@@ -3101,27 +3197,23 @@ mod tests {
                     .await;
             })
         };
-        wait_for_worker(patch_started).await;
+        assert_eq!(
+            wait_for_worker(script.first_send(Method::PATCH))
+                .await
+                .timeout,
+            operation_time
+        );
         tokio::time::advance(operation_time).await;
-        wait_for_worker(followup_started).await;
+        let followup = wait_for_worker(script.first_send(Method::POST)).await;
+        assert_eq!(followup.timeout, delivery_time);
+        assert_eq!(
+            followup.content.as_deref(),
+            Some(crate::error::ServerErrorCode::Deadline.message())
+        );
         tokio::time::advance(delivery_time).await;
         wait_for_worker(write_task).await.unwrap();
-        assert_eq!(discord.count("PATCH"), 1);
-        let messages = discord.private_messages();
-        assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(
-            matches!(messages[0].as_str(), text if text == crate::error::ServerErrorCode::Deadline.message() || text == crate::error::ServerErrorCode::Busy.message())
-        );
-        assert!(
-            discord
-                .state
-                .followup_times
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|time| *time <= window_end)
-        );
-        tokio::time::advance(Duration::from_millis(30)).await;
+        assert_eq!(script.sends(&Method::PATCH).len(), 1);
+
         service
             .report_privately(&failure_target(), "ordinary failure", None, original, None)
             .await;
@@ -3133,15 +3225,10 @@ mod tests {
                 None,
             )
             .await;
-        assert_eq!(
-            discord.private_messages(),
-            messages,
-            "the expired window cannot start a new follow-up"
-        );
-        assert!(discord.private_details().is_empty());
-        discord.state.release_stalled_patch.notify_one();
-        discord.state.release_stalled_followup.notify_one();
-        discord.shutdown().await;
+        assert_eq!(script.sends(&Method::POST).len(), 1);
+        release_patch.send(()).unwrap();
+        release_followup.send(()).unwrap();
+        hold.release().await;
     }
 
     #[requires(!subcommand.is_empty())]

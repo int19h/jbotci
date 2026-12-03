@@ -21,12 +21,13 @@ pub(crate) fn render(source: &str) -> Option<String> {
         return None;
     }
     let converter = CONVERTER.get_or_init(|| {
-        LatexToMathML::new(MathCoreConfig::default())
+        LatexToMathML::new(MathCoreConfig::default(), Vec::new())
             .expect("math_core's macro-free default configuration must be valid")
     });
     let mathml = converter
-        .convert_with_local_counter(source, MathDisplay::Inline)
-        .ok()?;
+        .convert_with_local_state(source, MathDisplay::Inline)
+        .ok()?
+        .mathml;
     render_supported_mathml(&mathml)
 }
 

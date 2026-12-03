@@ -8,6 +8,22 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-interrupt/src/clock.rs:SystemClock",
+        "The OS clock adapter holds no state.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:TokioClock",
+        "Any captured Tokio handle identifies a source of time.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/transport.rs:DiscordSender",
+        "The sender holds its HTTP client and can hold a script in tests.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:DeadlineScript",
+        "The script records requests and holds optional response gates. Any sequence is valid.",
+    ),
+    (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
         "The fixture uses a validated model key and a nonzero backend dimension. Any index path can produce a normal load error.",
     ),
@@ -654,6 +670,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci/tests/support/test_process.rs:TestProcess",
         "test process owner reaps its child and joins its readers in Drop, so both states are valid",
+    ),
+    (
+        "apps/jbotci/tests/support/trace_registry.rs:TraceSample",
+        "The sample can contain empty source text. The dialect parser reads any supplied dialect string.",
     ),
     (
         "crates/bityzba/tests/contract_scanner/complete/src/lib.rs:ImplType",
@@ -2088,12 +2108,20 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
     ),
     (
+        "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",
+        "test clock stores the previous elapsed value so Drop can restore it; every duration is valid",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:GeneratedModelSourceSpanVisitor",
         "generated source-span visitor validity is enforced by Rust references and lifetimes",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:ParseOptions",
         "parse options are independent caller-selected controls",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ParserWork",
+        "parser work counts are three independent totals read by tests",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:RecoveredSyntaxErrorIndexVisitor",

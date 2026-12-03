@@ -730,4 +730,39 @@ mod tests {
             Err(RequestLimitError::ResultCount)
         );
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn default_source_boundary_and_utf16_counting() {
+        let policy = ServerPolicy::default();
+        let exact_ascii = "a".repeat(4_000);
+        let over_ascii = "a".repeat(4_001);
+        assert!(policy.validate_sources([exact_ascii.as_str()]).is_ok());
+        assert_eq!(
+            policy.validate_sources([over_ascii.as_str()]),
+            Err(RequestLimitError::SourceField)
+        );
+
+        let exact_utf16 = "😀".repeat(2_000);
+        let over_utf16 = "😀".repeat(2_001);
+        assert!(policy.validate_sources([exact_utf16.as_str()]).is_ok());
+        assert_eq!(
+            policy.validate_sources([over_utf16.as_str()]),
+            Err(RequestLimitError::SourceField)
+        );
+
+        let split_a = "😀".repeat(1_000);
+        let split_b_ok = "a".repeat(2_000);
+        let split_b_over = "a".repeat(2_001);
+        assert!(
+            policy
+                .validate_sources([split_a.as_str(), split_b_ok.as_str()])
+                .is_ok()
+        );
+        assert_eq!(
+            policy.validate_sources([split_a.as_str(), split_b_over.as_str()]),
+            Err(RequestLimitError::SourceTotal)
+        );
+    }
 }

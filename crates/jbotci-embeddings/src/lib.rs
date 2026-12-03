@@ -29,7 +29,7 @@ pub use jbotci_embedding_inputs::{
     DEFAULT_MODEL_REVISION, RETRIEVAL_DOCUMENT_PREFIX, RETRIEVAL_QUERY_PREFIX, VLACKU_CORPUS_ID,
     build_retrieval_document_input, build_retrieval_query_input, cll_embedding_input,
     cll_fingerprint, dictionary_embedding_input, dictionary_embedding_kind, dictionary_fingerprint,
-    lowercase_hex, sha256_hex_bytes,
+    sha256_hex_bytes,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -874,7 +874,7 @@ fn sha256_hex_file_with_progress(
             ));
         }
     }
-    Ok(lowercase_hex(hasher.finalize()))
+    Ok(base16ct::lower::encode_string(&hasher.finalize()))
 }
 
 /// Return the norm only for a finite, nonzero vector of the expected dimension.
@@ -3938,7 +3938,7 @@ fn vector_shard_manifest_fingerprint(shards: &[VectorShardManifest]) -> String {
         hasher.update(shard.sha256.as_bytes());
         hasher.update([0]);
     }
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]

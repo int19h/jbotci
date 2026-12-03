@@ -3300,8 +3300,10 @@ fn dx_web_release_command(subcommand: &str) -> ProcessCommand {
         .arg("--release")
         .arg("-p")
         .arg("jbotci-app")
-        // Dioxus 0.7.x can emit DWARF that makes wasm-opt abort during release web builds.
+        // dx 0.7.10 retains the DWARF pipeline that can make wasm-opt abort.
+        // Its hotpatch fix (#5720) does not address this failure.
         .arg("--debug-symbols=false")
+        // Our index.html starts the app. dx 0.7.10 still injects a second loader by default.
         .arg("--inject-loading-scripts=false");
     command
 }
@@ -3331,6 +3333,7 @@ fn dioxus_asset_root(base_path: &str) -> Option<String> {
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn clean_dioxus_web_release_output() -> Result<()> {
+    // dx 0.7.10 does not remove obsolete output assets. Start each release bundle clean.
     let release_dir = dioxus_web_release_dir()?;
     if release_dir.exists() {
         fs::remove_dir_all(&release_dir).with_context(|| {
@@ -3797,6 +3800,7 @@ fn run_dx_bundle(out_dir: &Path, base_path: &str) -> Result<()> {
         .arg("jbotci-app")
         .arg("--release")
         .arg("--debug-symbols=false")
+        // Our index.html starts the app. dx 0.7.10 still injects a second loader by default.
         .arg("--inject-loading-scripts=false")
         .arg("--base-path")
         .arg(base_path)
@@ -4078,7 +4082,7 @@ fn release_service_worker_cache_version(public_dir: &Path, paths: &[String]) -> 
         hasher.update(&bytes);
         hasher.update([0xff]);
     }
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = base16ct::lower::encode_string(&hasher.finalize());
     Ok(hash[..16].to_owned())
 }
 
@@ -7947,7 +7951,7 @@ fn pretty_json(input: &str) -> Result<String> {
 #[requires(true)]
 #[ensures(ret.len() == 64)]
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 #[requires(true)]
@@ -16161,10 +16165,7 @@ elif 'build-vector-pack.py' in args[0]:
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect::<Vec<_>>();
-        let encoded = bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let encoded = base16ct::lower::encode_string(&bytes);
         serde_json::json!({
             "embedding_f32le_hex": encoded,
             "embedding_f32le_sha256": sha256_hex(&bytes),

@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use super::components::{FLAG_EPHEMERAL, MessagePayload};
 use super::request::Snowflake;
 
+// ureq measures these phase limits in real time. Deadline tests use a
+// scripted sender and advance the Tokio deadline instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -324,13 +326,52 @@ impl MultipartBody {
     }
 }
 
+#[cfg(test)]
+#[bityzba::contract_trait]
+pub(super) trait DiscordScript: fmt::Debug + Send + Sync {
+    #[requires(!timeout.is_zero())]
+    #[ensures(true)]
+    fn send(
+        &self,
+        method: ureq::http::Method,
+        timeout: Duration,
+        bytes: &[u8],
+    ) -> ureq::http::Response<ureq::Body>;
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone)]
+struct DiscordSender {
+    agent: ureq::Agent,
+    #[cfg(test)]
+    script: Option<std::sync::Arc<dyn DiscordScript>>,
+}
+
+impl DiscordSender {
+    #[requires(!timeout.is_zero())]
+    #[ensures(true)]
+    fn execute(
+        &self,
+        #[cfg_attr(not(test), allow(unused_variables))] method: ureq::http::Method,
+        timeout: Duration,
+        #[cfg_attr(not(test), allow(unused_variables))] json: &[u8],
+        send: impl FnOnce(&ureq::Agent) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            return Ok(script.send(method, timeout, json));
+        }
+        send(&self.agent).map_err(classify)
+    }
+}
+
 /// Blocking Discord API client bound to one API base URL.
 #[invariant(!base_url.is_empty() && !base_url.ends_with('/'))]
 #[invariant(response_limit.get() <= MAX_REQUEST_BYTES)]
 #[derive(Debug, Clone)]
 pub(crate) struct DiscordApi {
     base_url: String,
-    agent: ureq::Agent,
+    sender: DiscordSender,
     response_limit: ByteLimit,
 }
 
@@ -360,10 +401,25 @@ impl DiscordApi {
             .into();
         new!(DiscordApi {
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
-            agent,
+            sender: DiscordSender {
+                agent,
+                #[cfg(test)]
+                script: None,
+            },
             response_limit: ByteLimit::new(response_limit.get().min(MAX_REQUEST_BYTES))
                 .expect("positive request limit"),
         })
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn with_script(self, script: std::sync::Arc<dyn DiscordScript>) -> Self {
+        let sender = DiscordSender {
+            agent: self.sender.agent.clone(),
+            script: Some(script),
+        };
+        self.with_data(data! { sender: sender })
     }
 
     #[requires(true)]
@@ -381,7 +437,7 @@ impl DiscordApi {
     /// interaction belongs to, as Discord currently has it. `timeout` is what
     /// is left of the caller's own deadline, so a call cannot outlive the
     /// interaction it belongs to.
-    #[requires(true)]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn get_original(
         &self,
@@ -391,19 +447,21 @@ impl DiscordApi {
     ) -> Result<Value, TransportError> {
         let url = self.original_message_url(application_id, token);
         let response = self
-            .agent
-            .get(&url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .call()
-            .map_err(classify)?;
+            .sender
+            .execute(ureq::http::Method::GET, timeout, &[], |agent| {
+                agent
+                    .get(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .call()
+            })?;
         read_json_response(response, CallKind::ReadOnly)
     }
 
     /// `PATCH /webhooks/{app}/{token}/messages/@original` with the full
     /// payload; multipart when files are uploaded. Returns the edited message.
-    #[requires(true)]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn edit_original(
         &self,
@@ -418,13 +476,16 @@ impl DiscordApi {
             .map_err(output_rejected)?;
         let uploads = payload.uploads();
         let response = if uploads.is_empty() {
-            self.agent
-                .patch(&url)
-                .config()
-                .timeout_global(Some(timeout))
-                .build()
-                .header("content-type", "application/json")
-                .send(json.as_slice())
+            self.sender
+                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
+                    agent
+                        .patch(&url)
+                        .config()
+                        .timeout_global(Some(timeout))
+                        .build()
+                        .header("content-type", "application/json")
+                        .send(json.as_slice())
+                })
         } else {
             let parts = uploads
                 .iter()
@@ -434,15 +495,17 @@ impl DiscordApi {
                 .collect::<Vec<_>>();
             let body = MultipartBody::build_with_limit(&json, &parts, self.response_limit)
                 .map_err(output_rejected)?;
-            self.agent
-                .patch(&url)
-                .config()
-                .timeout_global(Some(timeout))
-                .build()
-                .header("content-type", &body.content_type())
-                .send(body.bytes.as_slice())
-        }
-        .map_err(classify)?;
+            self.sender
+                .execute(ureq::http::Method::PATCH, timeout, &json, |agent| {
+                    agent
+                        .patch(&url)
+                        .config()
+                        .timeout_global(Some(timeout))
+                        .build()
+                        .header("content-type", &body.content_type())
+                        .send(body.bytes.as_slice())
+                })
+        }?;
         read_json_response(response, CallKind::Mutating)
     }
 
@@ -466,7 +529,7 @@ impl DiscordApi {
         self.clone().with_data(data! { response_limit: ByteLimit::new(self.response_limit.get().max(original).max(followup)).expect("positive reserved limit") })
     }
 
-    #[requires(true)]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn edit_original_refusal(
         &self,
@@ -483,7 +546,7 @@ impl DiscordApi {
         )
     }
 
-    #[requires(true)]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn create_refusal_followup(
         &self,
@@ -503,6 +566,7 @@ impl DiscordApi {
 
     /// `POST /webhooks/{app}/{token}`: a private follow-up to the acting user.
     #[requires(!content.trim().is_empty())]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn create_ephemeral_followup(
         &self,
@@ -530,37 +594,40 @@ impl DiscordApi {
             self.response_limit,
         )
         .map_err(output_rejected)?;
-        let request = self
-            .agent
-            .post(&url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build();
-        let response = match detail {
-            // A note too long to read in a message carries the whole of it as
-            // a file, which means the same multipart body an edit uses.
-            Some((name, bytes)) => {
-                let body = MultipartBody::build_with_limit(
+        let multipart = detail
+            .map(|(name, bytes)| {
+                MultipartBody::build_with_limit(
                     payload.as_slice(),
                     &[(0, name, TEXT_CONTENT_TYPE, bytes)],
                     self.response_limit,
                 )
-                .map_err(output_rejected)?;
-                request
-                    .header("content-type", &body.content_type())
-                    .send(body.bytes.as_slice())
-            }
-            None => request
-                .header("content-type", "application/json")
-                .send(payload.as_slice()),
-        }
-        .map_err(classify)?;
+            })
+            .transpose()
+            .map_err(output_rejected)?;
+        let response =
+            self.sender
+                .execute(ureq::http::Method::POST, timeout, &payload, |agent| {
+                    let request = agent
+                        .post(&url)
+                        .config()
+                        .timeout_global(Some(timeout))
+                        .build();
+                    match multipart {
+                        Some(body) => request
+                            .header("content-type", &body.content_type())
+                            .send(body.bytes.as_slice()),
+                        None => request
+                            .header("content-type", "application/json")
+                            .send(payload.as_slice()),
+                    }
+                })?;
         read_json_response(response, CallKind::Mutating).map(|_| ())
     }
 
     /// Download an attachment from a URL Discord supplied in this interaction,
     /// bounded by `byte_cap` and `timeout` (which also covers body transfer).
     #[requires(byte_cap > 0)]
+    #[requires(!timeout.is_zero())]
     #[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() <= byte_cap) || ret.is_err())]
     pub(crate) fn fetch_attachment(
         &self,
@@ -569,13 +636,15 @@ impl DiscordApi {
         timeout: Duration,
     ) -> Result<Vec<u8>, TransportError> {
         let mut response = self
-            .agent
-            .get(url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .call()
-            .map_err(classify)?;
+            .sender
+            .execute(ureq::http::Method::GET, timeout, &[], |agent| {
+                agent
+                    .get(url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .call()
+            })?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(TransportError::Rejected {
@@ -619,6 +688,7 @@ impl DiscordApi {
         };
         let body = json!([payload]).to_string();
         let response = self
+            .sender
             .agent
             .put(&url)
             .header("content-type", "application/json")

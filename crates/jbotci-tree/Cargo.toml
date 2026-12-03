@@ -20,9 +20,14 @@ serde.workspace = true
 smallvec.workspace = true
 vec1.workspace = true
 
+# `stacker` grows the native stack for deep tree walks.
+# On wasm32, the walk stays on the host stack.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
-trybuild = "1"
+trybuild.workspace = true
 
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }

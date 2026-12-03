@@ -558,11 +558,10 @@ impl ToolServices {
                 let mut handler = build_handler();
                 while let Some(envelope) = receiver.blocking_recv() {
                     let AdmittedEmbeddingJob { job, context } = envelope;
-                    let _context = context;
                     if job.abandoned() {
                         continue;
                     }
-                    if Instant::now() >= _context.deadline {
+                    if jbotci_interrupt::Clock::now(&context.clock) >= context.deadline.into_std() {
                         job.expire();
                         continue;
                     }
@@ -2625,15 +2624,6 @@ mod tests {
         }
     }
 
-    #[requires(true)]
-    #[ensures(ret.len() == bytes.len() * 2)]
-    fn hex_bytes(bytes: &[u8]) -> String {
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    }
-
     #[requires(!body.is_empty())]
     #[requires(!timestamp.is_empty())]
     #[ensures(!ret.0.is_empty() && !ret.1.is_empty())]
@@ -2646,7 +2636,10 @@ mod tests {
         signed.extend_from_slice(timestamp.as_bytes());
         signed.extend_from_slice(body.as_bytes());
         let signature = key.sign(&signed);
-        (timestamp.to_owned(), hex_bytes(&signature.to_bytes()))
+        (
+            timestamp.to_owned(),
+            base16ct::lower::encode_string(&signature.to_bytes()),
+        )
     }
 
     #[requires(true)]
@@ -3171,13 +3164,7 @@ mod tests {
                 released: Arc::clone(&released),
                 released_tx: Mutex::new(Some(released_tx)),
             });
-            // `a_started_meaning_search_holds_its_delivery_until_it_ends` uses
-            // a 1-hour paused deadline because the embedding worker runs on a
-            // plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
-            // Advancing the paused clock by the same duration after start
-            // triggers the timeout instantaneously.
-            let timeout = Duration::from_secs(3600);
+            let timeout = Duration::from_secs(1);
             let deadline = Instant::now() + timeout;
             let search = {
                 let services = services.clone();
@@ -3250,13 +3237,7 @@ mod tests {
                     }
                 },
             );
-            // `a_cold_model_load_times_out_callers_without_claiming_unavailability`
-            // uses a 1-hour paused deadline because the embedding worker runs
-            // on a plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
-            // Advancing the paused clock by the same duration after start
-            // triggers the timeout instantaneously.
-            let timeout = Duration::from_secs(3600);
+            let timeout = Duration::from_secs(1);
             let during_load = {
                 let services = services.clone();
                 tokio::spawn(async move { hits_with_deadline(&services, timeout).await })
@@ -3278,10 +3259,79 @@ mod tests {
                 "{message}"
             );
             release_tx.send(()).expect("release the cold load");
-            let after_load =
-                wait_for_worker(hits_with_deadline(&services, Duration::from_secs(3600))).await;
+            let after_load = wait_for_worker(hits_with_deadline(&services, timeout)).await;
             assert_eq!(after_load, Ok(Vec::new()));
             clock_hold.release().await;
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn embedding_worker_expires_a_queued_job_with_a_live_reply() {
+        use crate::work::paused_blocking::{block_on_hang_guard, wait_for_worker};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let hold = PausedClockHold::acquire().await;
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let processed = Arc::new(AtomicUsize::new(0));
+            let policy = ServerPolicy::default();
+            let work = policy.work.with_data(bityzba::data! { compute_workers: 2 });
+            let execution = ServerExecution::new(policy.with_data(bityzba::data! { work: work }));
+            let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), {
+                let processed = Arc::clone(&processed);
+                move || {
+                    let mut started_tx = Some(started_tx);
+                    move |job| {
+                        processed.fetch_add(1, Ordering::SeqCst);
+                        if let Some(started_tx) = started_tx.take() {
+                            started_tx.send(()).unwrap();
+                            let _ = release_rx.recv();
+                        }
+                        reply_empty_hits(job);
+                    }
+                }
+            });
+
+            let (first_tx, first_rx) = oneshot::channel();
+            let first = execution.admit(None).await.unwrap();
+            let job = |reply| EmbeddingJob::VlackuHits {
+                query: search_query(),
+                count: NonZeroUsize::new(5).unwrap(),
+                options: VlackuSearchOptions::default(),
+                reply,
+                keepalive: None,
+            };
+            services
+                .admit_with_context(job(first_tx), &first)
+                .await
+                .unwrap();
+            wait_for_worker(started_rx).await.unwrap();
+
+            let budget = Duration::from_secs(1);
+            let second = execution
+                .admit(Some(Instant::now() + budget))
+                .await
+                .unwrap();
+            let (second_tx, second_rx) = oneshot::channel();
+            services
+                .admit_with_context(job(second_tx), &second)
+                .await
+                .unwrap();
+
+            tokio::time::advance(budget).await;
+            release_tx.send(()).unwrap();
+            assert_eq!(wait_for_worker(first_rx).await.unwrap(), Ok(Vec::new()));
+            assert_eq!(
+                wait_for_worker(second_rx).await.unwrap(),
+                Err(SemanticSearchError::lane(WorkError::TimedOut {
+                    lane: WorkLane::Compute
+                }))
+            );
+            assert_eq!(processed.load(Ordering::SeqCst), 1);
+            hold.release().await;
         });
     }
 
@@ -3561,7 +3611,7 @@ mod tests {
     async fn discord_route_remains_outside_public_cors() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let response = router(test_config(test_static_dir()))
             .oneshot(
@@ -4548,7 +4598,7 @@ mod tests {
     async fn discord_rejects_missing_and_invalid_signatures() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4586,7 +4636,7 @@ mod tests {
     async fn discord_refuses_a_body_that_is_not_an_interaction() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4617,7 +4667,7 @@ mod tests {
     async fn discord_accepts_signed_ping_and_subcommands() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4656,7 +4706,7 @@ mod tests {
     async fn discord_rejects_url_unsafe_interaction_identifiers() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
         // An identifier that could travel into a URL path is not read at
@@ -4833,12 +4883,12 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("br")
         );
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response
@@ -4878,12 +4928,12 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_ENCODING).is_none());
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response
@@ -5965,6 +6015,171 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response_text(response).await, "static contents");
+        std::fs::remove_dir_all(public_dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn rest_gentufa_source_boundary_and_utf16_counting() {
+        let public_dir = test_static_dir();
+        let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
+
+        // The policy test covers admission at exactly 4,000 UTF-16 units.
+        // These endpoint cases test rejection before computation, without
+        // depending on whether an admitted input finishes before its deadline.
+        let over_ascii = serde_json::to_string(&GentufaWebRequest {
+            text: "a".repeat(4_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(over_ascii))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceField.to_string()
+        );
+
+        let over_utf16 = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(2_001),
+            options: Default::default(),
+        })
+        .expect("request JSON");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(over_utf16))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceField.to_string()
+        );
+
+        let split_over = serde_json::to_string(&GentufaWebRequest {
+            text: "😀".repeat(1_500),
+            options: jbotci_web_core::GentufaWebOptions {
+                dialect: Some("a".repeat(1_001)),
+                ..Default::default()
+            },
+        })
+        .expect("request JSON");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(split_over))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_text(response).await,
+            crate::policy::RequestLimitError::SourceTotal.to_string()
+        );
+
+        std::fs::remove_dir_all(public_dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
+    async fn external_json_recursion_boundary_and_ignored_unknown_fields() {
+        let nested_127 = format!("{}0{}", "[".repeat(127), "]".repeat(127));
+        let nested_128 = format!("{}0{}", "[".repeat(128), "]".repeat(128));
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&nested_127).is_ok(),
+            "ordinary serde_json accepts 127 nested arrays"
+        );
+        let err = serde_json::from_str::<serde_json::Value>(&nested_128)
+            .expect_err("ordinary serde_json rejects 128 nested arrays");
+        assert!(
+            err.to_string().contains("recursion limit"),
+            "unexpected error: {err}"
+        );
+
+        let public_dir = test_static_dir();
+        let app = router_with_policy(test_config(public_dir.clone()), ServerPolicy::default());
+
+        // Unknown REST fields use serde_json iterative skipping and do not hit
+        // the materialized-value budget.
+        let options = serde_json::to_string(&jbotci_web_core::GentufaWebOptions::default())
+            .expect("options JSON");
+        let rest_ignored =
+            format!(r#"{{"text":"mi klama","options":{options},"ignored":{nested_128}}}"#);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gentufa")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(rest_ignored))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // MCP `params` materializes into `serde_json::Value` inside one outer
+        // JSON object, so 126 nested arrays fit the 128 budget and 127 fail.
+        let nested_126 = format!("{}0{}", "[".repeat(126), "]".repeat(126));
+        let mcp_ok = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{nested_126}}}"#);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(mcp_ok))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mcp_over =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{nested_127}}}"#);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(mcp_over))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response_text(response).await;
+        assert!(
+            body.contains("recursion limit"),
+            "expected recursion limit error, got {body}"
+        );
+
         std::fs::remove_dir_all(public_dir).unwrap();
     }
 }

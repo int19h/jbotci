@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DIOXUS_CLI_VERSION: 0.7.9
-  # dx probes nightly. Rustup must not download a toolchain.
+  DIOXUS_CLI_VERSION: 0.7.10
+  # dx 0.7.10 still probes nightly. Rustup must not download a toolchain.
   RUSTUP_AUTO_INSTALL: "0"
   IMAGE_NAME: ghcr.io/${{ github.repository }}
   WEB_EMBEDDINGS_BASE_URL: https://assets.jbotci.app/embeddings/web/v1
@@ -59,8 +59,8 @@ jobs:
             printf 'CARGO_TARGET_DIR=%s/cargo-target/deploy\n' "${RUNNER_TEMP}"
             printf 'GIT_CONFIG_GLOBAL=%s/jbotci-gitconfig\n' "${RUNNER_TEMP}"
             printf 'DIOXUS_HOME=%s/dioxus-home\n' "${RUNNER_TEMP}"
-            printf 'DIOXUS_CLI_ROOT=%s/dioxus-cli/0.7.9\n' "${RUNNER_TEMP}"
-            printf 'DIOXUS_CLI_TARGET_DIR=%s/cargo-target/dioxus-cli-0.7.9\n' "${RUNNER_TEMP}"
+            printf 'DIOXUS_CLI_ROOT=%s/dioxus-cli/0.7.10\n' "${RUNNER_TEMP}"
+            printf 'DIOXUS_CLI_TARGET_DIR=%s/cargo-target/dioxus-cli-0.7.10\n' "${RUNNER_TEMP}"
           } >> "${GITHUB_ENV}"
 
       - name: Install build dependencies

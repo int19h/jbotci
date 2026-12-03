@@ -80,7 +80,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
 /// Both parsing phases over one CLI input, kept apart from rendering so every
 /// output format starts from the same analysis.
 #[invariant(!source_label.is_empty())]
-#[invariant(morphology_trace_stderr.is_empty() || morphology_trace_stderr.ends_with('\n'))]
+#[invariant(trace_stderr.is_empty() || trace_stderr.ends_with('\n'))]
 #[invariant(
     !matches!(syntax, GentufaSyntaxStage::MorphologyFailed) || !diagnostics.is_empty(),
     "failed segmentation always reports its errors"
@@ -88,7 +88,7 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
 struct GentufaAnalysis {
     text: String,
     source_label: String,
-    morphology_trace_stderr: String,
+    trace_stderr: String,
     /// Morphology warnings, followed by the morphology errors when segmentation
     /// failed; syntax diagnostics are appended by the renderer.
     diagnostics: Vec<Diagnostic>,
@@ -115,14 +115,13 @@ fn analyze_gentufa_input(
     stdin_text: Option<&str>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaAnalysis> {
-    let morphology_trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
-    let syntax_trace_options = trace_options(&input.trace, trace.phase, trace.limit)?;
+    let trace_options = trace_options(input.trace.as_ref(), trace);
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;
     let mut morphology_options = MorphologyOptions::default()
         .try_with_dialect_definition(&dialect)?
-        .with_trace_options(morphology_trace_options)
+        .with_trace_options(trace_options.clone())
         .with_cancellation(cancellation);
     if let Some(max_errors) = input.max_errors {
         morphology_options = morphology_options.with_max_recovery_errors(max_errors.get());
@@ -139,7 +138,7 @@ fn analyze_gentufa_input(
         return Err(jbotci_interrupt::Interrupted.into());
     }
     let morphology_attempt = morphology_attempt.into_data();
-    let morphology_trace_stderr = render_cli_trace(morphology_attempt.trace.as_ref(), color_stderr);
+    let mut trace_stderr = render_cli_trace(morphology_attempt.trace.as_ref(), color_stderr);
     let morphology = morphology_attempt.result.into_data();
     let mut diagnostics = morphology_warning_diagnostics(
         &morphology.warnings,
@@ -155,7 +154,7 @@ fn analyze_gentufa_input(
         return Ok(new!(GentufaAnalysis {
             text,
             source_label,
-            morphology_trace_stderr,
+            trace_stderr,
             diagnostics,
             syntax: GentufaSyntaxStage::MorphologyFailed,
         }));
@@ -163,22 +162,32 @@ fn analyze_gentufa_input(
     let words = morphology.words;
     let mut parse_options = ParseOptions::default()
         .with_dialect_definition(&dialect)
-        .with_trace_options(syntax_trace_options)
+        .with_trace_options(trace_options)
         .with_error_context_depth(input.error_context)
         .with_cancellation(cancellation);
     if let Some(max_errors) = input.max_errors {
         parse_options = parse_options.with_max_recovery_errors(max_errors.get());
     }
-    let parse = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+    let syntax_attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
         &words,
         &text,
         &parse_options,
-    )
-    .result;
+    );
+    if matches!(
+        syntax_attempt.result.as_data(),
+        data!(SyntaxRecoveryParse::Interrupted)
+    ) {
+        return Err(jbotci_interrupt::Interrupted.into());
+    }
+    trace_stderr.push_str(&render_cli_trace(
+        syntax_attempt.trace.as_ref(),
+        color_stderr,
+    ));
+    let parse = syntax_attempt.result;
     Ok(new!(GentufaAnalysis {
         text,
         source_label,
-        morphology_trace_stderr,
+        trace_stderr,
         diagnostics,
         syntax: GentufaSyntaxStage::Parsed { words, parse },
     }))
@@ -188,7 +197,7 @@ fn analyze_gentufa_input(
 #[requires(trace.limit > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn render_gentufa(
-    mut input: GentufaInput,
+    input: GentufaInput,
     color_policy: CliColorPolicy,
     diagnostic_detail: DiagnosticDetailMode,
     glyphs: GlyphStyle,
@@ -199,14 +208,13 @@ fn render_gentufa(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<GentufaRendered> {
     let render_limits = tool_render_limits(limits);
-    normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
     validate_gentufa_options(&input, glyphs)?;
     let analysis =
         analyze_gentufa_input(&input, color_policy.stderr, trace, stdin_text, cancellation)?;
     let data!(GentufaAnalysis {
         text,
         source_label,
-        morphology_trace_stderr,
+        trace_stderr,
         diagnostics,
         syntax,
     }) = analysis.into_data();
@@ -214,7 +222,7 @@ fn render_gentufa(
     let (words, parse) = match syntax {
         GentufaSyntaxStage::MorphologyFailed => {
             let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-            let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+            let mut stderr = stderr_scope.buffer_with(&trace_stderr);
             stderr.push_str(&render_source_diagnostics_with_limit(
                 &source_label,
                 &text,
@@ -271,7 +279,7 @@ fn render_gentufa(
                     warning.to_diagnostic(Some(SourceId(source_label.clone())), &text)
                 }));
                 let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-                let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+                let mut stderr = stderr_scope.buffer_with(&trace_stderr);
                 stderr.push_str(&render_source_diagnostics_with_limit(
                     &source_label,
                     &text,
@@ -294,7 +302,7 @@ fn render_gentufa(
             }
         };
     let stderr_scope = jbotci_output::budget::TextScope::new(render_limits.text);
-    let mut stderr = stderr_scope.buffer_with(&morphology_trace_stderr);
+    let mut stderr = stderr_scope.buffer_with(&trace_stderr);
     stderr.push_str(&render_source_diagnostics_with_limit(
         &source_label,
         &text,
@@ -613,15 +621,11 @@ mod tests {
     #[ensures(true)]
     fn cli_blocks_layout(args: &[&str]) -> GentufaBlocksLayout {
         let cli = Cli::try_parse_from(args).expect("CLI args parse");
-        let Command::Gentufa(mut input) = cli.command else {
+        let Command::Gentufa(input) = cli.command else {
             panic!("gentufa command");
         };
-        normalize_trace_text_input(&mut input.trace, &input.file, &mut input.text);
         validate_gentufa_options(&input, GlyphStyle::Unicode).expect("blocks options validate");
-        let trace = CliTraceConfig {
-            phase: TracePhase::Syntax,
-            limit: DEFAULT_TRACE_LIMIT,
-        };
+        let trace = input.trace_config().expect("trace controls validate");
         let analysis = analyze_gentufa_input(
             &input,
             false,

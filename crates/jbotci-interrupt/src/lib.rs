@@ -239,6 +239,11 @@ mod support;
 pub use support::{panic_message, read_retrying_interrupt};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+pub use clock::{Clock, SystemClock, remaining_before};
+
+#[cfg(not(target_arch = "wasm32"))]
 mod process;
 #[cfg(not(target_arch = "wasm32"))]
 pub use process::*;
