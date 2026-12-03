@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, invariant, new, requires};
 
+use crate::{Clock, remaining_before};
+
 /// Time after a kill.
 /// The reap and a pipe that stays open share this bound.
 /// The owner set the length at one second.
@@ -34,12 +36,11 @@ pub fn deadline_after_kill(deadline: Instant, now: Instant) -> Instant {
 /// A clock that cannot add that span uses one drain from now.
 #[requires(true)]
 #[ensures(true)]
-pub fn shared_drain_deadline(start: Instant, timeout: Duration) -> Instant {
+pub fn shared_drain_deadline(clock: &dyn Clock, start: Instant, timeout: Duration) -> Instant {
     let span = timeout.saturating_add(DRAIN_AFTER_DEADLINE);
     start.checked_add(span).unwrap_or_else(|| {
-        Instant::now()
-            .checked_add(DRAIN_AFTER_DEADLINE)
-            .unwrap_or_else(Instant::now)
+        let now = clock.now();
+        now.checked_add(DRAIN_AFTER_DEADLINE).unwrap_or(now)
     })
 }
 
@@ -306,11 +307,7 @@ pub fn poll_child<C: PollableChild>(child: &mut C) -> ChildPoll<C::Status> {
 #[ensures(ret.is_none_or(|pause| !pause.is_zero() && pause <= POLL_PAUSE))]
 #[ensures(ret.is_none_or(|pause| now < deadline && pause <= deadline.saturating_duration_since(now)))]
 pub fn poll_pause(now: Instant, deadline: Instant) -> Option<Duration> {
-    if now >= deadline {
-        return None;
-    }
-    let remaining = deadline.saturating_duration_since(now);
-    Some(POLL_PAUSE.min(remaining))
+    remaining_before(now, deadline).map(|remaining| POLL_PAUSE.min(remaining))
 }
 
 /// Choose the next step for a bounded wait.
@@ -339,10 +336,14 @@ pub fn wait_step<S>(poll: ChildPoll<S>, now: Instant, deadline: Instant) -> Wait
 /// Never returns [`WaitStepData::Continue`].
 #[requires(true)]
 #[ensures(!matches!(ret.as_data(), WaitStepData::Continue { .. }))]
-pub fn wait_until<C: PollableChild>(child: &mut C, deadline: Instant) -> WaitStep<C::Status> {
+pub fn wait_until<C: PollableChild>(
+    child: &mut C,
+    deadline: Instant,
+    clock: &dyn Clock,
+) -> WaitStep<C::Status> {
     loop {
         let poll = poll_child(child);
-        let now = Instant::now();
+        let now = clock.now();
         let step = wait_step(poll, now, deadline);
         if let WaitStepData::Continue { pause } = step.as_data() {
             let pause = *pause;
@@ -369,8 +370,9 @@ pub fn reap_after_kill<C: PollableChild>(
     child: &mut C,
     deadline: Instant,
     kill_group: bool,
+    clock: &dyn Clock,
 ) -> ReapAfterKill<C::Status> {
-    let limit = deadline_after_kill(deadline, Instant::now());
+    let limit = deadline_after_kill(deadline, clock.now());
     match poll_child(child).into_data() {
         ChildPollData::Exited(status) => {
             let group_error = signal_group(child, kill_group);
@@ -409,7 +411,7 @@ pub fn reap_after_kill<C: PollableChild>(
                     })
                 }
                 ChildPollData::Running | ChildPollData::Interrupted => {
-                    reap_until(child, limit, kill_error, group_error)
+                    reap_until(child, limit, kill_error, group_error, clock)
                 }
             }
         }
@@ -433,17 +435,17 @@ fn reap_until<C: PollableChild>(
     limit: Instant,
     kill_error: Option<io::Error>,
     group_error: Option<io::Error>,
+    clock: &dyn Clock,
 ) -> ReapAfterKill<C::Status> {
     loop {
-        let now = Instant::now();
-        let remaining = limit.saturating_duration_since(now);
-        if remaining.is_zero() {
+        let now = clock.now();
+        let Some(pause) = poll_pause(now, limit) else {
             return new!(ReapAfterKill::Unreaped {
                 kill_error,
                 group_error,
             });
-        }
-        std::thread::sleep(POLL_PAUSE.min(remaining));
+        };
+        std::thread::sleep(pause);
         match poll_child(child).into_data() {
             ChildPollData::Exited(status) => {
                 return new!(ReapAfterKill::Reaped {
@@ -468,6 +470,48 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::SystemClock;
+
+    #[invariant(start < cutoff)]
+    struct ReapClock {
+        start: Instant,
+        cutoff: Instant,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ReapClock {
+        #[requires(after >= Duration::from_millis(1))]
+        #[ensures(ret.cutoff == ret.start + after)]
+        fn new(after: Duration) -> Self {
+            let start = Instant::now();
+            new!(ReapClock {
+                start,
+                cutoff: start + after,
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn assert_cutoff_sampled(&self) {
+            assert_eq!(self.reads.load(std::sync::atomic::Ordering::Relaxed), 3);
+        }
+    }
+
+    #[contract_trait]
+    impl Clock for ReapClock {
+        fn now(&self) -> Instant {
+            match self
+                .reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            {
+                0 => self.start,
+                1 => self.cutoff - Duration::from_millis(1),
+                2 => self.cutoff,
+                _ => panic!("the reap polled after the cutoff"),
+            }
+        }
+    }
 
     /// A child whose poll never returns a status unless the test sets one.
     /// Any field combination is a valid test control.
@@ -570,10 +614,9 @@ mod tests {
     #[ensures(true)]
     fn reap_returns_while_a_child_never_reaps() {
         let mut child = StuckChild::stuck();
-        let deadline = Instant::now() + Duration::from_millis(100);
-        let started = Instant::now();
-        let reap = reap_after_kill(&mut child, deadline, false);
-        let elapsed = started.elapsed();
+        let clock = ReapClock::new(Duration::from_millis(100));
+        let reap = reap_after_kill(&mut child, clock.cutoff, false, &clock);
+        clock.assert_cutoff_sampled();
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -585,10 +628,6 @@ mod tests {
         assert!(group_error.is_none());
         assert!(child.kills == 1, "the kill ran once");
         assert!(child.polls > 1, "the reap polled after the kill");
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the reap ran for {elapsed:?}"
-        );
     }
 
     #[test]
@@ -596,10 +635,9 @@ mod tests {
     #[ensures(true)]
     fn reap_reports_a_kill_error_inside_the_bound() {
         let mut child = StuckChild::refused();
-        let deadline = Instant::now() + Duration::from_millis(100);
-        let started = Instant::now();
-        let reap = reap_after_kill(&mut child, deadline, false);
-        let elapsed = started.elapsed();
+        let clock = ReapClock::new(Duration::from_millis(100));
+        let reap = reap_after_kill(&mut child, clock.cutoff, false, &clock);
+        clock.assert_cutoff_sampled();
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -610,10 +648,6 @@ mod tests {
         let error = kill_error.expect("the kill error is kept");
         assert!(error.to_string().contains("kill failed"), "{error}");
         assert!(group_error.is_none());
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the reap ran for {elapsed:?}"
-        );
     }
 
     #[test]
@@ -622,7 +656,12 @@ mod tests {
     fn reap_keeps_a_status_without_killing_again() {
         let mut child = StuckChild::stuck();
         child.status = Some(7);
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(5), false);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(5),
+            false,
+            &SystemClock,
+        );
         let ReapAfterKillData::Reaped {
             status,
             group_error,
@@ -642,7 +681,12 @@ mod tests {
     fn a_group_id_of_one_does_not_form_a_signal_for_every_process() {
         let mut child = StuckChild::stuck();
         child.status = Some(7);
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(5), true);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(5),
+            true,
+            &SystemClock,
+        );
         let ReapAfterKillData::Reaped {
             status,
             group_error,
@@ -667,7 +711,12 @@ mod tests {
         let mut child = StuckChild::stuck();
         child.group_id = 1;
         child.status_after_kill = Some(9);
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(5), true);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(5),
+            true,
+            &SystemClock,
+        );
         let ReapAfterKillData::Reaped {
             status,
             group_error,
@@ -691,7 +740,12 @@ mod tests {
         let mut child = StuckChild::stuck();
         child.group_id = 2;
         child.status = Some(7);
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(5), true);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(5),
+            true,
+            &SystemClock,
+        );
         let ReapAfterKillData::Reaped {
             status,
             group_error,
@@ -727,7 +781,9 @@ mod tests {
     #[ensures(true)]
     fn an_unreaped_bad_group_id_still_kills_the_process() {
         let mut child = StuckChild::stuck();
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_millis(40), true);
+        let clock = ReapClock::new(Duration::from_millis(40));
+        let reap = reap_after_kill(&mut child, clock.cutoff, true, &clock);
+        clock.assert_cutoff_sampled();
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -750,7 +806,12 @@ mod tests {
         let mut child = StuckChild::stuck();
         child.poll_error = Some(ErrorKind::Other);
         let started = Instant::now();
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(30), false);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(30),
+            false,
+            &SystemClock,
+        );
         let elapsed = started.elapsed();
         assert!(!reap.is_reaped());
         let failure_text = reap
@@ -791,7 +852,12 @@ mod tests {
         let mut child = StuckChild::refused();
         child.group_id = 1;
         child.poll_error_after_kill = Some(ErrorKind::Other);
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(30), true);
+        let reap = reap_after_kill(
+            &mut child,
+            Instant::now() + Duration::from_secs(30),
+            true,
+            &SystemClock,
+        );
         assert!(!reap.is_reaped());
         let text = reap
             .failure_text()
@@ -833,9 +899,14 @@ mod tests {
     #[ensures(true)]
     fn a_far_deadline_still_stops_one_second_after_the_kill() {
         let mut child = StuckChild::stuck();
-        let started = Instant::now();
-        let reap = reap_after_kill(&mut child, Instant::now() + Duration::from_secs(30), false);
-        let elapsed = started.elapsed();
+        let clock = ReapClock::new(DRAIN_AFTER_DEADLINE);
+        let reap = reap_after_kill(
+            &mut child,
+            clock.start + Duration::from_secs(30),
+            false,
+            &clock,
+        );
+        clock.assert_cutoff_sampled();
         let ReapAfterKillData::Unreaped {
             kill_error,
             group_error,
@@ -845,14 +916,6 @@ mod tests {
         };
         assert!(kill_error.is_none());
         assert!(group_error.is_none());
-        assert!(
-            elapsed < Duration::from_millis(1500),
-            "the reap ran for {elapsed:?}"
-        );
-        assert!(
-            elapsed >= Duration::from_millis(900),
-            "the reap ran for {elapsed:?}"
-        );
     }
 
     #[test]
@@ -861,7 +924,7 @@ mod tests {
     fn the_stop_deadline_is_at_most_one_drain_after_the_kill() {
         let start = Instant::now();
         let timeout = Duration::from_millis(50);
-        let shared = shared_drain_deadline(start, timeout);
+        let shared = shared_drain_deadline(&SystemClock, start, timeout);
         let near = start + timeout - Duration::from_micros(20);
         assert_eq!(
             deadline_after_kill(shared, near),

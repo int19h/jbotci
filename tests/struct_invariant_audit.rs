@@ -8,6 +8,46 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-interrupt/src/clock.rs:SystemClock",
+        "The OS clock adapter holds no state.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:ScriptedUpload",
+        "The test sets the cutoff and records kills and reaps.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:ObservedStderr",
+        "The fixture reports when it reads the token. A partial prefix is valid.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:DetachedGrandchild",
+        "Any path can refer to the PID file for a test process.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:ObservedChild",
+        "The fixture tracks independent group and leader observations.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:TestClock",
+        "The test sets time under the lock and reads a separate watchdog.",
+    ),
+    (
+        "xtask-full/src/r2_publish.rs:ReadbackResult",
+        "Any combination of child and reader results is valid.",
+    ),
+    (
+        "apps/jbotci-server/src/execution.rs:TokioClock",
+        "Any captured Tokio handle identifies a source of time.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/transport.rs:DiscordSender",
+        "The sender holds its HTTP client and can hold a script in tests.",
+    ),
+    (
+        "apps/jbotci-server/src/discord/interaction.rs:DeadlineScript",
+        "The script records requests and holds optional response gates. Any sequence is valid.",
+    ),
+    (
         "apps/jbotci-server/src/embedding_tests.rs:FixtureService",
         "The fixture uses a validated model key and a nonzero backend dimension. Any index path can produce a normal load error.",
     ),

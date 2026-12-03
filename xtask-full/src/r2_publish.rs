@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
+use jbotci_interrupt::{Clock, PollableChild, SystemClock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -507,7 +508,7 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<()> {
     let mut child = command
         .spawn()
         .context("Cannot start the publisher command")?;
-    wait_bounded(&mut child, timeout)
+    wait_bounded(&mut child, timeout, &SystemClock)
 }
 
 /// Turn one exit status into the command result.
@@ -539,8 +540,8 @@ fn attach_stop_error(result: Result<()>, error: std::io::Error) -> Result<()> {
 /// Does not kill or poll the leader again.
 #[requires(true)]
 #[ensures(true)]
-fn signal_publisher_group(child: &mut std::process::Child, mut result: Result<()>) -> Result<()> {
-    if let Err(error) = jbotci_interrupt::PollableChild::kill_group(child) {
+fn signal_publisher_group(child: &mut impl PollableChild, mut result: Result<()>) -> Result<()> {
+    if let Err(error) = child.kill_group() {
         result = attach_stop_error(result, error);
     }
     result
@@ -553,11 +554,12 @@ fn signal_publisher_group(child: &mut std::process::Child, mut result: Result<()
 #[requires(true)]
 #[ensures(true)]
 fn stop_publisher_child(
-    child: &mut std::process::Child,
+    child: &mut impl PollableChild,
     deadline: Instant,
     mut result: Result<()>,
+    clock: &dyn Clock,
 ) -> Result<()> {
-    let reap = jbotci_interrupt::reap_after_kill(child, deadline, true);
+    let reap = jbotci_interrupt::reap_after_kill(child, deadline, true, clock);
     let (poll_error, kill_error, group_error) = match reap.into_data() {
         jbotci_interrupt::ReapAfterKillData::Reaped { group_error, .. } => {
             (None, None, group_error)
@@ -586,37 +588,70 @@ fn stop_publisher_child(
 
 /// The command deadline, then the shared drain deadline.
 #[requires(!timeout.is_zero())]
-#[ensures(true)]
-fn publisher_deadlines(start: Instant, timeout: Duration) -> (Instant, Instant) {
-    let shared = jbotci_interrupt::shared_drain_deadline(start, timeout);
+#[ensures(start.checked_add(timeout.saturating_add(jbotci_interrupt::DRAIN_AFTER_DEADLINE)).is_none() || ret.0 <= ret.1)]
+fn publisher_deadlines(clock: &dyn Clock, start: Instant, timeout: Duration) -> (Instant, Instant) {
+    let shared = jbotci_interrupt::shared_drain_deadline(clock, start, timeout);
     let command = start.checked_add(timeout).unwrap_or(shared);
     (command, shared)
 }
 
+#[invariant(true)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublisherTimeoutStage {
+    Command,
+    Reader,
+}
+
+#[invariant(!duration.is_zero())]
+#[derive(Debug)]
+struct PublisherTimeout {
+    stage: PublisherTimeoutStage,
+    duration: Duration,
+}
+
+impl std::fmt::Display for PublisherTimeout {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Publisher command timed out after {} seconds",
+            self.duration.as_secs_f64()
+        )
+    }
+}
+
+impl std::error::Error for PublisherTimeout {}
+
+#[requires(!duration.is_zero())]
+#[ensures(ret.stage == stage && ret.duration == duration)]
+fn publisher_timeout(stage: PublisherTimeoutStage, duration: Duration) -> PublisherTimeout {
+    new!(PublisherTimeout { stage, duration })
+}
+
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
-fn wait_bounded(child: &mut std::process::Child, timeout: Duration) -> Result<()> {
-    let start = Instant::now();
-    let (command_deadline, shared) = publisher_deadlines(start, timeout);
-    match jbotci_interrupt::wait_until(child, command_deadline).into_data() {
+fn wait_bounded(
+    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+    timeout: Duration,
+    clock: &dyn Clock,
+) -> Result<()> {
+    let start = clock.now();
+    let (command_deadline, shared) = publisher_deadlines(clock, start, timeout);
+    match jbotci_interrupt::wait_until(child, command_deadline, clock).into_data() {
         jbotci_interrupt::WaitStepData::Finished(status) => command_status(status),
         jbotci_interrupt::WaitStepData::TimedOut => {
-            let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+            let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
             stop_publisher_child(
                 child,
                 stop,
-                Err(anyhow::anyhow!(
-                    "Publisher command timed out after {} seconds",
-                    timeout.as_secs_f64()
-                )),
+                Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+                clock,
             )
         }
         jbotci_interrupt::WaitStepData::TimedOutAfterExit => signal_publisher_group(
             child,
-            Err(anyhow::anyhow!(
-                "Publisher command timed out after {} seconds",
-                timeout.as_secs_f64()
-            )),
+            Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
         ),
         jbotci_interrupt::WaitStepData::Failed(error) => {
             signal_publisher_group(child, Err(error.into()))
@@ -769,28 +804,35 @@ fn combine_readback(child: Result<()>, worker: std::thread::Result<ReadbackDrain
 fn join_readback_reader(
     reader: std::thread::JoinHandle<ReadbackDrain>,
     deadline: Instant,
+    clock: &dyn Clock,
 ) -> Option<std::thread::Result<ReadbackDrain>> {
     if reader.is_finished() {
         return Some(reader.join());
     }
-    let now = Instant::now();
-    if now >= deadline {
-        return None;
+    while let Some(pause) = jbotci_interrupt::poll_pause(clock.now(), deadline) {
+        std::thread::sleep(pause);
+        if reader.is_finished() {
+            return jbotci_interrupt::remaining_before(clock.now(), deadline)
+                .map(|_| reader.join());
+        }
     }
-    let limit = deadline.saturating_duration_since(now);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(reader.join());
-    });
-    match receiver.recv_timeout(limit) {
-        Ok(outcome) => Some(outcome),
-        Err(_) => None,
-    }
+    None
 }
 
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
+    let (mut child, stderr) = spawn_readback(command)?;
+    let ReadbackResult { child, worker } =
+        wait_readback(&mut child, stderr, timeout, &SystemClock)?;
+    combine_readback(child, worker)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn spawn_readback(
+    command: &mut Command,
+) -> Result<(std::process::Child, std::process::ChildStderr)> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
     {
@@ -801,10 +843,27 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let mut stderr = child
+    let stderr = child
         .stderr
         .take()
         .context("missing read-back stderr pipe")?;
+    Ok((child, stderr))
+}
+
+#[invariant(true)]
+struct ReadbackResult {
+    child: Result<()>,
+    worker: std::thread::Result<ReadbackDrain>,
+}
+
+#[requires(!timeout.is_zero())]
+#[ensures(true)]
+fn wait_readback(
+    child: &mut impl PollableChild<Status = std::process::ExitStatus>,
+    mut stderr: impl Read + Send + 'static,
+    timeout: Duration,
+    clock: &dyn Clock,
+) -> Result<ReadbackResult> {
     let reader = std::thread::spawn(move || {
         // Drain after the captured prefix, so verbose failures cannot block the child.
         let mut bytes = Vec::new();
@@ -819,12 +878,11 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
     });
     let mut reader = Some(reader);
     let mut worker_outcome = None;
-    let start = Instant::now();
-    let (command_deadline, shared) = publisher_deadlines(start, timeout);
+    let start = clock.now();
+    let (command_deadline, shared) = publisher_deadlines(clock, start, timeout);
     // Success keeps the shared drain deadline for the reader.
     // A stop uses the instant computed at the kill.
     let mut reader_deadline = shared;
-    let mut command_timed_out = false;
     let mut stopped = false;
     let mut result = loop {
         if worker_outcome.is_none() && reader.as_ref().is_some_and(|handle| handle.is_finished()) {
@@ -834,61 +892,55 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
         // The deadline is checked before that result is accepted.
         if worker_is_fault(worker_outcome.as_ref()) {
             stopped = true;
-            let poll = jbotci_interrupt::poll_child(&mut child);
-            let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+            let poll = jbotci_interrupt::poll_child(child);
+            let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
             reader_deadline = stop;
             break match poll.into_data() {
                 jbotci_interrupt::ChildPollData::Exited(status) => {
-                    signal_publisher_group(&mut child, command_status(status))
+                    signal_publisher_group(child, command_status(status))
                 }
                 jbotci_interrupt::ChildPollData::Failed(error) => {
-                    signal_publisher_group(&mut child, Err(error.into()))
+                    signal_publisher_group(child, Err(error.into()))
                 }
                 jbotci_interrupt::ChildPollData::Running
                 | jbotci_interrupt::ChildPollData::Interrupted => stop_publisher_child(
-                    &mut child,
+                    child,
                     stop,
                     Err(anyhow::anyhow!("Publisher command is still running")),
+                    clock,
                 ),
             };
         }
-        let poll = jbotci_interrupt::poll_child(&mut child);
-        let now = Instant::now();
+        let poll = jbotci_interrupt::poll_child(child);
+        let now = clock.now();
         match jbotci_interrupt::wait_step(poll, now, command_deadline).into_data() {
             jbotci_interrupt::WaitStepData::Finished(status) => break command_status(status),
             jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
             jbotci_interrupt::WaitStepData::TimedOut => {
-                command_timed_out = true;
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
                 reader_deadline = stop;
                 break stop_publisher_child(
-                    &mut child,
+                    child,
                     stop,
-                    Err(anyhow::anyhow!(
-                        "Publisher command timed out after {} seconds",
-                        timeout.as_secs_f64()
-                    )),
+                    Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
+                    clock,
                 );
             }
             jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
-                command_timed_out = true;
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
                 reader_deadline = stop;
                 break signal_publisher_group(
-                    &mut child,
-                    Err(anyhow::anyhow!(
-                        "Publisher command timed out after {} seconds",
-                        timeout.as_secs_f64()
-                    )),
+                    child,
+                    Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into()),
                 );
             }
             jbotci_interrupt::WaitStepData::Failed(error) => {
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, Instant::now());
+                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
                 reader_deadline = stop;
-                break signal_publisher_group(&mut child, Err(error.into()));
+                break signal_publisher_group(child, Err(error.into()));
             }
         }
     };
@@ -900,18 +952,21 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
     // A grandchild in a new session keeps the pipe.
     // An expired reader keeps an existing command timeout.
     if !stopped {
-        result = signal_publisher_group(&mut child, result);
+        result = signal_publisher_group(child, result);
     }
     let worker_outcome = if let Some(outcome) = worker_outcome {
         outcome
     } else {
         let reader = reader.take().expect("the reader handle is present");
-        match join_readback_reader(reader, reader_deadline) {
+        match join_readback_reader(reader, reader_deadline, clock) {
             Some(outcome) => outcome,
-            None => return finish_reader_timeout(result, timeout, command_timed_out),
+            None => return Err(finish_reader_timeout(result, timeout)),
         }
     };
-    combine_readback(result, worker_outcome)
+    Ok(ReadbackResult {
+        child: result,
+        worker: worker_outcome,
+    })
 }
 
 /// Finish a reader that did not join.
@@ -919,21 +974,18 @@ fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
 /// The timeout sentence is not added a second time.
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
-fn finish_reader_timeout(
-    result: Result<()>,
-    timeout: Duration,
-    command_timed_out: bool,
-) -> Result<()> {
-    if command_timed_out {
-        return result;
-    }
-    let timeout_error = anyhow::anyhow!(
-        "Publisher command timed out after {} seconds",
-        timeout.as_secs_f64()
-    );
+fn finish_reader_timeout(result: Result<()>, timeout: Duration) -> anyhow::Error {
+    let reader_timeout = publisher_timeout(PublisherTimeoutStage::Reader, timeout);
     match result {
-        Ok(()) => Err(timeout_error),
-        Err(error) => Err(error.context(timeout_error)),
+        Ok(()) => reader_timeout.into(),
+        Err(error)
+            if error
+                .downcast_ref::<PublisherTimeout>()
+                .is_some_and(|cause| cause.stage == PublisherTimeoutStage::Command) =>
+        {
+            error
+        }
+        Err(error) => error.context(reader_timeout),
     }
 }
 
@@ -971,6 +1023,172 @@ impl Drop for Readback {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct TestClock {
+        now: std::sync::Mutex<Instant>,
+        watchdog: Instant,
+    }
+
+    #[cfg(unix)]
+    impl TestClock {
+        #[requires(true)]
+        #[ensures(true)]
+        fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                now: std::sync::Mutex::new(now),
+                watchdog: now + Duration::from_secs(60),
+            }
+        }
+
+        #[requires(true)]
+        #[ensures(true)]
+        fn advance_to(&self, instant: Instant) {
+            let mut now = self.now.lock().unwrap();
+            assert!(instant >= *now);
+            *now = instant;
+        }
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            assert!(
+                Instant::now() < self.watchdog,
+                "publisher test watchdog fired"
+            );
+            *self.now.lock().unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    enum ChildEvent {
+        Poll,
+        GroupSignal,
+    }
+
+    /// Record child observations and clean up the owned group if a test fails.
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ObservedChild<F> {
+        child: std::process::Child,
+        observe: F,
+        signalled: bool,
+        reaped: bool,
+    }
+
+    #[cfg(unix)]
+    impl<F> ObservedChild<F> {
+        #[requires(true)]
+        #[ensures(!ret.signalled && !ret.reaped)]
+        fn new(child: std::process::Child, observe: F) -> Self {
+            Self {
+                child,
+                observe,
+                signalled: false,
+                reaped: false,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl<F: FnMut(ChildEvent)> PollableChild for ObservedChild<F> {
+        type Status = std::process::ExitStatus;
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.child.kill()
+        }
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            let result = self.child.kill_group();
+            self.signalled = result.is_ok();
+            (self.observe)(ChildEvent::GroupSignal);
+            result
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<Self::Status>> {
+            let result = self.child.try_wait();
+            if matches!(result, Ok(Some(_))) {
+                self.reaped = true;
+            }
+            (self.observe)(ChildEvent::Poll);
+            result
+        }
+    }
+
+    #[cfg(unix)]
+    impl<F> Drop for ObservedChild<F> {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            if !self.signalled || !self.reaped {
+                let _ = jbotci_interrupt::reap_after_kill(
+                    &mut self.child,
+                    SystemClock.now() + jbotci_interrupt::DRAIN_AFTER_DEADLINE,
+                    !self.signalled,
+                    &SystemClock,
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct DetachedGrandchild(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for DetachedGrandchild {
+        #[requires(true)]
+        #[ensures(true)]
+        fn drop(&mut self) {
+            if let Ok(text) = fs::read_to_string(&self.0)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && pid > 1
+            {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ObservedStderr {
+        stderr: std::process::ChildStderr,
+        seen: Vec<u8>,
+        ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[cfg(unix)]
+    impl Read for ObservedStderr {
+        #[requires(true)]
+        #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|n| *n <= buffer.len()))]
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.stderr.read(buffer)?;
+            let take = read.min(b"FAKE_TOKEN".len().saturating_sub(self.seen.len()));
+            self.seen.extend_from_slice(&buffer[..take]);
+            if self.seen == b"FAKE_TOKEN" {
+                self.ready.store(true, Ordering::Release);
+            }
+            Ok(read)
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_timeout_stage(error: &anyhow::Error, stage: PublisherTimeoutStage) {
+        assert_eq!(
+            error
+                .downcast_ref::<PublisherTimeout>()
+                .map(|cause| cause.stage),
+            Some(stage),
+            "{error:#}"
+        );
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -2037,20 +2255,35 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                 assert!(!error.contains(forbidden));
             }
         }
-        // `r4_stderr_surfaces_known_errors_and_redacts_untrusted_text`
-        // (FAKE_TOKEN timeout case) still relies on `node` writing stderr
-        // before the 2 s real-time `run_readback` timeout until a product
-        // stop trigger is added (#1184).
         fs::write(
             &script,
-            "process.stderr.write('FAKE_TOKEN'); setTimeout(() => {}, 30000);",
+            "process.stderr.write('FAKE_TOKEN'); setInterval(() => {}, 30000);",
         )
         .unwrap();
-        let error =
-            run_readback(Command::new("node").arg(&script), Duration::from_secs(2)).unwrap_err();
+        let timeout = Duration::from_secs(2);
+        let clock = TestClock::new();
+        let cutoff = clock.now() + timeout;
+        let (child, stderr) = spawn_readback(Command::new("node").arg(&script)).unwrap();
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = ObservedStderr {
+            stderr,
+            seen: Vec::new(),
+            ready: ready.clone(),
+        };
+        let mut child = ObservedChild::new(child, |_| {
+            if ready.load(Ordering::Acquire) {
+                clock.advance_to(cutoff);
+            }
+        });
+        let ReadbackResult { child, worker } =
+            wait_readback(&mut child, reader, timeout, &clock).unwrap();
+        assert_eq!(worker.as_ref().unwrap().bytes, b"FAKE_TOKEN");
+        let error = combine_readback(child, worker).unwrap_err();
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
         let text = format!("{error:#}");
         assert!(
-            text.contains("timed out") && text.contains("redacted") && !text.contains("FAKE_TOKEN")
+            text.contains("timed out") && text.contains("redacted") && !text.contains("FAKE_TOKEN"),
+            "{text}"
         );
     }
 
@@ -2169,13 +2402,13 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             "Publisher command timed out after {} seconds",
             timeout.as_secs_f64()
         );
-        let already = Err(anyhow::anyhow!(sentence.clone()));
-        let kept =
-            super::finish_reader_timeout(already, timeout, true).expect_err("the timeout stays");
+        let already = Err(publisher_timeout(PublisherTimeoutStage::Command, timeout).into());
+        let kept = finish_reader_timeout(already, timeout);
+        assert_timeout_stage(&kept, PublisherTimeoutStage::Command);
         let text = format!("{kept:#}");
         assert_eq!(text.matches(sentence.as_str()).count(), 1, "{text}");
-        let fresh = super::finish_reader_timeout(Ok(()), timeout, false)
-            .expect_err("a late reader times out");
+        let fresh = finish_reader_timeout(Ok(()), timeout);
+        assert_timeout_stage(&fresh, PublisherTimeoutStage::Reader);
         assert_eq!(fresh.to_string().matches(sentence.as_str()).count(), 1);
     }
 
@@ -2184,76 +2417,48 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn timeout_stops_the_child_and_its_grandchild() {
-        // `timeout_stops_the_child_and_its_grandchild` still relies on `sh`
-        // writing `pids_file` before the 5 s real-time `run_bounded` timeout
-        // until a product stop trigger is added (#1184).
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
+        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
         let temporary = Readback::new(&root).unwrap();
         let pids_file = temporary.path.join("pids");
-        let error = run_bounded(
+        let timeout = Duration::from_secs(5);
+        let clock = TestClock::new();
+        let cutoff = clock.now() + timeout;
+        let (child, _stderr) = spawn_readback(
             Command::new("sh")
                 .args([
                     "-c",
-                    "sleep 60 & grandchild=$!; printf '%s %s' \"$$\" \"$grandchild\" > \"$1\"; wait",
+                    r#"sleep 300 & printf '%s %s' "$$" "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
                     "r2-tree-stub",
                 ])
                 .arg(&pids_file),
-            Duration::from_secs(5),
         )
-        .unwrap_err();
-        assert!(error.to_string().contains("timed out"));
-        let text = fs::read_to_string(&pids_file).unwrap();
+        .unwrap();
+        let mut child = ObservedChild::new(child, |event| {
+            if matches!(event, ChildEvent::Poll) && pids_file.is_file() {
+                clock.advance_to(cutoff);
+            }
+        });
+        let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
+        assert!(child.signalled && child.reaped);
+        let text = fs::read_to_string(pids_file).unwrap();
         let pids: Vec<u32> = text
             .split_whitespace()
             .map(|pid| pid.parse().unwrap())
             .collect();
-        let [child, grandchild] = pids.as_slice() else {
+        let [leader, grandchild] = pids.as_slice() else {
             panic!("The stub did not record both process IDs")
         };
-        let start = Instant::now();
-        let timeout = Duration::from_secs(15);
-        let mut seen_in_time = false;
-        loop {
-            // The clock is read after both process checks.
-            // An exit first seen at the deadline or later is a timeout.
-            let exited = process_has_exited(*child) && process_has_exited(*grandchild);
-            let elapsed = start.elapsed();
-            if elapsed >= timeout {
-                break;
-            }
-            if exited {
-                seen_in_time = true;
-                break;
-            }
-            let Some(pause) = jbotci_interrupt::poll_pause(start + elapsed, start + timeout) else {
-                break;
-            };
+        assert!(
+            process_has_exited(*leader),
+            "The child survived the timeout"
+        );
+        let watchdog = Instant::now() + Duration::from_secs(15);
+        while !process_has_exited(*grandchild) {
+            let pause = jbotci_interrupt::poll_pause(Instant::now(), watchdog)
+                .expect("The grandchild survived the group signal");
             std::thread::sleep(pause);
         }
-        let child_exited = process_has_exited(*child);
-        let grandchild_exited = process_has_exited(*grandchild);
-        if !grandchild_exited {
-            // Clean up only the process group that this test starts.
-            // The signal argument is less than -1.
-            let same_group = match (i32::try_from(*child), i32::try_from(*grandchild)) {
-                (Ok(child_id), Ok(grandchild_id)) if child_id > 1 && grandchild_id > 0 => unsafe {
-                    libc::getpgid(grandchild_id) == child_id
-                },
-                _ => false,
-            };
-            if same_group {
-                jbotci_interrupt::kill_process_group(*child).expect("the group kill is accepted");
-            }
-        }
-        assert!(
-            seen_in_time,
-            "Both processes were first seen after the deadline"
-        );
-        assert!(child_exited, "The child survived the timeout");
-        assert!(grandchild_exited, "The grandchild survived the timeout");
     }
 
     #[cfg(unix)]
@@ -2261,24 +2466,17 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_stops_a_grandchild_that_inherits_stderr() {
-        // `readback_stops_a_grandchild_that_inherits_stderr` still relies on
-        // `sh` exiting before the 10 s real-time `run_readback` timeout until
-        // a product stop trigger is added (#1184).
-        // The shell exits 0.
-        // The grandchild inherits stderr and sleeps.
-        // The group kill runs before the reader joins.
-        // The one second limit bounds the command.
-        let started = Instant::now();
-        let result = run_readback(
-            Command::new("sh").args(["-c", "sleep 60 & exit 0"]),
-            Duration::from_secs(10),
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(30),
-            "the reader join ran for {elapsed:?}"
-        );
-        result.expect("the child exit is success");
+        let clock = TestClock::new();
+        let timeout = Duration::from_secs(10);
+        let (child, stderr) =
+            spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"])).unwrap();
+        let mut child = ObservedChild::new(child, |_| {});
+        let ReadbackResult {
+            child: status,
+            worker,
+        } = wait_readback(&mut child, stderr, timeout, &clock).unwrap();
+        assert!(child.signalled && child.reaped);
+        combine_readback(status, worker).expect("an on-time exit and stderr EOF succeed");
     }
 
     #[cfg(unix)]
@@ -2286,54 +2484,76 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn readback_times_out_when_a_grandchild_leaves_the_group() {
-        // `readback_times_out_when_a_grandchild_leaves_the_group` still relies
-        // on `sh` writing `pid_file` before the 10 s real-time `run_readback`
-        // timeout until a product stop trigger is added (#1184).
-        // The shell exits 0.
-        // setsid moves the grandchild to a new session.
-        // The grandchild writes its own PID after setsid succeeds, then execs sleep 60.
-        // The shell exits only after that PID file appears.
-        // The group kill does not reach that grandchild.
-        // The reader wait uses the time that remains.
-        // The ten second limit bounds that wait.
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target"));
-        fs::create_dir_all(&root).unwrap();
+        let root = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
         let temporary = Readback::new(&root).unwrap();
-        let pid_file = temporary.path.join("grandchild");
-        let started = Instant::now();
-        let result = run_readback(
+        let detached = DetachedGrandchild(temporary.path.join("grandchild"));
+        let clock = TestClock::new();
+        let timeout = Duration::from_secs(10);
+        let drain_end = clock.now() + timeout + jbotci_interrupt::DRAIN_AFTER_DEADLINE;
+        let (child, stderr) = spawn_readback(
             Command::new("sh")
                 .args([
                     "-c",
-                    "setsid sh -c 'printf \"%s\" \"$$\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60' _ \"$1\" & while [ ! -s \"$1\" ]; do sleep 0.02; done; exit 0",
+                    r#"setsid sh -c 'printf "%s" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 300' _ "$1" & while [ ! -s "$1" ]; do sleep 0.02; done; exit 0"#,
                     "readback-detached",
                 ])
-                .arg(&pid_file),
-            Duration::from_secs(10),
-        );
-        let elapsed = started.elapsed();
-        let pid = fs::read_to_string(&pid_file)
-            .expect("the shell records the grandchild")
+                .arg(&detached.0),
+        ).unwrap();
+        let mut child = ObservedChild::new(child, |event| {
+            if matches!(event, ChildEvent::GroupSignal) {
+                clock.advance_to(drain_end);
+            }
+        });
+        let result = wait_readback(&mut child, stderr, timeout, &clock);
+        let Err(error) = result else {
+            panic!("the detached grandchild still holds stderr");
+        };
+        assert!(child.reaped && child.signalled);
+        let pid = fs::read_to_string(&detached.0)
+            .unwrap()
             .trim()
-            .parse::<u32>()
-            .expect("the grandchild id is a number");
-        let grandchild_alive = !process_has_exited(pid);
-        if let Ok(argument) = i32::try_from(pid)
-            && argument > 1
-        {
-            unsafe {
-                libc::kill(argument, libc::SIGKILL);
+            .parse()
+            .unwrap();
+        assert!(
+            !process_has_exited(pid),
+            "the detached grandchild already exited"
+        );
+        assert_timeout_stage(&error, PublisherTimeoutStage::Reader);
+    }
+
+    #[cfg(unix)]
+    #[invariant(true)]
+    struct ScriptedUpload<'a> {
+        clock: &'a TestClock,
+        cutoff: Instant,
+        kills: usize,
+        reaped: bool,
+    }
+
+    #[cfg(unix)]
+    #[bityzba::contract_trait]
+    impl PollableChild for ScriptedUpload<'_> {
+        type Status = std::process::ExitStatus;
+
+        fn kill_group(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.kills += 1;
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<Self::Status>> {
+            use std::os::unix::process::ExitStatusExt;
+            if self.kills == 0 {
+                self.clock.advance_to(self.cutoff);
+                Ok(None)
+            } else {
+                self.reaped = true;
+                Ok(Some(Self::Status::from_raw(0)))
             }
         }
-        assert!(grandchild_alive, "the detached grandchild already exited");
-        assert!(
-            elapsed < Duration::from_secs(30),
-            "the reader wait ran for {elapsed:?}"
-        );
-        let error = result.expect_err("a detached grandchild holds stderr");
-        assert!(error.to_string().contains("timed out"), "{error:#}");
     }
 
     #[cfg(unix)]
@@ -2342,20 +2562,29 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[ensures(true)]
     fn stub_uploader_timeout_is_retried_and_reaped() {
         let mut calls = 0;
+        let clock = TestClock::new();
+        let timeout = Duration::from_millis(40);
         let error = retry(
             2,
             Duration::ZERO,
             || {
                 calls += 1;
-                run_bounded(
-                    Command::new("sh").args(["-c", "sleep 30"]),
-                    Duration::from_millis(40),
-                )
+                let mut child = ScriptedUpload {
+                    clock: &clock,
+                    cutoff: clock.now() + timeout,
+                    kills: 0,
+                    reaped: false,
+                };
+                let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
+                assert_timeout_stage(&error, PublisherTimeoutStage::Command);
+                assert_eq!(child.kills, 1);
+                assert!(child.reaped);
+                Err::<(), _>(error)
             },
             |_| {},
         )
         .unwrap_err();
         assert_eq!(calls, 2);
-        assert!(error.to_string().contains("timed out"));
+        assert_timeout_stage(&error, PublisherTimeoutStage::Command);
     }
 }

@@ -558,11 +558,10 @@ impl ToolServices {
                 let mut handler = build_handler();
                 while let Some(envelope) = receiver.blocking_recv() {
                     let AdmittedEmbeddingJob { job, context } = envelope;
-                    let _context = context;
                     if job.abandoned() {
                         continue;
                     }
-                    if Instant::now() >= _context.deadline {
+                    if jbotci_interrupt::Clock::now(&context.clock) >= context.deadline.into_std() {
                         job.expire();
                         continue;
                     }
@@ -3171,13 +3170,7 @@ mod tests {
                 released: Arc::clone(&released),
                 released_tx: Mutex::new(Some(released_tx)),
             });
-            // `a_started_meaning_search_holds_its_delivery_until_it_ends` uses
-            // a 1-hour paused deadline because the embedding worker runs on a
-            // plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
-            // Advancing the paused clock by the same duration after start
-            // triggers the timeout instantaneously.
-            let timeout = Duration::from_secs(3600);
+            let timeout = Duration::from_secs(1);
             let deadline = Instant::now() + timeout;
             let search = {
                 let services = services.clone();
@@ -3250,13 +3243,7 @@ mod tests {
                     }
                 },
             );
-            // `a_cold_model_load_times_out_callers_without_claiming_unavailability`
-            // uses a 1-hour paused deadline because the embedding worker runs
-            // on a plain `std::thread` outside the Tokio runtime context, where
-            // `tokio::time::Instant::now()` reads the real OS clock (#1184).
-            // Advancing the paused clock by the same duration after start
-            // triggers the timeout instantaneously.
-            let timeout = Duration::from_secs(3600);
+            let timeout = Duration::from_secs(1);
             let during_load = {
                 let services = services.clone();
                 tokio::spawn(async move { hits_with_deadline(&services, timeout).await })
@@ -3278,10 +3265,79 @@ mod tests {
                 "{message}"
             );
             release_tx.send(()).expect("release the cold load");
-            let after_load =
-                wait_for_worker(hits_with_deadline(&services, Duration::from_secs(3600))).await;
+            let after_load = wait_for_worker(hits_with_deadline(&services, timeout)).await;
             assert_eq!(after_load, Ok(Vec::new()));
             clock_hold.release().await;
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn embedding_worker_expires_a_queued_job_with_a_live_reply() {
+        use crate::work::paused_blocking::{block_on_hang_guard, wait_for_worker};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        block_on_hang_guard(paused_embedding_runtime(), async {
+            let hold = PausedClockHold::acquire().await;
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let processed = Arc::new(AtomicUsize::new(0));
+            let policy = ServerPolicy::default();
+            let work = policy.work.with_data(data! { compute_workers: 2 });
+            let execution = ServerExecution::new(policy.with_data(data! { work }));
+            let services = ToolServices::with_worker_and_execution(Arc::clone(&execution), {
+                let processed = Arc::clone(&processed);
+                move || {
+                    let mut started_tx = Some(started_tx);
+                    move |job| {
+                        processed.fetch_add(1, Ordering::SeqCst);
+                        if let Some(started_tx) = started_tx.take() {
+                            started_tx.send(()).unwrap();
+                            let _ = release_rx.recv();
+                        }
+                        reply_empty_hits(job);
+                    }
+                }
+            });
+
+            let (first_tx, first_rx) = oneshot::channel();
+            let first = execution.admit(None).await.unwrap();
+            let job = |reply| EmbeddingJob::VlackuHits {
+                query: search_query(),
+                count: NonZeroUsize::new(5).unwrap(),
+                options: VlackuSearchOptions::default(),
+                reply,
+                keepalive: None,
+            };
+            services
+                .admit_with_context(job(first_tx), &first)
+                .await
+                .unwrap();
+            wait_for_worker(started_rx).await.unwrap();
+
+            let budget = Duration::from_secs(1);
+            let second = execution
+                .admit(Some(Instant::now() + budget))
+                .await
+                .unwrap();
+            let (second_tx, second_rx) = oneshot::channel();
+            services
+                .admit_with_context(job(second_tx), &second)
+                .await
+                .unwrap();
+
+            tokio::time::advance(budget).await;
+            release_tx.send(()).unwrap();
+            assert_eq!(wait_for_worker(first_rx).await.unwrap(), Ok(Vec::new()));
+            assert_eq!(
+                wait_for_worker(second_rx).await.unwrap(),
+                Err(SemanticSearchError::lane(WorkError::TimedOut {
+                    lane: WorkLane::Compute
+                }))
+            );
+            assert_eq!(processed.load(Ordering::SeqCst), 1);
+            hold.release().await;
         });
     }
 

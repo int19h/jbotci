@@ -2,9 +2,31 @@
 use crate::error::ServerErrorCode;
 use crate::policy::ServerPolicy;
 use crate::work::{WorkError, WorkGovernor, WorkLease, run_admitted};
-use bityzba::{invariant, new, requires};
+use bityzba::{contract_trait, invariant, new, requires};
+use jbotci_interrupt::Clock;
 use std::sync::Arc;
 use tokio::time::Instant;
+
+/// A clock that samples the runtime that set the deadline.
+#[invariant(true)]
+#[derive(Debug, Clone)]
+pub(crate) struct TokioClock(tokio::runtime::Handle);
+
+impl TokioClock {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn capture() -> Self {
+        Self(tokio::runtime::Handle::current())
+    }
+}
+
+#[contract_trait]
+impl Clock for TokioClock {
+    fn now(&self) -> std::time::Instant {
+        let _runtime = self.0.enter();
+        Instant::now().into_std()
+    }
+}
 
 #[invariant(governor.limits() == policy.work)]
 #[derive(Debug)]
@@ -38,6 +60,7 @@ impl ServerExecution {
         self: &Arc<Self>,
         earlier: Option<Instant>,
     ) -> Result<AdmittedWorkContext, WorkError> {
+        let clock = TokioClock::capture();
         let deadline = self.deadline(earlier)?;
         let lease = self.governor.acquire_compute(deadline).await?;
         // One flag for every job under this admission. The sleeper sets it
@@ -53,6 +76,7 @@ impl ServerExecution {
             execution: Arc::clone(self),
             lease,
             deadline,
+            clock,
             cancellation: Arc::new(AdmissionCancellation { source, sleeper }),
         }))
     }
@@ -83,6 +107,7 @@ pub(crate) struct AdmittedWorkContext {
     pub(crate) execution: Arc<ServerExecution>,
     pub(crate) lease: WorkLease,
     pub(crate) deadline: Instant,
+    pub(crate) clock: TokioClock,
     cancellation: Arc<AdmissionCancellation>,
 }
 impl AdmittedWorkContext {
