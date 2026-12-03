@@ -97,4 +97,13 @@ jobs:
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m tools.cargo_advisories publish "$RUNNER_TEMP/cargo-advisory-scan" --incomplete
+        run: |
+          source_file=tools/cargo_advisories.py
+          if [[ ! -f "$source_file" ]]; then
+            # The initial checkout failed. Fetch the same commit for the report.
+            git init --quiet
+            git fetch --no-tags --depth=1 https://github.com/int19h/jbotci.git "$GITHUB_SHA"
+            git show "FETCH_HEAD:$source_file" > "$RUNNER_TEMP/cargo-advisories.py"
+            source_file="$RUNNER_TEMP/cargo-advisories.py"
+          fi
+          python3 "$source_file" publish "$RUNNER_TEMP/cargo-advisory-scan" --incomplete
