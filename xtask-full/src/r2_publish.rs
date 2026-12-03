@@ -982,7 +982,7 @@ mod tests {
             http["contentEncoding"] = encoding.into();
         }
         serde_json::json!({"stored": {"key": object.object_key, "size": bytes.len(),
-            "etag": jbotci_embedding_inputs::lowercase_hex(Md5::digest(&bytes)), "http_metadata": http},
+            "etag": base16ct::lower::encode_string(&Md5::digest(&bytes)), "http_metadata": http},
             "body_encoding": object.content_encoding})
     }
 

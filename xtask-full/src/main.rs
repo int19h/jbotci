@@ -4082,7 +4082,7 @@ fn release_service_worker_cache_version(public_dir: &Path, paths: &[String]) -> 
         hasher.update(&bytes);
         hasher.update([0xff]);
     }
-    let hash = jbotci_embedding_inputs::lowercase_hex(hasher.finalize());
+    let hash = base16ct::lower::encode_string(&hasher.finalize());
     Ok(hash[..16].to_owned())
 }
 
@@ -7951,7 +7951,7 @@ fn pretty_json(input: &str) -> Result<String> {
 #[requires(true)]
 #[ensures(ret.len() == 64)]
 fn sha256_hex(bytes: &[u8]) -> String {
-    jbotci_embedding_inputs::lowercase_hex(Sha256::digest(bytes))
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 #[requires(true)]
@@ -16165,10 +16165,7 @@ elif 'build-vector-pack.py' in args[0]:
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect::<Vec<_>>();
-        let encoded = bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let encoded = base16ct::lower::encode_string(&bytes);
         serde_json::json!({
             "embedding_f32le_hex": encoded,
             "embedding_f32le_sha256": sha256_hex(&bytes),

@@ -657,11 +657,7 @@ mod tests {
     #[ensures(true)]
     fn metadata(object: &R2UploadObject) -> LiveMetadata {
         let local = local_proof(&object.local_path).unwrap();
-        let digest = local
-            .md5
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = base16ct::lower::encode_string(&local.md5);
         LiveMetadata {
             key: object.object_key.clone(),
             size: Some(local.size),
@@ -813,7 +809,7 @@ mod tests {
         wrong.http_metadata.as_mut().unwrap().content_encoding = Some("gzip".to_owned());
         variants.push(wrong);
         let mut wrong = original.clone();
-        wrong.etag = Some(jbotci_embedding_inputs::lowercase_hex(Md5::digest(
+        wrong.etag = Some(base16ct::lower::encode_string(&Md5::digest(
             b"validated original bytes",
         )));
         variants.push(wrong);
