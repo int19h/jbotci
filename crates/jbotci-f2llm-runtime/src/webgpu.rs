@@ -2228,7 +2228,7 @@ impl WebGpuRuntime {
         let bytes = slice
             .get_mapped_range()
             .map(|view| view[..byte_length].to_vec())
-            .map_err(|error| RuntimeError::from(error.to_string()));
+            .map_err(|error| RuntimeError::from(format!("F2LLM readback view failed: {error}")));
         buffer.unmap();
         bytes
     }
