@@ -596,7 +596,6 @@ pub enum SyntaxRecoveryParse {
 
 /// A syntax result with one selected attempt's trace.
 ///
-///
 /// The parser first tries to parse without error recovery. If that succeeds or
 /// is interrupted, it returns that report. Otherwise it repeats the strict
 /// parse to record where recovery can resume. That retry supplies the initial

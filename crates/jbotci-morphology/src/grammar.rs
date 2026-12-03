@@ -4429,11 +4429,14 @@ mod tests {
                 cancellation.cancel();
             }
             let strict = Segmenter::new(source, &options, None).segment_attempt();
+            let fallback = Segmenter::new(source, &options, None).segment_recovered_attempt();
             let actual =
                 crate::segment_words_with_modifiers_recovered_with_options_and_source_id_attempt(
                     source, &options, None,
                 );
             assert!(strict.trace.is_some());
+            assert!(fallback.trace.is_some());
+            assert_ne!(strict.trace, fallback.trace);
             assert_eq!(strict.result.is_err(), interrupted);
             assert_eq!(actual.result.was_interrupted(), interrupted);
             assert_eq!(actual.trace, strict.trace);

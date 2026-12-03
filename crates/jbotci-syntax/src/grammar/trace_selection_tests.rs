@@ -196,53 +196,91 @@ impl<'a> RecoveryTraceFixture<'a> {
 #[requires(true)]
 #[ensures(true)]
 fn trace_selection_strict_success_keeps_the_strict_report() {
+    use generated::generated_model::{parse_entry_attempt, parse_entry_detailed_tracked_attempt};
+
     let source = "mi klama";
     let words = segment_words_with_modifiers(source).expect("words");
     let tokens = syntax_tokens(&words);
     let options = traced_options();
-    let strict =
-        generated::generated_model::parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &options);
+    let (counting, seen) = crate::CancellationToken::counting();
+    let strict = parse_entry_attempt(
+        SyntaxParseEntry::Text,
+        &tokens,
+        &options.clone().with_cancellation(&counting),
+    );
     assert!(strict.result.is_ok());
+
+    // The driver sees a clear flag after strict parsing. That read sets
+    // the flag, so an erroneous retry starts with cancellation already set.
+    let tripped = crate::CancellationToken::trip_after_checks(seen.load(Ordering::Relaxed) + 1);
+    let cancelled = jbotci_interrupt::CancellationSource::new();
+    cancelled.cancel();
+    let retry = parse_entry_detailed_tracked_attempt(
+        SyntaxParseEntry::Text,
+        &tokens,
+        &options.clone().with_cancellation(&cancelled.token()),
+    );
+    assert!(strict.trace.is_some());
+    assert!(retry.trace.is_some());
+    assert_ne!(strict.trace, retry.trace);
+
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
         Some(source),
-        &options,
+        &options.with_cancellation(&tripped),
     );
+    assert_eq!(recovered.trace, strict.trace);
     assert!(matches!(
         recovered.result.as_data(),
         data!(SyntaxRecoveryParse::Valid { .. })
     ));
-    assert!(strict.trace.is_some());
-    assert_eq!(recovered.trace, strict.trace);
+    assert!(tripped.is_cancelled());
 }
 
+/// Checks the degraded tree and report when the error limit prevents trials.
+/// The completed strict parse and tracked retry give equal reports on this input.
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn trace_selection_degraded_tree_keeps_the_tracked_retry_without_trials() {
+fn trace_selection_degraded_tree_reports_failure_without_trials() {
     let source = "gleki ku klama zei klama";
     let words = segment_words_with_modifiers(source).expect("words");
     let tokens = syntax_tokens(&words);
-    let mut options = traced_options();
-    options.recovery_error_policy = options.recovery_error_policy.with_global_hard_cap(1);
+    let options = traced_options()
+        .with_trace_options(crate::TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100_000,
+        ))
+        .with_max_recovery_errors(1);
     let tracked = generated::generated_model::parse_entry_detailed_tracked_attempt(
         SyntaxParseEntry::Text,
         &tokens,
         &options,
-    );
-    assert!(tracked.result.is_err());
+    )
+    .into_data();
+    let Err(failure) = tracked.result else {
+        panic!("the tracked retry must fail");
+    };
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
         Some(source),
         &options,
     );
-    assert!(matches!(
-        recovered.result.as_data(),
-        data!(SyntaxRecoveryParse::Recovered { .. })
-    ));
+    let data!(SyntaxRecoveryParse::Recovered { parse }) = recovered.result.as_data() else {
+        panic!("the driver must return a degraded tree");
+    };
+    assert_eq!(parse.errors.as_slice(), [failure.public_error]);
+    assert_eq!(
+        parse.parse_tree.as_ref(),
+        &degraded_recovered_text(&tokens, Some(source), &parse.errors),
+    );
     assert!(tracked.trace.is_some());
+    // The two completed reports match even at the most detailed trace level.
+    // This assertion cannot tell which attempt supplied the report.
     assert_eq!(recovered.trace, tracked.trace);
 }
 
@@ -289,7 +327,14 @@ fn trace_selection_returns_the_resume_to_end_success_after_other_errors() {
     let mut chain = second.directives.clone();
     // At the third error this natural-stop trial can use a prefix that the
     // preceding exact-site trials could not finish.
-    chain.push(candidates[11].clone().with_natural_stop_enabled());
+    chain.push(candidates[10].clone().with_natural_stop_enabled());
+    let RecoveryTrialClassification::Rejected { trace: rejected } =
+        fixture.trial(&chain, &fixture.options)
+    else {
+        panic!("expected a rejection before the successful trial");
+    };
+    *chain.last_mut().expect("last recovery step") =
+        candidates[11].clone().with_natural_stop_enabled();
     let RecoveryTrialClassification::AcceptedSuccess {
         trial,
         fired_left_of_declared_failure: true,
@@ -299,6 +344,7 @@ fn trace_selection_returns_the_resume_to_end_success_after_other_errors() {
     };
     let expected = trial.trace.as_ref().expect("successful trial report");
     assert!(Some(expected) != second.trace.as_ref());
+    assert_ne!(expected, rejected.as_ref().expect("rejected trial report"));
     fixture.assert_report(expected);
 }
 
@@ -475,6 +521,8 @@ fn trace_selection_keeps_progress_after_the_last_pass_fails() {
     else {
         panic!("the first skip must reach the second error");
     };
+    // This case distinguishes the progress report from the tracked report.
+    // The next test distinguishes the report of a rejected last-pass trial.
     let retained = progress.trace.as_ref().expect("committed progress report");
     assert!(retained != &fixture.tracked_trace);
     let candidates = select_final_recovery_directives(&fixture.tokens, &progress.failure, 1);
@@ -618,25 +666,44 @@ fn trace_selection_discards_an_interrupted_last_pass_trial() {
 #[requires(true)]
 #[ensures(true)]
 fn trace_selection_interrupted_strict_parse_keeps_its_report() {
+    use generated::generated_model::{parse_entry_attempt, parse_entry_detailed_tracked_attempt};
+
     let source = "mi klama";
     let words = segment_words_with_modifiers(source).expect("words");
     let tokens = syntax_tokens(&words);
-    let cancellation = jbotci_interrupt::CancellationSource::new();
-    let options = traced_options().with_cancellation(&cancellation.token());
-    cancellation.cancel();
-    let strict =
-        generated::generated_model::parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &options);
+    let (counting, seen) = crate::CancellationToken::counting();
+    let complete = parse_entry_attempt(
+        SyntaxParseEntry::Text,
+        &tokens,
+        &traced_options().with_cancellation(&counting),
+    );
+    assert!(complete.result.is_ok());
+    let checks = seen.load(Ordering::Relaxed) / 2;
+    assert!(checks > 1);
+
+    // The strict attempt records part of the parse before it stops.
+    // An erroneous retry starts with the flag already set.
+    let tripped = crate::CancellationToken::trip_after_checks(checks);
+    let options = traced_options().with_cancellation(&tripped);
+    let strict = parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &options);
+    assert!(strict.result.is_err());
+    assert!(tripped.is_cancelled());
+    let retry = parse_entry_detailed_tracked_attempt(SyntaxParseEntry::Text, &tokens, &options);
+    assert!(strict.trace.is_some());
+    assert!(retry.trace.is_some());
+    assert_ne!(strict.trace, retry.trace);
+
+    let tripped = crate::CancellationToken::trip_after_checks(checks);
     let recovered = parse_generated_model_syntax_tree_with_recovery_attempt(
         SyntaxParseEntry::Text,
         &words,
         Some(source),
-        &options,
+        &traced_options().with_cancellation(&tripped),
     );
     assert!(matches!(
         recovered.result.as_data(),
         data!(SyntaxRecoveryParse::Interrupted)
     ));
-    assert!(strict.trace.is_some());
     assert_eq!(recovered.trace, strict.trace);
 }
 
@@ -644,38 +711,27 @@ fn trace_selection_interrupted_strict_parse_keeps_its_report() {
 #[requires(true)]
 #[ensures(true)]
 fn trace_selection_interrupted_recovery_keeps_the_retained_report() {
-    let source = "gleki ku klama zei klama";
-    let words = segment_words_with_modifiers(source).expect("words");
-    let tokens = syntax_tokens(&words);
-    let options = traced_options();
-    let tracked = generated::generated_model::parse_entry_detailed_tracked_attempt(
-        SyntaxParseEntry::Text,
-        &tokens,
-        &options,
-    )
-    .into_data();
-    let Err(failure) = tracked.result else {
-        panic!("expected strict failure");
-    };
-    let retained = tracked.trace.expect("tracked report");
-    assert!(!retained.events.is_empty());
+    let fixture = RecoveryTraceFixture::new("mi jai ke ko'a ke'e", 128);
     let cancellation = jbotci_interrupt::CancellationSource::new();
-    let options = options.with_cancellation(&cancellation.token());
     cancellation.cancel();
-    let outcome = recover_after_strict_failure(
-        SyntaxParseEntry::Text,
-        tokens,
-        Some(source),
-        &options,
-        failure,
-        Some(retained.clone()),
-        None,
-        None,
+    let options = fixture
+        .options
+        .clone()
+        .with_cancellation(&cancellation.token());
+
+    let first = fixture.candidates(&fixture.failure, 0).remove(0);
+    let RecoveryTrialClassification::Rejected { trace } = fixture.trial(&[first], &options) else {
+        panic!("the cancelled trial must fail");
+    };
+    assert_ne!(
+        trace.as_ref().expect("cancelled trial report"),
+        &fixture.tracked_trace,
     );
-    let data!(RecoveryParseOutcome::Interrupted { trace }) = outcome.into_data() else {
+    let data!(RecoveryParseOutcome::Interrupted { trace }) = fixture.recover(&options).into_data()
+    else {
         panic!("recovery must stop before another trial");
     };
-    assert_eq!(trace, Some(retained));
+    assert_eq!(trace.as_ref(), Some(&fixture.tracked_trace));
 }
 
 #[test]

@@ -1186,13 +1186,10 @@ fn gentufa_trace_help_explains_attempt_selection() {
     for rule in [
         "Each report describes one parse attempt. Reports are never merged.",
         "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
-        "The retry supplies the initial report for recovery.",
-        "Each rejected trial for that error replaces the report held so far.",
-        "its report replaces the earlier one when the parser moves on to that error.",
-        "If the saved success wins, its report is returned.",
-        "Only a selected success in this last pass replaces the report.",
-        "Failed trials in this pass leave the report held so far in place.",
-        "trials still waiting for selection leave the report in place.",
+        "The syntax report can come from the strict parse, a retry, or a recovery trial.",
+        "For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.",
+        "https://github.com/int19h/jbotci/blob/main/crates/jbotci-syntax/src/lib.rs",
+        "If parsing stops on cancellation, the CLI exits without writing a trace.",
     ] {
         assert!(help.contains(rule), "missing {rule:?} in {help}");
     }

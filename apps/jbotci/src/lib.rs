@@ -792,25 +792,10 @@ pub struct GentufaInput {
 Morphology splits the input into words. If strict segmentation and dialect application \
  succeed, the strict attempt supplies the report. If either step fails without \
  interruption, a new segmentation attempt with recovery supplies the report.\n\n\
-Syntax first tries a parse without recovery. If it succeeds, that attempt supplies the \
- report. After strict failure, syntax repeats the parse to record where recovery can resume. \
- The retry supplies the initial report for recovery.\n\n\
-For each syntax error, the parser tries to resume by skipping input or marking a missing \
- part. It can also try skipping to the end for that error. Each rejected trial for that error replaces \
- the report held so far. If an accepted trial reaches a later error, its report \
- replaces the earlier one when the parser moves on to that error.\n\n\
-A selected trial that completes the parse with all recovery steps applied supplies \
- its own report. Some skips can start before the error position chosen for the trial. \
- The parser can save a success at that position while it tries earlier starts. If the saved success \
- wins, its report is returned.\n\n\
-After the search for errors ends, the parser can try one last pass. This requires a selected \
- recovery step for an earlier error and room under the current statement's error limit. \
- It keeps earlier steps and tries skipping from the current error to the end of input. Only a selected success \
- in this last pass replaces the report. Failed trials in this pass leave the report held so far in place. \
- If the parser cannot finish, it builds a tree from the input and errors found so far. \
- It returns that tree with the report it holds at that point.\n\n\
-If recovery is interrupted, trials still waiting for selection leave the report in place. \
- If parsing stops on cancellation, the CLI exits without writing a trace."
+The syntax report can come from the strict parse, a retry, or a recovery trial. \
+ For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.\n\
+ https://github.com/int19h/jbotci/blob/main/crates/jbotci-syntax/src/lib.rs\n\n\
+If parsing stops on cancellation, the CLI exits without writing a trace."
     )]
     pub trace: Option<Option<String>>,
     #[arg(long = "dialect", help = DIALECT_HELP.as_str())]
