@@ -1184,19 +1184,35 @@ fn gentufa_trace_help_explains_attempt_selection() {
         .to_string();
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
-        "one parse attempt, not the whole recovery search",
-        "strict success returns the strict report",
-        "a tracked retry collects recovery checkpoints and replaces the first report",
-        "A selected successful recovery trial returns its own report",
-        "Each rejected trial in the main search replaces the retained report",
-        "Selected progress then replaces it with its own report",
-        "Failed final fallback trials leave the retained report unchanged",
-        "A degraded tree returns the retained report",
-        "interruption returns the retained report",
-        "Reports are never merged",
+        "Each report describes one parse attempt. Reports are never merged.",
+        "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
+        "The retry supplies the initial report for recovery.",
+        "Each rejected trial for that error replaces the report held so far.",
+        "its report replaces the earlier one when the parser moves on to that error.",
+        "If the saved success wins, its report is returned.",
+        "Only a selected success in this last pass replaces the report.",
+        "Failed trials in this pass leave the report held so far in place.",
+        "trials still waiting for selection leave the report in place.",
     ] {
         assert!(help.contains(rule), "missing {rule:?} in {help}");
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlasei_trace_help_explains_attempt_selection() {
+    let help = Cli::try_parse_from(["jbotci", "vlasei", "--help"])
+        .expect_err("help exits before execution")
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("If strict segmentation and dialect application succeed, the strict attempt supplies the report."));
+    assert!(help.contains(
+        "If either step fails without interruption, a new segmentation attempt with recovery supplies the report."
+    ));
+    assert!(
+        help.contains("If parsing stops on cancellation, the CLI exits without writing a trace.")
+    );
 }
 
 #[test]
