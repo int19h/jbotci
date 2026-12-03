@@ -1061,6 +1061,7 @@ fn pull_diagnostics_expose_provisional_then_confirmed_generations() {
 #[ensures(true)]
 fn shutdown_is_orderly_during_background_confirmation() {
     const URI: &str = "file:///confirmation-shutdown.jbo";
+    const INITIAL_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(120);
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
     let old_text = format!(
@@ -1071,13 +1072,15 @@ fn shutdown_is_orderly_during_background_confirmation() {
     let mut client = LspClient::spawn();
     initialize(&mut client, "utf-16", true);
     open_document_text(&mut client, URI, 1, &old_text);
-    let initial = client.request(
+    // The long fixture takes more time to parse in a debug build.
+    let initial = client.request_until(
         "textDocument/diagnostic",
         json!({
             "textDocument": { "uri": URI },
             "identifier": "jbotci",
             "previousResultId": null
         }),
+        Instant::now() + INITIAL_DIAGNOSTICS_TIMEOUT,
     );
     let initial_id = initial["resultId"]
         .as_str()
