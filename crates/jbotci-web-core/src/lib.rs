@@ -7548,7 +7548,7 @@ fn dictionary_word_allows_jvozba(dictionary: &Dictionary<'_>, word: &str) -> boo
 #[requires(true)]
 #[ensures(true)]
 fn vlacku_math_converter() -> Option<LatexToMathML> {
-    LatexToMathML::new(MathCoreConfig::default()).ok()
+    LatexToMathML::new(MathCoreConfig::default(), Vec::new()).ok()
 }
 
 #[requires(true)]
@@ -7558,8 +7558,9 @@ fn parse_vlacku_math(converter: Option<&LatexToMathML>, source: &str) -> Option<
         return None;
     }
     let markup = converter?
-        .convert_with_local_counter(source, MathDisplay::Inline)
-        .ok()?;
+        .convert_with_local_state(source, MathDisplay::Inline)
+        .ok()?
+        .mathml;
     Some(new!(VlackuMath {
         source: source.to_owned(),
         markup,

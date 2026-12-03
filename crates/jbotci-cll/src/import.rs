@@ -2110,11 +2110,7 @@ fn synthetic_anchor_id(prefix: &str, context: &SectionParseContext, node: Node<'
     hasher.update(b"|");
     hasher.update(normalized_plain_text(&visible_text_raw(node)).as_bytes());
     let digest = hasher.finalize();
-    let hex = digest
-        .iter()
-        .take(10)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hex = base16ct::lower::encode_string(&digest[..10]);
     format!("cll-{prefix}-{hex}")
 }
 

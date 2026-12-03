@@ -2332,7 +2332,7 @@ fn text_expectation_matches(expectation: &TextExpectation, actual: &str) -> bool
     (expectation.text.is_empty() || actual == expectation.text)
         && expectation.sha256.as_deref().is_none_or(|expected| {
             use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(actual.as_bytes())) == expected
+            base16ct::lower::encode_string(&sha2::Sha256::digest(actual.as_bytes())) == expected
         })
 }
 

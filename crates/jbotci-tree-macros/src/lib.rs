@@ -12,8 +12,8 @@ use bityzba::{ensures, invariant, requires};
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemStruct, ItemType, PathArguments,
-    Type, parse_macro_input, parse_quote, punctuated::Punctuated,
+    Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemStruct, PathArguments, Type,
+    parse_macro_input, parse_quote, punctuated::Punctuated,
 };
 
 #[requires(true)]
@@ -608,16 +608,7 @@ fn strip_tree_attrs_from_item(item: &mut Item) -> syn::Result<Item> {
             }
             Ok(Item::Enum(item.clone()))
         }
-        Item::Type(item) => Ok(Item::Type(ItemType {
-            attrs: item.attrs.clone(),
-            vis: item.vis.clone(),
-            type_token: item.type_token,
-            ident: item.ident.clone(),
-            generics: item.generics.clone(),
-            eq_token: item.eq_token,
-            ty: item.ty.clone(),
-            semi_token: item.semi_token,
-        })),
+        Item::Type(item) => Ok(Item::Type(item.clone())),
         other => Err(syn::Error::new_spanned(
             other,
             "tree_model! currently accepts only struct, enum, and type alias items",
