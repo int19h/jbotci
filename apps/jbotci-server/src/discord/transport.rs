@@ -348,18 +348,18 @@ struct DiscordSender {
 }
 
 impl DiscordSender {
-    #[requires(!_timeout.is_zero())]
+    #[requires(!timeout.is_zero())]
     #[ensures(true)]
     fn execute(
         &self,
-        _method: ureq::http::Method,
-        _timeout: Duration,
-        _json: &[u8],
+        #[cfg_attr(not(test), allow(unused_variables))] method: ureq::http::Method,
+        timeout: Duration,
+        #[cfg_attr(not(test), allow(unused_variables))] json: &[u8],
         send: impl FnOnce(&ureq::Agent) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
         #[cfg(test)]
         if let Some(script) = &self.script {
-            return Ok(script.send(_method, _timeout, _json));
+            return Ok(script.send(method, timeout, json));
         }
         send(&self.agent).map_err(classify)
     }
@@ -437,7 +437,6 @@ impl DiscordApi {
     /// interaction belongs to, as Discord currently has it. `timeout` is what
     /// is left of the caller's own deadline, so a call cannot outlive the
     /// interaction it belongs to.
-    #[requires(true)]
     #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn get_original(
@@ -462,7 +461,6 @@ impl DiscordApi {
 
     /// `PATCH /webhooks/{app}/{token}/messages/@original` with the full
     /// payload; multipart when files are uploaded. Returns the edited message.
-    #[requires(true)]
     #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn edit_original(
@@ -531,7 +529,6 @@ impl DiscordApi {
         self.clone().with_data(data! { response_limit: ByteLimit::new(self.response_limit.get().max(original).max(followup)).expect("positive reserved limit") })
     }
 
-    #[requires(true)]
     #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn edit_original_refusal(
@@ -549,7 +546,6 @@ impl DiscordApi {
         )
     }
 
-    #[requires(true)]
     #[requires(!timeout.is_zero())]
     #[ensures(true)]
     pub(crate) fn create_refusal_followup(

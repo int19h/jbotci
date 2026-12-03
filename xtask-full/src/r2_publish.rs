@@ -499,16 +499,22 @@ fn retry(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_bounded(command: &mut Command, timeout: Duration) -> Result<()> {
+    let mut child = spawn_bounded(command)?;
+    wait_bounded(&mut child, timeout, &SystemClock)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn spawn_bounded(command: &mut Command) -> Result<std::process::Child> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
+    command
         .spawn()
-        .context("Cannot start the publisher command")?;
-    wait_bounded(&mut child, timeout, &SystemClock)
+        .context("Cannot start the publisher command")
 }
 
 /// Turn one exit status into the command result.
@@ -586,13 +592,20 @@ fn stop_publisher_child(
     result
 }
 
-/// The command deadline, then the shared drain deadline.
+#[invariant(command <= shared)]
+struct PublisherDeadlines {
+    command: Instant,
+    shared: Instant,
+}
+
 #[requires(!timeout.is_zero())]
-#[ensures(start.checked_add(timeout.saturating_add(jbotci_interrupt::DRAIN_AFTER_DEADLINE)).is_none() || ret.0 <= ret.1)]
-fn publisher_deadlines(clock: &dyn Clock, start: Instant, timeout: Duration) -> (Instant, Instant) {
+#[ensures(ret.command <= ret.shared)]
+fn publisher_deadlines(clock: &dyn Clock, start: Instant, timeout: Duration) -> PublisherDeadlines {
     let shared = jbotci_interrupt::shared_drain_deadline(clock, start, timeout);
-    let command = start.checked_add(timeout).unwrap_or(shared);
-    (command, shared)
+    let command = start
+        .checked_add(timeout)
+        .map_or(shared, |command| command.min(shared));
+    new!(PublisherDeadlines { command, shared })
 }
 
 #[invariant(true)]
@@ -637,11 +650,11 @@ fn wait_bounded(
     clock: &dyn Clock,
 ) -> Result<()> {
     let start = clock.now();
-    let (command_deadline, shared) = publisher_deadlines(clock, start, timeout);
-    match jbotci_interrupt::wait_until(child, command_deadline, clock).into_data() {
+    let deadlines = publisher_deadlines(clock, start, timeout);
+    match jbotci_interrupt::wait_until(child, deadlines.command, clock).into_data() {
         jbotci_interrupt::WaitStepData::Finished(status) => command_status(status),
         jbotci_interrupt::WaitStepData::TimedOut => {
-            let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
+            let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
             stop_publisher_child(
                 child,
                 stop,
@@ -822,17 +835,21 @@ fn join_readback_reader(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
-    let (mut child, stderr) = spawn_readback(command)?;
+    let ReadbackChild { mut child, stderr } = spawn_readback(command)?;
     let ReadbackResult { child, worker } =
         wait_readback(&mut child, stderr, timeout, &SystemClock)?;
     combine_readback(child, worker)
 }
 
+#[invariant(true)]
+struct ReadbackChild {
+    child: std::process::Child,
+    stderr: std::process::ChildStderr,
+}
+
 #[requires(true)]
-#[ensures(true)]
-fn spawn_readback(
-    command: &mut Command,
-) -> Result<(std::process::Child, std::process::ChildStderr)> {
+#[ensures(ret.as_ref().is_ok_and(|child| child.child.stderr.is_none()) || ret.is_err())]
+fn spawn_readback(command: &mut Command) -> Result<ReadbackChild> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
     {
@@ -847,7 +864,7 @@ fn spawn_readback(
         .stderr
         .take()
         .context("missing read-back stderr pipe")?;
-    Ok((child, stderr))
+    Ok(ReadbackChild { child, stderr })
 }
 
 #[invariant(true)]
@@ -879,10 +896,10 @@ fn wait_readback(
     let mut reader = Some(reader);
     let mut worker_outcome = None;
     let start = clock.now();
-    let (command_deadline, shared) = publisher_deadlines(clock, start, timeout);
+    let deadlines = publisher_deadlines(clock, start, timeout);
     // Success keeps the shared drain deadline for the reader.
     // A stop uses the instant computed at the kill.
-    let mut reader_deadline = shared;
+    let mut reader_deadline = deadlines.shared;
     let mut stopped = false;
     let mut result = loop {
         if worker_outcome.is_none() && reader.as_ref().is_some_and(|handle| handle.is_finished()) {
@@ -893,7 +910,7 @@ fn wait_readback(
         if worker_is_fault(worker_outcome.as_ref()) {
             stopped = true;
             let poll = jbotci_interrupt::poll_child(child);
-            let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
+            let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
             reader_deadline = stop;
             break match poll.into_data() {
                 jbotci_interrupt::ChildPollData::Exited(status) => {
@@ -913,12 +930,12 @@ fn wait_readback(
         }
         let poll = jbotci_interrupt::poll_child(child);
         let now = clock.now();
-        match jbotci_interrupt::wait_step(poll, now, command_deadline).into_data() {
+        match jbotci_interrupt::wait_step(poll, now, deadlines.command).into_data() {
             jbotci_interrupt::WaitStepData::Finished(status) => break command_status(status),
             jbotci_interrupt::WaitStepData::Continue { pause } => std::thread::sleep(pause),
             jbotci_interrupt::WaitStepData::TimedOut => {
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
                 reader_deadline = stop;
                 break stop_publisher_child(
                     child,
@@ -929,7 +946,7 @@ fn wait_readback(
             }
             jbotci_interrupt::WaitStepData::TimedOutAfterExit => {
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
                 reader_deadline = stop;
                 break signal_publisher_group(
                     child,
@@ -938,7 +955,7 @@ fn wait_readback(
             }
             jbotci_interrupt::WaitStepData::Failed(error) => {
                 stopped = true;
-                let stop = jbotci_interrupt::deadline_after_kill(shared, clock.now());
+                let stop = jbotci_interrupt::deadline_after_kill(deadlines.shared, clock.now());
                 reader_deadline = stop;
                 break signal_publisher_group(child, Err(error.into()));
             }
@@ -1139,10 +1156,10 @@ mod tests {
 
     #[cfg(unix)]
     #[invariant(true)]
-    struct DetachedGrandchild(PathBuf);
+    struct GrandchildCleanup(PathBuf);
 
     #[cfg(unix)]
-    impl Drop for DetachedGrandchild {
+    impl Drop for GrandchildCleanup {
         #[requires(true)]
         #[ensures(true)]
         fn drop(&mut self) {
@@ -2263,7 +2280,8 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let timeout = Duration::from_secs(2);
         let clock = TestClock::new();
         let cutoff = clock.now() + timeout;
-        let (child, stderr) = spawn_readback(Command::new("node").arg(&script)).unwrap();
+        let ReadbackChild { child, stderr } =
+            spawn_readback(Command::new("node").arg(&script)).unwrap();
         let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader = ObservedStderr {
             stderr,
@@ -2416,52 +2434,60 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn spawn_bounded_starts_a_process_group() {
+        let child = spawn_bounded(Command::new("sleep").arg("300")).unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let _child = ObservedChild::new(child, |_: ChildEvent| {});
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "The upload child must lead its process group");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn timeout_stops_the_child_and_its_grandchild() {
         let root = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target"));
         fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
-        let pids_file = temporary.path.join("pids");
+        let grandchild = GrandchildCleanup(temporary.path.join("grandchild"));
         let timeout = Duration::from_secs(5);
         let clock = TestClock::new();
         let cutoff = clock.now() + timeout;
-        let (child, _stderr) = spawn_readback(
+        let child = spawn_bounded(
             Command::new("sh")
                 .args([
                     "-c",
-                    r#"sleep 300 & printf '%s %s' "$$" "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
+                    r#"sleep 300 & printf '%s' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait"#,
                     "r2-tree-stub",
                 ])
-                .arg(&pids_file),
+                .arg(&grandchild.0),
         )
         .unwrap();
+        let leader = child.id();
         let mut child = ObservedChild::new(child, |event| {
-            if matches!(event, ChildEvent::Poll) && pids_file.is_file() {
+            if matches!(event, ChildEvent::Poll) && grandchild.0.is_file() {
                 clock.advance_to(cutoff);
             }
         });
         let error = wait_bounded(&mut child, timeout, &clock).unwrap_err();
         assert_timeout_stage(&error, PublisherTimeoutStage::Command);
         assert!(child.signalled && child.reaped);
-        let text = fs::read_to_string(&pids_file).unwrap();
-        let pids: Vec<u32> = text
-            .split_whitespace()
-            .map(|pid| pid.parse().unwrap())
-            .collect();
-        let [leader, grandchild] = pids.as_slice() else {
-            panic!("The stub did not record both process IDs")
-        };
-        assert!(
-            process_has_exited(*leader),
-            "The child survived the timeout"
-        );
+        let grandchild_pid = fs::read_to_string(&grandchild.0)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(process_has_exited(leader), "The child survived the timeout");
         let watchdog = Instant::now() + Duration::from_secs(15);
-        while !process_has_exited(*grandchild) {
+        while !process_has_exited(grandchild_pid) {
             let pause = jbotci_interrupt::poll_pause(Instant::now(), watchdog)
                 .expect("The grandchild survived the group signal");
             std::thread::sleep(pause);
         }
+        fs::remove_file(&grandchild.0).unwrap();
     }
 
     #[cfg(unix)]
@@ -2471,7 +2497,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     fn readback_stops_a_grandchild_that_inherits_stderr() {
         let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
-        let (child, stderr) =
+        let ReadbackChild { child, stderr } =
             spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"])).unwrap();
         let mut child = ObservedChild::new(child, |_| {});
         let ReadbackResult {
@@ -2492,11 +2518,11 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
             .unwrap_or_else(|| PathBuf::from("target"));
         fs::create_dir_all(&root).unwrap();
         let temporary = Readback::new(&root).unwrap();
-        let detached = DetachedGrandchild(temporary.path.join("grandchild"));
+        let detached = GrandchildCleanup(temporary.path.join("grandchild"));
         let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
         let drain_end = clock.now() + timeout + jbotci_interrupt::DRAIN_AFTER_DEADLINE;
-        let (child, stderr) = spawn_readback(
+        let ReadbackChild { child, stderr } = spawn_readback(
             Command::new("sh")
                 .args([
                     "-c",

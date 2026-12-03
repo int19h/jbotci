@@ -1516,6 +1516,8 @@ impl DiscordService {
     }
 
     /// Time in the queue counts against the budget for the send.
+    /// If the budget expires after the job starts, skip the send.
+    /// The fetch lane reports that case as `WorkError::TimedOut`.
     #[requires(true)]
     #[ensures(true)]
     async fn run_discord_request<T: Send + 'static>(
