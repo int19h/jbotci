@@ -32,6 +32,13 @@ pub(super) fn selmaho_trace_label(selmaho: Selmaho) -> &'static str {
     selmaho.name()
 }
 
+/// Categories that `tanru_unit_relation_word` records, in alternative order.
+///
+/// The brivla alternative is first. The cmevla alternative is second.
+/// The trace registry inserts these same labels for a relation-word terminal.
+pub(super) const TANRU_UNIT_RELATION_WORD_CATEGORIES: [SyntaxWordCategory; 2] =
+    [SyntaxWordCategory::SelbriWord, SyntaxWordCategory::Cmevla];
+
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {

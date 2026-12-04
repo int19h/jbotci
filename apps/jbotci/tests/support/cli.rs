@@ -1168,13 +1168,6 @@ fn parses_trace_options_and_aliases() {
     assert_eq!(trace.level, TraceLevel::Detailed);
     assert!(trace.filter.is_none());
     assert_eq!(input.text, vec!["coi".to_owned()]);
-
-    assert_eq!(
-        Cli::try_parse_from(["jbotci", "gentufa", "--trace=5", "mi klama"])
-            .expect_err("invalid trace level")
-            .kind(),
-        ErrorKind::ValueValidation
-    );
 }
 
 #[test]
@@ -1196,15 +1189,68 @@ fn empty_trace_value_is_an_argument_error() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn trace_levels_reject_a_leading_plus_sign() {
-    for flag in ["--trace=+3", "--trace=sumti:+3"] {
-        let error = Cli::try_parse_from(["jbotci", "gentufa", flag, "mi klama"])
-            .expect_err("trace levels use digits only");
-        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+fn malformed_trace_specs_are_argument_errors() {
+    // `Some(level)` is the level text that must fail. `None` is a bad specification.
+    // A bare word such as `sumti` is a filter name, so a non-digit level is the text
+    // after `:`, or a bare sign that reaches the level parser.
+    let rows: &[(&str, Option<&str>)] = &[
+        ("+3", Some("+3")),
+        ("sumti:+3", Some("+3")),
+        ("-3", Some("-3")),
+        ("sumti:-3", Some("-3")),
+        ("-1", Some("-1")),
+        ("sumti:-1", Some("-1")),
+        ("0", Some("0")),
+        ("sumti:0", Some("0")),
+        ("5", Some("5")),
+        ("sumti:5", Some("5")),
+        ("256", Some("256")),
+        ("sumti:256", Some("256")),
+        ("100000000000000000000", Some("100000000000000000000")),
+        ("sumti:100000000000000000000", Some("100000000000000000000")),
+        ("+", Some("+")),
+        ("sumti:+", Some("+")),
+        ("-", Some("-")),
+        ("sumti:-", Some("-")),
+        ("sumti:a", Some("a")),
+        ("5:6:7", Some("6:7")),
+        ("sumti:3:4", Some("3:4")),
+        ("", None),
+        (":", None),
+        (":3", None),
+        ("sumti:", None),
+    ];
+    for (spec, level) in rows {
+        let flag = format!("--trace={spec}");
+        let error =
+            Cli::try_parse_from(["jbotci", "gentufa", flag.as_str(), "mi klama"]).expect_err(spec);
+        assert_eq!(error.kind(), ErrorKind::ValueValidation, "{spec}: {error}");
+        assert_eq!(error.exit_code(), 2, "{spec}: {error}");
+        let message = error.to_string();
         assert!(
-            error.to_string().contains("invalid trace level `+3`"),
-            "{error}"
+            !message.contains("unavailable") && !message.contains("trace filter"),
+            "{spec}: {message}"
         );
+        match level {
+            Some(level) => {
+                let expected = format!("invalid trace level `{level}`. Use a level from 1 to 4");
+                assert!(message.contains(&expected), "{spec}: {message}");
+            }
+            None => {
+                assert!(
+                    message.contains("invalid trace specification"),
+                    "{spec}: {message}"
+                );
+                if spec.is_empty() {
+                    assert!(message.contains("empty value"), "{spec}: {message}");
+                } else {
+                    assert!(
+                        message.contains(&format!("invalid trace specification `{spec}`")),
+                        "{spec}: {message}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1321,6 +1367,7 @@ fn vlasei_trace_help_explains_attempt_selection() {
         ],
     );
     assert!(!help.contains("SyntaxRecoveryParseAttempt"), "{help}");
+    assert!(!help.contains("syntax report"), "{help}");
 }
 
 #[test]

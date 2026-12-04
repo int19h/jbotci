@@ -1570,6 +1570,7 @@ fn parse_trace_spec(spec: &str) -> Result<CliParsedTraceSpec> {
     if spec.is_empty() {
         bail!("invalid trace specification: empty value");
     }
+    // A sign is routed to the level parser so `+3` gets a level error, not an unknown-filter error.
     if spec
         .strip_prefix(['+', '-'])
         .unwrap_or(spec)
@@ -1597,15 +1598,30 @@ fn parse_trace_spec(spec: &str) -> Result<CliParsedTraceSpec> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(ret.to_string().contains("Use a level from 1 to 4"))]
+#[ensures(ret.to_string().contains(level))]
+fn invalid_trace_level(level: &str) -> anyhow::Error {
+    anyhow!("invalid trace level `{level}`. Use a level from 1 to 4")
+}
+
+#[requires(true)]
+#[ensures(match ret.as_ref() {
+    Ok(parsed) => {
+        (1..=4).contains(&parsed.number())
+            && !level.is_empty()
+            && level.bytes().all(|byte| byte.is_ascii_digit())
+            && level.parse() == Ok(parsed.number())
+    }
+    Err(error) => !error.to_string().is_empty(),
+})]
 fn parse_trace_level(level: &str) -> Result<TraceLevel> {
     if level.is_empty() || !level.bytes().all(|byte| byte.is_ascii_digit()) {
-        bail!("invalid trace level `{level}`. Use digits from 1 to 4");
+        return Err(invalid_trace_level(level));
     }
-    let value = level
-        .parse::<u8>()
-        .with_context(|| format!("invalid trace level `{level}`"))?;
-    TraceLevel::from_number(value).map_err(|error| anyhow!(error))
+    let Ok(value) = level.parse::<u8>() else {
+        return Err(invalid_trace_level(level));
+    };
+    TraceLevel::from_number(value).map_err(|_| invalid_trace_level(level))
 }
 
 #[requires(true)]
@@ -1617,7 +1633,10 @@ fn is_known_trace_filter(name: &str, command: CliTraceCommand, phase: TracePhase
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(match ret.as_ref() {
+    Ok(parsed) => parsed.command == command && parsed.spec.as_ref() == trace,
+    Err(error) => !error.to_string().is_empty(),
+})]
 fn cli_trace_config(
     trace: Option<&CliParsedTraceSpec>,
     command: CliTraceCommand,
@@ -1675,26 +1694,47 @@ fn trace_phase_argument(phase: TracePhase) -> &'static str {
     }
 }
 
-#[invariant(matches!(
-    (*phase, *entry_point),
-    (TracePhase::Morphology, TraceEntryPoint::RecoveredMorphology)
-        | (TracePhase::Syntax, TraceEntryPoint::Syntax)
-))]
+#[invariant(*phase != TracePhase::All, "a filter group is one phase")]
 struct CliTraceFilterGroup {
     phase: TracePhase,
-    entry_point: TraceEntryPoint,
-    registry: &'static [TraceFilterRegistration],
 }
 
 impl CliTraceFilterGroup {
-    #[requires(true)]
+    #[requires(self.phase != TracePhase::All)]
+    #[ensures(matches!(
+        (self.phase, ret),
+        (TracePhase::Morphology, TraceEntryPoint::RecoveredMorphology)
+            | (TracePhase::Syntax, TraceEntryPoint::Syntax)
+    ))]
+    fn entry_point(&self) -> TraceEntryPoint {
+        match self.phase {
+            TracePhase::Morphology => TraceEntryPoint::RecoveredMorphology,
+            TracePhase::Syntax => TraceEntryPoint::Syntax,
+            // `All` selects both phases. It is not one group.
+            TracePhase::All => unreachable!("a trace filter group is one phase"),
+        }
+    }
+
+    #[requires(self.phase != TracePhase::All)]
+    #[ensures(ret.as_ptr() == match self.phase {
+        TracePhase::Morphology => MORPHOLOGY_TRACE_FILTERS.as_slice().as_ptr(),
+        TracePhase::Syntax => SYNTAX_TRACE_FILTERS.as_slice().as_ptr(),
+        TracePhase::All => std::ptr::null(),
+    })]
+    fn registry(&self) -> &'static [TraceFilterRegistration] {
+        match self.phase {
+            TracePhase::Morphology => MORPHOLOGY_TRACE_FILTERS.as_slice(),
+            TracePhase::Syntax => SYNTAX_TRACE_FILTERS.as_slice(),
+            // `All` selects both phases. It is not one group.
+            TracePhase::All => unreachable!("a trace filter group is one phase"),
+        }
+    }
+
+    #[requires(self.phase != TracePhase::All)]
     #[ensures(true)]
     fn filters(self) -> impl Iterator<Item = &'static TraceFilterRegistration> {
-        let data!(CliTraceFilterGroup {
-            entry_point,
-            registry,
-            ..
-        }) = self.into_data();
+        let entry_point = self.entry_point();
+        let registry = self.registry();
         registry
             .iter()
             .filter(move |filter| filter.entry_points.contains(&entry_point))
@@ -1710,13 +1750,9 @@ fn cli_trace_filter_groups(
     [
         new!(CliTraceFilterGroup {
             phase: TracePhase::Morphology,
-            entry_point: TraceEntryPoint::RecoveredMorphology,
-            registry: MORPHOLOGY_TRACE_FILTERS.as_slice(),
         }),
         new!(CliTraceFilterGroup {
             phase: TracePhase::Syntax,
-            entry_point: TraceEntryPoint::Syntax,
-            registry: SYNTAX_TRACE_FILTERS.as_slice(),
         }),
     ]
     .into_iter()
