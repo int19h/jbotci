@@ -708,11 +708,9 @@ pub(crate) fn first_morphology_violation(
             };
             matched.then_some((MorphologyErrorKind::Slinkuhi, 0..values.len()))
         });
-    range.map(|(kind, range)| {
-        new!(MorphologyViolation {
-            kind: kind,
-            source: source_range_from_normalized_range(chars, range),
-        })
+    range.map(|(kind, range)| MorphologyViolation {
+        kind,
+        source: source_range_from_normalized_range(chars, range),
     })
 }
 
@@ -770,9 +768,9 @@ fn source_range_from_normalized_range(
         .iter()
         .filter(|value| value.source_start < value.source_end);
     let Some(first) = written.next() else {
-        return Err(new!(SourceInsertion {
+        return Err(SourceInsertion {
             position: slice[0].source_start,
-        }));
+        });
     };
     let (start, end) = written.fold(
         (first.source_start, first.source_end),
@@ -6971,7 +6969,7 @@ mod tests {
         );
         assert_eq!(
             source_range_from_normalized_range(&chars, 1..2),
-            Err(new!(SourceInsertion { position: 1 }))
+            Err(SourceInsertion { position: 1 })
         );
         assert_eq!(
             source_range_from_normalized_range(&chars, 1..3),
@@ -7041,12 +7039,7 @@ mod tests {
                 .expect_err(text);
                 let diagnostic = error.to_diagnostic(None, text).expect(text);
                 assert_eq!(diagnostic.code, code, "{text:?}");
-                let span = &diagnostic
-                    .labels
-                    .iter()
-                    .find(|label| label.primary)
-                    .unwrap()
-                    .span;
+                let span = &diagnostic.primary_label().span;
                 assert_eq!((span.char_start, span.char_end), (start, end), "{text:?}");
                 let offsets = text
                     .char_indices()
