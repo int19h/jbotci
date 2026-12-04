@@ -17,15 +17,18 @@ use std::rc::Rc;
 use bityzba::{ensures, invariant, new, requires};
 use jbotci_interrupt::CancellationToken;
 
+use super::recognition_ranges::RangeFacts;
 use super::{FuhivlaHeadPolicy, LujvoParseFailure, LujvoPartRange};
 
 /// The letters and their nucleus index belong to the same immutable region.
 #[invariant(chars.len() < usize::MAX)]
 #[invariant(nuclei.get().is_none_or(|index: &super::NucleusIndex| index.len() == chars.len()))]
+#[invariant(ranges.get().is_none_or(|facts: &RangeFacts| facts.len() == chars.len()))]
 #[derive(Debug)]
 struct RecognitionText {
     chars: Box<[char]>,
     nuclei: OnceCell<super::NucleusIndex>,
+    ranges: OnceCell<RangeFacts>,
 }
 
 impl RecognitionText {
@@ -36,6 +39,7 @@ impl RecognitionText {
         new!(RecognitionText {
             chars: Box::from(chars),
             nuclei: OnceCell::new(),
+            ranges: OnceCell::new(),
         })
     }
 
@@ -245,15 +249,15 @@ struct RecognitionSpan {
 
 #[invariant(at <= lookahead_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct LookaheadPoint {
-    at: RecognitionPos,
-    lookahead_end: RecognitionPos,
+pub(super) struct LookaheadPoint {
+    pub(super) at: RecognitionPos,
+    pub(super) lookahead_end: RecognitionPos,
 }
 
 impl LookaheadPoint {
     #[requires(at <= lookahead_end)]
     #[ensures(ret.at == RecognitionPos(at) && ret.lookahead_end == RecognitionPos(lookahead_end))]
-    fn new(at: usize, lookahead_end: usize) -> Self {
+    pub(super) fn new(at: usize, lookahead_end: usize) -> Self {
         new!(LookaheadPoint {
             at: RecognitionPos(at),
             lookahead_end: RecognitionPos(lookahead_end),
@@ -377,7 +381,7 @@ pub(super) struct LujvoPartRangeMemo {
 ///   `experimental_cgv`, `slinkuhi`, `rafsi_string_starts`, `post_word`,
 ///   `initial_rafsi_ends`, `extended_rafsi_ends`,
 ///   `any_extended_rafsi_starts`, `fuhivla_rafsi_base_ends`,
-///   `stressed_extended_rafsi_ends`, `nucleus_has_implicit_stress`,
+///   `stressed_extended_rafsi_ends`,
 ///   `stress_tail_reaches_boundary`, `greedy_rafsi_chain`, `prefix_post_word`,
 ///   `prefix_lojban_word`, and `cvcy_core_before`.
 /// - `lujvo_from` and `lujvo_part_ranges` add `has_initial_rafsi`,
@@ -414,13 +418,11 @@ pub(super) struct LujvoPartRangeMemo {
 ///
 /// `nucleus_is_stressed_in_context`, `y_less_rafsi_is_unstressed_in_context`,
 /// and `cvv_rafsi_is_unstressed_in_context` are three-index keys.
-/// `nucleus_has_implicit_stress` and `stress_tail_reaches_boundary` are
-/// two-index keys. A coda query visits the syllabic-consonant run its flags
-/// depend on, then stops. On `lo` that run is one character. A long run still
-/// visits each character of the run once per uncached query.
-/// `consonantal_chain_then_final` and `consonantal_chain_then_onset` follow
-/// one successor per step. One chain takes `O(n)` steps, and each step scans
-/// only its own run. A run as long as the candidate makes one chain `O(n^2)`.
+/// Syllable flags and both stress tails store the intermediate results at
+/// each reached position. Consonantal chains share these flags and store
+/// one result for each reached position and its terminal bounds. Syllable
+/// endpoint queries reuse the list for the full lookahead and clip it at the
+/// consumed span end.
 ///
 /// The initial, extended, and stressed rafsi lists are memoized on their full
 /// arguments. One body runs per key. The body walks those arguments once and
@@ -432,6 +434,7 @@ pub(super) struct LujvoPartRangeMemo {
 #[derive(Debug)]
 pub(crate) struct MorphologyRecognitionCache {
     text: Rc<RecognitionText>,
+    pub(super) syllables: super::syllables::SyllableMemo,
     #[cfg(test)]
     accounted: CacheSlotAccount,
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
@@ -456,7 +459,6 @@ pub(crate) struct MorphologyRecognitionCache {
     any_extended_rafsi_starts: RefCell<HashMap<RecognitionSpan, bool>>,
     fuhivla_rafsi_base_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     stressed_extended_rafsi_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
-    nucleus_has_implicit_stress: RefCell<HashMap<LookaheadPoint, bool>>,
     stress_tail_reaches_boundary: RefCell<HashMap<LookaheadPoint, bool>>,
     greedy_rafsi_chain: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     lujvo_part_ranges: RefCell<HashMap<LujvoQuery, LujvoPartRangeMemo>>,
@@ -500,6 +502,21 @@ impl MorphologyRecognitionCache {
         self.text.read()
     }
 
+    #[cfg(test)]
+    #[requires(start <= end && end <= limit && limit <= self.char_count())]
+    #[ensures(true)]
+    pub(super) fn note_context(&self, start: usize, end: usize, limit: usize) {
+        super::recognition_work::reach(self.accounted.owner, start, end, limit);
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.char_count())]
+    pub(crate) fn ranges(&self) -> &RangeFacts {
+        self.text
+            .ranges
+            .get_or_init(|| RangeFacts::new(self.chars()))
+    }
+
     #[requires(true)]
     #[ensures(ret.char_count() == chars.len())]
     #[ensures(!ret.is_cancelled())]
@@ -516,6 +533,7 @@ impl MorphologyRecognitionCache {
         CACHE_CONSTRUCTIONS.set(CACHE_CONSTRUCTIONS.get() + 1);
         let cache = Self {
             text: Rc::new(RecognitionText::new(chars)),
+            syllables: super::syllables::SyllableMemo::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
             cancellation: cancellation,
@@ -541,7 +559,6 @@ impl MorphologyRecognitionCache {
             any_extended_rafsi_starts: RefCell::new(HashMap::new()),
             fuhivla_rafsi_base_ends: RefCell::new(HashMap::new()),
             stressed_extended_rafsi_ends: RefCell::new(HashMap::new()),
-            nucleus_has_implicit_stress: RefCell::new(HashMap::new()),
             stress_tail_reaches_boundary: RefCell::new(HashMap::new()),
             greedy_rafsi_chain: RefCell::new(HashMap::new()),
             lujvo_part_ranges: RefCell::new(HashMap::new()),
@@ -565,7 +582,7 @@ impl MorphologyRecognitionCache {
 
     #[requires(true)]
     #[ensures(true)]
-    fn sync_accounted(&self) {
+    pub(super) fn sync_accounted(&self) {
         // Capacity is the number of hash slots, not the number of stored
         // keys. The live total is what a test compares with the old dense
         // squares. Production builds do not read it.
@@ -594,7 +611,9 @@ impl MorphologyRecognitionCache {
         fn slots<K, V>(table: &RefCell<HashMap<K, V>>) -> u64 {
             u64::try_from(table.borrow().capacity()).unwrap_or(u64::MAX)
         }
-        slots(&self.lujvo_from)
+        let syllable_slots = self.syllables.capacity();
+        syllable_slots
+            .saturating_add(slots(&self.lujvo_from))
             .saturating_add(slots(&self.cmavo_word))
             .saturating_add(slots(&self.lojban_word))
             .saturating_add(slots(&self.brivla_word))
@@ -616,7 +635,6 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.any_extended_rafsi_starts))
             .saturating_add(slots(&self.fuhivla_rafsi_base_ends))
             .saturating_add(slots(&self.stressed_extended_rafsi_ends))
-            .saturating_add(slots(&self.nucleus_has_implicit_stress))
             .saturating_add(slots(&self.stress_tail_reaches_boundary))
             .saturating_add(slots(&self.greedy_rafsi_chain))
             .saturating_add(slots(&self.lujvo_part_ranges))
@@ -1293,29 +1311,6 @@ impl MorphologyRecognitionCache {
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, index, end, end);
         head_set(&self.stressed_extended_rafsi_ends, index, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn nucleus_has_implicit_stress(&self, index: usize, end: usize) -> Option<bool> {
-        let key = LookaheadPoint::new(index, end);
-        self.nucleus_has_implicit_stress.borrow().get(&key).copied()
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.nucleus_has_implicit_stress(index, end) == Some(value))]
-    pub(crate) fn record_nucleus_has_implicit_stress(&self, index: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
-        let key = LookaheadPoint::new(index, end);
-        self.nucleus_has_implicit_stress
-            .borrow_mut()
-            .insert(key, value);
         self.sync_accounted();
     }
 

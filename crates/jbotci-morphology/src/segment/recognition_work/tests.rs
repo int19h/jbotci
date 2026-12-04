@@ -7,6 +7,9 @@ use crate::segment::{
     stressed_syllable_ends_for_fuhivla, syllable_ends, syllable_flags_at,
     unstressed_syllable_ends_for_fuhivla,
 };
+use crate::segment::{
+    nucleus_has_implicit_stress_uncached, syllable_after_consonantal_chain, syllables,
+};
 use bityzba::{invariant, requires};
 
 #[invariant(true)]
@@ -360,6 +363,83 @@ fn baseline_flag_probe_revisits_each_suffix() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn flags_share_a_linear_number_of_states_at_fixed_lookahead() {
+    for k in [8, 16, 32, 64, 128] {
+        let chars = "lm".repeat(k).chars().collect::<Vec<_>>();
+        let cache = MorphologyRecognitionCache::new(&chars);
+        let n = chars.len() as u64;
+        let work = RequestWorkGuard::begin(256 * n);
+        for at in 0..chars.len() {
+            let _ = syllables::flags(&cache, at, chars.len());
+        }
+        assert_eq!(
+            work.count(RecognizerKind::SyllableFlags, Operation::Evaluate),
+            n
+        );
+        assert_eq!(
+            work.count(RecognizerKind::SyllableFlags, Operation::Follow),
+            n - 1
+        );
+        let cold = work.total();
+        for at in (0..chars.len()).rev().chain(0..chars.len()) {
+            let _ = syllables::flags(&cache, at, chars.len());
+        }
+        assert_eq!(work.total(), cold);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn chain_and_stress_tails_share_states_across_starts() {
+    for k in [8, 16, 32, 64, 128] {
+        let chars = format!("{}'yla", "lm".repeat(k))
+            .chars()
+            .collect::<Vec<_>>();
+        let cache = MorphologyRecognitionCache::new(&chars);
+        let end = chars.len();
+        let positions = (end + 1) as u64;
+        let work = RequestWorkGuard::begin(2048 * positions);
+        let cold_then_warm = |at| {
+            for terminal in [
+                syllables::ChainTerminal::FinalSyllable,
+                syllables::ChainTerminal::OnsetAtEnd,
+                syllables::ChainTerminal::VowelSyllable,
+            ] {
+                let _ = syllables::chain(&cache, at, end, end, terminal);
+            }
+            let _ =
+                syllables::stress_tail(&cache, at, end, syllables::StressTerminal::WordBoundary);
+            let _ = syllables::stress_tail(&cache, at, end, syllables::StressTerminal::Hyphen);
+        };
+        for at in 0..=end {
+            cold_then_warm(at);
+        }
+        assert_eq!(
+            work.count(RecognizerKind::ConsonantalChain, Operation::Evaluate),
+            3 * positions
+        );
+        assert!(work.count(RecognizerKind::ConsonantalChain, Operation::Follow) <= 3 * positions);
+        for tail in [
+            RecognizerKind::NucleusStressTail,
+            RecognizerKind::HyphenStressTail,
+        ] {
+            assert_eq!(work.count(tail, Operation::Evaluate), positions);
+            assert!(work.count(tail, Operation::Follow) <= 2 * positions);
+        }
+        assert!(work.count(RecognizerKind::SyllableEnds, Operation::Evaluate) <= positions);
+        work.assert_contexts(1);
+        let cold = work.total();
+        for at in (0..=end).rev().chain(0..=end) {
+            cold_then_warm(at);
+        }
+        assert_eq!(work.total(), cold);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn baseline_exercises_the_repeated_recognition_scans() {
     for (case, recognizer, operation) in [
         (LO_LM, RecognizerKind::SyllableFlags, Operation::Evaluate),
@@ -391,6 +471,24 @@ fn baseline_exercises_the_repeated_recognition_scans() {
     assert!(work.count(RecognizerKind::NameDecomposition, Operation::Evaluate) > 0);
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn terminal_coda_uses_the_lookahead_pause() {
+    let chars = ['r', 'm', 'k'];
+    let cache = MorphologyRecognitionCache::new(&chars);
+    for (end, expected) in [(2, None), (3, Some(3))] {
+        let fresh = consonantal_syllable_ends(cache.nuclei(), 0, end, 3);
+        let cached = syllables::consonantal_successor(&cache, 0, end, 3);
+        assert_eq!(cached, expected);
+        assert!(cached.into_iter().eq(fresh));
+        assert_eq!(
+            syllables::flags(&cache, 0, 3),
+            syllable_flags_at(cache.nuclei(), 0, 3)
+        );
+    }
+}
+
 #[invariant(start <= end && end <= lookahead)]
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
@@ -403,7 +501,8 @@ struct Bounds {
 #[derive(Debug, PartialEq, Eq)]
 struct RecognitionResults {
     starts_syllable: bool,
-    coda_takes_next: bool,
+    coda_before_syllable: bool,
+    has_nonempty_coda: bool,
     coda: Vec<usize>,
     syllable: Vec<usize>,
     consonantal_syllable: Vec<usize>,
@@ -431,9 +530,41 @@ fn recognition_results(
     let lookahead = bounds.lookahead;
     let nuclei = cache.nuclei();
     let flags = syllable_flags_at(nuclei, start, lookahead);
-    RecognitionResults {
+    let actual = syllables::flags(cache, start, lookahead);
+    assert_eq!(flags, actual, "{chars:?} {bounds:?}");
+    let ranges = cache.ranges();
+    let slice = &chars[start..end];
+    assert_eq!(
+        ranges.y_count(start, end),
+        slice
+            .iter()
+            .filter(|&&value| crate::segment::is_y(value))
+            .count()
+    );
+    assert_eq!(
+        ranges.has_stress(start, end),
+        crate::segment::syllable_has_explicit_stress(chars, start, end)
+    );
+    assert_eq!(
+        ranges.has_consonant(start, end),
+        slice.iter().copied().any(crate::segment::is_consonant)
+    );
+    assert_eq!(
+        ranges.has_consonant_pair(start, end),
+        crate::segment::has_consonant_cluster(slice)
+    );
+    assert_eq!(
+        ranges.allows_lujvo(start, end),
+        slice.iter().copied().all(crate::segment::is_lujvo_char)
+    );
+    assert_eq!(
+        ranges.first_hyphen(start, end),
+        (start..end).find(|&at| crate::segment::is_rafsi_hyphen_start(chars, at))
+    );
+    let result = RecognitionResults {
         starts_syllable: flags.starts_any,
-        coda_takes_next: flags.coda_before_syllable,
+        coda_before_syllable: flags.coda_before_syllable,
+        has_nonempty_coda: flags.has_nonempty_coda,
         coda: coda_ends(nuclei, start, end, lookahead),
         syllable: syllable_ends(nuclei, start, end, lookahead),
         consonantal_syllable: consonantal_syllable_ends(nuclei, start, end, lookahead),
@@ -447,7 +578,71 @@ fn recognition_results(
         rafsi_prefix: rafsi_string_starts_slice_with_cache(start, lookahead, cache),
         rafsi_exact: rafsi_string_from_with_cache(start, end, lookahead, cache),
         cmavo: parse_cmavo_form_with_lookahead(nuclei, start, end, lookahead),
+    };
+    for (kind, reference) in [
+        (syllables::SyllableKind::Vowel, &result.syllable),
+        (
+            syllables::SyllableKind::Unstressed,
+            &result.unstressed_syllable,
+        ),
+        (syllables::SyllableKind::Stressed, &result.stressed_syllable),
+    ] {
+        assert!(
+            syllables::ends(cache, start, end, lookahead, kind)
+                .iter()
+                .eq(reference.iter().copied()),
+            "{chars:?} {bounds:?} {kind:?}: {reference:?}"
+        );
     }
+    assert!(
+        syllables::consonantal_successor(cache, start, end, lookahead)
+            .into_iter()
+            .eq(result.consonantal_syllable.iter().copied())
+    );
+    assert_eq!(
+        syllables::chain(
+            cache,
+            start,
+            lookahead,
+            lookahead,
+            syllables::ChainTerminal::FinalSyllable
+        ),
+        result.chain_then_final
+    );
+    assert_eq!(
+        syllables::chain(
+            cache,
+            start,
+            end,
+            lookahead,
+            syllables::ChainTerminal::OnsetAtEnd
+        ),
+        result.chain_then_onset
+    );
+    assert_eq!(
+        syllables::chain(
+            cache,
+            start,
+            lookahead,
+            lookahead,
+            syllables::ChainTerminal::VowelSyllable
+        ),
+        syllable_after_consonantal_chain(nuclei, start, lookahead)
+    );
+    assert_eq!(
+        syllables::stress_tail(cache, start, lookahead, syllables::StressTerminal::Hyphen),
+        result.stress_tail
+    );
+    assert_eq!(
+        syllables::stress_tail(
+            cache,
+            start,
+            lookahead,
+            syllables::StressTerminal::WordBoundary
+        ),
+        nucleus_has_implicit_stress_uncached(start, lookahead, cache)
+    );
+    result
 }
 
 #[requires(true)]
