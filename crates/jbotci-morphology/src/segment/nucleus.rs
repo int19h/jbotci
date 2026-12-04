@@ -1,4 +1,5 @@
 use bityzba::{invariant, new, requires};
+use std::cell::OnceCell;
 
 use super::{accepted_diphthong_pair, is_y, single_vowel};
 
@@ -12,7 +13,15 @@ macro_rules! count_work {
     () => {
         $crate::segment::count_recognition_work!(Nucleus, Evaluate);
         #[cfg(all(test, feature = "morphology_work_test_hook"))]
-        $crate::segment::nucleus::NUCLEUS_WORK.with(|work| work.set(work.get() + 1));
+        {
+            #[cfg(feature = "expensive_contracts")]
+            let checking = $crate::segment::reference_checks::checking();
+            #[cfg(not(feature = "expensive_contracts"))]
+            let checking = false;
+            if !checking {
+                $crate::segment::nucleus::NUCLEUS_WORK.with(|work| work.set(work.get() + 1));
+            }
+        }
     };
 }
 
@@ -20,7 +29,15 @@ macro_rules! count_forward_work {
     () => {
         $crate::segment::nucleus::count_work!();
         #[cfg(all(test, feature = "morphology_work_test_hook"))]
-        $crate::segment::nucleus::FORWARD_WORK.with(|work| work.set(work.get() + 1));
+        {
+            #[cfg(feature = "expensive_contracts")]
+            let checking = $crate::segment::reference_checks::checking();
+            #[cfg(not(feature = "expensive_contracts"))]
+            let checking = false;
+            if !checking {
+                $crate::segment::nucleus::FORWARD_WORK.with(|work| work.set(work.get() + 1));
+            }
+        }
     };
 }
 
@@ -72,17 +89,17 @@ impl Nucleus {
     ranks.len() > letters.len() && ranks.last() == Some(&anchors.len()) && letters.len() == anchors.len()
 })]
 #[derive(Debug)]
-pub(crate) struct NucleusIndex {
+struct NucleusTable {
     // Empty for a comma-free slice. In that case a letter rank is its index.
     ranks: smallvec::SmallVec<[usize; 8]>,
     letters: smallvec::SmallVec<[usize; 8]>,
     anchors: smallvec::SmallVec<[usize; 16]>,
 }
 
-impl NucleusIndex {
+impl NucleusTable {
     #[requires(true)]
     #[ensures(ret.len() == chars.len())]
-    pub(crate) fn new(chars: &[char]) -> Self {
+    fn new(chars: &[char]) -> Self {
         let mut ranks = smallvec::SmallVec::new();
         let mut letters = smallvec::SmallVec::new();
         if chars.iter().any(|&value| {
@@ -119,7 +136,7 @@ impl NucleusIndex {
             }
             anchors[rank] = anchor;
         }
-        new!(NucleusIndex {
+        new!(NucleusTable {
             ranks,
             letters,
             anchors
@@ -128,7 +145,7 @@ impl NucleusIndex {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         if self.ranks.is_empty() {
             self.anchors.len()
         } else {
@@ -147,13 +164,66 @@ impl NucleusIndex {
     fn index(&self, rank: usize) -> usize {
         self.letters.get(rank).copied().unwrap_or(rank)
     }
+}
 
-    #[requires(chars.len() == self.len())]
-    #[ensures(ret.chars.len() == chars.len())]
-    pub(crate) fn read<'a>(&'a self, chars: &'a [char]) -> NucleusLookahead<'a> {
+/// The only two constructors bind this lazy table to a borrowed or owned spelling.
+#[invariant(true)]
+#[derive(Debug)]
+pub(crate) struct IndexedNuclei<Text> {
+    text: Text,
+    table: OnceCell<NucleusTable>,
+}
+
+pub(crate) type NucleusIndex<'text> = IndexedNuclei<&'text [char]>;
+
+#[cfg(test)]
+impl<Text> IndexedNuclei<Text> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> usize {
+        self.table.get().map_or(0, |table| {
+            table.ranks.capacity() + table.letters.capacity() + table.anchors.capacity()
+        })
+    }
+}
+
+impl<'text> NucleusIndex<'text> {
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret.chars(), chars))]
+    pub(crate) fn new(chars: &'text [char]) -> Self {
+        Self {
+            text: chars,
+            table: OnceCell::new(),
+        }
+    }
+}
+
+impl IndexedNuclei<Box<[char]>> {
+    #[requires(true)]
+    #[ensures(ret.chars().len() == chars.len())]
+    #[bityzba::expensive_ensures(ret.chars() == chars)]
+    pub(super) fn owned(chars: &[char]) -> Self {
+        Self {
+            text: Box::from(chars),
+            table: OnceCell::new(),
+        }
+    }
+}
+
+impl<Text: AsRef<[char]>> IndexedNuclei<Text> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn chars(&self) -> &[char] {
+        self.text.as_ref()
+    }
+
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret.chars, self.chars()))]
+    pub(crate) fn read(&self) -> NucleusLookahead<'_> {
+        let chars = self.chars();
         new!(NucleusLookahead {
             chars,
-            index: self,
+            index: self.table.get_or_init(|| NucleusTable::new(chars)),
             offset: 0
         })
     }
@@ -163,7 +233,7 @@ impl NucleusIndex {
 #[derive(Clone, Copy)]
 pub(crate) struct NucleusLookahead<'a> {
     pub(super) chars: &'a [char],
-    index: &'a NucleusIndex,
+    index: &'a NucleusTable,
     offset: usize,
 }
 
@@ -213,6 +283,13 @@ impl SelectedNuclei {
         })
     }
 
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> usize {
+        self.first.len()
+    }
+
     #[requires(start <= end && end < self.first.len())]
     #[ensures(true)]
     pub(super) fn has_two(&self, start: usize, end: usize) -> bool {
@@ -242,6 +319,31 @@ impl SelectedNuclei {
     }
 }
 
+// Apply the original two lookahead predicates at each letter from right to
+// left. This reference does not use ranks, anchors, or the index parity rule.
+#[requires(start <= chars.len())]
+#[ensures(true)]
+pub(super) fn reference_starts(chars: &[char], start: usize) -> bool {
+    let mut next = None;
+    let mut after_next = None;
+    let mut next_starts = false;
+    let mut after_next_starts = false;
+    for value in chars[start..]
+        .iter()
+        .copied()
+        .rev()
+        .filter(|&value| value != ',')
+    {
+        let starts = (!after_next_starts && accepted_diphthong_pair(value, next, after_next))
+            || (!next_starts && single_vowel(value));
+        after_next = next;
+        next = Some(value);
+        after_next_starts = next_starts;
+        next_starts = starts;
+    }
+    next_starts
+}
+
 impl<'a> NucleusLookahead<'a> {
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.chars.len() == end - start)]
@@ -255,6 +357,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret == reference_starts(&self.chars[..end], start))]
     pub(super) fn starts_within(self, start: usize, end: usize) -> bool {
         count_work!();
         let start = self.index.rank(self.offset + start);
@@ -281,6 +384,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= self.chars.len())]
     #[ensures(ret.is_none_or(|index| index >= start && index < self.chars.len()))]
+    #[bityzba::expensive_ensures(ret == super::next_non_comma_index(self.chars, start))]
     pub(super) fn next(self, start: usize) -> Option<usize> {
         let rank = self.index.rank(self.offset + start);
         (rank < self.index.rank(self.offset + self.chars.len()))
@@ -289,6 +393,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(end <= self.chars.len())]
     #[ensures(ret.is_none_or(|index| index < end))]
+    #[bityzba::expensive_ensures(ret == self.chars[..end].iter().rposition(|&value| value != ','))]
     pub(super) fn previous(self, end: usize) -> Option<usize> {
         self.index
             .rank(self.offset + end)
@@ -308,6 +413,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.is_none_or(|(_, after)| after > start && after <= end))]
+    #[bityzba::expensive_ensures(ret == super::parse_diphthong_end(&self.chars[..end], start))]
     pub(super) fn diphthong_end(self, start: usize, end: usize) -> Option<(char, usize)> {
         let (semivowel, after) = self.diphthong_pair(start, end)?;
         if self
@@ -323,6 +429,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.is_none_or(|after| after == start + 1 && after <= end))]
+    #[bityzba::expensive_ensures(ret == super::parse_single_vowel_end(&self.chars[..end], start))]
     pub(super) fn single_end(self, start: usize, end: usize) -> Option<usize> {
         (start < end && single_vowel(self.chars[start]) && !self.starts_within(start + 1, end))
             .then_some(start + 1)
@@ -387,9 +494,11 @@ pub(crate) struct ExplicitStressPrefixes {
 impl ExplicitStressPrefixes {
     #[requires(true)]
     #[ensures(ret.len == chars.len())]
+    #[bityzba::expensive_ensures((0..=chars.len()).all(|end| ret.status(end) == reference_explicit_stress(&chars[..end])))]
     pub(crate) fn new(chars: &[char]) -> Self {
         let Some(first_mark) = chars.iter().position(|&value| {
             count_work!();
+            super::count_recognition_work!(ExplicitStress, Read);
             acute_vowel(value)
         }) else {
             return new!(ExplicitStressPrefixes {
@@ -404,6 +513,7 @@ impl ExplicitStressPrefixes {
         let mut last = None;
         for (index, &value) in chars.iter().enumerate() {
             count_work!();
+            super::count_recognition_work!(ExplicitStress, Read);
             if value == ',' {
                 statuses.push(*statuses.last().expect("the empty prefix has a status"));
                 continue;
@@ -444,14 +554,39 @@ impl ExplicitStressPrefixes {
         !self.statuses.is_empty()
     }
 
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> usize {
+        self.statuses.capacity()
+    }
+
     #[requires(end <= self.len)]
     #[ensures(true)]
     pub(crate) fn at(&self, end: usize) -> ExplicitStress {
         count_work!();
+        self.status(end)
+    }
+
+    #[requires(end <= self.len)]
+    #[ensures(true)]
+    fn status(&self, end: usize) -> ExplicitStress {
         self.statuses
             .get(end)
             .copied()
             .unwrap_or(ExplicitStress::Unmarked)
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn reference_explicit_stress(chars: &[char]) -> ExplicitStress {
+    if !chars.iter().copied().any(acute_vowel) {
+        ExplicitStress::Unmarked
+    } else if crate::grammar::explicit_brivla_stress_is_valid_chars(chars) {
+        ExplicitStress::Penultimate
+    } else {
+        ExplicitStress::Misplaced
     }
 }
 
@@ -575,7 +710,7 @@ mod tests {
                 );
             }
             let index = NucleusIndex::new(&letters);
-            let nuclei = index.read(&letters);
+            let nuclei = index.read();
             for end in 0..=letters.len() {
                 for start in 0..=end {
                     let expected = recursive_nucleus(&letters[..end], start);

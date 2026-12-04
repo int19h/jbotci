@@ -135,6 +135,12 @@ impl SyllableMemo {
 
 #[requires(at <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let old = super::syllable_flags_at(cache.nuclei(), at, lookahead_end);
+    ret.starts_any == old.starts_any
+        && ret.coda_before_syllable == old.coda_before_syllable
+        && ret.has_nonempty_coda == old.has_nonempty_coda
+}))]
 pub(super) fn flags(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -158,7 +164,7 @@ pub(super) fn flags(
             let end = point.lookahead_end.0;
             recognition_cache::note_syllable_step();
             count_recognition_work!(SyllableFlags, Evaluate);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, end, end);
             let onset = brivla_onset_has_nucleus_end_at_or_before(nuclei, at, end);
             if !is_consonant(chars[at]) || onset || at + 1 == end {
@@ -212,6 +218,9 @@ fn coda_successor(
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| matches!(next - at, 2 | 3) && next <= end))]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret.iter().copied().eq(super::consonantal_syllable_ends(cache.nuclei(), at, end, lookahead_end))
+))]
 pub(super) fn consonantal_successor(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -231,6 +240,15 @@ pub(super) fn consonantal_successor(
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let nuclei = cache.nuclei();
+    let reference = match kind {
+        SyllableKind::Vowel => super::syllable_ends(nuclei, at, end, lookahead_end),
+        SyllableKind::Unstressed => super::unstressed_syllable_ends_for_fuhivla(nuclei, at, end, lookahead_end),
+        SyllableKind::Stressed => super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, lookahead_end),
+    };
+    ret.iter().eq(reference)
+}))]
 pub(super) fn ends(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -253,7 +271,7 @@ pub(super) fn ends(
         };
     }
     count_recognition_work!(SyllableEnds, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, lookahead_end, lookahead_end);
     let all = match kind {
         SyllableKind::Vowel => vowel_ends(cache, at, lookahead_end),
@@ -288,6 +306,8 @@ pub(super) fn ends(
     }
     count_recognition_work!(SyllableEnds, RetainEndpoint, all.len() as u64);
     let all = Rc::<[usize]>::from(all);
+    #[cfg(test)]
+    cache.note_endpoint_payload(&all);
     cache
         .syllables
         .ends
@@ -326,6 +346,15 @@ fn vowel_ends(cache: &MorphologyRecognitionCache, at: usize, lookahead_end: usiz
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let nuclei = cache.nuclei();
+    match terminal {
+        ChainTerminal::OnsetAtEnd => ret == super::consonantal_chain_then_onset(nuclei, at, end, lookahead_end),
+        ChainTerminal::FinalSyllable if end == lookahead_end => ret == super::consonantal_chain_then_final(nuclei, at, end),
+        ChainTerminal::VowelSyllable if end == lookahead_end => ret == super::syllable_after_consonantal_chain(nuclei, at, end),
+        _ => true,
+    }
+}))]
 pub(super) fn chain(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -346,7 +375,7 @@ pub(super) fn chain(
             let end = query.end.0;
             let lookahead_end = query.point.lookahead_end.0;
             count_recognition_work!(ConsonantalChain, Evaluate);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, end, lookahead_end);
             let accepts = match query.terminal {
                 ChainTerminal::FinalSyllable => final_syllable(cache, at, end),
@@ -387,6 +416,9 @@ pub(super) fn final_syllable(cache: &MorphologyRecognitionCache, start: usize, e
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == super::stressed_syllable_has_implicit_stress(cache.nuclei(), at, limit)
+))]
 pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> bool {
     let key = LookaheadPoint::new(at, limit);
     if let Some(value) = cache
@@ -399,7 +431,7 @@ pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, lim
         return value;
     }
     count_recognition_work!(ImplicitStress, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, limit, limit);
     let value = final_syllable(cache, at, limit)
         || consonantal_successor(cache, at, limit, limit)
@@ -418,6 +450,13 @@ pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, lim
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let nuclei = cache.nuclei();
+    ret == match terminal {
+        StressTerminal::WordBoundary => super::nucleus_has_implicit_stress_uncached(at, limit, cache),
+        StressTerminal::Hyphen => super::stress_tail_through_hyphen(nuclei, at, limit),
+    }
+}))]
 pub(super) fn stress_tail(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -442,7 +481,7 @@ pub(super) fn stress_tail(
                     count_recognition_work!(HyphenStressTail, Evaluate);
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, limit, limit);
             let accepts = match query.terminal {
                 StressTerminal::WordBoundary => {

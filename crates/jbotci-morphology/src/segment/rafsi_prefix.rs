@@ -49,7 +49,7 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
         return result.map(|next| next.0);
     }
     count_recognition_work!(GreedyRafsi, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, limit, limit);
     let result = greedy_y_less_rafsi_end(at, limit, limit, cache);
     if !cache.is_cancelled() {
@@ -65,6 +65,9 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == super::fresh_greedy_landing_cursor(start, end, limit, cache)
+))]
 pub(super) fn landing(
     cache: &MorphologyRecognitionCache,
     start: usize,
@@ -83,7 +86,7 @@ pub(super) fn landing(
             let end = query.span.end.0;
             let limit = query.lookahead_end.0;
             count_recognition_work!(GreedyRafsiLanding, Evaluate);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, end, limit);
             let next = if at == end {
                 None
@@ -114,6 +117,9 @@ pub(super) fn landing(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == super::fresh_rafsi_string_starts(start, limit, cache)
+))]
 pub(super) fn starts(cache: &MorphologyRecognitionCache, start: usize, limit: usize) -> bool {
     let result = cache.rafsi_prefix.starts.evaluate(
         LookaheadPoint::new(start, limit),
@@ -122,7 +128,7 @@ pub(super) fn starts(cache: &MorphologyRecognitionCache, start: usize, limit: us
             let at = point.at.0;
             let limit = point.lookahead_end.0;
             count_recognition_work!(RafsiPrefix, Evaluate);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, limit, limit);
             if at == limit {
                 return Step::Complete(false);

@@ -18,9 +18,12 @@ pub mod rafsi;
 mod rafsi_prefix;
 mod recognition_cache;
 mod recognition_eval;
-mod recognition_ranges;
 #[cfg(test)]
+pub(crate) mod recognition_payload;
+mod recognition_ranges;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub(crate) mod recognition_work;
+mod reference_checks;
 mod syllables;
 mod word_continuations;
 mod word_shape;
@@ -34,13 +37,15 @@ pub(crate) use phonotactics::{
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_cache::with_recognition_cache_constructions;
 pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+pub use recognition_work::{compound_boundary_allowance, with_recognition_work};
 
 macro_rules! count_recognition_work {
     ($recognizer:ident, $operation:ident) => {
         $crate::segment::count_recognition_work!($recognizer, $operation, 1)
     };
     ($recognizer:ident, $operation:ident, $units:expr) => {{
-        #[cfg(test)]
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
         $crate::segment::recognition_work::record(
             $crate::segment::recognition_work::RecognizerKind::$recognizer,
             $crate::segment::recognition_work::Operation::$operation,
@@ -672,14 +677,68 @@ fn normalize_source_chars_with_mode(
     Ok(normalized)
 }
 
+#[invariant(::Phonotactic(_) => true)]
+#[invariant(::Lujvo(_) => true)]
+#[invariant(::FuhivlaContainsY => true)]
+#[invariant(::Unrecognized => true)]
+pub(crate) enum WordDiagnosis {
+    Phonotactic(MorphologyViolation),
+    Lujvo(MorphologyErrorDetail),
+    FuhivlaContainsY,
+    Unrecognized,
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn diagnose_word(
+    normalized: &[NormalizedSourceChar],
+    owner: Option<&MorphologyRecognitionCache>,
+) -> WordDiagnosis {
+    let cache = std::cell::OnceCell::new();
+    let owner = || {
+        cache.get_or_init(|| {
+            let letters = normalized
+                .iter()
+                .map(|source| source.value)
+                .filter(|&value| value != ',')
+                .collect::<Vec<_>>();
+            count_recognition_work!(SourceCandidate, Read, normalized.len() as u64);
+            owner
+                .filter(|owner| {
+                    count_recognition_work!(SourceCandidate, Read, letters.len() as u64);
+                    owner.chars() == letters
+                })
+                // Error attribution used an uncancelled cache. Preserve that
+                // behavior when the same full spelling already has an owner.
+                .map(MorphologyRecognitionCache::for_emission)
+                .unwrap_or_else(|| MorphologyRecognitionCache::new(&letters))
+        })
+    };
+    if let Some(violation) = first_morphology_violation(normalized, || {
+        let cache = owner();
+        slinkuhi_slice_with_cache(0, cache.char_count(), cache)
+    }) {
+        return WordDiagnosis::Phonotactic(violation);
+    }
+    let cache = owner();
+    if let Some(detail) = invalid_lujvo_error_detail_with_cache(cache) {
+        return WordDiagnosis::Lujvo(detail);
+    }
+    if fuhivla_shape_slice_rejected_by_y_with_cache(0, cache.char_count(), cache) {
+        return WordDiagnosis::FuhivlaContainsY;
+    }
+    WordDiagnosis::Unrecognized
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|violation| violation.start < violation.end))]
-pub(crate) fn first_morphology_violation(
+fn first_morphology_violation(
     chars: &[NormalizedSourceChar],
+    is_slinkuhi: impl FnOnce() -> bool,
 ) -> Option<MorphologyViolation> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    let nuclei = index.read(&values);
+    let nuclei = index.read();
     let range = invalid_apostrophe_range(nuclei)
         .map(|range| (MorphologyErrorKind::InvalidApostrophe, range))
         .or_else(|| {
@@ -714,21 +773,7 @@ pub(crate) fn first_morphology_violation(
             forbidden_consonant_pair_range(&values)
                 .map(|range| (MorphologyErrorKind::ForbiddenConsonantPair, range))
         })
-        .or_else(|| {
-            // Strip commas here. The cached recognizer reads letters only.
-            // The diagnostic still covers the whole word, commas included.
-            let matched = if values.contains(&',') {
-                let letters = values
-                    .iter()
-                    .copied()
-                    .filter(|value| *value != ',')
-                    .collect::<Vec<_>>();
-                slinkuhi_slice(&letters, 0, letters.len())
-            } else {
-                slinkuhi_slice(&values, 0, values.len())
-            };
-            matched.then_some((MorphologyErrorKind::Slinkuhi, 0..values.len()))
-        });
+        .or_else(|| is_slinkuhi().then_some((MorphologyErrorKind::Slinkuhi, 0..values.len())));
     range.and_then(|(kind, range)| violation_from_normalized_range(chars, kind, range))
 }
 
@@ -736,7 +781,7 @@ pub(crate) fn first_morphology_violation(
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
 pub(crate) fn cgv_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
-    cgv_range(NucleusIndex::new(&values).read(&values))
+    cgv_range(NucleusIndex::new(&values).read())
         .and_then(|range| source_range_from_normalized_range(chars, range))
 }
 
@@ -763,7 +808,7 @@ pub(crate) fn required_breve_not_glide_source_range(
 ) -> Option<SourceRange> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    hard_breve_not_glide_range(chars, index.read(&values))
+    hard_breve_not_glide_range(chars, index.read())
         .and_then(|range| source_range_from_normalized_range(chars, range))
 }
 
@@ -885,9 +930,11 @@ pub(crate) fn classify_brivla(
 pub(crate) fn canonicalize_word_phonemes(normalized_word: &str) -> String {
     let chars: Vec<char> = normalized_word.chars().collect();
     let index = NucleusIndex::new(&chars);
-    let nuclei = index.read(&chars);
+    let nuclei = index.read();
     let mut out = String::new();
     for (index, value) in chars.iter().copied().enumerate() {
+        count_recognition_work!(Emission, Read);
+        count_recognition_work!(Emission, Emit);
         if value == ',' {
             out.push(value);
             continue;
@@ -952,7 +999,7 @@ fn has_explicit_stress(phonemes: &str) -> bool {
 fn stressable_nucleus_byte_starts(phonemes: &str) -> Vec<usize> {
     let chars = text_chars(phonemes);
     let index = NucleusIndex::new(&chars);
-    let nuclei = index.read(&chars);
+    let nuclei = index.read();
     let byte_starts = phonemes
         .char_indices()
         .map(|(index, _)| index)
@@ -1036,8 +1083,17 @@ pub(crate) fn lujvo_parts_with_cache(
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn invalid_lujvo_error_detail(word: &str) -> Option<MorphologyErrorDetail> {
-    let chars = text_chars(word);
-    let Err(failure) = analyze_lujvo_parts_chars(&chars) else {
+    let cache = MorphologyRecognitionCache::new(&text_chars(word));
+    invalid_lujvo_error_detail_with_cache(&cache)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn invalid_lujvo_error_detail_with_cache(
+    cache: &MorphologyRecognitionCache,
+) -> Option<MorphologyErrorDetail> {
+    let chars = cache.chars();
+    let Err(failure) = analyze_lujvo_parts_with_cache(cache) else {
         return None;
     };
     // A word with no y keeps its old diagnostic.
@@ -1048,15 +1104,7 @@ pub(crate) fn invalid_lujvo_error_detail(word: &str) -> Option<MorphologyErrorDe
     if !failure.incomplete && !expects_short_final && !chars.iter().any(|value| is_y(*value)) {
         return None;
     }
-    failure.to_detail(&chars)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn fuhivla_y_error_detail(word: &str) -> Option<MorphologyErrorDetail> {
-    let chars = text_chars(word);
-    fuhivla_shape_slice_rejected_by_y(&chars, 0, chars.len())
-        .then_some(new!(MorphologyErrorDetail::FuhivlaContainsY))
+    failure.to_detail(chars)
 }
 
 #[invariant(
@@ -1206,8 +1254,11 @@ enum LujvoPartRangeKind {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err())]
-fn analyze_lujvo_parts_chars(chars: &[char]) -> Result<Vec1<LujvoPart>, LujvoParseFailure> {
-    let ranges = analyze_lujvo_part_ranges_chars(chars)?;
+fn analyze_lujvo_parts_with_cache(
+    cache: &MorphologyRecognitionCache,
+) -> Result<Vec1<LujvoPart>, LujvoParseFailure> {
+    let chars = cache.chars();
+    let ranges = analyze_lujvo_part_ranges_chars_with_cache(cache)?;
     let parts = lujvo_ranges_to_parts(chars, ranges.into_iter().collect()).ok_or_else(|| {
         LujvoParseFailure::new(0, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
     })?;
@@ -1307,7 +1358,7 @@ pub(crate) fn classify_lujvo_rafsi(text: &str) -> crate::ValsiLujvoRafsiKind {
     let canonical = crate::canonicalize_text(text);
     let chars: Vec<char> = canonical.chars().filter(|value| *value != ',').collect();
     let nucleus_index = NucleusIndex::new(&chars);
-    let nuclei = nucleus_index.read(&chars);
+    let nuclei = nucleus_index.read();
     if chars.is_empty() {
         return crate::ValsiLujvoRafsiKind::Unknown;
     }
@@ -1389,7 +1440,7 @@ pub(crate) fn classify_fuhivla_stage(text: &str) -> crate::ValsiFuhivlaStage {
     if chars.is_empty() || !is_fuhivla_shape_slice(&chars, 0, chars.len()) {
         return crate::ValsiFuhivlaStage::Unknown;
     }
-    if has_stage3_classifier(NucleusIndex::new(&chars).read(&chars)) {
+    if has_stage3_classifier(NucleusIndex::new(&chars).read()) {
         crate::ValsiFuhivlaStage::Stage3
     } else {
         crate::ValsiFuhivlaStage::Stage4
@@ -2255,7 +2306,6 @@ fn cmavo_consonant_nucleus(
     Some(nucleus)
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[bityzba::expensive_requires(
     start <= lookahead_end
@@ -2298,7 +2348,6 @@ fn parse_cmavo_form_span_into(
     parse_cmavo_form_main_span_into(nuclei, start, end, lookahead_end, output)
 }
 
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
@@ -2308,7 +2357,6 @@ fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
     }
 }
 
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
@@ -2318,7 +2366,6 @@ fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
     }
 }
 
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_char(output: &mut Option<&mut String>, value: char) {
@@ -2328,7 +2375,6 @@ fn append_cmavo_char(output: &mut Option<&mut String>, value: char) {
     }
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn parse_cmavo_form_main_span_into(
@@ -2363,7 +2409,6 @@ fn parse_cmavo_form_main_span_into(
     parse_cmavo_form_tail_span_into(nuclei, start, end, lookahead_end, output)
 }
 
-#[cfg(test)]
 #[requires(index <= cmavo_end && cmavo_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn parse_cmavo_form_tail_span_into(
@@ -2432,7 +2477,6 @@ fn parse_cmavo_form_tail_span_into(
     None
 }
 
-#[cfg(test)]
 #[requires(nucleus_start < nucleus_end && nucleus_end <= lookahead_end && lookahead_end <= chars.len())]
 #[ensures(true)]
 fn last_cmavo_nucleus_is_allowed(
@@ -2452,7 +2496,6 @@ fn last_cmavo_nucleus_is_allowed(
     !consonant_cluster_follows(chars, nucleus_end, lookahead_end)
 }
 
-#[cfg(test)]
 #[requires(nucleus_start < nucleus_end && nucleus_end <= chars.len())]
 #[ensures(true)]
 fn append_cmavo_diphthong_nucleus(
@@ -2473,7 +2516,6 @@ fn append_cmavo_diphthong_nucleus(
     append_cmavo_char(output, semivowel);
 }
 
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_single_nucleus(output: &mut Option<&mut String>, value: char) {
@@ -2485,7 +2527,6 @@ fn append_cmavo_single_nucleus(output: &mut Option<&mut String>, value: char) {
     append_cmavo_char(output, nucleus);
 }
 
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn with_cmavo_output_rollback(
@@ -2611,7 +2652,6 @@ fn has_parse_nucleus_end_at_or_before(
             .is_some_and(|end| end <= limit)
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -2621,7 +2661,7 @@ pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char,
     {
         return None;
     }
-    if starts_with_nucleus(chars, end) {
+    if nucleus::reference_starts(chars, end) {
         return None;
     }
     Some((semivowel, end))
@@ -2637,15 +2677,13 @@ pub(crate) fn matches_diphthong_semivowel(value: char, semivowel: char) -> bool 
     }
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|end| end == start + 1))]
 pub(crate) fn parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
     let end = start + 1;
-    (single_vowel(*chars.get(start)?) && !starts_with_nucleus(chars, end)).then_some(end)
+    (single_vowel(*chars.get(start)?) && !nucleus::reference_starts(chars, end)).then_some(end)
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_explicit_stress_nucleus_end(
@@ -2760,7 +2798,7 @@ fn consonant_index_within(chars: &[char], index: usize, lookahead_end: usize) ->
 pub(crate) fn is_cmevla_chars(chars: &[char]) -> bool {
     chars.last().is_some_and(|last| is_consonant(*last))
         && chars.first().is_some_and(|first| *first != '\'')
-        && !blocks_word_shape(NucleusIndex::new(chars).read(chars))
+        && !blocks_word_shape(NucleusIndex::new(chars).read())
         && chars.iter().all(|value| {
             is_consonant(*value)
                 || is_vowel(*value)
@@ -3085,7 +3123,7 @@ fn breve_not_glide_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn latin_breve_not_glide_range(chars: &[NormalizedSourceChar]) -> Option<Range<usize>> {
     let values = normalized_values(chars);
-    breve_not_glide_range(NucleusIndex::new(&values).read(&values)).filter(|range| {
+    breve_not_glide_range(NucleusIndex::new(&values).read()).filter(|range| {
         chars
             .get(range.start)
             .is_some_and(|source| is_latin_breve_source(source.source_value))
@@ -3211,7 +3249,6 @@ fn lujvo_from_until_with_cache(
     result
 }
 
-#[cfg(test)]
 #[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
@@ -3529,8 +3566,7 @@ fn cvcy_fuhivla_core_before_end(
         return false;
     }
     cache
-        .selected_nuclei()
-        .stressable_ends(index, context_end)
+        .stressable_nucleus_ends(index, context_end)
         .skip(1)
         .any(|core_end| {
             let prefix = &chars[index..core_end];
@@ -3544,7 +3580,6 @@ fn cvcy_fuhivla_core_before_end(
         })
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|nucleus_end| *nucleus_end > start && *nucleus_end < end))]
 fn fresh_cvcy_stressable_nucleus_ends(
@@ -3687,8 +3722,7 @@ fn prefix_brivla_word_before_end(
         return false;
     }
     cache
-        .selected_nuclei()
-        .stressable_ends(start, end)
+        .stressable_nucleus_ends(start, end)
         .skip(1)
         .any(|brivla_end| {
             let prefix = &chars[start..brivla_end];
@@ -4175,7 +4209,6 @@ fn extended_rafsi_ends_until_with_cache(
     ends
 }
 
-#[cfg(test)]
 #[requires(index <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn syllable_after_consonantal_chain(
@@ -4340,7 +4373,6 @@ fn stressed_fuhivla_rafsi_slice_with_cache(
     )
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn consonantal_chain_then_onset(
@@ -4495,7 +4527,6 @@ fn fuhivla_rafsi_base_slice_with_cache(
     )
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
 fn fresh_brivla_head_ends(
@@ -4526,7 +4557,6 @@ fn fresh_brivla_head_ends(
     Rc::from(ends)
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
 fn fresh_fuhivla_head_ends(
@@ -4548,7 +4578,6 @@ fn fresh_fuhivla_head_ends(
     }
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
 fn fresh_brivla_head_ends_without_lookahead(
@@ -4561,17 +4590,21 @@ fn fresh_brivla_head_ends_without_lookahead(
     let mut ends = vec![index];
     let mut stack = vec![index];
     while let Some(start) = stack.pop() {
+        #[cfg(test)]
         count_recognition_work!(HeadEndpoints, Evaluate);
         for syllable_end in
             unstressed_syllable_ends_for_fuhivla(nuclei, start, span_end, lookahead_end)
         {
+            #[cfg(test)]
             count_recognition_work!(HeadEndpoints, Follow);
             if syllable_end > start
                 && !ends.iter().any(|&end| {
+                    #[cfg(test)]
                     count_recognition_work!(HeadEndpoints, CompareEndpoint);
                     end == syllable_end
                 })
             {
+                #[cfg(test)]
                 count_recognition_work!(HeadEndpoints, RetainEndpoint);
                 ends.push(syllable_end);
                 stack.push(syllable_end);
@@ -4582,6 +4615,7 @@ fn fresh_brivla_head_ends_without_lookahead(
     ends
 }
 
+#[cfg(test)]
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn slinkuhi_slice(chars: &[char], start: usize, end: usize) -> bool {
@@ -4683,7 +4717,6 @@ fn rafsi_string_from_with_cache(
 /// the cap grows. The walk capped at the lookahead is therefore a chain. A
 /// shorter cap follows that chain until the next jump would pass the cap. The
 /// only departure is a lower-priority end that still fits under the shorter cap.
-#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
 fn fresh_greedy_landing_cursor(
@@ -4706,7 +4739,6 @@ fn fresh_greedy_landing_cursor(
     cursor
 }
 
-#[cfg(test)]
 #[requires(start <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.first().copied() == Some(start))]
 #[ensures(ret.windows(2).all(|pair| pair[0] < pair[1] && pair[1] <= lookahead_end))]
@@ -4729,7 +4761,6 @@ fn fresh_greedy_max_chain(
     cursors
 }
 
-#[cfg(test)]
 #[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
 fn fresh_greedy_shorter_rafsi_end(
@@ -4757,7 +4788,6 @@ fn fresh_greedy_shorter_rafsi_end(
     None
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn fresh_rafsi_string_from(
@@ -4775,7 +4805,6 @@ fn fresh_rafsi_string_from(
         )
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn fresh_rafsi_string_starts(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
@@ -4904,7 +4933,6 @@ fn nucleus_has_implicit_stress(
     )
 }
 
-#[cfg(test)]
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn nucleus_has_implicit_stress_uncached(
@@ -5562,13 +5590,6 @@ fn is_fuhivla_shape_slice_with_cache(
     is_fuhivla_shape_slice_with_y_policy_with_cache(start, end, false, cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[ensures(true)]
-fn fuhivla_shape_slice_rejected_by_y(chars: &[char], start: usize, end: usize) -> bool {
-    let cache = MorphologyRecognitionCache::new(chars);
-    fuhivla_shape_slice_rejected_by_y_with_cache(start, end, &cache)
-}
-
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn fuhivla_shape_slice_rejected_by_y_with_cache(
@@ -5607,7 +5628,7 @@ fn is_fuhivla_shape_slice_with_y_policy_with_cache(
     let result = if end <= start
         || end - start < 4
         || !ends_with_vocalic_nucleus(chars, start, end)
-        || !cache.selected_nuclei().has_two(start, end)
+        || !cache.has_two_vocalic_nuclei(start, end)
         || (!allows_y && cache.ranges().y_count(start, end) > 0)
         || word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::VowelHiatus)
             .is_some()
@@ -5783,7 +5804,6 @@ pub(crate) fn ends_with_vocalic_nucleus(chars: &[char], start: usize, end: usize
             .is_some_and(|value| is_vowel(*value) || matches!(*value, 'ĭ' | 'ŭ'))
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn fresh_has_two_vocalic_nuclei(nuclei: NucleusLookahead<'_>, start: usize, end: usize) -> bool {
@@ -5956,7 +5976,6 @@ pub(crate) enum FuhivlaHeadPolicy {
     ExperimentalCgv,
 }
 
-#[cfg(test)]
 #[requires(index <= context_end && context_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn fresh_stress_tail_reaches_boundary(
@@ -5982,7 +6001,6 @@ fn fresh_stress_tail_reaches_boundary(
     })
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|syllable_end| *syllable_end > index && *syllable_end <= span_end))]
 fn unstressed_syllable_ends_for_fuhivla(
@@ -6010,7 +6028,6 @@ fn unstressed_syllable_ends_for_fuhivla(
     ends
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|syllable_end| *syllable_end > index && *syllable_end <= span_end))]
 fn stressed_syllable_ends_for_fuhivla(
@@ -6029,7 +6046,6 @@ fn stressed_syllable_ends_for_fuhivla(
         .collect()
 }
 
-#[cfg(test)]
 #[requires(syllable_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn stressed_syllable_has_implicit_stress(
@@ -6057,7 +6073,6 @@ fn stressed_syllable_has_implicit_stress(
     stress_tail_through_hyphen(nuclei, syllable_end, lookahead_end)
 }
 
-#[cfg(test)]
 #[requires(syllable_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn stress_tail_through_hyphen(
@@ -6094,7 +6109,6 @@ fn stress_tail_through_hyphen(
         .any(|cursor| hyphen_then_final_syllable(nuclei, cursor, lookahead_end))
 }
 
-#[cfg(test)]
 #[requires(index <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn hyphen_then_final_syllable(
@@ -6123,7 +6137,6 @@ fn hyphen_then_final_syllable(
     })
 }
 
-#[cfg(test)]
 #[requires(index <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn consonantal_chain_then_final(nuclei: NucleusLookahead<'_>, index: usize, end: usize) -> bool {
@@ -6136,7 +6149,6 @@ fn consonantal_chain_then_final(nuclei: NucleusLookahead<'_>, index: usize, end:
         .any(|next| next > index && consonantal_chain_then_final(nuclei, next, end))
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn final_syllable_slice(nuclei: NucleusLookahead<'_>, start: usize, end: usize) -> bool {
@@ -6145,7 +6157,6 @@ fn final_syllable_slice(nuclei: NucleusLookahead<'_>, start: usize, end: usize) 
         && brivla_onset_has_nucleus_end(nuclei, start, end, true)
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|syllable_end| *syllable_end > index && *syllable_end <= span_end))]
 fn syllable_ends(
@@ -6194,7 +6205,6 @@ struct SyllableFlags {
     has_nonempty_coda: bool,
 }
 
-#[cfg(test)]
 #[requires(index <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
 fn syllable_flags_at(
@@ -6252,7 +6262,6 @@ fn syllable_flags_at(
     next_flags
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|syllable_end| *syllable_end > index && *syllable_end <= span_end))]
 fn consonantal_syllable_ends(
@@ -6288,7 +6297,6 @@ fn coda_reaches_pause(chars: &[char], index: usize, end: usize) -> bool {
     }
 }
 
-#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|coda_end| *coda_end >= index && *coda_end <= span_end))]
 fn coda_ends(
@@ -6493,7 +6501,6 @@ fn vowel_hiatus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     None
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -6567,10 +6574,9 @@ pub(crate) fn next_non_comma_index(chars: &[char], mut index: usize) -> Option<u
 #[ensures(true)]
 fn is_cmavo_form_span(chars: &[char], start: usize, end: usize, lookahead_end: usize) -> bool {
     let index = NucleusIndex::new(chars);
-    parse_cmavo_form_span_into(index.read(chars), start, end, lookahead_end, &mut None).is_some()
+    parse_cmavo_form_span_into(index.read(), start, end, lookahead_end, &mut None).is_some()
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
 fn fresh_cmavo_form(
@@ -8984,7 +8990,7 @@ mod tests {
             let (old_ends, old_calls, old_starts) = legacy_coda_ends(&chars, 0, chars.len());
             let start_steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             assert_eq!(
-                starts_any_syllable(NucleusIndex::new(&chars).read(&chars), 0, chars.len()),
+                starts_any_syllable(NucleusIndex::new(&chars).read(), 0, chars.len()),
                 old_starts,
                 "length {length}"
             );
@@ -8996,7 +9002,7 @@ mod tests {
             drop(start_steps);
             let steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             let new_ends = coda_ends(
-                NucleusIndex::new(&chars).read(&chars),
+                NucleusIndex::new(&chars).read(),
                 0,
                 chars.len(),
                 chars.len(),
@@ -9021,7 +9027,7 @@ mod tests {
         let chars = vec!['l'; 64];
         let steps = super::recognition_cache::SyllableStepCount::begin(chars.len() as u64);
         let ends = coda_ends(
-            NucleusIndex::new(&chars).read(&chars),
+            NucleusIndex::new(&chars).read(),
             0,
             chars.len(),
             chars.len(),
@@ -9041,14 +9047,14 @@ mod tests {
             let chars = text.chars().collect::<Vec<_>>();
             let index = NucleusIndex::new(&chars);
             assert_eq!(
-                coda_ends(index.read(&chars), 0, chars.len(), chars.len()),
+                coda_ends(index.read(), 0, chars.len(), chars.len()),
                 expected,
                 "{text}"
             );
         }
         let chars = "rmklama".chars().collect::<Vec<_>>();
         let index = NucleusIndex::new(&chars);
-        assert!(!coda_ends(index.read(&chars), 0, 2, chars.len()).contains(&2));
+        assert!(!coda_ends(index.read(), 0, 2, chars.len()).contains(&2));
     }
 
     #[test]
@@ -9298,11 +9304,7 @@ mod tests {
             if !consonantal(chars, index, end, calls).is_empty() {
                 return true;
             }
-            brivla_onset_has_nucleus_end_at_or_before(
-                NucleusIndex::new(chars).read(chars),
-                index,
-                end,
-            )
+            brivla_onset_has_nucleus_end_at_or_before(NucleusIndex::new(chars).read(), index, end)
         }
         #[requires(end <= chars.len())]
         #[ensures(true)]

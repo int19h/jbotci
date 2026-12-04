@@ -296,6 +296,77 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "complete compound request work-count gate"]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compounds_keep_quadratic_request_work() {
+        use jbotci_morphology::{with_recognition_cache_constructions, with_recognition_work};
+
+        let dictionary = jbotci_dictionary_data::english();
+        let cancellation = CancellationToken::never();
+        for (body, ending, build_mode) in [
+            ("ku'arky", "klama", JvozbaMode::Cmevla),
+            ("ku'arky", "klam", JvozbaMode::Cmevla),
+            ("bacy", "klam", JvozbaMode::Cmevla),
+            ("klamy", "klama", JvozbaMode::Lujvo),
+        ] {
+            let lead = match build_mode {
+                JvozbaMode::Cmevla => vec![JvozbaInput::Word("se".to_owned())],
+                JvozbaMode::Lujvo => Vec::new(),
+            };
+            let fixed = ending.len() + 3 * lead.len();
+            let stride = body.len();
+            let largest = (3999 - fixed) / (2 * stride);
+            let observe = |k: usize, build: bool| {
+                let supplied = format!("{}{ending}", body.repeat(k));
+                let mut inputs = lead.clone();
+                inputs.push(JvozbaInput::Word(supplied.clone()));
+                let n = supplied.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
+                let description =
+                    format!("body={body} suffix={ending} k={k} utf16={n} build={build}");
+                let (owners, work) = with_recognition_work(&description, n, body == "bacy", || {
+                    let (_, owners) = with_recognition_cache_constructions(|| {
+                        if build {
+                            let result = build_best_jvozba_detailed(
+                                build_mode,
+                                dictionary,
+                                &inputs,
+                                &cancellation,
+                            );
+                            if build_mode == JvozbaMode::Lujvo {
+                                assert_eq!(result.unwrap().word, supplied);
+                            }
+                        } else {
+                            let _ = decompose_lujvo_like(dictionary, &supplied, &cancellation);
+                        }
+                    });
+                    owners
+                });
+                let spelling = supplied.chars().collect::<Vec<_>>();
+                assert_eq!(owners.iter().filter(|owner| *owner == &spelling).count(), 1);
+                eprintln!(
+                    "{description} owners={:?}",
+                    owners.iter().map(Vec::len).collect::<Vec<_>>()
+                );
+                work
+            };
+            for build in [false, true] {
+                // Charge fixed leading words and suffixes against each new
+                // position of the repeated body.
+                let boundary = jbotci_morphology::compound_boundary_allowance(stride, fixed + 1);
+                for k in [8, 16, 32, 64, 128, largest] {
+                    let lower = observe(k, build);
+                    let upper = observe(2 * k, build);
+                    assert!(upper <= 4 * lower + boundary * (2 * k as u64 + 1));
+                }
+                if body == "ku'arky" {
+                    let _ = observe(570, build);
+                }
+            }
+        }
+    }
+
+    #[test]
     #[requires(true)]
     #[ensures(true)]
     fn rebuild_reuses_the_supplied_compound_owner() {

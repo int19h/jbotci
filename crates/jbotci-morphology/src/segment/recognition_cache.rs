@@ -21,36 +21,24 @@ use super::FuhivlaHeadPolicy;
 use super::recognition_ranges::RangeFacts;
 
 /// The letters and their nucleus index belong to the same immutable region.
-#[invariant(chars.len() < usize::MAX)]
-#[invariant(nuclei.get().is_none_or(|index: &super::NucleusIndex| index.len() == chars.len()))]
-#[invariant(ranges.get().is_none_or(|facts: &RangeFacts| facts.len() == chars.len()))]
+#[invariant(nuclei.chars().len() < usize::MAX)]
+#[invariant(ranges.get().is_none_or(|facts: &RangeFacts| facts.len() == nuclei.chars().len()))]
 #[derive(Debug)]
 struct RecognitionText {
-    chars: Box<[char]>,
-    nuclei: OnceCell<super::NucleusIndex>,
+    nuclei: super::nucleus::IndexedNuclei<Box<[char]>>,
     ranges: OnceCell<RangeFacts>,
     selected_nuclei: OnceCell<super::nucleus::SelectedNuclei>,
 }
 
 impl RecognitionText {
     #[requires(true)]
-    #[ensures(ret.chars.len() == chars.len())]
-    #[bityzba::expensive_ensures(ret.chars.as_ref() == chars)]
+    #[ensures(ret.nuclei.chars().len() == chars.len())]
     fn new(chars: &[char]) -> Self {
         new!(RecognitionText {
-            chars: Box::from(chars),
-            nuclei: OnceCell::new(),
+            nuclei: super::nucleus::IndexedNuclei::owned(chars),
             ranges: OnceCell::new(),
             selected_nuclei: OnceCell::new(),
         })
-    }
-
-    #[requires(true)]
-    #[ensures(std::ptr::eq(ret.chars, self.chars.as_ref()))]
-    fn read(&self) -> super::NucleusLookahead<'_> {
-        self.nuclei
-            .get_or_init(|| super::NucleusIndex::new(&self.chars))
-            .read(&self.chars)
     }
 }
 
@@ -98,6 +86,10 @@ pub fn with_recognition_cache_constructions<T>(run: impl FnOnce() -> T) -> (T, V
 #[requires(true)]
 #[ensures(true)]
 fn note_recognition_body() {
+    #[cfg(all(test, feature = "expensive_contracts"))]
+    if super::reference_checks::checking() {
+        return;
+    }
     super::count_recognition_work!(MemoizedBody, Evaluate);
     // The counter exists so a test can prove the recognizer stays polynomial.
     // Production builds do not read it. The cap is a test assertion checked at
@@ -126,6 +118,10 @@ fn note_recognition_body() {
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn note_syllable_step() {
+    #[cfg(all(test, feature = "expensive_contracts"))]
+    if super::reference_checks::checking() {
+        return;
+    }
     #[cfg(test)]
     {
         let next = SYLLABLE_STEPS.with(|count| {
@@ -235,6 +231,7 @@ impl Drop for SyllableStepCount {
 #[derive(Debug)]
 pub(crate) struct RecognitionSlotPeak {
     previous_peak: u64,
+    previous_payload_peak: super::recognition_payload::PayloadCounts,
 }
 
 #[cfg(test)]
@@ -248,13 +245,22 @@ impl RecognitionSlotPeak {
             peak.set(live);
             previous
         });
-        Self { previous_peak }
+        Self {
+            previous_peak,
+            previous_payload_peak: super::recognition_payload::reset_peak(),
+        }
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn get(&self) -> u64 {
         PEAK_SLOTS.with(|peak| peak.get())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn payloads(&self) -> super::recognition_payload::PayloadCounts {
+        super::recognition_payload::peak()
     }
 }
 
@@ -265,6 +271,7 @@ impl Drop for RecognitionSlotPeak {
     fn drop(&mut self) {
         let previous_peak = self.previous_peak;
         PEAK_SLOTS.with(|peak| peak.set(previous_peak));
+        super::recognition_payload::restore_peak(self.previous_payload_peak);
     }
 }
 
@@ -464,6 +471,8 @@ pub(crate) struct RecognitionStorage {
         super::recognition_eval::ForwardMemo<BoundedRecognition, Option<super::cmavo_tail::Tail>>,
     #[cfg(test)]
     accounted: CacheSlotAccount,
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+    owner: super::recognition_work::OwnerId,
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
     brivla_word: RefCell<HashMap<RecognitionSpan, bool>>,
     lujvo_slice: RefCell<HashMap<RecognitionSpan, bool>>,
@@ -513,42 +522,76 @@ impl MorphologyRecognitionCache {
     #[requires(true)]
     #[ensures(ret.len() == self.char_count())]
     pub(crate) fn chars(&self) -> &[char] {
-        &self.text.chars
+        self.text.nuclei.chars()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.text.chars.len())]
+    #[ensures(ret == self.text.nuclei.chars().len())]
     pub(crate) fn char_count(&self) -> usize {
-        self.text.chars.len()
+        self.text.nuclei.chars().len()
     }
 
     #[requires(true)]
     #[ensures(std::ptr::eq(ret.chars, self.chars()))]
     pub(crate) fn nuclei(&self) -> super::NucleusLookahead<'_> {
-        self.text.read()
+        let view = self.text.nuclei.read();
+        #[cfg(test)]
+        self.sync_index_payload();
+        view
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn selected_nuclei(&self) -> &super::nucleus::SelectedNuclei {
-        self.text
+        let view = self
+            .text
             .selected_nuclei
-            .get_or_init(|| super::nucleus::SelectedNuclei::new(self.nuclei()))
+            .get_or_init(|| super::nucleus::SelectedNuclei::new(self.nuclei()));
+        #[cfg(test)]
+        self.sync_index_payload();
+        view
     }
 
-    #[cfg(test)]
+    #[requires(start <= end && end <= self.char_count())]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(super::reference_checks::compare(||
+        ret == super::fresh_has_two_vocalic_nuclei(self.nuclei(), start, end)
+    ))]
+    pub(super) fn has_two_vocalic_nuclei(&self, start: usize, end: usize) -> bool {
+        self.selected_nuclei().has_two(start, end)
+    }
+
+    #[requires(start <= end && end <= self.char_count())]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(super::reference_checks::compare(||
+        self.selected_nuclei().stressable_ends(start, end)
+            .eq(super::fresh_cvcy_stressable_nucleus_ends(self.nuclei(), start, end))
+    ))]
+    pub(super) fn stressable_nucleus_ends(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        self.selected_nuclei().stressable_ends(start, end)
+    }
+
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     #[requires(start <= end && end <= limit && limit <= self.char_count())]
     #[ensures(true)]
     pub(super) fn note_context(&self, start: usize, end: usize, limit: usize) {
-        super::recognition_work::reach(self.accounted.owner, start, end, limit);
+        super::recognition_work::reach(self.owner, start, end, limit);
     }
 
     #[requires(true)]
     #[ensures(ret.len() == self.char_count())]
     pub(crate) fn ranges(&self) -> &RangeFacts {
-        self.text
+        let facts = self
+            .text
             .ranges
-            .get_or_init(|| RangeFacts::new(self.chars()))
+            .get_or_init(|| RangeFacts::new(self.chars()));
+        #[cfg(test)]
+        self.sync_index_payload();
+        facts
     }
 
     #[requires(start <= end && end <= self.char_count())]
@@ -563,9 +606,15 @@ impl MorphologyRecognitionCache {
             return Rc::clone(prefixes);
         }
         super::count_recognition_work!(ExplicitStress, Evaluate);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         let prefixes = Rc::new(super::ExplicitStressPrefixes::new(
             &self.chars()[start..end],
         ));
+        #[cfg(test)]
+        self.accounted
+            .stress_slots
+            .set(self.accounted.stress_slots.get() + prefixes.capacity());
         self.explicit_stress
             .borrow_mut()
             .insert(key, Rc::clone(&prefixes));
@@ -606,6 +655,8 @@ impl MorphologyRecognitionCache {
             cmavo_tail: super::recognition_eval::ForwardMemo::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
+            owner: super::recognition_work::owner(chars.len()),
             lujvo_from: RefCell::new(HashMap::new()),
             brivla_word: RefCell::new(HashMap::new()),
             lujvo_slice: RefCell::new(HashMap::new()),
@@ -643,6 +694,48 @@ impl MorphologyRecognitionCache {
         self.cancellation.is_cancelled()
     }
 
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn note_endpoint_payload(&self, endpoints: &Rc<[usize]>) {
+        if !endpoints.is_empty()
+            && self
+                .accounted
+                .endpoints
+                .borrow_mut()
+                .insert(Rc::as_ptr(endpoints))
+        {
+            self.accounted
+                .payload
+                .extend(super::recognition_payload::PayloadCounts {
+                    endpoint_slots: endpoints.len(),
+                    ..Default::default()
+                });
+        }
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn sync_index_payload(&self) {
+        self.accounted
+            .index_payload
+            .resize(super::recognition_payload::PayloadCounts {
+                index_slots: self.text.nuclei.capacity()
+                    + self.text.ranges.get().map_or(0, RangeFacts::capacity)
+                    + self
+                        .text
+                        .selected_nuclei
+                        .get()
+                        .map_or(0, super::nucleus::SelectedNuclei::capacity)
+                    + self.accounted.stress_slots.get(),
+                // Count the allocated slots for cmavo tail records. Lujvo path
+                // records and their range vectors own a separate allocation.
+                witness_slots: self.cmavo_tail.capacity(),
+                ..Default::default()
+            });
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn sync_accounted(&self) {
@@ -651,6 +744,7 @@ impl MorphologyRecognitionCache {
         // squares. Production builds do not read it.
         #[cfg(test)]
         {
+            self.sync_index_payload();
             let next = self.total_capacity();
             let previous = self.accounted.slots.get();
             self.accounted.slots.set(next);
@@ -750,8 +844,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         let key = LujvoQuery {
             span: RecognitionSpan::new(index, end),
             initial_state: InitialRafsiState::from_presence(has_initial_rafsi),
@@ -773,8 +867,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         span_set(&self.brivla_word, start, end, value);
         self.sync_accounted();
     }
@@ -792,8 +886,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         span_set(&self.lujvo_slice, start, end, value);
         self.sync_accounted();
     }
@@ -821,8 +915,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         let key = FuhivlaShapeQuery {
             span: RecognitionSpan::new(start, end),
             y_policy: YPolicy::from_permission(allows_y),
@@ -844,8 +938,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         span_set(&self.fuhivla_shape, start, end, value);
         self.sync_accounted();
     }
@@ -878,8 +972,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         let key = FuhivlaHeadQuery {
             span: RecognitionSpan::new(start, end),
             head_policy: policy,
@@ -901,8 +995,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         span_set(&self.experimental_cgv, start, end, value);
         self.sync_accounted();
     }
@@ -920,8 +1014,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, end);
         span_set(&self.slinkuhi, start, end, value);
         self.sync_accounted();
     }
@@ -954,8 +1048,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, lookahead_end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, lookahead_end);
         let key = new!(BoundedRecognition {
             span: RecognitionSpan::new(start, end),
             lookahead_end: RecognitionPos(lookahead_end),
@@ -992,8 +1086,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, lookahead_end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, lookahead_end);
         let key = new!(BoundedRecognition {
             span: RecognitionSpan::new(start, end),
             lookahead_end: RecognitionPos(lookahead_end),
@@ -1015,8 +1109,10 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        self.note_endpoint_payload(value);
         self.initial_rafsi_ends
             .borrow_mut()
             .insert(RecognitionSpan::new(index, end), Rc::clone(value));
@@ -1036,8 +1132,10 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        self.note_endpoint_payload(value);
         self.extended_rafsi_ends
             .borrow_mut()
             .insert(RecognitionSpan::new(index, end), Rc::clone(value));
@@ -1057,8 +1155,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         span_set(&self.any_extended_rafsi_starts, index, end, value);
         self.sync_accounted();
     }
@@ -1081,8 +1179,10 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        self.note_endpoint_payload(value);
         self.fuhivla_rafsi_base_ends
             .borrow_mut()
             .insert(RecognitionSpan::new(index, end), Rc::clone(value));
@@ -1155,8 +1255,10 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        self.note_endpoint_payload(value);
         self.stressed_extended_rafsi_ends
             .borrow_mut()
             .insert(RecognitionSpan::new(index, end), Rc::clone(value));
@@ -1185,8 +1287,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(index, end, end);
         let key = LookaheadPoint::new(index, end);
         self.stress_tail_reaches_boundary
             .borrow_mut()
@@ -1218,8 +1320,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, context_end);
         stress_set(&self.nucleus_is_stressed, start, end, context_end, value);
         self.sync_accounted();
     }
@@ -1248,8 +1350,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, context_end);
         stress_set(
             &self.y_less_rafsi_unstressed,
             start,
@@ -1284,8 +1386,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        self.note_context(start, end, context_end);
         stress_set(&self.cvv_rafsi_unstressed, start, end, context_end, value);
         self.sync_accounted();
     }
@@ -1296,8 +1398,11 @@ impl MorphologyRecognitionCache {
 #[invariant(true)]
 #[derive(Debug)]
 struct CacheSlotAccount {
-    owner: super::recognition_work::OwnerId,
     slots: Cell<u64>,
+    payload: super::recognition_payload::PayloadAllocation,
+    index_payload: super::recognition_payload::PayloadAllocation,
+    stress_slots: Cell<usize>,
+    endpoints: RefCell<std::collections::HashSet<*const [usize]>>,
 }
 
 #[cfg(test)]
@@ -1306,8 +1411,16 @@ impl CacheSlotAccount {
     #[ensures(ret.slots.get() == 0)]
     fn new(char_count: usize) -> Self {
         Self {
-            owner: super::recognition_work::owner(char_count),
             slots: Cell::new(0),
+            payload: super::recognition_payload::PayloadAllocation::new(
+                super::recognition_payload::PayloadCounts {
+                    normalized_bytes: char_count * std::mem::size_of::<char>(),
+                    ..Default::default()
+                },
+            ),
+            index_payload: super::recognition_payload::PayloadAllocation::new(Default::default()),
+            stress_slots: Cell::new(0),
+            endpoints: RefCell::new(std::collections::HashSet::new()),
         }
     }
 }

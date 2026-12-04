@@ -48,6 +48,10 @@ struct Continuation {
 pub(super) struct LujvoPaths {
     parse: ForwardMemo<LujvoQuery, ParseMemo>,
     paths: RefCell<Vec<PathNode>>,
+    #[cfg(test)]
+    ranges_capacity: std::cell::Cell<usize>,
+    #[cfg(test)]
+    payload: super::recognition_payload::PayloadAllocation,
 }
 
 impl LujvoPaths {
@@ -57,6 +61,10 @@ impl LujvoPaths {
         Self {
             parse: ForwardMemo::new(),
             paths: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            ranges_capacity: std::cell::Cell::new(0),
+            #[cfg(test)]
+            payload: super::recognition_payload::PayloadAllocation::new(Default::default()),
         }
     }
 
@@ -73,7 +81,16 @@ impl LujvoPaths {
         count_recognition_work!(LujvoDecomposition, AllocatePath);
         let mut paths = self.paths.borrow_mut();
         let id = PathId(paths.len());
+        #[cfg(test)]
+        self.ranges_capacity
+            .set(self.ranges_capacity.get() + ranges.capacity());
         paths.push(bityzba::new!(PathNode { ranges, tail }));
+        #[cfg(test)]
+        self.payload
+            .resize(super::recognition_payload::PayloadCounts {
+                witness_slots: paths.capacity() + self.ranges_capacity.get(),
+                ..Default::default()
+            });
         id
     }
 
@@ -97,6 +114,11 @@ type ParseStep = Step<LujvoQuery, ParseMemo, Continuation>;
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let mut reference_failure = old(*failure);
+    let reference = super::fresh_lujvo_part_ranges(start, end, false, &mut reference_failure, cache);
+    ret.as_deref() == reference.as_deref() && *failure == reference_failure
+}))]
 pub(super) fn analyze(
     cache: &MorphologyRecognitionCache,
     start: usize,
@@ -126,7 +148,7 @@ fn begin(cache: &MorphologyRecognitionCache, query: LujvoQuery) -> ParseStep {
     let end = query.span.end.0;
     let has_initial = query.initial_state == InitialRafsiState::Present;
     count_recognition_work!(LujvoDecomposition, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(index, end, end);
     let mut failure = None;
     if index == end {

@@ -158,6 +158,9 @@ impl Witness<'_> {
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_some() -> start < end)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret.as_ref().map(Witness::render) == super::fresh_cmavo_form(cache.nuclei(), start, end, limit)
+))]
 pub(crate) fn form(
     cache: &MorphologyRecognitionCache,
     start: usize,
@@ -196,7 +199,7 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
     let start = bounds.span.start.0;
     let end = bounds.span.end.0;
     let limit = bounds.lookahead_end.0;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, end, limit);
     let chars = cache.chars();
     let result = if cache.ranges().y_count(start, end) == end - start {
@@ -227,7 +230,7 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
             || cache.is_cancelled(),
             |key| {
                 count_recognition_work!(CmavoTail, Evaluate);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "morphology_work_test_hook"))]
                 cache.note_context(key.span.start.0, key.span.end.0, key.lookahead_end.0);
                 try_diphthong(cache, key)
             },

@@ -98,6 +98,9 @@ impl Query {
 
 #[requires(root.context_end() <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == reference(cache, root)
+))]
 pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool {
     let result = cache.word_continuations.evaluate(
         root,
@@ -135,7 +138,7 @@ pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool
 fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
     match query {
         Query::Word(query) => {
-            count_state(query);
+            count_state(cache, query);
             if query.at == query.context_end {
                 Step::Complete(false)
             } else if is_cmevla_slice(query.at.0, query.context_end.0, cache) {
@@ -148,7 +151,7 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
             }
         }
         Query::Cmavo(query) => {
-            count_state(query);
+            count_state(cache, query);
             if query.at == query.context_end
                 || is_cmevla_slice(query.at.0, query.context_end.0, cache)
                 || starts_with_cvcy_lujvo_chars_with_cache(query.at.0, query.context_end.0, cache)
@@ -167,7 +170,7 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
             }
         }
         Query::PostWord(query) => {
-            count_state(query);
+            count_state(cache, query);
             match cache.nuclei().next(query.at.0) {
                 None => Step::Complete(true),
                 Some(next) if next >= query.context_end.0 => Step::Complete(true),
@@ -184,6 +187,8 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
             }
         }
         Query::Candidate(query) => {
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
+            cache.note_context(query.origin.0, query.next_end.0, query.context_end.0);
             match query.mode {
                 WordMode::Whole => count_recognition_work!(WholeWord, VisitCandidate),
                 WordMode::Prefix => count_recognition_work!(PrefixWord, VisitCandidate),
@@ -202,9 +207,11 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
     }
 }
 
-#[requires(true)]
+#[requires(query.context_end.0 <= cache.char_count())]
 #[ensures(true)]
-fn count_state(query: PrefixWordQuery) {
+fn count_state(cache: &MorphologyRecognitionCache, query: PrefixWordQuery) {
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
+    cache.note_context(query.at.0, query.context_end.0, query.context_end.0);
     match query.mode {
         WordMode::Whole => count_recognition_work!(WholeWord, Evaluate),
         WordMode::Prefix => count_recognition_work!(PrefixWord, Evaluate),
@@ -224,4 +231,63 @@ fn next_candidate(query: CandidateEndQuery) -> WordStep {
             continuation: Continuation::Return,
         }
     }
+}
+
+#[requires(query.context_end() <= cache.char_count())]
+#[ensures(true)]
+fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
+    let chars = cache.chars();
+    match query {
+        Query::Word(query) => {
+            let start = query.at.0;
+            let end = query.context_end.0;
+            start < end
+                && (is_cmevla_slice(start, end, cache)
+                    || reference(cache, Query::Cmavo(query))
+                    || match query.mode {
+                        WordMode::Whole => brivla_word_slice_with_cache(start, end, cache),
+                        WordMode::Prefix => prefix_brivla_word_before_end(start, end, cache),
+                    })
+        }
+        Query::Cmavo(query) => {
+            let start = query.at.0;
+            let end = query.context_end.0;
+            start < end
+                && !is_cmevla_slice(start, end, cache)
+                && !starts_with_cvcy_lujvo_chars_with_cache(start, end, cache)
+                && reference_candidates(cache, start, start + 1, end, query.mode)
+        }
+        Query::Candidate(query) => reference_candidates(
+            cache,
+            query.origin.0,
+            query.next_end.0,
+            query.context_end.0,
+            query.mode,
+        ),
+        Query::PostWord(query) => match super::next_non_comma_index(chars, query.at.0) {
+            None => true,
+            Some(next) if next >= query.context_end.0 => true,
+            Some(next) if query.mode == WordMode::Prefix && is_separator(chars[next]) => true,
+            Some(next) => {
+                !super::nucleus::reference_starts(chars, next)
+                    && recognize(cache, Query::word(next, query.context_end.0, query.mode))
+            }
+        },
+    }
+}
+
+#[requires(start < first_end && first_end <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn reference_candidates(
+    cache: &MorphologyRecognitionCache,
+    start: usize,
+    first_end: usize,
+    end: usize,
+    mode: WordMode,
+) -> bool {
+    let nuclei = cache.nuclei();
+    (first_end..=end).any(|candidate| {
+        super::parse_cmavo_form_span_into(nuclei, start, candidate, end, &mut None).is_some()
+            && reference(cache, Query::post_word(candidate, end, mode))
+    })
 }

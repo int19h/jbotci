@@ -409,8 +409,7 @@ pub(super) fn join_name_with_convention<'a>(
         right_kind,
         left.start == 0,
         chars[left.body_end - 1],
-        &chars[right.start..],
-        || indexed_rafsi_onset(session.nuclei(), right.start),
+        NameRight::Indexed(session.nuclei().slice(right.start, chars.len())),
     ) else {
         return Ok(new!(JointDecision::Blocked {
             reason: JointBlockReason::ExtendedSeparation
@@ -450,17 +449,45 @@ pub(super) fn join_name_with_convention<'a>(
     }))
 }
 
+/// The spelling and its onset always come from the same view.
+#[invariant(::Indexed(_) => true)]
+#[invariant(::Raw(_) => true)]
+pub(super) enum NameRight<'a> {
+    Indexed(NucleusLookahead<'a>),
+    Raw(&'a [char]),
+}
+
+impl<'a> NameRight<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn chars(&self) -> &'a [char] {
+        match self {
+            Self::Indexed(view) => view.chars,
+            Self::Raw(chars) => chars,
+        }
+    }
+
+    #[requires(!self.chars().is_empty())]
+    #[ensures(true)]
+    fn onset(&self) -> RafsiOnset {
+        match self {
+            Self::Indexed(view) => indexed_rafsi_onset(*view, 0),
+            Self::Raw(chars) => rafsi_onset(chars, 0),
+        }
+    }
+}
+
 /// The matrix chooses a spelling. Recognition supplies its grammatical proof.
-#[requires(!right_suffix.is_empty())]
+#[requires(!right.chars().is_empty())]
 #[ensures(true)]
 pub(super) fn canonical_name_joint(
     left_kind: RafsiFormKind,
     right_kind: RafsiFormKind,
     initial: bool,
     left_last: char,
-    right_suffix: &[char],
-    right_onset: impl FnOnce() -> RafsiOnset,
+    right: NameRight<'_>,
 ) -> Option<NameJoint> {
+    let right_suffix = right.chars();
     // Use the BPFK initial-rafsi separation rule documented at join_brivla_pieces.
     let extended_right = matches!(
         right_kind,
@@ -509,7 +536,7 @@ pub(super) fn canonical_name_joint(
     Some(new!(NameJoint {
         ending,
         link: if matches!(ending, NameEnding::Y | NameEnding::ApostropheY)
-            && right_onset() == RafsiOnset::Nucleus
+            && right.onset() == RafsiOnset::Nucleus
         {
             NameLink::H
         } else {
