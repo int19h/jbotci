@@ -1384,6 +1384,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test-only guard stores the previous slot-peak watermark, and every u64 is a valid saved peak",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:OwnerId",
+        "the test assigns each cache a sequence number and records its length",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:Reached",
+        "test counters keep independent sets of starts and contexts",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:RequestWorkGuard",
+        "the test guard holds no data",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkKey",
+        "each operation can record work for a recognizer",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:RecognitionResults",
+        "the test records the result of each recognizer before it compares results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:SegmentationCase",
+        "the generator can join any four strings, including empty strings",
+    ),
+    (
         "crates/jbotci-orthography/src/lib.rs:NormalizedLatinChar",
         "orthography conversion helper stores a normalized character plus stress flag",
     ),

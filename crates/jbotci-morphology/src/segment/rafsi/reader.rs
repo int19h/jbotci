@@ -324,11 +324,13 @@ fn collect_name_plans<'a, T>(
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
+    count_recognition_work!(NameDecomposition, Evaluate);
     let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
         let nuclei = session.nucleus_index();
         name_proposals(nuclei.read(chars), start, next_y[start])
     }));
     for proposal in &*at_start {
+        count_recognition_work!(NameDecomposition, VisitCandidate);
         #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
@@ -351,6 +353,7 @@ fn collect_name_plans<'a, T>(
                 hyphen_end: previous.hyphen_end,
                 usage: RafsiUse::NameNonFinal
             });
+            count_recognition_work!(NameDecomposition, Bond);
             let decision = session.join_rafsi_in_context(
                 &left,
                 previous.kind,
@@ -372,6 +375,7 @@ fn collect_name_plans<'a, T>(
         let next = proposal.hyphen_end;
         pieces.push(proposal.clone());
         let result = if final_piece {
+            count_recognition_work!(NameDecomposition, Emit, pieces.len() as u64);
             let plan = new!(RafsiPlan {
                 phonemes: chars,
                 pieces: pieces.as_slice(),
@@ -379,6 +383,7 @@ fn collect_name_plans<'a, T>(
             });
             accept(&plan, &right_evidence)
         } else {
+            count_recognition_work!(NameDecomposition, Follow);
             collect_name_plans(
                 chars,
                 next,

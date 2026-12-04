@@ -12,7 +12,8 @@ use jbotci_source::{SourceId, SourceSpan};
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
     ExplicitStress, ExplicitStressPrefixes, MorphologyRecognitionCache, NormalizedSourceChar,
-    base_vowel, matches_diphthong_semivowel, next_non_comma_index, starts_with_nucleus, text_chars,
+    base_vowel, count_recognition_work, matches_diphthong_semivowel, next_non_comma_index,
+    starts_with_nucleus, text_chars,
 };
 #[cfg(test)]
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
@@ -1486,6 +1487,7 @@ impl<'a> Segmenter<'a> {
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             let end = start + boundary.relative_end();
             if !self.pause_at(end) {
                 continue;
@@ -1512,6 +1514,7 @@ impl<'a> Segmenter<'a> {
         }
         let word_start = normalized.start_boundary();
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
@@ -1570,6 +1573,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<usize> {
         let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
@@ -1855,6 +1859,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<StreamingWordCandidate> {
         let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
@@ -1941,6 +1946,7 @@ impl<'a> Segmenter<'a> {
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
@@ -2060,6 +2066,7 @@ impl<'a> Segmenter<'a> {
     ) -> Option<StreamingWordCandidate> {
         let word_start = normalized.start_boundary();
         for boundary in normalized.word_ends() {
+            count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
@@ -2734,6 +2741,7 @@ impl<'a> Segmenter<'a> {
         candidate: usize,
         lookahead: &mut Option<ZoiCloseLookahead>,
     ) -> Option<Word> {
+        count_recognition_work!(Quote, VisitCandidate);
         let previous = *lookahead;
         if let Some(previous) = previous
             && candidate <= previous.word_start
@@ -2952,7 +2960,12 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
     ) -> Option<NormalizedCandidate> {
         let normalized = crate::segment::normalize_source_chars_checked(
-            self.slice(start, candidate_end).chars().enumerate(),
+            self.slice(start, candidate_end)
+                .chars()
+                .enumerate()
+                .inspect(|_| {
+                    count_recognition_work!(SourceCandidate, Read);
+                }),
             self.options,
         )
         .ok()?;
@@ -3057,6 +3070,7 @@ impl<'a> Segmenter<'a> {
             return false;
         };
         normalized.boundaries_after(from).any(|to| {
+            count_recognition_work!(IndicatorBoundary, VisitCandidate);
             self.stripped_cmavo_phonemes(start, normalized, from, to)
                 .is_some_and(|phonemes| is_indicator_cmavo_text(&phonemes))
                 && self.cmavo_boundary_ok(
@@ -4273,6 +4287,7 @@ fn pop_previous_word_skipping_y(acc: &mut Vec<StreamUnit>) -> Option<StreamUnit>
 fn previous_word_skipping_y_index(acc: &[StreamUnit]) -> Option<usize> {
     let mut last_y_index = None;
     for (index, token) in acc.iter().enumerate().rev() {
+        count_recognition_work!(Eraser, Follow);
         if !token.is_y() {
             return Some(index);
         }
@@ -4297,6 +4312,7 @@ fn is_su_boundary(word: &WordLike) -> bool {
 #[bityzba::expensive_ensures(ret == acc.iter().rposition(StreamUnit::is_su_boundary).map_or(0, |index| index + 1), "SU retains exactly through the nearest structural boundary")]
 fn su_retained_prefix_len(acc: &[StreamUnit]) -> usize {
     for (index, token) in acc.iter().enumerate().rev() {
+        count_recognition_work!(Eraser, Follow);
         if token.is_su_boundary() {
             return index + 1;
         }
@@ -4353,6 +4369,7 @@ fn find_nth_matching_word_index(
     let mut remaining = count.get();
     let mut class_counts = [count.get(); Selmaho::ALL.len()];
     for (index, token) in acc.iter().enumerate().rev() {
+        count_recognition_work!(Eraser, Follow);
         match (target, token.sa_class()) {
             (SAMatchTag::Cmavo(key), Some(SAMatchTag::Cmavo(candidate))) => {
                 // Each counted reach must share one class with every other
