@@ -85,6 +85,9 @@ pub use surface::{
 };
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
+#[cfg(feature = "fixture-test-support")]
+#[doc(hidden)]
+pub use tree::fixture_test_support;
 pub use tree::{GeneratedReferenceDisplay, generated_reference_display};
 pub use tree::{
     pretty_generated_model_tree_with_limit, pretty_generated_model_tree_with_reference_display,

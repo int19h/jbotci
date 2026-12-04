@@ -31,6 +31,9 @@ use serde::Serialize;
 use crate::references::ReferenceDisplayModel;
 use crate::{GlyphStyle, Indentation, OutputError, TreeRenderOptions};
 
+#[cfg(feature = "fixture-test-support")]
+pub mod fixture_test_support;
+
 #[derive(Debug)]
 #[invariant(true)]
 pub struct GeneratedReferenceDisplay<'tree> {
@@ -297,7 +300,7 @@ fn reference_analysis_for_tree<'tree>(
     })
 }
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!matches!(&ret, Ok(TreeValue::Collection(items)) if items.len() == 1))]
 pub(crate) fn projected_generated_syntax_tree_value_with_index(
     tree: &GeneratedTextSyntax,
     source: &str,
@@ -310,14 +313,14 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(!matches!(&ret, TreeValue::Collection(items) if items.len() == 1))]
 fn project_text_tree(value: TreeValue) -> TreeValue {
-    generated_singleton_collection_projection(generated_singular_text_field_projection(value))
+    generated_singleton_collection_projection(project_text_names_and_fields(value))
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
+#[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
+fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
     match value {
         TreeValue::Node(mut node) => {
             // This alias is for tree output. Recovered JSON uses the model name.
@@ -327,7 +330,7 @@ fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
             node.entries = std::mem::take(&mut node.entries)
                 .into_iter()
                 .map(|entry| {
-                    let value = generated_singular_text_field_projection(entry.value);
+                    let value = project_text_names_and_fields(entry.value);
                     let value = if entry.label == Some("text") {
                         generated_singleton_collection_projection(value)
                     } else {
@@ -344,11 +347,11 @@ fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
         TreeValue::Collection(items) => TreeValue::Collection(
             items
                 .into_iter()
-                .map(generated_singular_text_field_projection)
+                .map(project_text_names_and_fields)
                 .collect(),
         ),
         TreeValue::Syntax { syntax_ids, value } => {
-            syntax_value(syntax_ids, generated_singular_text_field_projection(*value))
+            syntax_value(syntax_ids, project_text_names_and_fields(*value))
         }
         TreeValue::Word { .. }
         | TreeValue::Verbatim { .. }
@@ -390,7 +393,7 @@ pub(crate) fn pretty_generated_model_raw_tree_with_options(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -410,7 +413,7 @@ pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn render_recovered_generated_model_tree_with_limit(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -433,7 +436,8 @@ fn render_recovered_generated_model_tree_with_limit(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(!matches!(&ret, Ok(TreeValue::Collection(items)) if items.len() == 1))]
 fn projected_recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -3471,235 +3475,6 @@ mod tests {
                 }
             });
         }
-    }
-
-    #[test]
-    #[ignore = "compares both renderers across the full fixture corpus"]
-    #[requires(true)]
-    #[ensures(true)]
-    fn strict_and_recovered_tree_renderers_agree_on_valid_fixtures() {
-        let counts = compare_fixture_trees();
-        assert_eq!(counts.all_mismatches, 0);
-    }
-
-    #[test]
-    #[ignore = "compares leading I markers across the full fixture corpus"]
-    #[requires(true)]
-    #[ensures(true)]
-    fn strict_and_recovered_leading_i_renderers_agree_on_valid_fixtures() {
-        let counts = compare_fixture_trees();
-        assert_eq!(counts.leading_i_mismatches, 0);
-    }
-
-    #[invariant(all_mismatches <= all_compared
-        && leading_i_mismatches <= leading_i_compared
-        && *leading_i_deferred <= leading_i_compared - leading_i_mismatches
-        && leading_i_compared <= all_compared)]
-    #[derive(Default)]
-    struct FixtureTreeParityCounts {
-        all_compared: usize,
-        all_mismatches: usize,
-        leading_i_compared: usize,
-        leading_i_mismatches: usize,
-        leading_i_deferred: usize,
-    }
-
-    #[requires(true)]
-    #[ensures(ret.all_compared > 0 && ret.leading_i_compared > 0)]
-    fn compare_fixture_trees() -> FixtureTreeParityCounts {
-        use bityzba::data;
-        use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
-        use jbotci_source::SourceId;
-        use jbotci_syntax::{ParseOptions, parse_syntax_tree_with_source_and_options};
-        use std::path::Path;
-        use xtask_common::fixtures::{
-            fixture_morphology_options, fixture_paths, load_fixture_path,
-        };
-
-        run_on_normal_stack(|| {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
-            let paths = fixture_paths(root).expect("fixture paths");
-            let options = TreeRenderOptions {
-                show_spans: true,
-                ..TreeRenderOptions::default()
-            };
-            let budget = crate::budget::OutputBudget::unlimited();
-            let mut counts = FixtureTreeParityCounts::default().into_data();
-            let mut morphology_failures = 0;
-            let mut syntax_failures = 0;
-            for path in paths {
-                let fixture = load_fixture_path(&path).expect("fixture");
-                let test_case = &fixture.test_case;
-                let source = &test_case.lojban;
-                let dialect = test_case.dialect_definition().expect("fixture dialect");
-                let morphology = fixture_morphology_options(&test_case.id, &dialect)
-                    .expect("fixture morphology options");
-                let syntax = ParseOptions::default().with_dialect_definition(&dialect);
-                let Ok(words) = segment_words_with_modifiers_with_options_and_source_id(
-                    source,
-                    &morphology,
-                    Some(SourceId("<fixture>".to_owned())),
-                ) else {
-                    morphology_failures += 1;
-                    continue;
-                };
-                let Ok(parsed) = parse_syntax_tree_with_source_and_options(&words, source, &syntax)
-                else {
-                    syntax_failures += 1;
-                    continue;
-                };
-                let data!(jbotci_syntax::SyntaxParse {
-                    parse_tree,
-                    warnings
-                }) = parsed.into_data();
-                let has_leading_i = !parse_tree.leading_i_statements.is_empty();
-                let strict = projected_generated_syntax_tree_value_with_index(
-                    &parse_tree,
-                    source,
-                    options,
-                    &budget,
-                    None,
-                )
-                .expect("strict tree");
-                // The parser uses this conversion for valid input. Visit that model directly.
-                let recovered = new!(RecoveredSyntaxParse {
-                    parse_tree: Box::new(generated_model::recovered::TextSyntax::from_valid(
-                        *parse_tree
-                    ),),
-                    errors: Vec::new(),
-                    warnings,
-                });
-                let recovered = projected_recovered_generated_model_tree_value(
-                    &recovered, source, options, &budget,
-                )
-                .expect("tree from recovery model");
-                counts.all_compared += 1;
-                if tree_render_differs(
-                    test_case.id.as_str(),
-                    &path,
-                    options,
-                    &strict,
-                    &recovered,
-                    "full",
-                ) {
-                    counts.all_mismatches += 1;
-                }
-
-                if has_leading_i {
-                    counts.leading_i_compared += 1;
-                    let strict_markers = root_leading_i_projection(&strict);
-                    let recovered_markers = root_leading_i_projection(&recovered);
-                    if tree_render_differs(
-                        test_case.id.as_str(),
-                        &path,
-                        options,
-                        strict_markers,
-                        recovered_markers,
-                        "leading-i",
-                    ) {
-                        let mut strict_markers = strict_markers.clone();
-                        let mut recovered_markers = recovered_markers.clone();
-                        order_empty_description_fields_last(&mut strict_markers);
-                        order_empty_description_fields_last(&mut recovered_markers);
-                        if strict_markers == recovered_markers {
-                            counts.leading_i_deferred += 1;
-                            eprintln!("Deferred to #1219: {}", test_case.id);
-                        } else {
-                            counts.leading_i_mismatches += 1;
-                        }
-                    }
-                }
-            }
-            println!(
-                "Full tree: {} valid fixtures, {} mismatches, \
-                 {morphology_failures} morphology failures, {syntax_failures} syntax failures",
-                counts.all_compared, counts.all_mismatches,
-            );
-            println!(
-                "Leading I: {} valid fixtures, {} mismatches, {} deferred to #1219",
-                counts.leading_i_compared, counts.leading_i_mismatches, counts.leading_i_deferred,
-            );
-            FixtureTreeParityCounts::from_data(counts)
-        })
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn root_leading_i_projection(value: &TreeValue) -> &TreeValue {
-        if let TreeValue::Node(node) = value
-            && node.constructor == "Text"
-            && let Some(entry) = node
-                .entries
-                .iter()
-                .find(|entry| entry.label == Some("leading_i_statements"))
-        {
-            return &entry.value;
-        }
-        // A marker-only root collapses to the markers themselves.
-        value
-    }
-
-    // Issue #1219 tracks recovery's reordering of empty description fields.
-    // Keep the other entries in their original order, including the markers.
-    #[requires(true)]
-    #[ensures(true)]
-    fn order_empty_description_fields_last(value: &mut TreeValue) {
-        match value {
-            TreeValue::Node(node) => {
-                if node.constructor == "DescriptionTail" {
-                    node.entries.sort_by_key(|entry| {
-                        entry.label == Some("leading_tail_elements")
-                            && matches!(
-                                &entry.value,
-                                TreeValue::Node(lead)
-                                    if lead.constructor == "LeadingDescriptionTailElements"
-                                        && lead.entries.is_empty()
-                            )
-                    });
-                }
-                for entry in &mut node.entries {
-                    order_empty_description_fields_last(&mut entry.value);
-                }
-            }
-            TreeValue::Collection(items) => {
-                for item in items {
-                    order_empty_description_fields_last(item);
-                }
-            }
-            TreeValue::Syntax { value, .. } => order_empty_description_fields_last(value),
-            _ => {}
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn tree_render_differs(
-        id: &str,
-        path: &std::path::Path,
-        options: TreeRenderOptions,
-        strict: &TreeValue,
-        recovered: &TreeValue,
-        scope: &str,
-    ) -> bool {
-        let strict = render_tree_value_with_options(strict, options, None);
-        let recovered = render_tree_value_with_options(recovered, options, None);
-        if strict == recovered {
-            return false;
-        }
-        let mut strict_lines = strict.split('\n');
-        let mut recovered_lines = recovered.split('\n');
-        for line in 1.. {
-            let strict_line = strict_lines.next();
-            let recovered_line = recovered_lines.next();
-            if strict_line != recovered_line {
-                eprintln!(
-                    "{scope}\t{id}\t{}\tline {line}\tstrict={strict_line:?}\trecovered={recovered_line:?}",
-                    path.display(),
-                );
-                break;
-            }
-        }
-        true
     }
 
     #[test]
