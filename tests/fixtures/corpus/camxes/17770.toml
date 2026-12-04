@@ -41,24 +41,24 @@ Text @[0‥32) {
       sumti: Gismu @[5‥10) "vámtu",
     },
   ],
-  ParagraphStatement @[12‥32) {
-    i: Cmavo @[12‥13) "i",
-    ParagraphStatementSequence @[14‥32) {
-      TaggedSelbri @[14‥24) {
-        tense_modal: [
-          Cmavo @[14‥18) "co'a",
-        ],
-        inner_selbri: Gismu @[19‥24) "sípna",
-      },
-      following: [
-        ParagraphStatement @[26‥32) {
-          i: Cmavo @[26‥27) "i",
-          free_modifiers: [
-            Cmavo @[28‥32) "co'o",
-          ],
-        },
+  leading_i_statements: [
+    Cmavo @[12‥13) "i",
+  ],
+  ParagraphStatementSequence @[14‥32) {
+    TaggedSelbri @[14‥24) {
+      tense_modal: [
+        Cmavo @[14‥18) "co'a",
       ],
+      inner_selbri: Gismu @[19‥24) "sípna",
     },
+    following: [
+      ParagraphStatement @[26‥32) {
+        i: Cmavo @[26‥27) "i",
+        free_modifiers: [
+          Cmavo @[28‥32) "co'o",
+        ],
+      },
+    ],
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mu'o\",\"span\":[0,4]}}}}}},\"sumti\":{\"SelbriVocativeSumti\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"vámtu\",\"span\":[5,10]}}}}}}}}}}}}}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[12,13]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithProperties\":{\"properties\":[{\"ZahoIntervalPropertyTense\":{\"zaho\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"co'a\",\"span\":[14,18]}}}}}}]}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"sípna\",\"span\":[19,24]}}}}}}}}}}}}}}}}}}}}}}}}}}},\"following\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[26,27]}}}},\"free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"co'o\",\"span\":[28,32]}}}}}}}}]}]}}}}"

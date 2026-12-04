@@ -42,26 +42,26 @@ Text @[0‥34) {
       first_nai: Cmavo @[4‥7) "naĭ",
     },
   ],
-  ParagraphStatement @[9‥34) {
-    i: Cmavo @[9‥10) "i",
-    BridiWithLeadingTerms @[11‥34) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[11‥25) {
-          description: Cmavo @[11‥13) "lo",
-          tail: DescriptionTail @[14‥25) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: TanruSelbri @[14‥25) {
-              first_selbri: Gismu @[14‥19) "mlátu",
-              additional_selbri: [
-                Gismu @[20‥25) "fórca",
-              ],
-            },
+  leading_i_statements: [
+    Cmavo @[9‥10) "i",
+  ],
+  BridiWithLeadingTerms @[11‥34) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[11‥25) {
+        description: Cmavo @[11‥13) "lo",
+        tail: DescriptionTail @[14‥25) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: TanruSelbri @[14‥25) {
+            first_selbri: Gismu @[14‥19) "mlátu",
+            additional_selbri: [
+              Gismu @[20‥25) "fórca",
+            ],
           },
         },
-      ],
-      cu: Cmavo @[26‥28) "cu",
-      bridi_tail: Gismu @[29‥34) "cízra",
-    },
+      },
+    ],
+    cu: Cmavo @[26‥28) "cu",
+    bridi_tail: Gismu @[29‥34) "cízra",
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je'e\",\"span\":[0,4]}}}},\"first_nai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"naĭ\",\"span\":[4,7]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[9,10]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo\",\"span\":[11,13]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"mlátu\",\"span\":[14,19]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fórca\",\"span\":[20,25]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[26,28]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cízra\",\"span\":[29,34]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

@@ -85,6 +85,9 @@ pub use surface::{
 };
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
+#[cfg(feature = "fixture-test-support")]
+#[doc(hidden)]
+pub use tree::fixture_test_support;
 pub use tree::{GeneratedReferenceDisplay, generated_reference_display};
 pub use tree::{
     pretty_generated_model_tree_with_limit, pretty_generated_model_tree_with_reference_display,
@@ -1437,7 +1440,15 @@ mod tests {
         )
         .expect("tree");
 
-        assert!(tree.contains("i: Cmavo @[0‥1) \"i\""), "{tree}");
+        assert!(
+            tree.starts_with(concat!(
+                "Text @[0‥10) {\n",
+                "  leading_i_statements: [\n",
+                "    Cmavo @[0‥1) \"i\",\n",
+                "  ],\n",
+            )),
+            "{tree}",
+        );
     }
 
     #[test]

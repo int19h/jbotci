@@ -37,5 +37,43 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"ĭe","span":[1,3]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[5,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"eĭ","span":[8,10]}}},{"PlainWord":{"Cmavo":{"phonemes":"la","span":[11,13]}}},{"PlainWord":{"Lujvo":{"parts":[{"Rafsi":"jbo"},{"Rafsi":"fí'e"}],"span":[14,21]}}},{"PlainWord":{"Cmavo":{"phonemes":"cu","span":[22,24]}}},{"PlainWord":{"Gismu":{"phonemes":"kríxa","span":[25,30]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[32,33]}}},{"PlainWord":{"Cmavo":{"phonemes":"ju","span":[33,35]}}},{"PlainWord":{"Cmavo":{"phonemes":"da","span":[36,38]}}},{"PlainWord":{"Gismu":{"phonemes":"júndi","span":[39,44]}}}]"""
 
 [expectations.output.gentufa]
-tree = "Text @[1‥44) {\n  leading_indicators: [\n    Cmavo @[1‥3) \"ĭe\",\n  ],\n  ParagraphStatement @[5‥44) {\n    i: WithIndicator @[5‥10) {\n      Cmavo @[5‥6) \"i\",\n      indicator: Cmavo @[8‥10) \"eĭ\",\n    },\n    IStatementConnection @[11‥44) {\n      leading_statement: BridiWithLeadingTerms @[11‥30) {\n        leading_terms: [\n          DescriptorWithGadriSumti @[11‥21) {\n            description: Cmavo @[11‥13) \"la\",\n            tail: DescriptionTail @[14‥21) {\n              leading_tail_elements: LeadingDescriptionTailElements {},\n              tail: Lujvo @[14‥21) \"jbofí'e\",\n            },\n          },\n        ],\n        cu: Cmavo @[22‥24) \"cu\",\n        bridi_tail: Gismu @[25‥30) \"kríxa\",\n      },\n      continuations: [\n        StatementJoin @[32‥44) {\n          i: Cmavo @[32‥33) \"i\",\n          connective: Cmavo @[33‥35) \"ju\",\n          trailing_statement: BridiWithLeadingTerms @[36‥44) {\n            leading_terms: [\n              Cmavo @[36‥38) \"da\",\n            ],\n            bridi_tail: Gismu @[39‥44) \"júndi\",\n          },\n        },\n      ],\n    },\n  },\n}"
+tree = """
+Text @[1‥44) {
+  leading_indicators: [
+    Cmavo @[1‥3) "ĭe",
+  ],
+  leading_i_statements: [
+    WithIndicator @[5‥10) {
+      Cmavo @[5‥6) "i",
+      indicator: Cmavo @[8‥10) "eĭ",
+    },
+  ],
+  IStatementConnection @[11‥44) {
+    leading_statement: BridiWithLeadingTerms @[11‥30) {
+      leading_terms: [
+        DescriptorWithGadriSumti @[11‥21) {
+          description: Cmavo @[11‥13) "la",
+          tail: DescriptionTail @[14‥21) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: Lujvo @[14‥21) "jbofí'e",
+          },
+        },
+      ],
+      cu: Cmavo @[22‥24) "cu",
+      bridi_tail: Gismu @[25‥30) "kríxa",
+    },
+    continuations: [
+      StatementJoin @[32‥44) {
+        i: Cmavo @[32‥33) "i",
+        connective: Cmavo @[33‥35) "ju",
+        trailing_statement: BridiWithLeadingTerms @[36‥44) {
+          leading_terms: [
+            Cmavo @[36‥38) "da",
+          ],
+          bridi_tail: Gismu @[39‥44) "júndi",
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"IStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[11,13]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"jbo\"},{\"Rafsi\":\"fí'e\"}],\"span\":[14,21]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[22,24]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kríxa\",\"span\":[25,30]}}}}}}}}}}}}}}}}}}}}}}}}},\"continuations\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[32,33]}}}},\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ju\",\"span\":[33,35]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"da\",\"span\":[36,38]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"júndi\",\"span\":[39,44]}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}},\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[5,6]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"eĭ\",\"span\":[8,10]}}}}}],\"leading_indicators\":[{\"indicator\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ĭe\",\"span\":[1,3]}}}}}]}"

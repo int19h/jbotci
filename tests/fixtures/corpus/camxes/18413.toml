@@ -31,5 +31,23 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"ma'i","span":[2,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[6,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"lo'i","span":[9,13]}}},{"PlainWord":{"Gismu":{"phonemes":"márji","span":[14,19]}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥19) {\n  i: Cmavo @[1‥2) \"i\",\n  connective: StandardParagraphBoConnective @[2‥8) {\n    stag: Cmavo @[2‥6) \"ma'i\",\n    bo: Cmavo @[6‥8) \"bo\",\n  },\n  DescriptorWithGadriSumti @[9‥19) {\n    description: Cmavo @[9‥13) \"lo'i\",\n    tail: DescriptionTail @[14‥19) {\n      leading_tail_elements: LeadingDescriptionTailElements {},\n      tail: Gismu @[14‥19) \"márji\",\n    },\n  },\n}"
+tree = """
+Text @[1‥19) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥8) {
+      i: Cmavo @[1‥2) "i",
+      connective: StandardParagraphBoConnective @[2‥8) {
+        stag: Cmavo @[2‥6) "ma'i",
+        bo: Cmavo @[6‥8) "bo",
+      },
+    },
+  ],
+  DescriptorWithGadriSumti @[9‥19) {
+    description: Cmavo @[9‥13) "lo'i",
+    tail: DescriptionTail @[14‥19) {
+      leading_tail_elements: LeadingDescriptionTailElements {},
+      tail: Gismu @[14‥19) "márji",
+    },
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ma'i\",\"span\":[2,6]}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[6,8]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo'i\",\"span\":[9,13]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"márji\",\"span\":[14,19]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

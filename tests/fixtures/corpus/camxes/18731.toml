@@ -41,45 +41,45 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥47) {
-  ParagraphStatement @[1‥7) {
-    i: Cmavo @[1‥2) "i",
-    free_modifiers: [
-      Cmavo @[3‥7) "je'e",
-    ],
-  },
-  WithIndicator @[9‥13) {
-    Cmavo @[9‥10) "i",
-    indicator: Cmavo @[11‥13) "ŭa",
-  },
-  ParagraphStatement @[15‥47) {
-    i: WithIndicator @[15‥20) {
+Text @[1‥47) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥7) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        Cmavo @[3‥7) "je'e",
+      ],
+    },
+    WithIndicator @[9‥13) {
+      Cmavo @[9‥10) "i",
+      indicator: Cmavo @[11‥13) "ŭa",
+    },
+    WithIndicator @[15‥20) {
       Cmavo @[15‥16) "i",
       indicator: Cmavo @[18‥20) "ĭe",
     },
-    BridiWithLeadingTerms @[21‥47) {
-      leading_terms: [
-        Cmavo @[21‥23) "mi",
-      ],
-      bridi_tail: SelbriSimpleBridiTail @[24‥47) {
-        selbri: TaggedSelbri @[24‥41) {
-          tense_modal: [
-            Cmavo @[24‥26) "pu",
-          ],
-          inner_selbri: TanruSelbri @[27‥41) {
-            first_selbri: Lujvo @[27‥35) "naldráni",
-            additional_selbri: [
-              Gismu @[36‥41) "pílno",
-            ],
-          },
-        },
-        terms: [
-          QuotedWord @[42‥47) {
-            zo: Cmavo @[42‥44) "zo",
-            Cmavo @[45‥47) "du",
-          },
+  ],
+  BridiWithLeadingTerms @[21‥47) {
+    leading_terms: [
+      Cmavo @[21‥23) "mi",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[24‥47) {
+      selbri: TaggedSelbri @[24‥41) {
+        tense_modal: [
+          Cmavo @[24‥26) "pu",
         ],
+        inner_selbri: TanruSelbri @[27‥41) {
+          first_selbri: Lujvo @[27‥35) "naldráni",
+          additional_selbri: [
+            Gismu @[36‥41) "pílno",
+          ],
+        },
       },
+      terms: [
+        QuotedWord @[42‥47) {
+          zo: Cmavo @[42‥44) "zo",
+          Cmavo @[45‥47) "du",
+        },
+      ],
     },
   },
 }"""

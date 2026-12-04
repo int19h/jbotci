@@ -39,50 +39,50 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cm
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[0‥56) {
-  Cmavo @[0‥1) "i",
-  ParagraphStatement @[2‥56) {
-    i: Cmavo @[2‥3) "i",
-    BridiWithLeadingTerms @[4‥56) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[4‥19) {
-          description: Cmavo @[4‥7) "leĭ",
-          tail: DescriptionTail @[8‥19) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: TanruSelbri @[8‥19) {
-              first_selbri: Gismu @[8‥13) "mérko",
-              additional_selbri: [
-                Gismu @[14‥19) "túrni",
-              ],
-            },
+Text @[0‥56) {
+  leading_i_statements: [
+    Cmavo @[0‥1) "i",
+    Cmavo @[2‥3) "i",
+  ],
+  BridiWithLeadingTerms @[4‥56) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[4‥19) {
+        description: Cmavo @[4‥7) "leĭ",
+        tail: DescriptionTail @[8‥19) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: TanruSelbri @[8‥19) {
+            first_selbri: Gismu @[8‥13) "mérko",
+            additional_selbri: [
+              Gismu @[14‥19) "túrni",
+            ],
           },
         },
-        DescriptorWithGadriSumti @[20‥35) {
-          description: Cmavo @[20‥23) "leĭ",
-          tail: DescriptionTail @[24‥35) {
+      },
+      DescriptorWithGadriSumti @[20‥35) {
+        description: Cmavo @[20‥23) "leĭ",
+        tail: DescriptionTail @[24‥35) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: TanruSelbri @[24‥35) {
+            first_selbri: Gismu @[24‥29) "rópno",
+            additional_selbri: [
+              Gismu @[30‥35) "túrni",
+            ],
+          },
+        },
+      },
+    ],
+    cu: Cmavo @[36‥38) "cu",
+    bridi_tail: SelbriSimpleBridiTail @[39‥56) {
+      selbri: Lujvo @[39‥47) "toltúgni",
+      terms: [
+        DescriptorWithGadriSumti @[48‥56) {
+          description: Cmavo @[48‥50) "le",
+          tail: DescriptionTail @[51‥56) {
             leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: TanruSelbri @[24‥35) {
-              first_selbri: Gismu @[24‥29) "rópno",
-              additional_selbri: [
-                Gismu @[30‥35) "túrni",
-              ],
-            },
+            tail: Gismu @[51‥56) "cúntu",
           },
         },
       ],
-      cu: Cmavo @[36‥38) "cu",
-      bridi_tail: SelbriSimpleBridiTail @[39‥56) {
-        selbri: Lujvo @[39‥47) "toltúgni",
-        terms: [
-          DescriptorWithGadriSumti @[48‥56) {
-            description: Cmavo @[48‥50) "le",
-            tail: DescriptionTail @[51‥56) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: Gismu @[51‥56) "cúntu",
-            },
-          },
-        ],
-      },
     },
   },
 }"""

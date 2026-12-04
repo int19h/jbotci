@@ -32,5 +32,25 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cmavo":{"phonemes":"ja'e","span":[2,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[6,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi'a","span":[9,13]}}},{"PlainWord":{"Cmavo":{"phonemes":"ka'e","span":[14,18]}}},{"PlainWord":{"Lujvo":{"parts":[{"Rafsi":"zan"},{"Rafsi":"lífri"}],"span":[19,27]}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[0‥27) {\n  i: Cmavo @[0‥1) \"i\",\n  connective: StandardParagraphBoConnective @[2‥8) {\n    stag: Cmavo @[2‥6) \"ja'e\",\n    bo: Cmavo @[6‥8) \"bo\",\n  },\n  BridiWithLeadingTerms @[9‥27) {\n    leading_terms: [\n      Cmavo @[9‥13) \"mi'a\",\n    ],\n    bridi_tail: TaggedSelbri @[14‥27) {\n      tense_modal: Cmavo @[14‥18) \"ka'e\",\n      inner_selbri: Lujvo @[19‥27) \"zanlífri\",\n    },\n  },\n}"
+tree = """
+Text @[0‥27) {
+  leading_i_statements: [
+    LeadingIStatement @[0‥8) {
+      i: Cmavo @[0‥1) "i",
+      connective: StandardParagraphBoConnective @[2‥8) {
+        stag: Cmavo @[2‥6) "ja'e",
+        bo: Cmavo @[6‥8) "bo",
+      },
+    },
+  ],
+  BridiWithLeadingTerms @[9‥27) {
+    leading_terms: [
+      Cmavo @[9‥13) "mi'a",
+    ],
+    bridi_tail: TaggedSelbri @[14‥27) {
+      tense_modal: Cmavo @[14‥18) "ka'e",
+      inner_selbri: Lujvo @[19‥27) "zanlífri",
+    },
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[0,1]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ja'e\",\"span\":[2,6]}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[6,8]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi'a\",\"span\":[9,13]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"CahaTense\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ka'e\",\"span\":[14,18]}}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"zan\"},{\"Rafsi\":\"lífri\"}],\"span\":[19,27]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

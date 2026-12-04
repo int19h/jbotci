@@ -41,23 +41,23 @@ Text @[0‥28) {
       first_nai: Cmavo @[4‥7) "naĭ",
     },
   ],
-  ParagraphStatement @[9‥28) {
-    i: Cmavo @[9‥10) "i",
-    SelbriSimpleBridiTail @[11‥28) {
-      selbri: Gismu @[11‥16) "bílma",
-      terms: [
-        PlaceTaggedSumtiTerm @[17‥28) {
-          fa: Cmavo @[17‥19) "fi",
-          sumti: DescriptorWithGadriSumti @[20‥28) {
-            description: Cmavo @[20‥22) "lo",
-            tail: DescriptionTail @[23‥28) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: Gismu @[23‥28) "tsíju",
-            },
+  leading_i_statements: [
+    Cmavo @[9‥10) "i",
+  ],
+  SelbriSimpleBridiTail @[11‥28) {
+    selbri: Gismu @[11‥16) "bílma",
+    terms: [
+      PlaceTaggedSumtiTerm @[17‥28) {
+        fa: Cmavo @[17‥19) "fi",
+        sumti: DescriptorWithGadriSumti @[20‥28) {
+          description: Cmavo @[20‥22) "lo",
+          tail: DescriptionTail @[23‥28) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: Gismu @[23‥28) "tsíju",
           },
         },
-      ],
-    },
+      },
+    ],
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je'e\",\"span\":[0,4]}}}},\"first_nai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"naĭ\",\"span\":[4,7]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[9,10]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bílma\",\"span\":[11,16]}}}}}}}}}}}}}}}},\"terms\":[{\"PlaceTaggedSumtiTerm\":{\"fa\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"fi\",\"span\":[17,19]}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo\",\"span\":[20,22]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"tsíju\",\"span\":[23,28]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}}"

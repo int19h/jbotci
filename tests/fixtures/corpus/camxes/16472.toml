@@ -41,52 +41,52 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[0‥56) {
-  WithIndicator @[0‥6) {
-    Cmavo @[0‥1) "i",
-    indicator: Cmavo @[2‥6) "li'a",
-  },
-  ParagraphStatement @[7‥56) {
-    i: WithIndicator @[7‥16) {
+Text @[0‥56) {
+  leading_i_statements: [
+    WithIndicator @[0‥6) {
+      Cmavo @[0‥1) "i",
+      indicator: Cmavo @[2‥6) "li'a",
+    },
+    WithIndicator @[7‥16) {
       WithIndicator @[7‥13) {
         Cmavo @[7‥8) "i",
         indicator: Cmavo @[9‥13) "ku'i",
       },
       indicator: Cmavo @[14‥16) "xu",
     },
-    BridiWithLeadingTerms @[17‥56) {
-      leading_terms: [
-        SimpleSumti @[17‥44) {
-          base_sumti: Cmavo @[17‥19) "da",
-          relative_clauses: RestrictiveBridiRelativeClause @[20‥44) {
-            poi: Cmavo @[20‥23) "poĭ",
-            subbridi: SelbriSimpleBridiTail @[24‥44) {
-              selbri: Gismu @[24‥29) "vájni",
-              terms: [
-                DescriptorWithGadriSumti @[30‥44) {
-                  description: Cmavo @[30‥32) "le",
-                  tail: DescriptionTail @[33‥44) {
-                    leading_tail_elements: LeadingDescriptionTailElements {},
-                    tail: TanruSelbri @[33‥44) {
-                      first_selbri: Gismu @[33‥38) "cábna",
-                      additional_selbri: [
-                        Gismu @[39‥44) "vánbi",
-                      ],
-                    },
+  ],
+  BridiWithLeadingTerms @[17‥56) {
+    leading_terms: [
+      SimpleSumti @[17‥44) {
+        base_sumti: Cmavo @[17‥19) "da",
+        relative_clauses: RestrictiveBridiRelativeClause @[20‥44) {
+          poi: Cmavo @[20‥23) "poĭ",
+          subbridi: SelbriSimpleBridiTail @[24‥44) {
+            selbri: Gismu @[24‥29) "vájni",
+            terms: [
+              DescriptorWithGadriSumti @[30‥44) {
+                description: Cmavo @[30‥32) "le",
+                tail: DescriptionTail @[33‥44) {
+                  leading_tail_elements: LeadingDescriptionTailElements {},
+                  tail: TanruSelbri @[33‥44) {
+                    first_selbri: Gismu @[33‥38) "cábna",
+                    additional_selbri: [
+                      Gismu @[39‥44) "vánbi",
+                    ],
                   },
                 },
-              ],
-            },
+              },
+            ],
           },
         },
-      ],
-      cu: Cmavo @[45‥47) "cu",
-      bridi_tail: SelbriSimpleBridiTail @[48‥56) {
-        selbri: Gismu @[48‥53) "jínvi",
-        terms: [
-          Cmavo @[54‥56) "de",
-        ],
       },
+    ],
+    cu: Cmavo @[45‥47) "cu",
+    bridi_tail: SelbriSimpleBridiTail @[48‥56) {
+      selbri: Gismu @[48‥53) "jínvi",
+      terms: [
+        Cmavo @[54‥56) "de",
+      ],
     },
   },
 }"""
