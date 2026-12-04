@@ -432,3 +432,148 @@ recovery_tests! {
     #[ignore = "enable when recovery uses token locations"]
     issue_1180_transparent_quotation => 11,
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_sibling_diagnostics_keep_only_the_furthest_location() {
+    use super::location::{FailureSite, RuleInstance};
+    use crate::{SyntaxExpectedToken, SyntaxExpectedTokenData};
+
+    let (tokens, options) = prepare(&CASES[0]);
+    let lo = TokenLocation::at_index(2, tokens.len());
+    let ku = lo.next(tokens.len());
+    let span = SimpleSpan::from(9..14);
+    let failure = |at: TokenLocation, expected: &str| {
+        SyntaxParseError::expected(
+            span,
+            vec![new!(SyntaxExpectedToken::Named(expected.to_owned()))],
+        )
+        .at_site(FailureSite::new(at, at.next(tokens.len())))
+    };
+    let earlier = failure(lo, "before lo");
+    let later = failure(ku, "before ku");
+    let mut state = ParserState::new_with_recovery_branches(&tokens, &options);
+
+    state.push_syntax_rule(RuleInstance::new(DESCRIPTION, lo));
+    state.record_diagnostic_candidate(earlier.clone());
+    state.pop_syntax_rule();
+    state.push_syntax_rule(RuleInstance::new(DESCRIPTION, ku));
+    state.record_diagnostic_candidate(later.clone());
+    state.pop_syntax_rule();
+
+    let (at, ranks) = state.recovery_frame_ranks();
+    assert_eq!(at, Some(ku));
+    assert_eq!(ranks.len(), 1);
+    assert_eq!(ranks[0].frame.instance.start, ku);
+
+    let selected = tokens::select_located_syntax_error(vec![earlier], Some(later.clone()))
+        .expect("one error at the later sibling");
+    assert_eq!(selected.position(), Some(ku));
+    assert_eq!(selected.expectations(), later.expectations());
+
+    let alternative = failure(ku, "another expectation at ku");
+    let both = tokens::select_located_syntax_error(vec![later], Some(alternative))
+        .expect("one error at the common location");
+    assert_eq!(both.position(), Some(ku));
+    assert_eq!(both.expectations().len(), 2);
+
+    let token_failure = failure(ku, "before ku");
+    let zero_width_failure = token_failure.clone().at_site(FailureSite::new(ku, ku));
+    let mut state = ParserState::new(&tokens, &options);
+    state.record_diagnostic_candidate(zero_width_failure);
+    state.record_diagnostic_candidate(token_failure.clone());
+    assert_eq!(state.diagnostic_candidates_snapshot().len(), 1);
+    assert_eq!(
+        state.diagnostic_candidate().unwrap().site(),
+        token_failure.site(),
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_sibling_checkpoints_and_memo_targets_keep_their_instances() {
+    use super::location::RuleInstance;
+
+    let (tokens, options) = prepare(&CASES[0]);
+    let lo = TokenLocation::at_index(2, tokens.len());
+    let ku = lo.next(tokens.len());
+    let earlier = RuleInstance::new(DESCRIPTION, lo);
+    let later = RuleInstance::new(DESCRIPTION, ku);
+    let checkpoint = RecoveryCheckpoint::new(earlier, ku, 2, RecoveryCheckpointKind::FieldStart);
+    let checkpoints = RecoveryCheckpointIndex::from_checkpoints(vec![checkpoint]);
+    assert!(checkpoints.contains_local_exact_site(earlier, ku, 2));
+    assert!(!checkpoints.contains_local_exact_site(later, ku, 2));
+
+    let directives = [RecoveryDirective::new(
+        later,
+        ku,
+        ku,
+        2,
+        0,
+        SyntaxError::NotImplemented,
+    )];
+    let mut session = SyntaxRecoveryMemoSession::new();
+    let mut state = ParserState::new_with_recovery(
+        &tokens,
+        None,
+        &options,
+        &directives,
+        session.begin_trial(),
+        None,
+        None,
+    );
+    assert!(!state.recovery_rule_parser_enabled(earlier));
+    assert!(state.recovery_rule_parser_enabled(later));
+    state.begin_syntax_memo_rule_frame();
+    state.observe_syntax_rule(earlier);
+    let (node, _) = state.current_syntax_memo_observations();
+    let memo = state
+        .recovery_trial
+        .as_ref()
+        .unwrap()
+        .memo_trial
+        .store
+        .borrow();
+    let node = node.expect("an insensitive observation has a memo node");
+    assert!(state.syntax_rule_observation_contains(&memo, node, earlier));
+    assert!(!state.syntax_rule_observation_contains(&memo, node, later));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_complete_before_boundary_relocates_a_failure_on_the_later_sibling() {
+    use super::generated_runtime::complete_before_selmaho;
+    use super::parser_core::{Input, Parser, custom};
+
+    let (tokens, options) = prepare(&CASES[0]);
+    let mut state = ParserState::new(&tokens, &options);
+    let spanned = tokens::spanned_tokens(&tokens);
+    let guard = complete_before_selmaho(
+        tokens::cmavo(Cmavo::Lo).ignore_then(tokens::cmavo(Cmavo::Kei)),
+        Selmaho::Ku,
+        "description boundary",
+    );
+    let parser = custom(move |input| {
+        input.next();
+        input.next();
+        input.parse(&guard)
+    });
+    let errors = parser
+        .parse_with_state(
+            spanned.as_slice().split_spanned(SimpleSpan::from(14..14)),
+            &mut state,
+        )
+        .into_result()
+        .expect_err("the inner probe fails on ku");
+    assert_eq!(
+        errors[0].position(),
+        Some(TokenLocation::at_index(2, tokens.len()))
+    );
+    assert_eq!(
+        errors[0].site().map(|site| site.extent_end),
+        Some(TokenLocation::at_index(3, tokens.len())),
+    );
+}

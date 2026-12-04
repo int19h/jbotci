@@ -9,7 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use super::location::{FailureSite, TokenLocation};
+use super::location::{FailureSite, RuleInstance, TokenLocation};
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
     BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
@@ -171,17 +171,14 @@ fn mark_recovered_rule_path_cold() {}
 // static dispatch into the selected parser body.
 #[inline(never)]
 fn recovery_rule_evaluation_enabled(input: &mut InputRef<'_, '_>, rule: &'static str) -> bool {
-    if let Some(frame) = input
-        .state()
-        .active_syntax_rules()
-        .last()
-        .filter(|frame| frame.rule() == rule)
+    let location = ParserInput::cursor_location(input.cursor().inner());
+    let instance = RuleInstance::new(rule, location);
+    if let Some(frame) = input.state().active_syntax_rules().last()
+        && frame.instance == instance
     {
         return frame.recovery_enabled();
     }
-    let location = ParserInput::cursor_location(input.cursor().inner());
-    let byte_start = input.state().byte_offset_for_location(location);
-    input.state().recovery_rule_parser_enabled(rule, byte_start)
+    input.state().recovery_rule_parser_enabled(instance)
 }
 
 /// Bookkeeping a rule keeps while its body runs.
@@ -414,10 +411,14 @@ fn rule_enter<'tokens, 'parse>(
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
     // the same kind as error and trace spans (#1174).
     let start_byte = input.state().byte_offset_for_location(start_location);
-    input.state().observe_syntax_rule(name, start_byte);
+    input
+        .state()
+        .observe_syntax_rule(RuleInstance::new(name, start_location));
     let track_recovery_branches = input.state().recovery_branch_tracking_enabled();
     if track_recovery_branches {
-        input.state().push_syntax_rule(name, start_byte);
+        input
+            .state()
+            .push_syntax_rule(RuleInstance::new(name, start_location));
     }
     if let Some(construct) = context {
         if input
@@ -428,7 +429,9 @@ fn rule_enter<'tokens, 'parse>(
                 .state()
                 .trace_enter_construct(TraceLevel::Top, construct, 0, 0);
         }
-        input.state().push_syntax_context(construct, start_byte);
+        input
+            .state()
+            .push_syntax_context(construct, start_location, start_byte);
     }
     RuleEntry::Run(new!(RuleRun {
         checkpoint,
@@ -881,12 +884,9 @@ where
         #[inline(always)]
         move |input| {
             let start_location = ParserInput::cursor_location(input.cursor().inner());
-            let instance_byte_start = input
-                .state()
-                .recovery_rule_instance_byte_start(rule, start_location);
+            let instance = input.state().recovery_rule_instance(rule, start_location);
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 start_location,
                 field_index,
                 RecoveryCheckpointKind::FieldStart,
@@ -894,8 +894,7 @@ where
             let value = input.parse(&parser)?;
             let end_location = ParserInput::cursor_location(input.cursor().inner());
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 end_location,
                 field_index,
                 RecoveryCheckpointKind::Trailing,
@@ -925,12 +924,9 @@ where
             loop {
                 let checkpoint = input.save();
                 let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-                let instance_byte_start = input
-                    .state()
-                    .recovery_rule_instance_byte_start(rule, start_location);
+                let instance = input.state().recovery_rule_instance(rule, start_location);
                 input.state().record_recovery_checkpoint(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     start_location,
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
@@ -987,12 +983,9 @@ where
             loop {
                 let checkpoint = input.save();
                 let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-                let instance_byte_start = input
-                    .state()
-                    .recovery_rule_instance_byte_start(rule, start_location);
+                let instance = input.state().recovery_rule_instance(rule, start_location);
                 input.state().record_recovery_checkpoint(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     start_location,
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
@@ -1830,20 +1823,16 @@ where
     custom::<_, _>(move |input| {
         let checkpoint = input.save();
         let location = ParserInput::cursor_location(checkpoint.cursor().inner());
-        let instance_byte_start = input
-            .state()
-            .recovery_rule_instance_byte_start(rule, location);
+        let instance = input.state().recovery_rule_instance(rule, location);
         let empty_slot = O::empty_recovery_slot();
         input.state().record_recovery_checkpoint(
-            rule,
-            instance_byte_start,
+            instance,
             location,
             field_index,
             RecoveryCheckpointKind::FieldStart,
         );
         let action = input.state().recovery_field_action(
-            rule,
-            instance_byte_start,
+            instance,
             field_index,
             location,
             empty_slot.is_some(),
@@ -1886,8 +1875,7 @@ where
             Ok(value) => value,
             Err(error) => {
                 if !input.state().boundary_resync_catches_field_failure(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     field_index,
                     parse_start_location,
                 ) {
@@ -1897,8 +1885,7 @@ where
                 let action = input
                     .state()
                     .boundary_resync_field_action_after_failure(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         parse_start_location,
                     )
@@ -1945,18 +1932,16 @@ where
         }
         let location = ParserInput::cursor_location(input.cursor().inner());
         input.state().record_recovery_checkpoint(
-            rule,
-            instance_byte_start,
+            instance,
             location,
             field_index,
             RecoveryCheckpointKind::Trailing,
         );
-        if let Some((item, resume_token_index)) = input.state().trailing_recovery_field_action(
-            rule,
-            instance_byte_start,
-            field_index,
-            location,
-        ) {
+        if let Some((item, resume_token_index)) =
+            input
+                .state()
+                .trailing_recovery_field_action(instance, field_index, location)
+        {
             advance_to_location(input, resume_token_index);
             value = value.prepend_recovery_item(item);
         }
@@ -1984,19 +1969,17 @@ where
         loop {
             let checkpoint = input.save();
             let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-            let instance_byte_start = input
+            let instance = input
                 .state()
-                .recovery_rule_instance_byte_start(rule, start_location);
+                .recovery_rule_instance(rule, start_location);
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 start_location,
                 field_index,
                 RecoveryCheckpointKind::FieldStart,
             );
             let action = input.state().recovery_field_action(
-                rule,
-                instance_byte_start,
+                instance,
                 field_index,
                 start_location,
                 values.len() >= min_count,
@@ -2069,16 +2052,14 @@ where
                 Err(error) => {
                     input.rewind(checkpoint);
                     if input.state().boundary_resync_catches_field_failure(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         start_location,
                     ) {
                         let action = input
                             .state()
                             .boundary_resync_field_action_after_failure(
-                                rule,
-                                instance_byte_start,
+                                instance,
                                 field_index,
                                 start_location,
                             )
@@ -2133,8 +2114,7 @@ where
                         }
                     }
                     let action = input.state().recovery_field_action_at_natural_stop(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         start_location,
                         values.len() >= min_count,
@@ -2384,10 +2364,6 @@ where
     custom::<_, _>(move |input| {
         let before = input.save();
         let start_location = ParserInput::cursor_location(before.cursor().inner());
-        // Compared against error spans, which are built from full token
-        // spans, so the boundary byte is the token's full span start, not
-        // its core-word start (#1168).
-        let start_byte = input.byte_start_for_location(start_location);
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&inner) {
             Ok(value) => {
@@ -2407,8 +2383,8 @@ where
                 input.rewind(before);
                 input
                     .state()
-                    .restore_diagnostics_preserving_start(diagnostic_snapshot, start_byte);
-                if error.span().start == start_byte {
+                    .restore_diagnostics_preserving_location(diagnostic_snapshot, start_location);
+                if error.failure_location() == start_location {
                     Err(error)
                 } else {
                     Err(expected_found_at_current(input, expected))

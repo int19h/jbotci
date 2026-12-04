@@ -485,6 +485,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
         self.site.map(|site| site.at)
     }
 
+    #[requires(self.site.is_some())]
+    #[ensures(Some(ret) == self.position())]
+    pub(super) fn failure_location(&self) -> TokenLocation {
+        self.site.expect("parser errors carry a failure site").at
+    }
+
     #[requires(true)]
     #[ensures(ret == self.site)]
     pub(super) fn site(&self) -> Option<FailureSite> {
@@ -500,7 +506,7 @@ impl<'tokens> SyntaxParseError<'tokens> {
 
     #[requires(true)]
     #[ensures(self.position() == old(self.position()))]
-    fn keep_larger_extent(&mut self, other: Option<FailureSite>) {
+    pub(super) fn keep_larger_extent(&mut self, other: Option<FailureSite>) {
         if let (Some(site), Some(other)) = (self.site, other)
             && site.at == other.at
             && site.extent_end < other.extent_end
@@ -745,16 +751,24 @@ impl<'tokens> SyntaxParseError<'tokens> {
             && self.context_paths == other.context_paths
             && self.found == other.found
             && self.custom_kind == other.custom_kind
-            && self.active_contexts == other.active_contexts
+            && self
+                .active_contexts
+                .iter_inner_to_outer()
+                .map(|frame| (frame.construct(), frame.byte_start()))
+                .eq(other
+                    .active_contexts
+                    .iter_inner_to_outer()
+                    .map(|frame| (frame.construct(), frame.byte_start())))
     }
 
-    #[requires(true)]
+    #[requires(self.site.is_some())]
     #[ensures(ret.is_some() == self.same_position_branches.is_empty())]
-    pub(super) fn report_content_hash_for_dedup(&self) -> Option<u64> {
+    pub(super) fn parser_candidate_hash_for_dedup(&self) -> Option<u64> {
         if !self.same_position_branches.is_empty() {
             return None;
         }
         let mut hasher = FxHasher::default();
+        self.failure_location().hash(&mut hasher);
         self.span.hash(&mut hasher);
         self.expected_groups.hash(&mut hasher);
         self.context_paths.hash(&mut hasher);
@@ -764,6 +778,12 @@ impl<'tokens> SyntaxParseError<'tokens> {
             context.byte_start().hash(&mut hasher);
         }
         Some(hasher.finish())
+    }
+
+    #[requires(self.site.is_some() && other.site.is_some())]
+    #[ensures(true)]
+    pub(super) fn same_parser_candidate(&self, other: &Self) -> bool {
+        self.failure_location() == other.failure_location() && self.same_report_content(other)
     }
 
     #[requires(true)]
@@ -1188,19 +1208,14 @@ fn select_parser_error<'tokens>(
 }
 
 /// How the failure position of `later` compares with that of `earlier`: `Greater` when
-/// `later` is further in. Two errors that both carry a logical token position compare by it,
-/// because tokens that dialect expansion created share a source span. Otherwise the span
-/// starts decide.
+/// `later` is further in. Source spans can overlap and cannot order parser failures.
 #[requires(true)]
 #[ensures(true)]
 fn compare_failure_positions(
     earlier: &SyntaxParseError<'_>,
     later: &SyntaxParseError<'_>,
 ) -> std::cmp::Ordering {
-    match (earlier.position(), later.position()) {
-        (Some(earlier), Some(later)) => later.cmp(&earlier),
-        _ => later.span.start.cmp(&earlier.span.start),
-    }
+    later.failure_location().cmp(&earlier.failure_location())
 }
 
 #[requires(true)]
@@ -1315,6 +1330,12 @@ fn merge_report_errors<'tokens>(
         deeper_preferred_context(left.preferred_context(), right.preferred_context());
     let mut left = left.into_report_error().into_data();
     let right = right.into_report_error().into_data();
+    if let (Some(site), Some(other)) = (left.site, right.site)
+        && site.at == other.at
+        && site.extent_end < other.extent_end
+    {
+        left.site = Some(other);
+    }
     left.active_contexts = deeper_active_context_stack(left.active_contexts, right.active_contexts);
     append_unique_groups(&mut left.expected_groups, right.expected_groups);
     append_unique_context_paths(&mut left.context_paths, right.context_paths);
@@ -1664,9 +1685,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn parser_merge_selects_deeper_context_without_branch_bundle() {
-        let mut shallow = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+        let mut shallow = located_expected(4..6, "lo", 0);
         in_context(&mut shallow, "text");
-        let mut deep = SyntaxParseError::expected(Span::from(4..6), vec![named_token("le")]);
+        let mut deep = located_expected(4..6, "le", 0);
         in_context(&mut deep, "sumti");
 
         let merged = shallow.merge_for_parser(deep);
@@ -1703,16 +1724,19 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn report_content_hash_tracks_copy_on_write_mutation() {
-        let stored = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+        let stored = located_expected(4..6, "lo", 0);
         let mut replayed = stored.clone();
 
         let stored_hash = stored
-            .report_content_hash_for_dedup()
+            .parser_candidate_hash_for_dedup()
             .expect("branch-free errors have a report-content hash");
         in_context(&mut replayed, "sumti");
 
-        assert_eq!(stored.report_content_hash_for_dedup(), Some(stored_hash));
-        assert_ne!(replayed.report_content_hash_for_dedup(), Some(stored_hash));
+        assert_eq!(stored.parser_candidate_hash_for_dedup(), Some(stored_hash));
+        assert_ne!(
+            replayed.parser_candidate_hash_for_dedup(),
+            Some(stored_hash)
+        );
         assert!(!stored.same_report_content(&replayed));
     }
 
@@ -1822,9 +1846,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn parser_merge_unions_expectations_of_equal_position_alternatives() {
-        let mut first = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+        let mut first = located_expected(4..6, "lo", 0);
         label_with(&mut first, "sumti");
-        let mut second = SyntaxParseError::expected(Span::from(4..6), vec![named_token("broda")]);
+        let mut second = located_expected(4..6, "broda", 0);
         label_with(&mut second, "selbri");
 
         let merged = first.merge_for_parser(second);
@@ -1848,12 +1872,12 @@ mod tests {
     #[ensures(true)]
     fn parser_merge_keeps_primary_selection_in_both_context_directions_and_ties() {
         let deeper = || {
-            let mut error = SyntaxParseError::expected(Span::from(4..6), vec![named_token("le")]);
+            let mut error = located_expected(4..6, "le", 0);
             in_context(&mut error, "sumti");
             error
         };
         let shallower = || {
-            let mut error = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+            let mut error = located_expected(4..6, "lo", 0);
             in_context(&mut error, "text");
             error
         };
@@ -1873,9 +1897,9 @@ mod tests {
             Some("sumti".to_owned())
         );
         // A tie keeps the first-recorded error as the primary report.
-        let mut tie_left = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+        let mut tie_left = located_expected(4..6, "lo", 0);
         in_context(&mut tie_left, "sumti");
-        let mut tie_right = SyntaxParseError::expected(Span::from(4..6), vec![named_token("le")]);
+        let mut tie_right = located_expected(4..6, "le", 0);
         in_context(&mut tie_right, "sumti");
         let merged = tie_left.merge_for_parser(tie_right);
         assert_eq!(construct(&merged), Some("sumti".to_owned()));
@@ -1887,7 +1911,7 @@ mod tests {
     #[ensures(true)]
     fn parser_merge_union_is_ordered_and_deduplicated() {
         let build = |token: &'static str, construct: &'static str| {
-            let mut error = SyntaxParseError::expected(Span::from(4..6), vec![named_token(token)]);
+            let mut error = located_expected(4..6, token, 0);
             label_with(&mut error, construct);
             error
         };
@@ -1914,9 +1938,9 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn parser_merge_at_unequal_positions_still_takes_the_furthest_alone() {
-        let mut near = SyntaxParseError::expected(Span::from(4..6), vec![named_token("lo")]);
+        let mut near = located_expected(4..6, "lo", 0);
         label_with(&mut near, "sumti");
-        let mut far = SyntaxParseError::expected(Span::from(8..10), vec![named_token("broda")]);
+        let mut far = located_expected(8..10, "broda", 1);
         label_with(&mut far, "selbri");
 
         // Unequal positions are unchanged: the furthest error wins outright and does NOT absorb
@@ -1955,6 +1979,19 @@ mod tests {
             assert_eq!(merged.position(), Some(TokenLocation::at_index(2, 3)));
             assert_eq!(merged.expectations().len(), 1);
         }
+    }
+
+    #[requires(position < 2)]
+    #[requires(!text.is_empty())]
+    #[ensures(ret.position() == Some(TokenLocation::at_index(position, 2)))]
+    fn located_expected(
+        span: std::ops::Range<usize>,
+        text: &str,
+        position: usize,
+    ) -> SyntaxParseError<'static> {
+        let start = TokenLocation::at_index(position, 2);
+        SyntaxParseError::expected(Span::from(span), vec![named_token(text)])
+            .at_site(FailureSite::new(start, start.next(2)))
     }
 
     #[requires(!text.is_empty())]

@@ -1,10 +1,10 @@
-use bityzba::{ensures, invariant, requires};
+use bityzba::{invariant, requires};
 
 use super::parser_core::SimpleSpan;
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct TokenLocation {
+pub(crate) struct TokenLocation {
     index: usize,
 }
 
@@ -37,14 +37,22 @@ impl TokenLocation {
 
 #[invariant(!rule.is_empty())]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct RuleInstance {
+pub(crate) struct RuleInstance {
     pub rule: &'static str,
     pub start: TokenLocation,
 }
 
+impl RuleInstance {
+    #[requires(!rule.is_empty())]
+    #[ensures(ret.rule == rule && ret.start == start)]
+    pub(super) fn new(rule: &'static str, start: TokenLocation) -> Self {
+        bityzba::new!(RuleInstance { rule, start })
+    }
+}
+
 #[invariant(at <= extent_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FailureSite {
+pub(crate) struct FailureSite {
     pub at: TokenLocation,
     pub extent_end: TokenLocation,
 }
@@ -58,7 +66,7 @@ impl FailureSite {
 }
 
 #[invariant(true)]
-pub(super) struct ProbeSuccess<O> {
+pub(crate) struct ProbeSuccess<O> {
     pub value: O,
     pub span: SimpleSpan,
     pub end_location: TokenLocation,

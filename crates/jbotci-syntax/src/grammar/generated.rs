@@ -7010,7 +7010,7 @@ pub mod generated_model {
     #[bityzba::ensures(ret.1.is_empty() || ret.0.is_some())]
     fn generated_recovery_frame_ranks(
         diagnostic_candidates: &[SyntaxParseError<'_>],
-        candidate_frame_ranks: (Option<usize>, Vec<RecoveryFrameRank>),
+        candidate_frame_ranks: (Option<TokenLocation>, Vec<RecoveryFrameRank>),
         errors: &[SyntaxParseError<'_>],
     ) -> (Option<usize>, Vec<RecoveryFrameRank>) {
         if !diagnostic_candidates.is_empty() {
@@ -7018,18 +7018,24 @@ pub mod generated_model {
                 candidate_frame_ranks.0,
                 diagnostic_candidates
                     .first()
-                    .map(|candidate| candidate.span().start),
+                    .map(SyntaxParseError::failure_location),
                 "the frame ranks and the candidates share their furthest position",
             );
-            return candidate_frame_ranks;
+            return (
+                diagnostic_candidates
+                    .first()
+                    .map(|error| error.span().start),
+                candidate_frame_ranks.1,
+            );
         }
-        let Some(furthest) = errors.iter().map(|error| error.span().start).max() else {
+        let Some(furthest_error) = errors.iter().max_by_key(|error| error.failure_location())
+        else {
             return (None, Vec::new());
         };
         let mut ranks = std::collections::HashMap::<SyntaxRuleFrame, SyntaxFrameRank>::new();
         for (order, error) in errors
             .iter()
-            .filter(|error| error.span().start == furthest)
+            .filter(|error| error.failure_location() == furthest_error.failure_location())
             .enumerate()
         {
             for (rank, frame) in error.active_rule_frames_inner_to_outer().enumerate() {
@@ -7045,13 +7051,13 @@ pub mod generated_model {
             .map(|(frame, rank)| RecoveryFrameRank { frame, rank })
             .collect::<Vec<_>>();
         ranks.sort_by(|left, right| {
-            (left.frame.byte_start(), left.frame.rule(), left.rank).cmp(&(
-                right.frame.byte_start(),
+            (left.frame.instance.start, left.frame.rule(), left.rank).cmp(&(
+                right.frame.instance.start,
                 right.frame.rule(),
                 right.rank,
             ))
         });
-        (Some(furthest), ranks)
+        (Some(furthest_error.span().start), ranks)
     }
 
     #[bityzba::requires(true)]
