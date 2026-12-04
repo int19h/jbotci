@@ -672,6 +672,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test process owner reaps its child and joins its readers in Drop, so both states are valid",
     ),
     (
+        "apps/jbotci/tests/support/lsp_stdin.rs:StdinWriter",
+        "The writer is open, with its job sender and thread, or closed after the join. The process handle stays independent of that state.",
+    ),
+    (
         "crates/bityzba/tests/contract_scanner/complete/src/lib.rs:ImplType",
         "contract scanner fixture intentionally contains accepted no-op markers",
     ),

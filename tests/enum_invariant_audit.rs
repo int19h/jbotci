@@ -3227,6 +3227,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservationId::Strict",
         "identity of one observing frame; the nonzero counters are unique by construction within the state that issues them and no combination of them is invalid",
     ),
+    (
+        "apps/jbotci/tests/support/lsp_stdin.rs:WriterState::Open",
+        "The open variant owns the job sender and the writer thread together. Those two values have no further constraint.",
+    ),
 ];
 
 #[test]

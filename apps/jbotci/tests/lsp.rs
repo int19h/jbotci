@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::panic::AssertUnwindSafe;
-use std::process::{ChildStderr, ChildStdin, Command, Stdio};
+use std::process::{ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 #[path = "support/lsp_frame.rs"]
 mod lsp_frame;
+#[path = "support/lsp_stdin.rs"]
+mod lsp_stdin;
 #[path = "support/test_process.rs"]
 mod test_process;
 
@@ -56,7 +58,7 @@ const UTF16_ERROR_END: u64 = 17;
 #[invariant(true)]
 struct LspClient {
     process: Arc<Mutex<test_process::TestProcess>>,
-    stdin: Option<ChildStdin>,
+    stdin: Option<lsp_stdin::StdinWriter>,
     messages: mpsc::Receiver<Value>,
     stderr: ChildStderr,
     next_id: u64,
@@ -89,8 +91,10 @@ impl LspClient {
         let (messages, stdout_reader) = lsp_frame::spawn_lsp_reader(stdout);
         let mut process = test_process::TestProcess::new(child);
         process.add_reader(stdout_reader);
+        let process = Arc::new(Mutex::new(process));
+        let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
         Self {
-            process: Arc::new(Mutex::new(process)),
+            process,
             stdin: Some(stdin),
             messages,
             stderr,
@@ -129,21 +133,24 @@ impl LspClient {
             Instant::now() < deadline,
             "LSP deadline expired before the client sent {method}"
         );
-        let id = self.start_request(method, params);
+        let id = self.start_request(method, params, deadline);
         self.response(id, method, deadline)
     }
 
     #[requires(!method.is_empty())]
     #[ensures(ret > 0 && ret < self.next_id)]
-    fn start_request(&mut self, method: &str, params: Value) -> u64 {
+    fn start_request(&mut self, method: &str, params: Value, deadline: Instant) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }));
+        self.send_until(
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }),
+            deadline,
+        );
         id
     }
 
@@ -155,7 +162,7 @@ impl LspClient {
         loop {
             let message = next_message_until(&self.messages, deadline, &waited_for)
                 .unwrap_or_else(|| panic!("LSP timed out waiting for {waited_for}"));
-            if self.respond_to_server_request(&message) {
+            if self.respond_to_server_request(&message, deadline) {
                 continue;
             }
             if message.get("id") == Some(&json!(id)) {
@@ -171,11 +178,20 @@ impl LspClient {
     #[requires(!method.is_empty())]
     #[ensures(true)]
     fn notify(&mut self, method: &str, params: Value) {
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        }));
+        self.notify_until(method, params, Instant::now() + LSP_MESSAGE_TIMEOUT);
+    }
+
+    #[requires(!method.is_empty())]
+    #[ensures(true)]
+    fn notify_until(&mut self, method: &str, params: Value, deadline: Instant) {
+        self.send_until(
+            json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params,
+            }),
+            deadline,
+        );
     }
 
     #[requires(!method.is_empty())]
@@ -186,7 +202,7 @@ impl LspClient {
         loop {
             let message = next_message_until(&self.messages, deadline, &waited_for)
                 .unwrap_or_else(|| panic!("LSP timed out waiting for {waited_for}"));
-            if self.respond_to_server_request(&message) {
+            if self.respond_to_server_request(&message, deadline) {
                 continue;
             }
             if message.get("method").and_then(Value::as_str) == Some(method) {
@@ -197,34 +213,38 @@ impl LspClient {
 
     #[requires(message.is_object())]
     #[ensures(true)]
-    fn respond_to_server_request(&mut self, message: &Value) -> bool {
+    fn respond_to_server_request(&mut self, message: &Value, deadline: Instant) -> bool {
         let Some(id) = message.get("id") else {
             return false;
         };
         if message.get("method").and_then(Value::as_str).is_none() {
             return false;
         }
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": null,
-        }));
+        self.send_until(
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": null,
+            }),
+            deadline,
+        );
         true
     }
 
     #[requires(message.is_object())]
     #[ensures(true)]
     fn send(&mut self, message: Value) {
-        let body = serde_json::to_vec(&message).expect("serialize LSP message");
-        // The write copies bytes into the pipe. It blocks only when that pipe is full.
-        // The largest message here is the shutdown fixture, 19,414 bytes with its header.
-        // A Linux pipe holds 65,536 bytes by default.
-        // These tests do not write a second large message before a bounded read.
-        // A server that stops reading cannot fill the pipe, so this write returns.
-        let stdin = self.stdin.as_mut().expect("LSP stdin remains open");
-        write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).expect("write LSP header");
-        stdin.write_all(&body).expect("write LSP body");
-        stdin.flush().expect("flush LSP request");
+        self.send_until(message, Instant::now() + LSP_MESSAGE_TIMEOUT);
+    }
+
+    #[requires(message.is_object())]
+    #[ensures(true)]
+    fn send_until(&mut self, message: Value, deadline: Instant) {
+        let label = lsp_stdin::message_label(&message);
+        let Some(stdin) = self.stdin.as_ref() else {
+            panic!("LSP stdin writer stopped before it sent {label}");
+        };
+        stdin.write_until(&message, deadline);
     }
 
     #[requires(true)]
@@ -237,9 +257,14 @@ impl LspClient {
     #[requires(true)]
     #[ensures(true)]
     fn exit_after_shutdown(mut self) {
-        self.notify("exit", Value::Null);
-        drop(self.stdin.take());
         let deadline = Instant::now() + EXIT_TIMEOUT;
+        self.notify_until("exit", Value::Null, deadline);
+        // Close stdin after the exit write.
+        // Do not kill the server on this path.
+        self.stdin
+            .take()
+            .expect("LSP stdin remains open")
+            .close_for_exit();
         let status = {
             let mut process = self.process.lock().expect("LSP process lock");
             // Do not kill a live server on this path.
@@ -293,8 +318,10 @@ impl Drop for LspClient {
     #[ensures(true)]
     fn drop(&mut self) {
         // A failed assertion skips `exit_after_shutdown`.
-        // Close stdin first so a live server can leave its read.
-        // Then reap and join. Ignore errors so unwind does not panic again.
+        // Drop the writer before taking the process lock.
+        // The writer stops the server, so a blocked write can finish.
+        // Then it joins the writer thread.
+        // `finish_quiet` reaps the child and joins the readers.
         drop(self.stdin.take());
         let mut process = self
             .process
@@ -1161,8 +1188,8 @@ fn shutdown_is_orderly_during_background_confirmation() {
 
     // The confirming phase starts at the 200 ms debounce deadline.
     // The response deadline fails the test when shutdown is late.
-    // The watchdog is a backstop for a blocked write.
-    // It starts one second after the response deadline.
+    // The same deadline bounds the shutdown write.
+    // The watchdog starts one second after that deadline.
     thread::sleep(Duration::from_millis(205));
     let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
@@ -1485,9 +1512,9 @@ fn shutdown_completes_during_an_in_flight_completion() {
     assert_eq!(diagnostics["kind"], "full");
 
     // The response deadline fails the test when shutdown is late.
-    // The watchdog is a backstop for a blocked write.
-    // It starts one second after the response deadline.
-    // A wedged protocol loop then fails in bounded time.
+    // The same deadline bounds the shutdown write.
+    // The watchdog starts one second after that deadline.
+    // A stuck server then fails in bounded time.
     let shutdown_deadline = Instant::now() + SHUTDOWN_TIMEOUT;
     let (disarm_sender, watchdog) = spawn_shutdown_watchdog(
         Arc::clone(&client.process),
@@ -1500,8 +1527,9 @@ fn shutdown_completes_during_an_in_flight_completion() {
             "textDocument": { "uri": URI },
             "position": { "line": 0, "character": cursor }
         }),
+        shutdown_deadline,
     );
-    let shutdown_id = client.start_request("shutdown", Value::Null);
+    let shutdown_id = client.start_request("shutdown", Value::Null, shutdown_deadline);
     assert_eq!(
         client.response(shutdown_id, "shutdown", shutdown_deadline),
         Value::Null
@@ -1996,6 +2024,7 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut confirmed = false;
     while Instant::now() < deadline && !confirmed {
+        let round_deadline = deadline.min(Instant::now() + Duration::from_secs(30));
         let request_id = client.start_request(
             "textDocument/diagnostic",
             json!({
@@ -2003,8 +2032,8 @@ fn an_unanswered_refresh_does_not_block_the_next_refresh() {
                 "identifier": "jbotci",
                 "previousResultId": null
             }),
+            round_deadline,
         );
-        let round_deadline = deadline.min(Instant::now() + Duration::from_secs(30));
         while let Some(message) = next_message_until(
             &client.messages,
             round_deadline,
@@ -2188,7 +2217,7 @@ fn server_survives_socketpair_stdio() {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
 
-    let (mut parent, child_end) = UnixStream::pair().expect("socketpair");
+    let (parent, child_end) = UnixStream::pair().expect("socketpair");
     let child_stdin = child_end.try_clone().expect("clone socket for child stdin");
     let child = Command::new(env!("CARGO_BIN_EXE_jbotci"))
         .arg("lsp")
@@ -2197,33 +2226,29 @@ fn server_survives_socketpair_stdio() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn jbotci lsp over socketpair");
-    let mut process = test_process::TestProcess::new(child);
-
-    let body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "processId": null,
-            "capabilities": {
-                "general": { "positionEncodings": ["utf-8"] }
+    let process = Arc::new(Mutex::new(test_process::TestProcess::new(child)));
+    let reader_stream = parent.try_clone().expect("clone socket for reads");
+    let writer = lsp_stdin::StdinWriter::spawn(parent, Arc::clone(&process));
+    let deadline = Instant::now() + LSP_MESSAGE_TIMEOUT;
+    writer.write_until(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "processId": null,
+                "capabilities": {
+                    "general": { "positionEncodings": ["utf-8"] }
+                }
             }
-        }
-    }))
-    .expect("serialize initialize");
-    write!(parent, "Content-Length: {}\r\n\r\n", body.len()).expect("write header");
-    parent.write_all(&body).expect("write body");
-    parent.flush().expect("flush initialize");
+        }),
+        deadline,
+    );
 
-    let (messages, reader) =
-        lsp_frame::spawn_lsp_reader(parent.try_clone().expect("clone socket for reads"));
-    process.add_reader(reader);
-    let response = next_message_until(
-        &messages,
-        Instant::now() + LSP_MESSAGE_TIMEOUT,
-        "the socketpair initialize response",
-    )
-    .expect("LSP timed out waiting for the socketpair initialize response");
+    let (messages, reader) = lsp_frame::spawn_lsp_reader(reader_stream);
+    process.lock().expect("LSP process lock").add_reader(reader);
+    let response = next_message_until(&messages, deadline, "the socketpair initialize response")
+        .expect("LSP timed out waiting for the socketpair initialize response");
     assert_eq!(response["id"], 1);
     assert_eq!(
         response["result"]["capabilities"]["positionEncoding"],
@@ -2233,6 +2258,10 @@ fn server_survives_socketpair_stdio() {
     // The server already answered.
     // One bounded stop reaps it.
     // A stop error fails this test.
-    process.kill_and_wait();
-    process.join_readers_strict();
+    {
+        let mut process = process.lock().expect("LSP process lock");
+        process.kill_and_wait();
+        process.join_readers_strict();
+    }
+    drop(writer);
 }
