@@ -5689,7 +5689,7 @@ fn indentation_eight_renders_json_and_tree_through_the_cli() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn dialect_expansion_limits_reach_each_cli_morphology_command() {
+fn cli_checks_dialect_limits_at_configuration_and_expansion() {
     // Without the guard, twelve entries produce only 4,096 words.
     let chain = format!("({})", "(mi -> mi mi) ".repeat(12).trim_end());
     let oversized = format!("((mi -> {}))", vec!["mi"; 11].join(" "));
@@ -5710,6 +5710,13 @@ fn dialect_expansion_limits_reach_each_cli_morphology_command() {
             ],
             false,
         );
+        if command == "vlatai" {
+            assert_eq!(run.status, CliStatus::Success);
+            let result: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid JSON");
+            assert_eq!(result[0]["status"], "valid");
+            assert_eq!(result[0]["classification"]["phonemes"], "mi");
+            continue;
+        }
         assert_eq!(run.status, CliStatus::Failure, "{command}");
         if command == "gentufa" {
             assert!(run.stdout.is_empty());
