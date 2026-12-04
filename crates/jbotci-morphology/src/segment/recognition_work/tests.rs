@@ -419,18 +419,17 @@ struct RecognitionResults {
     cmavo: Option<String>,
 }
 
-#[requires(bounds.lookahead <= chars.len() && chars.len() == cache.char_count)]
+#[requires(bounds.lookahead <= chars.len() && chars.len() == cache.char_count())]
 #[ensures(true)]
 fn recognition_results(
     chars: &[char],
     bounds: Bounds,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> RecognitionResults {
     let start = bounds.start;
     let end = bounds.end;
     let lookahead = bounds.lookahead;
-    let index = cache.indexed_nuclei(chars);
-    let nuclei = index.read(chars);
+    let nuclei = cache.nuclei();
     let flags = syllable_flags_at(nuclei, start, lookahead);
     RecognitionResults {
         starts_syllable: flags.starts_any,
@@ -443,10 +442,10 @@ fn recognition_results(
         chain_then_final: consonantal_chain_then_final(nuclei, start, lookahead),
         chain_then_onset: consonantal_chain_then_onset(nuclei, start, end, lookahead),
         stress_tail: stress_tail_through_hyphen(nuclei, start, lookahead),
-        brivla_head: brivla_head_ends_until_with_cache(chars, start, end, lookahead, cache),
-        fuhivla_head: fuhivla_head_ends_until_with_cache(chars, start, end, lookahead, cache),
-        rafsi_prefix: rafsi_string_starts_slice_with_cache(chars, start, lookahead, cache),
-        rafsi_exact: rafsi_string_from_with_cache(chars, start, end, lookahead, cache),
+        brivla_head: brivla_head_ends_until_with_cache(start, end, lookahead, cache),
+        fuhivla_head: fuhivla_head_ends_until_with_cache(start, end, lookahead, cache),
+        rafsi_prefix: rafsi_string_starts_slice_with_cache(start, lookahead, cache),
+        rafsi_exact: rafsi_string_from_with_cache(start, end, lookahead, cache),
         cmavo: parse_cmavo_form_with_lookahead(nuclei, start, end, lookahead),
     }
 }
@@ -465,44 +464,44 @@ fn assert_bound_orders(chars: &[char]) {
             })
         })
     });
-    let mut ascending = MorphologyRecognitionCache::new(chars.len());
+    let ascending = MorphologyRecognitionCache::new(chars);
     let expected = bounds
         .map(|bounds| {
-            let mut fresh = MorphologyRecognitionCache::new(chars.len());
-            let result = recognition_results(chars, bounds, &mut fresh);
+            let fresh = MorphologyRecognitionCache::new(chars);
+            let result = recognition_results(chars, bounds, &fresh);
             assert_eq!(
-                recognition_results(chars, bounds, &mut ascending),
+                recognition_results(chars, bounds, &ascending),
                 result,
                 "{chars:?} {bounds:?}"
             );
             (bounds, result)
         })
         .collect::<Vec<_>>();
-    let mut descending = MorphologyRecognitionCache::new(chars.len());
+    let descending = MorphologyRecognitionCache::new(chars);
     for (bounds, result) in expected.iter().rev() {
         assert_eq!(
-            &recognition_results(chars, *bounds, &mut descending),
+            &recognition_results(chars, *bounds, &descending),
             result,
             "{chars:?} {bounds:?}"
         );
     }
     for (bounds, result) in expected {
         assert_eq!(
-            recognition_results(chars, bounds, &mut descending),
+            recognition_results(chars, bounds, &descending),
             result,
             "{chars:?} {bounds:?}"
         );
-        assert_clipping_and_greedy_bounds(chars, bounds, &result, &mut descending);
+        assert_clipping_and_greedy_bounds(chars, bounds, &result, &descending);
     }
 }
 
-#[requires(bounds.lookahead <= chars.len() && chars.len() == cache.char_count)]
+#[requires(bounds.lookahead <= chars.len() && chars.len() == cache.char_count())]
 #[ensures(true)]
 fn assert_clipping_and_greedy_bounds(
     chars: &[char],
     bounds: Bounds,
     result: &RecognitionResults,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) {
     let start = bounds.start;
     let end = bounds.end;
@@ -541,13 +540,13 @@ fn assert_clipping_and_greedy_bounds(
         );
     }
 
-    let next = greedy_y_less_rafsi_end(chars, start, lookahead, lookahead, cache);
+    let next = greedy_y_less_rafsi_end(start, lookahead, lookahead, cache);
     if let Some(next) = next {
         assert!(next <= start + 5, "{chars:?} {bounds:?}, next={next}");
         if end >= next {
             assert_eq!(
                 result.rafsi_exact,
-                rafsi_string_from_with_cache(chars, next, end, lookahead, cache),
+                rafsi_string_from_with_cache(next, end, lookahead, cache),
                 "{chars:?} {bounds:?}, next={next}"
             );
         }

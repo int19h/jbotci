@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::ops::Range;
-use std::rc::Rc;
 
 use bityzba::{data, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel, TracePhase, TraceRecorder};
@@ -12,8 +11,8 @@ use jbotci_source::{SourceId, SourceSpan};
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
     ExplicitStress, ExplicitStressPrefixes, MorphologyRecognitionCache, NormalizedSourceChar,
-    base_vowel, count_recognition_work, matches_diphthong_semivowel, next_non_comma_index,
-    starts_with_nucleus, text_chars,
+    RecognitionPos, base_vowel, count_recognition_work, matches_diphthong_semivowel,
+    next_non_comma_index, starts_with_nucleus, text_chars,
 };
 #[cfg(test)]
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
@@ -302,7 +301,7 @@ struct Segmenter<'a> {
     /// permissive mode keeps every closer of strict mode. Only the opening
     /// edge of a quote can eat a permissive boundary: the one that ended the
     /// opening delimiter word.
-    permissive_boundaries_enabled: bool,
+    boundary_mode: BoundaryMode,
     trace: TraceRecorder,
     source_spans: Option<Vec<SourceSpan>>,
     faho_terminator: Option<SourceSpan>,
@@ -316,7 +315,7 @@ struct Segmenter<'a> {
     word_region_depth: Cell<usize>,
     /// The nucleus check starts the converter anew at a source position.
     /// The two maps keep strict and permissive word boundaries separate.
-    pause_required_nuclei: [RefCell<HashMap<usize, bool>>; 2],
+    pause_required_nuclei: [RefCell<HashMap<SourcePosition, bool>>; 2],
 }
 
 #[invariant(word_snapshot.as_ref().is_none_or(|words| words.len() == *word_count))]
@@ -440,67 +439,96 @@ enum WordStartMemo {
 
 /// The outermost normalized span and the recognizer cache for its suffixes.
 ///
-/// A suffix reuses the region only when its stripped characters are the
-/// parent's stripped tail and `permissive_boundaries_enabled` still matches.
-/// The word search reads that flag in `candidate_end`. Normalization can
-/// insert or rewrite characters, and a suffix that does not match gets its
-/// own region.
-#[invariant(source_start < source_end)]
-#[invariant(cache.borrow().char_count == stripped_chars.len())]
-#[invariant(stripped_chars.len() == normalized.stripped_chars.len())]
-#[invariant(normalized.source_char_count == *source_end - *source_start)]
-#[derive(Debug)]
-struct ActiveWordRegion {
-    source_start: usize,
-    source_end: usize,
-    permissive_boundaries_enabled: bool,
-    normalized: NormalizedCandidate,
-    stripped_chars: Rc<[char]>,
-    /// Interior mutability keeps the validated region on the stack.
-    /// The wrapper has no mutable field access.
-    cache: RefCell<MorphologyRecognitionCache>,
-    memo: RefCell<HashMap<usize, WordStartMemo>>,
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundaryMode {
+    Strict,
+    Permissive,
 }
 
-#[requires(start <= candidate_end)]
+impl BoundaryMode {
+    #[requires(true)]
+    #[ensures(ret.is_permissive() == permissive)]
+    fn from_permissive(permissive: bool) -> Self {
+        if permissive {
+            Self::Permissive
+        } else {
+            Self::Strict
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_permissive(self) -> bool {
+        self == Self::Permissive
+    }
+}
+
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash)]
+struct SourcePosition(usize);
+
+#[invariant(start < end)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceQuery {
+    start: SourcePosition,
+    end: SourcePosition,
+    mode: BoundaryMode,
+}
+
+/// A suffix reuses the region only when its stripped characters are the
+/// parent's stripped tail and the boundary mode still matches.
+/// The word search uses the mode in `candidate_end`. Normalization can
+/// insert or rewrite characters, and a suffix that does not match gets its
+/// own region.
+#[invariant(cache.char_count() == normalized.stripped_chars.len())]
+#[invariant(normalized.source_char_count == source.end.0 - source.start.0)]
+#[derive(Debug)]
+struct ActiveWordRegion {
+    source: SourceQuery,
+    normalized: NormalizedCandidate,
+    cache: MorphologyRecognitionCache,
+    memo: RefCell<HashMap<SourcePosition, WordStartMemo>>,
+}
+
+#[requires(normalized.source_char_count == query.end.0 - query.start.0)]
 #[ensures(true)]
 fn region_accepts_suffix(
     region: &ActiveWordRegion,
-    start: usize,
-    candidate_end: usize,
+    query: SourceQuery,
     normalized: &NormalizedCandidate,
-    permissive_boundaries_enabled: bool,
 ) -> bool {
-    if region.permissive_boundaries_enabled != permissive_boundaries_enabled
-        || candidate_end != region.source_end
-        || start < region.source_start
-        || start > region.source_end
+    if region.source.mode != query.mode
+        || query.end != region.source.end
+        || query.start < region.source.start
     {
         return false;
     }
     let Some(offset) = region
         .normalized
-        .boundary_at(start - region.source_start)
+        .boundary_at(query.start.0 - region.source.start.0)
         .map(|boundary| boundary.stripped_end())
     else {
         return false;
     };
     region
-        .stripped_chars
+        .cache
+        .chars()
         .get(offset..)
         .is_some_and(|suffix| suffix == normalized.stripped_chars.as_slice())
 }
 
-#[requires(start >= region.source_start)]
-#[requires(start - region.source_start <= region.normalized.source_char_count)]
-#[requires(region.normalized.boundary_at(start - region.source_start).is_some(), "a word starts only at a unit boundary")]
-#[ensures(ret <= region.stripped_chars.len())]
-fn shared_stripped_offset(region: &ActiveWordRegion, start: usize) -> usize {
-    region
-        .normalized
-        .boundary_at(start - region.source_start)
-        .expect("the region was opened or reused at a unit boundary")
-        .stripped_end()
+#[requires(region.source.start <= start && start <= region.source.end)]
+#[requires(region.normalized.boundary_at(start.0 - region.source.start.0).is_some(), "a word starts only at a unit boundary")]
+#[ensures(ret.0 <= region.cache.char_count())]
+fn shared_stripped_offset(region: &ActiveWordRegion, start: SourcePosition) -> RecognitionPos {
+    RecognitionPos(
+        region
+            .normalized
+            .boundary_at(start.0 - region.source.start.0)
+            .expect("the region was opened or reused at a unit boundary")
+            .stripped_end(),
+    )
 }
 
 impl<'a> Segmenter<'a> {
@@ -542,7 +570,7 @@ impl<'a> Segmenter<'a> {
             warnings: Vec::new(),
             ignored_character_flags,
             ignored_probe: None,
-            permissive_boundaries_enabled: options.permissive_lexer,
+            boundary_mode: BoundaryMode::from_permissive(options.permissive_lexer),
             trace: TraceRecorder::new(options.trace.clone(), TracePhase::Morphology),
             source_spans: None,
             faho_terminator: None,
@@ -1593,16 +1621,14 @@ impl<'a> Segmenter<'a> {
             ) {
                 continue;
             }
-            let classified =
-                self.with_shared_cache(start, normalized, |stripped, offset, cache| {
-                    crate::segment::recognize_brivla(
-                        normalized.prefix_chars(boundary),
-                        stripped,
-                        offset,
-                        offset + boundary.stripped_end(),
-                        cache,
-                    )
-                });
+            let classified = self.with_shared_cache(start, normalized, |offset, cache| {
+                crate::segment::recognize_brivla(
+                    normalized.prefix_chars(boundary),
+                    offset,
+                    offset + boundary.stripped_end(),
+                    cache,
+                )
+            });
             if classified.is_some() {
                 return Some(end);
             }
@@ -1688,6 +1714,7 @@ impl<'a> Segmenter<'a> {
     /// keeps that chain on the host stack, so the frame must not accumulate.
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars.len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(self.word_regions.borrow().last().is_some())]
     #[ensures(self.word_region_depth.get() == old(self.word_region_depth.get()) + 1)]
     fn open_word_region(
@@ -1698,15 +1725,16 @@ impl<'a> Segmenter<'a> {
     ) -> RegionFrame {
         let parent_depth = self.word_region_depth.get();
         self.word_region_depth.set(parent_depth + 1);
-        let reuse = self.word_regions.borrow().last().is_some_and(|region| {
-            region_accepts_suffix(
-                region,
-                start,
-                candidate_end,
-                normalized,
-                self.permissive_boundaries_enabled,
-            )
+        let query = new!(SourceQuery {
+            start: SourcePosition(start),
+            end: SourcePosition(candidate_end),
+            mode: self.boundary_mode,
         });
+        let reuse = self
+            .word_regions
+            .borrow()
+            .last()
+            .is_some_and(|region| region_accepts_suffix(region, query, normalized));
         if reuse {
             return RegionFrame::Reused;
         }
@@ -1715,7 +1743,7 @@ impl<'a> Segmenter<'a> {
         if parent_depth == 0 {
             self.word_regions.borrow_mut().clear();
         }
-        self.push_word_region(start, candidate_end, normalized);
+        self.push_word_region(query, normalized);
         if parent_depth == 0 {
             RegionFrame::PushedKeep
         } else {
@@ -1724,30 +1752,17 @@ impl<'a> Segmenter<'a> {
     }
 
     #[inline(never)]
-    #[requires(start < candidate_end)]
-    #[ensures(self.word_regions.borrow().last().is_some_and(|region| {
-        region.source_start == start
-            && region.source_end == candidate_end
-            && region.permissive_boundaries_enabled == self.permissive_boundaries_enabled
-    }))]
-    fn push_word_region(
-        &self,
-        start: usize,
-        candidate_end: usize,
-        normalized: &NormalizedCandidate,
-    ) {
-        let stripped_chars: Rc<[char]> = Rc::from(normalized.stripped_chars.as_slice());
+    #[requires(normalized.source_char_count == query.end.0 - query.start.0)]
+    #[ensures(self.word_regions.borrow().last().is_some_and(|region| region.source == query))]
+    fn push_word_region(&self, query: SourceQuery, normalized: &NormalizedCandidate) {
         let cache = MorphologyRecognitionCache::with_cancellation(
-            stripped_chars.len(),
+            &normalized.stripped_chars,
             self.options.cancellation.clone(),
         );
         let region = new!(ActiveWordRegion {
-            source_start: start,
-            source_end: candidate_end,
-            permissive_boundaries_enabled: self.permissive_boundaries_enabled,
+            source: query,
             normalized: normalized.clone(),
-            stripped_chars: stripped_chars,
-            cache: RefCell::new(cache),
+            cache: cache,
             memo: RefCell::new(HashMap::new()),
         });
         self.word_regions.borrow_mut().push(region);
@@ -1769,7 +1784,12 @@ impl<'a> Segmenter<'a> {
     fn finished_word_start(&self, start: usize) -> Option<Option<StreamingWordCandidate>> {
         let regions = self.word_regions.borrow();
         let region = regions.last().expect("word region");
-        match region.memo.borrow().get(&start).map(WordStartMemo::as_data) {
+        match region
+            .memo
+            .borrow()
+            .get(&SourcePosition(start))
+            .map(WordStartMemo::as_data)
+        {
             Some(data!(WordStartMemo::Done(result))) => Some(result.clone()),
             Some(data!(WordStartMemo::Running)) => {
                 panic!("word-start recognition re-entered source index {start}")
@@ -1786,7 +1806,7 @@ impl<'a> Segmenter<'a> {
         region
             .memo
             .borrow_mut()
-            .insert(start, new!(WordStartMemo::Running));
+            .insert(SourcePosition(start), new!(WordStartMemo::Running));
     }
 
     #[requires(self.word_region_depth.get() > 0)]
@@ -1797,7 +1817,7 @@ impl<'a> Segmenter<'a> {
         region
             .memo
             .borrow_mut()
-            .insert(start, new!(WordStartMemo::Done(result)));
+            .insert(SourcePosition(start), new!(WordStartMemo::Done(result)));
     }
 
     /// Drop a Running mark that must not become a stored negative answer.
@@ -1808,7 +1828,7 @@ impl<'a> Segmenter<'a> {
         let Some(region) = regions.last() else {
             return;
         };
-        region.memo.borrow_mut().remove(&start);
+        region.memo.borrow_mut().remove(&SourcePosition(start));
     }
 
     #[requires(self.word_region_depth.get() > 0)]
@@ -1817,15 +1837,14 @@ impl<'a> Segmenter<'a> {
         &self,
         start: usize,
         normalized: &NormalizedCandidate,
-        body: impl FnOnce(&[char], usize, &mut MorphologyRecognitionCache) -> R,
+        body: impl FnOnce(usize, &MorphologyRecognitionCache) -> R,
     ) -> R {
         let regions = self.word_regions.borrow();
         let region = regions.last().expect("word region");
-        let offset = shared_stripped_offset(region, start);
-        let stripped = Rc::clone(&region.stripped_chars);
-        debug_assert_eq!(&stripped[offset..], normalized.stripped_chars.as_slice());
-        let mut cache = region.cache.borrow_mut();
-        body(&stripped, offset, &mut cache)
+        let offset = shared_stripped_offset(region, SourcePosition(start));
+        let stripped = region.cache.chars();
+        debug_assert_eq!(&stripped[offset.0..], normalized.stripped_chars.as_slice());
+        body(offset.0, &region.cache)
     }
 
     #[requires(from.stripped_end() <= to.stripped_end() && to.stripped_end() <= normalized.stripped_chars.len())]
@@ -1837,13 +1856,13 @@ impl<'a> Segmenter<'a> {
         from: UnitBoundary,
         to: UnitBoundary,
     ) -> Option<String> {
-        self.with_shared_cache(start, normalized, |stripped, offset, cache| {
-            let nuclei = cache.indexed_nuclei(stripped);
+        self.with_shared_cache(start, normalized, |offset, cache| {
+            let nuclei = cache.nuclei();
             crate::segment::parse_cmavo_form_with_lookahead(
-                nuclei.read(stripped),
+                nuclei,
                 offset + from.stripped_end(),
                 offset + to.stripped_end(),
-                stripped.len(),
+                cache.char_count(),
             )
         })
     }
@@ -1880,11 +1899,10 @@ impl<'a> Segmenter<'a> {
                 continue;
             }
             let Some((kind, phonemes)) =
-                self.with_shared_cache(start, normalized, |stripped, offset, cache| {
+                self.with_shared_cache(start, normalized, |offset, cache| {
                     crate::segment::classify_brivla(
                         normalized.prefix_text(boundary),
                         normalized.prefix_chars(boundary),
-                        stripped,
                         offset,
                         offset + boundary.stripped_end(),
                         cache,
@@ -2018,15 +2036,13 @@ impl<'a> Segmenter<'a> {
         let whole = normalized.end_boundary();
         let local_stripped_end = whole.stripped_end();
         let full_candidate_chars = normalized.prefix_chars(whole);
-        let blocks_brivla = self.with_shared_cache(start, normalized, |stripped, offset, cache| {
+        let blocks_brivla = self.with_shared_cache(start, normalized, |offset, cache| {
             crate::segment::starts_with_cvcy_lujvo_chars_with_cache(
-                stripped,
                 offset,
                 offset + local_stripped_end,
                 cache,
             ) || crate::segment::recognize_brivla(
                 full_candidate_chars,
-                stripped,
                 offset,
                 offset + local_stripped_end,
                 cache,
@@ -2166,7 +2182,7 @@ impl<'a> Segmenter<'a> {
     /// When a comma has no word break beyond it, the comma stays in the payload.
     #[requires(true)]
     #[ensures(ret.as_ref().map_or(true, |words| zoi_quote_span_is_ordered(&self.chars, words)))]
-    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| zoi_quote_span_matches_edge(&self.chars, words, self.permissive_boundaries_enabled)))]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| zoi_quote_span_matches_edge(&self.chars, words, self.boundary_mode.is_permissive())))]
     fn zoi_quote(
         &mut self,
         zoi_word_with_modifiers: WordLike,
@@ -2235,7 +2251,7 @@ impl<'a> Segmenter<'a> {
             &self.chars,
             after_open,
             true,
-            self.permissive_boundaries_enabled,
+            self.boundary_mode.is_permissive(),
         );
         let quoted_start = open_edge.quote_bound;
         let Some(closing_preview) = self
@@ -2266,7 +2282,7 @@ impl<'a> Segmenter<'a> {
             &self.chars,
             close_start,
             false,
-            self.permissive_boundaries_enabled,
+            self.boundary_mode.is_permissive(),
         );
         let quoted_end = close_edge.quote_bound.max(quoted_start);
         // An eaten permissive boundary is skipped text, so the advice counts
@@ -2778,10 +2794,10 @@ impl<'a> Segmenter<'a> {
         let saved = self.index;
         self.index = cursor;
         let warning_count = self.warnings.len();
-        let permissive_boundaries_enabled = self.permissive_boundaries_enabled;
-        self.permissive_boundaries_enabled = false;
+        let previous_boundary_mode = self.boundary_mode;
+        self.boundary_mode = BoundaryMode::Strict;
         let maybe_word = self.next_plain_word();
-        self.permissive_boundaries_enabled = permissive_boundaries_enabled;
+        self.boundary_mode = previous_boundary_mode;
         self.warnings.truncate(warning_count);
         self.index = saved;
         if let Ok(word_with_modifiers) = maybe_word
@@ -3044,9 +3060,9 @@ impl<'a> Segmenter<'a> {
             return false;
         }
         normalized.boundary_at(index - start).is_some_and(|from| {
-            self.with_shared_cache(start, normalized, |stripped, offset, cache| {
-                let nuclei = cache.indexed_nuclei(stripped);
-                !nuclei.read(stripped).starts(offset + from.stripped_end())
+            self.with_shared_cache(start, normalized, |offset, cache| {
+                let nuclei = cache.nuclei();
+                !nuclei.starts(offset + from.stripped_end())
             })
         })
     }
@@ -3106,9 +3122,9 @@ impl<'a> Segmenter<'a> {
         if index >= self.chars.len() || self.is_word_separator_at(index) {
             return false;
         }
-        let mut memo = self.pause_required_nuclei[usize::from(self.permissive_boundaries_enabled)]
+        let mut memo = self.pause_required_nuclei[usize::from(self.boundary_mode.is_permissive())]
             .borrow_mut();
-        *memo.entry(index).or_insert_with(|| {
+        *memo.entry(SourcePosition(index)).or_insert_with(|| {
             let end = self.candidate_end(index);
             self.checked_normalized_slice(index, end)
                 .is_some_and(|normalized| starts_with_nucleus(&text_chars(&normalized), 0))
@@ -3417,7 +3433,7 @@ impl<'a> Segmenter<'a> {
     #[requires(index <= self.chars.len())]
     #[ensures(!ret || self.options.permissive_lexer)]
     fn is_new_permissive_ignorable_at(&self, index: usize) -> bool {
-        self.permissive_boundaries_enabled
+        self.boundary_mode.is_permissive()
             && self.chars.get(index).is_some_and(|source_char| {
                 !crate::segment::is_separator(source_char.value)
                     && crate::is_permissive_ignorable_character(source_char.value)
@@ -4515,10 +4531,36 @@ mod tests {
         let child = segmenter.open_word_region(1, 2, &child_normalized);
         assert_eq!(child, RegionFrame::PushedDrop);
         segmenter.close_word_region(child);
-        segmenter.with_shared_cache(0, &parent_normalized, |chars, offset, _| {
-            assert_eq!(chars, &['a', '\'', 'a']);
+        segmenter.with_shared_cache(0, &parent_normalized, |offset, cache| {
+            assert_eq!(cache.chars(), &['a', '\'', 'a']);
             assert_eq!(offset, 0);
         });
+        segmenter.close_word_region(parent);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_delimiter_region_keeps_its_permissive_parent_separate() {
+        let options = MorphologyOptions::default();
+        let mut segmenter = Segmenter::new("mi", &options, None);
+        segmenter.boundary_mode = BoundaryMode::Permissive;
+        let normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
+        let parent = segmenter.open_word_region(0, 2, &normalized);
+        segmenter.mark_word_start_running(0);
+
+        segmenter.boundary_mode = BoundaryMode::Strict;
+        let child = segmenter.open_word_region(0, 2, &normalized);
+        assert_eq!(child, RegionFrame::PushedDrop);
+        assert!(segmenter.finished_word_start(0).is_none());
+        segmenter.close_word_region(child);
+
+        segmenter.boundary_mode = BoundaryMode::Permissive;
+        assert_eq!(
+            segmenter.word_regions.borrow().last().unwrap().source.mode,
+            BoundaryMode::Permissive
+        );
+        segmenter.clear_word_start(0);
         segmenter.close_word_region(parent);
     }
 
@@ -4535,7 +4577,7 @@ mod tests {
         segmenter.close_word_region(frame);
         assert!(!segmenter.word_regions.borrow().is_empty());
 
-        segmenter.with_shared_cache(0, &normalized, |_, _, _| ());
+        segmenter.with_shared_cache(0, &normalized, |_, _| ());
     }
 
     #[requires(true)]
