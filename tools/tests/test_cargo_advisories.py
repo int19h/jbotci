@@ -103,6 +103,14 @@ class AdvisoryPolicyTests(unittest.TestCase):
     def test_checked_in_exceptions_use_the_policy_schema(self):
         gate.read_exceptions(REPOSITORY_ROOT / gate.EXCEPTION_FILE)
 
+    def test_only_lockfiles_are_package_inputs(self):
+        tracked = (
+            b".github/workflows/cargo-advisories.yml\0Cargo.lock\0"
+            b"osv-scanner.toml\0tools/cargo_advisories.py\0vendor/wrapped/Cargo.lock\0"
+        )
+        with patch.object(gate.subprocess, "check_output", return_value=tracked):
+            self.assertEqual(gate.cargo_lockfiles(), [Path("Cargo.lock"), Path("vendor/wrapped/Cargo.lock")])
+
     def test_clean_scan_does_not_create_an_issue(self):
         with patch.object(gate, "gh_api", return_value=[[]]) as api:
             self.assertEqual(self.run_check()[0], 0)
@@ -330,10 +338,7 @@ class AdvisoryWorkflowTests(unittest.TestCase):
     def test_detector_pathspec_matches_the_scan_inputs(self):
         diff_line = next(line for line in self.diff["run"].splitlines() if line.startswith("if git diff "))
         arguments = shlex.split(diff_line.removeprefix("if ").removesuffix("; then"))
-        self.assertEqual(
-            tuple(arguments[arguments.index("--") + 1:]),
-            (*gate.CARGO_LOCKFILE_PATHSPEC, str(gate.EXCEPTION_FILE)),
-        )
+        self.assertEqual(tuple(arguments[arguments.index("--") + 1:]), gate.SCAN_PATHSPEC)
 
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
@@ -363,6 +368,10 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         self.git(root, "init", "--initial-branch=main")
         (root / "Cargo.lock").write_text("base lock", encoding="utf-8")
         (root / "osv-scanner.toml").write_text("# Base exceptions\n", encoding="utf-8")
+        for relative in ("tools/cargo_advisories.py", ".github/workflows/cargo-advisories.yml"):
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Base scan input\n", encoding="utf-8")
         self.git(root, "add", ".")
         self.git(root, "commit", "-m", "Base")
 
@@ -398,6 +407,8 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             ("Cargo.lock", "true"),
             ("vendor/wrapped/Cargo.lock", "true"),
             ("osv-scanner.toml", "true"),
+            ("tools/cargo_advisories.py", "true"),
+            (".github/workflows/cargo-advisories.yml", "true"),
         ):
             with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

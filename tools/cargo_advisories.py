@@ -22,8 +22,14 @@ SCANNER_ASSETS = {
     "x86_64": ("amd64", "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"),
     "aarch64": ("arm64", "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"),
 }
-CARGO_LOCKFILE_PATHSPEC = ("Cargo.lock", ":(glob)**/Cargo.lock")
 EXCEPTION_FILE = Path("osv-scanner.toml")
+SCAN_PATHSPEC = (
+    "Cargo.lock",
+    ":(glob)**/Cargo.lock",
+    str(EXCEPTION_FILE),
+    "tools/cargo_advisories.py",
+    ".github/workflows/cargo-advisories.yml",
+)
 ISSUE_MARKER = "<!-- jbotci-cargo-advisories -->"
 ISSUE_TITLE = "Review Cargo advisories from the daily scan"
 
@@ -42,8 +48,9 @@ class Finding:
 
 
 def cargo_lockfiles() -> list[Path]:
-    output = subprocess.check_output(["git", "ls-files", "-z", "--", *CARGO_LOCKFILE_PATHSPEC])
-    lockfiles = [Path(os.fsdecode(path)) for path in output.split(b"\0") if path]
+    output = subprocess.check_output(["git", "ls-files", "-z", "--", *SCAN_PATHSPEC])
+    tracked_files = (Path(os.fsdecode(path)) for path in output.split(b"\0") if path)
+    lockfiles = [path for path in tracked_files if path.name == "Cargo.lock"]
     if not lockfiles:
         raise ValueError("There are no tracked Cargo lockfiles to scan.")
     return lockfiles
