@@ -49,9 +49,10 @@ impl WordSource {
         }
     }
 
+    /// The span attributed to the word at its current location.
     #[requires(true)]
     #[ensures(true)]
-    pub(crate) fn span(&self) -> &SourceSpan {
+    pub fn span(&self) -> &SourceSpan {
         &self.span
     }
 

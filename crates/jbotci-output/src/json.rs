@@ -231,6 +231,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyJsonBuilder {
             }
             jbotci_morphology::AtomRef::String(text) => Value::String(text.clone()),
             jbotci_morphology::AtomRef::SourceSpan(span) => span_value(span),
+            jbotci_morphology::AtomRef::WordSource(source) => span_value(source.span()),
         });
     }
 }
