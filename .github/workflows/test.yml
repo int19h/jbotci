@@ -18,10 +18,16 @@ jobs:
   cli-release-tool:
     name: CLI release tooling
     needs: build-image
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
     steps:
+      - name: Require the resolved build image
+        if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
+        run: |
+          echo "::error::The build image could not be resolved."
+          exit 1
       - name: Install workflow tools
         run: |
           apt-get update
@@ -54,6 +60,9 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-cache
         run: python3 -m unittest tools.tests.test_ci_workflow_split tools.tests.test_vendored_locks tools.tests.test_cargo_cache tools.tests.test_cargo_cache_units tools.tests.test_cargo_cache_identity tools.tests.test_cli_release tools.tests.test_release_compiler tools.tests.test_prepare_cli_release_workflow tools.tests.test_release_draft_script -v
 
+      - name: Test Cargo advisory tooling
+        run: python3 -m unittest tools.tests.test_cargo_advisories -v
+
   build-image:
     name: Resolve immutable build image
     runs-on: ubuntu-latest
@@ -72,6 +81,7 @@ jobs:
   cargo-test:
     name: Cargo tests
     needs: build-image
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
@@ -85,6 +95,11 @@ jobs:
       CARGO_BUILD_JOBS: 1
       RUSTUP_HOME: /usr/local/rustup
     steps:
+      - name: Require the resolved build image
+        if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
+        run: |
+          echo "::error::The build image could not be resolved."
+          exit 1
       - name: Set the input session path
         shell: bash
         run: printf 'JBOTCI_INPUT_SESSION=%s/cargo-inputs\n' "${RUNNER_TEMP}" >> "${GITHUB_ENV}"
