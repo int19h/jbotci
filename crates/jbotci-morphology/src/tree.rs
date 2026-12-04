@@ -5,7 +5,6 @@ use std::sync::Arc;
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, requires};
 use jbotci_source::SourceSpan;
-use jbotci_tree::pretty_debug::{PrettyDebug, PrettyDebugWriter};
 use jbotci_tree::tree_model;
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
@@ -152,14 +151,5 @@ tree_model! {
             #[tree_child(primary)]
             right: Box<Word>,
         },
-    }
-}
-
-#[::bityzba::contract_trait]
-impl PrettyDebug for Phonemes {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
-        out.leaf(self)
     }
 }

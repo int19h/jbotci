@@ -5,7 +5,7 @@ use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
-use jbotci_tree::pretty_debug::{DebugField, PrettyDebug, PrettyDebugWriter, RawDebug};
+use jbotci_tree::pretty_debug::{PrettyDebug, RawDebug};
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -18,6 +18,8 @@ use crate::{
     JsonRenderOptions, OutputError, TreeRenderOptions, brackets, sexpr,
 };
 
+// Derive from the original fields before bityzba wraps the struct.
+#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(error_index < diagnostic_count, "recovery error indices must resolve to a diagnostic")]
 #[invariant(!diagnostic_code.is_empty(), "recovery errors must identify their diagnostic")]
 #[invariant(!expected.is_empty(), "recovery errors must describe what was expected")]
@@ -44,6 +46,8 @@ pub(crate) enum LeafEncoding {
     Debug,
 }
 
+// Derive from the original variant fields before bityzba wraps the enum.
+#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::Valid { .. } => true)]
 #[invariant(::Error { item } => item.error_index < item.diagnostic_count)]
 #[derive(Debug)]
@@ -54,39 +58,6 @@ enum RecoveredMorphologySequenceItem<'tree> {
     Error {
         item: RecoveryRenderItem,
     },
-}
-
-#[::bityzba::contract_trait]
-impl PrettyDebug for RecoveredMorphologySequenceItem<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
-        match self.as_data() {
-            data!(RecoveredMorphologySequenceItem::Valid { word }) => out.record(
-                "Valid",
-                &[DebugField {
-                    name: Some("word"),
-                    value: word,
-                }],
-            ),
-            data!(RecoveredMorphologySequenceItem::Error { item }) => out.record(
-                "Error",
-                &[DebugField {
-                    name: Some("item"),
-                    value: item,
-                }],
-            ),
-        }
-    }
-}
-
-#[::bityzba::contract_trait]
-impl PrettyDebug for RecoveryRenderItem {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
-        out.leaf(self)
-    }
 }
 
 #[requires(true)]
@@ -1213,44 +1184,131 @@ mod tests {
         }
     }
 
-    #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn pretty_raw_quotes_write_each_indent_once() {
+    fn debug_write_count(value: &(impl PrettyDebug + ?Sized)) -> DebugWriteCount {
         use std::fmt::Write as _;
 
-        let measure = |levels| {
-            let source = format!("{}mi{}", "lu ".repeat(levels), " li'u".repeat(levels));
-            let words =
-                jbotci_morphology::segment_words_with_modifiers(&source).expect("quote morphology");
-            let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("quote syntax");
-            let mut count = DebugWriteCount::default();
-            write!(count, "{:#?}", RawDebug(parsed.parse_tree.as_ref())).expect("count writes");
-            count
-        };
-        let small = measure(8);
-        let large = measure(16);
-        // The indent bytes grow with depth. The number of writes grows with
-        // the number of fields and lines.
-        assert!(large.bytes > 3 * small.bytes);
-        assert!(large.writes > small.writes);
-        assert!(
-            2 * large.writes <= 5 * small.writes,
-            "doubling quote depth grew {} writes to {}",
-            small.writes,
-            large.writes,
-        );
+        let mut count = DebugWriteCount::default();
+        write!(count, "{:#?}", RawDebug(value)).expect("count writes");
+        count
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn pretty_raw_quotes_match_native_debug() {
-        let source = "lu lu mi nelci zoi gy. (\\\"a,b\"), [{}] .gy li'u li'u";
-        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("morphology");
-        let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("syntax");
-        let model = parsed.parse_tree.as_ref();
-        assert_eq!(format!("{:#?}", RawDebug(model)), format!("{model:#?}"));
+    fn pretty_raw_writes_each_indent_once() {
+        let quotes = |levels| {
+            let source = format!("{}mi{}", "lu ".repeat(levels), " li'u".repeat(levels));
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(&source).expect("quote morphology");
+            let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("quote syntax");
+            debug_write_count(parsed.parse_tree.as_ref())
+        };
+        let letter_words = |levels| {
+            let source = format!("mi{}", " bu".repeat(levels));
+            let words = jbotci_morphology::segment_words_with_modifiers(&source)
+                .expect("letter morphology");
+            debug_write_count(&words)
+        };
+        for (label, small, large) in [
+            ("quotes", quotes(8), quotes(16)),
+            ("letter words", letter_words(64), letter_words(128)),
+        ] {
+            // The output contains more indentation, but each line still
+            // writes its prefix in one call.
+            assert!(large.bytes > 3 * small.bytes, "{label}");
+            assert!(large.writes > small.writes, "{label}");
+            assert!(
+                2 * large.writes <= 5 * small.writes,
+                "doubling {label} depth grew {} writes to {}",
+                small.writes,
+                large.writes,
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pretty_raw_matches_native_debug() {
+        let expect_native = |actual: String, native: String, markers: &[&str]| {
+            for marker in markers {
+                assert!(native.contains(marker), "input must format {marker}");
+            }
+            assert_eq!(actual, native);
+        };
+        let limit = ByteLimit::new(usize::MAX).expect("positive byte limit");
+        for (source, markers) in [
+            (
+                "lu lu mi nelci zoi gy. (\\\"a,b\"), [{}] .gy li'u li'u",
+                &[][..],
+            ),
+            (
+                "ba'e mi ui nai cu klama",
+                &["Emphasized {", "WithIndicator {"],
+            ),
+            (
+                "lo bramlatu cu sutra to mi cadzu toi",
+                &["Lujvo {", "WithFreeModifiers {", "Parenthetical"],
+            ),
+        ] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(source).expect("morphology");
+            let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("syntax");
+            let model = parsed.parse_tree.as_ref();
+            expect_native(
+                raw_with_limit(model, None, limit).expect("raw syntax"),
+                format!("{model:#?}\n"),
+                markers,
+            );
+        }
+        for (source, markers) in [
+            (
+                "mi viska lo",
+                &["Chain {", "MissingRequiredField {", "Error("][..],
+            ),
+            (
+                "mi klama to mi cadzu toi li'u le le cu cu",
+                &[
+                    "WithFreeModifiers {",
+                    "RecoveredPrefix {",
+                    "SkippedTokens {",
+                    "Valid(",
+                ],
+            ),
+        ] {
+            let recovered = parse_recovered_syntax(source);
+            let model = recovered.parse_tree.as_ref();
+            expect_native(
+                pretty_recovered_syntax_raw_with_limit(&recovered, None, limit)
+                    .expect("raw recovered syntax"),
+                format!("{model:#?}\n"),
+                markers,
+            );
+        }
+
+        let source = "mi zoi .a. b";
+        let recovered = recovered_words(source);
+        let items = recovered_morphology_sequence(
+            &recovered,
+            source,
+            &crate::budget::OutputBudget::unlimited(),
+            LeafEncoding::Debug,
+        )
+        .expect("recovered morphology sequence");
+        expect_native(
+            pretty_recovered_morphology_raw_with_limit(
+                &recovered,
+                source,
+                None,
+                limit,
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+            .expect("raw recovered morphology"),
+            format!("{items:#?}\n"),
+            &["Valid {", "Error {", "RecoveryRenderItem {"],
+        );
     }
 
     #[requires(true)]
@@ -2965,8 +3023,8 @@ pub fn pretty_recovered_syntax_raw_with_limit(
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
     match recovered.parse_tree.as_ref().clone().try_into_valid() {
-        Ok(valid) => raw_with_limit(&RawDebug(&valid), indent, limit),
-        Err(_) => raw_with_limit(&RawDebug(recovered.parse_tree.as_ref()), indent, limit),
+        Ok(valid) => raw_with_limit(&valid, indent, limit),
+        Err(_) => raw_with_limit(recovered.parse_tree.as_ref(), indent, limit),
     }
 }
 
@@ -2983,7 +3041,7 @@ pub fn pretty_recovered_morphology_raw_with_limit(
     // The load after it is the one a late flag must turn into an interrupt.
     cancellation.check().map_err(|_| OutputError::Interrupted)?;
     let rendered = if recovered.errors.is_empty() {
-        raw_with_limit(&RawDebug(&recovered.words), indent, limit)?
+        raw_with_limit(&recovered.words, indent, limit)?
     } else {
         let items = recovered_morphology_sequence(
             recovered,
@@ -2991,7 +3049,7 @@ pub fn pretty_recovered_morphology_raw_with_limit(
             &crate::budget::OutputBudget::new(limit),
             LeafEncoding::Debug,
         )?;
-        raw_with_limit(&RawDebug(&items), indent, limit)?
+        raw_with_limit(&items, indent, limit)?
     };
     cancellation.check().map_err(|_| OutputError::Interrupted)?;
     Ok(rendered)
@@ -3000,10 +3058,11 @@ pub fn pretty_recovered_morphology_raw_with_limit(
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn raw_with_limit(
-    value: &impl std::fmt::Debug,
+    value: &(impl PrettyDebug + ?Sized),
     indent: Option<Indentation>,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
+    let value = RawDebug(value);
     let rendered = if indent == Some(Indentation::compact()) {
         crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
     } else {

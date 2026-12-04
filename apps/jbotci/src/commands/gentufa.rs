@@ -375,11 +375,7 @@ fn render_gentufa(
             writeln!(stdout, "{}", visible_bracket_rendering(&rendered))?;
         }
         GentufaFormat::Raw => {
-            write_debug_output(
-                &mut stdout,
-                &jbotci_output::RawDebug(&generated_model),
-                input.indent,
-            )?;
+            write_debug_output(&mut stdout, &generated_model, input.indent)?;
         }
         GentufaFormat::Tree => {
             let tree_options = TreeRenderOptions {

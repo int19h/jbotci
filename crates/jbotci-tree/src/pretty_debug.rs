@@ -7,10 +7,8 @@ use std::fmt::{self, Write};
 use std::sync::Arc;
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, requires};
+use bityzba::{contract_trait, ensures, expensive_invariant, invariant, requires};
 use vec1::Vec1;
-
-use crate::{Chain, Recovered, RecoveredPrefix};
 
 #[contract_trait]
 pub trait PrettyDebug: fmt::Debug {
@@ -38,10 +36,10 @@ impl<T: PrettyDebug + ?Sized> fmt::Debug for RawDebug<'_, T> {
     }
 }
 
-#[invariant(true)]
+#[invariant(!name.is_empty())]
 #[derive(Debug, Clone, Copy)]
-pub struct DebugField<'a> {
-    pub name: Option<&'static str>,
+pub struct NamedField<'a> {
+    pub name: &'static str,
     pub value: &'a dyn PrettyDebug,
 }
 
@@ -52,15 +50,21 @@ pub struct PrettyDebugWriter<'a> {
     indent: String,
 }
 
+#[invariant(self.indent.len().is_multiple_of(4))]
+#[expensive_invariant(self.indent.bytes().all(|byte| byte == b' '))]
 impl PrettyDebugWriter<'_> {
     #[requires(!name.is_empty())]
     #[ensures(true)]
-    pub fn record(&mut self, name: &str, fields: &[DebugField<'_>]) -> fmt::Result {
+    pub fn record(&mut self, name: &str, fields: &[NamedField<'_>]) -> fmt::Result {
         self.output.write_str(name)?;
         if fields.is_empty() {
             return Ok(());
         }
-        self.group(" {", "}", fields.iter().copied())
+        self.group(" {", "}", fields.iter(), |out, field| {
+            out.output.write_str(field.name)?;
+            out.output.write_str(": ")?;
+            field.value.fmt_pretty(out)
+        })
     }
 
     #[requires(!name.is_empty() || !values.is_empty())]
@@ -70,11 +74,7 @@ impl PrettyDebugWriter<'_> {
         if values.is_empty() {
             return Ok(());
         }
-        self.group(
-            "(",
-            ")",
-            values.iter().map(|&value| DebugField { name: None, value }),
-        )
+        self.group("(", ")", values.iter(), |out, value| value.fmt_pretty(out))
     }
 
     #[requires(true)]
@@ -92,11 +92,12 @@ impl PrettyDebugWriter<'_> {
 
     #[requires(true)]
     #[ensures(self.indent.len() == old(self.indent.len()))]
-    fn group<'value>(
+    fn group<T>(
         &mut self,
         open: &str,
         close: &str,
-        fields: impl Iterator<Item = DebugField<'value>>,
+        fields: impl Iterator<Item = T>,
+        mut write_field: impl FnMut(&mut Self, T) -> fmt::Result,
     ) -> fmt::Result {
         self.output.write_str(open)?;
         let mut fields = fields.peekable();
@@ -106,11 +107,7 @@ impl PrettyDebugWriter<'_> {
             self.indent.push_str("    ");
             let result = fields.try_for_each(|field| {
                 self.output.write_str(&self.indent)?;
-                if let Some(name) = field.name {
-                    self.output.write_str(name)?;
-                    self.output.write_str(": ")?;
-                }
-                field.value.fmt_pretty(self)?;
+                write_field(self, field)?;
                 self.output.write_str(",\n")
             });
             self.indent.truncate(indent_len);
@@ -196,11 +193,7 @@ impl<T: PrettyDebug> PrettyDebug for [T] {
     #[requires(true)]
     #[ensures(true)]
     fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        out.group(
-            "[",
-            "]",
-            self.iter().map(|value| DebugField { name: None, value }),
-        )
+        out.group("[", "]", self.iter(), |out, value| value.fmt_pretty(out))
     }
 }
 
@@ -219,60 +212,5 @@ impl<T: PrettyDebug> PrettyDebug for Vec1<T> {
     #[ensures(true)]
     fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
         self.as_slice().fmt_pretty(out)
-    }
-}
-
-#[::bityzba::contract_trait]
-impl<E: PrettyDebug, Links: PrettyDebug> PrettyDebug for Chain<E, Links> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        out.record(
-            "Chain",
-            &[
-                DebugField {
-                    name: Some("first"),
-                    value: &self.first,
-                },
-                DebugField {
-                    name: Some("links"),
-                    value: &self.links,
-                },
-            ],
-        )
-    }
-}
-
-#[::bityzba::contract_trait]
-impl<T: PrettyDebug, E: PrettyDebug> PrettyDebug for Recovered<T, E> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        match self {
-            Self::Valid(value) => out.tuple("Valid", &[value]),
-            Self::Error(value) => out.tuple("Error", &[value]),
-            Self::Prefix(value) => out.tuple("Prefix", &[value]),
-        }
-    }
-}
-
-#[::bityzba::contract_trait]
-impl<T: PrettyDebug, E: PrettyDebug> PrettyDebug for RecoveredPrefix<T, E> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        out.record(
-            "RecoveredPrefix",
-            &[
-                DebugField {
-                    name: Some("errors"),
-                    value: &self.errors,
-                },
-                DebugField {
-                    name: Some("value"),
-                    value: &self.value,
-                },
-            ],
-        )
     }
 }

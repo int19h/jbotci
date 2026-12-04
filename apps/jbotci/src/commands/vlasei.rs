@@ -161,9 +161,7 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
                 jbotci_output::ipa_morphology_text_with_limit(&words, &text, render_limits.text)?;
             writeln!(stdout, "{rendered}")?;
         }
-        VlaseiFormat::Raw => {
-            write_debug_output(stdout, &jbotci_output::RawDebug(&words), input.indent)?
-        }
+        VlaseiFormat::Raw => write_debug_output(stdout, &words, input.indent)?,
     }
     Ok(CliStatus::Success)
 }

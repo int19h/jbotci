@@ -40,7 +40,6 @@ use jbotci_morphology::WordLike;
 pub use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark};
 pub use jbotci_orthography::LojbanScript;
 use jbotci_syntax::TextSyntax;
-pub use jbotci_tree::pretty_debug::RawDebug;
 pub use markdown::{
     DEFAULT_MARKDOWN_LINK_BASE, render_diagnostic_text_segments_markdown,
     render_diagnostic_text_segments_markdown_with_link_base, render_vlacku_card_markdown,
@@ -1853,7 +1852,11 @@ mod bounded_output_tests {
                 )
                 .unwrap(),
                 ipa_morphology_text_with_limit(&words, source, unlimited).unwrap(),
-                raw_with_limit(&words, raw_indent, unlimited).unwrap(),
+                if raw_indent == Some(Indentation::compact()) {
+                    format!("{words:?}\n")
+                } else {
+                    format!("{words:#?}\n")
+                },
             ];
             for (format, expected) in outputs.iter().enumerate() {
                 for bytes in [expected.len() - 1, expected.len()] {

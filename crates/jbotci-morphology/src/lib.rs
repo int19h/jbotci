@@ -830,6 +830,8 @@ impl Default for PhonemeRenderOptions {
     }
 }
 
+// Derive from the original fields before bityzba wraps the struct.
+#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(text.chars().all(is_valid_phoneme), "phonemes must use canonical Lojban phoneme characters")]
 #[invariant(text.chars().any(|value| value != ','), "phoneme text must contain a character other than a comma")]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

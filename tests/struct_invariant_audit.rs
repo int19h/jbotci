@@ -2176,16 +2176,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "syntax fragments hold the projected type and both source expressions. The compiler constrains the generated code",
     ),
     (
-        "crates/jbotci-tree/src/pretty_debug.rs:DebugField",
-        "A field can wrap any printable value, with or without a label.",
-    ),
-    (
         "crates/jbotci-tree/src/pretty_debug.rs:IndentLeaf",
         "A leaf borrows the writer prefix. Its line position can change independently.",
     ),
     (
         "crates/jbotci-tree/src/pretty_debug.rs:PrettyDebugWriter",
-        "The writer starts with an empty prefix. Each group appends four spaces and restores the prefix when it exits.",
+        "The writer mutates its fields in place. The impl contracts enforce the indentation rule.",
     ),
     (
         "crates/jbotci-tree/src/pretty_debug.rs:RawDebug",
