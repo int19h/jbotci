@@ -90,6 +90,7 @@ impl Drop for ContinuationTestClock {
 mod continuation_clock_tests {
     use std::time::Duration;
 
+    #[allow(unused_imports)]
     use bityzba::{ensures, requires};
 
     use super::ContinuationTestClock;
