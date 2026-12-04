@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
 };
 
+use super::location::{FailureSite, TokenLocation};
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
     BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
@@ -195,7 +196,7 @@ fn recovery_rule_evaluation_enabled(input: &mut InputRef<'_, '_>, rule: &'static
 )]
 struct RuleRun<'tokens, 'parse> {
     checkpoint: Checkpoint<'tokens, 'parse>,
-    start_location: usize,
+    start_location: TokenLocation,
     memo_context: SyntaxMemoContext,
     warning_start: usize,
     start_byte: usize,
@@ -227,8 +228,8 @@ fn trace_rule_enter_replay<'tokens>(
     name: &'static str,
     context: Option<&'static str>,
     outcome: TraceReplayOutcome,
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
 ) {
     // An untraced parse must not pay for the event: no label selection, no
     // span conversion, no recorder call (#1168).
@@ -264,8 +265,8 @@ fn record_rule_enter_branch<'tokens>(
     name: &'static str,
     context: Option<&'static str>,
     outcome: TraceReplayOutcome,
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
 ) {
     if !input.state().trace_enabled() {
         return;
@@ -588,7 +589,7 @@ fn trace_rule_exit<'tokens>(
 
 #[requires(true)]
 #[ensures(true)]
-fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location: usize) {
+fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location: TokenLocation) {
     while ParserInput::cursor_location(input.cursor().inner()) < end_location {
         if input.next().is_none() {
             break;
@@ -603,7 +604,7 @@ fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location:
 #[ensures(true)]
 fn skip_through<'tokens>(
     input: &mut InputRef<'tokens, '_>,
-    resume_token_index: usize,
+    resume_token_index: TokenLocation,
 ) -> crate::tree::SyntaxRecoveryItem {
     let start = ParserInput::cursor_location(input.cursor().inner());
     advance_to_location(input, resume_token_index);
@@ -2450,8 +2451,9 @@ fn expected_found_tokens_at_current<'tokens>(
         .map(|token| new!(SyntaxFound::Token(token)))
         .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
     let span = input.span_since(&cursor);
+    let site = FailureSite::new(position, input.position());
     input.rewind(checkpoint);
-    SyntaxParseError::expected_found(span, expected, found).at_position(position)
+    SyntaxParseError::expected_found(span, expected, found).at_site(site)
 }
 
 /// Succeeds where `parser` matches, without consuming input. Nothing that `parser` collects on
@@ -2472,7 +2474,7 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| match input.probe(&parser) {
-        Ok((value, _)) => Ok(value),
+        Ok(success) => Ok(success.value),
         Err(failure) => Err(failed_probe_error(input, failure, construct)),
     })
     .boxed()
@@ -2701,10 +2703,11 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| match input.probe(&parser) {
-        Ok((_, span)) => Err(
-            SyntaxParseError::unexpected_found(span, found_at_current(input))
-                .at_position(input.position()),
-        ),
+        Ok(success) => Err(SyntaxParseError::unexpected_found(
+            success.span,
+            found_at_current(input),
+        )
+        .at_site(FailureSite::new(input.position(), success.end_location))),
         Err(_) => Ok(()),
     })
     .boxed()
@@ -2920,7 +2923,7 @@ mod tests {
             let first = input.next();
             assert!(first.is_some());
             let location = ParserInput::cursor_location(input.cursor().inner());
-            assert_eq!(location, 1);
+            assert_eq!(location, super::TokenLocation::at_index(1, tokens.len()));
 
             input.state().begin_syntax_memo_rule_frame();
             let memo_context = input.state().syntax_memo_context();

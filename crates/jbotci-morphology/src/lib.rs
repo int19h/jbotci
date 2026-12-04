@@ -3088,7 +3088,9 @@ pub fn pronunciation_syllables(phonemes: &Phonemes) -> Result<Vec<String>, Strin
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(word_starts_in_source_order(&words))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| word_starts_in_source_order(words)))]
 fn apply_compiled_dialect_entries(
     words: Vec<WordLike>,
     dialect: &CompiledDialectDefinition,
@@ -3103,6 +3105,15 @@ fn apply_compiled_dialect_entries(
         application.append_word(word, &mut expanded)?;
     }
     Ok(expanded)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_starts_in_source_order(words: &[WordLike]) -> bool {
+    words
+        .iter()
+        .map(|word| word.byte_range().map_or(0, |range| range.start))
+        .is_sorted()
 }
 
 // Errors own a shared formula so that recovery does not copy it for each word.

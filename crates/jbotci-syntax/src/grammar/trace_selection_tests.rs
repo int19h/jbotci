@@ -584,7 +584,7 @@ fn trace_selection_discards_progress_when_its_completion_replay_stops() {
     let mut tokens = syntax_tokens(&words);
     // The sentinel marks the point where the completion query asks which
     // words can follow. The parser stops at that point to collect answers.
-    let sentinel = tokens.len();
+    let sentinel = TokenLocation::eof(tokens.len());
     tokens.push(expected_continuation_sentinel(source.len()));
     let options = traced_options();
     let tracked =

@@ -197,6 +197,18 @@ pub enum SyntaxTextBoundaryKind {
     Niho,
 }
 
+/// The first token whose full source span starts before the preceding token.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "prepared token {token_index} starts at byte {byte_start}, before the preceding token at byte {previous_byte_start}"
+)]
+pub struct PreparedTokenOrderError {
+    pub token_index: usize,
+    pub previous_byte_start: usize,
+    pub byte_start: usize,
+}
+
 /// Normalize morphology words into the exact token stream consumed by syntax parsing.
 #[requires(true)]
 #[ensures(true)]
@@ -209,11 +221,12 @@ pub fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
 /// Text containers are tracked structurally, so I and NIhO inside LU/LIhU,
 /// TUhE/TUhU, or TO/TOI never split the surrounding text.
 #[requires(true)]
-#[ensures(ret.iter().all(|unit| unit.token_end <= tokens.len()))]
+#[ensures(ret.as_ref().is_ok_and(|units| units.iter().all(|unit| unit.token_end <= tokens.len())) || ret.is_err())]
 pub fn partition_syntax_text_units(
     tokens: &[Token],
     granularity: SyntaxTextUnitGranularity,
-) -> Vec<SyntaxTextUnit> {
+) -> Result<Vec<SyntaxTextUnit>, PreparedTokenOrderError> {
+    grammar::validate_prepared_token_order(tokens)?;
     let mut units = Vec::new();
     let mut unit_start = 0;
     let mut text_closers = Vec::new();
@@ -247,7 +260,7 @@ pub fn partition_syntax_text_units(
         };
     }
     push_syntax_text_unit(&mut units, unit_start, tokens.len());
-    units
+    Ok(units)
 }
 
 /// Return the formal boundary/container event sequence for one token slice.
@@ -256,7 +269,10 @@ pub fn partition_syntax_text_units(
 /// separately proving exact word-stream flank equality.
 #[requires(true)]
 #[ensures(true)]
-pub fn syntax_text_structure(tokens: &[Token]) -> Vec<SyntaxTextStructureEvent> {
+pub fn syntax_text_structure(
+    tokens: &[Token],
+) -> Result<Vec<SyntaxTextStructureEvent>, PreparedTokenOrderError> {
+    grammar::validate_prepared_token_order(tokens)?;
     let mut events = Vec::new();
     let mut text_closers = Vec::new();
     for token in tokens {
@@ -306,7 +322,7 @@ pub fn syntax_text_structure(tokens: &[Token]) -> Vec<SyntaxTextStructureEvent> 
             }));
         }
     }
-    events
+    Ok(events)
 }
 
 #[requires(start <= end)]
@@ -527,7 +543,8 @@ fn syntax_recovery_parse_conserves_word_spans(
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
             recovered_syntax_parse_conserves_word_spans(words, parse)
         }
-        data!(SyntaxRecoveryParse::Interrupted) => true,
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. })
+        | data!(SyntaxRecoveryParse::Interrupted) => true,
     }
 }
 
@@ -665,6 +682,7 @@ pub struct RecoveredSyntaxParseAttempt {
 #[invariant(::Valid => parse.warnings.iter().all(|warning| !warning.anchor.source_spans().is_empty()))]
 #[invariant(::Recovered => !parse.errors.is_empty())]
 #[invariant(::Interrupted => true)]
+#[invariant(::InvalidPreparedTokenOrder { .. } => true)]
 #[derive(Debug, Clone)]
 pub enum SyntaxRecoveryParse {
     Valid {
@@ -672,6 +690,10 @@ pub enum SyntaxRecoveryParse {
     },
     Recovered {
         parse: RecoveredSyntaxParse,
+    },
+    /// The source spans of the prepared tokens are out of order.
+    InvalidPreparedTokenOrder {
+        error: PreparedTokenOrderError,
     },
     /// The cancellation flag stopped the parse. There is no tree and no syntax error.
     Interrupted,
@@ -771,6 +793,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredSyntaxErrorIndexVisitor {
 fn syntax_error_byte_start(error: &SyntaxError) -> usize {
     match error {
         SyntaxError::Parse { byte_start, .. } => *byte_start,
+        SyntaxError::InvalidPreparedTokenOrder(error) => error.byte_start,
         SyntaxError::NotImplemented | SyntaxError::Interrupted => 0,
     }
 }
@@ -819,9 +842,12 @@ impl ParseOptions {
 #[invariant(true)]
 #[invariant(::Parse => true)]
 #[invariant(::Interrupted => true)]
+#[invariant(::InvalidPreparedTokenOrder(_) => true)]
 pub enum SyntaxError {
     #[error("syntax parsing is not implemented yet")]
     NotImplemented,
+    #[error(transparent)]
+    InvalidPreparedTokenOrder(#[from] PreparedTokenOrderError),
     /// The cancellation flag stopped the parse. This is not a syntax error.
     #[error("computation interrupted")]
     Interrupted,
@@ -2330,6 +2356,29 @@ impl SyntaxError {
                     None,
                 )
             }
+            Self::InvalidPreparedTokenOrder(error) => {
+                let span = source_span_from_byte_offsets(
+                    source_id.clone(),
+                    source,
+                    error.byte_start,
+                    error.byte_start,
+                )
+                .or_else(|_| source_span_from_byte_offsets(source_id, source, 0, 0))
+                .expect("the start of a source string is a valid source span");
+                Diagnostic::new(
+                    DiagnosticSeverity::Error,
+                    DiagnosticPhase::Syntax,
+                    "syntax.invalid-prepared-token-order".to_owned(),
+                    error.to_string(),
+                    vec![DiagnosticLabel::new(
+                        span,
+                        "token is out of source order".to_owned(),
+                        true,
+                    )],
+                    Vec::new(),
+                    Some(error.token_index),
+                )
+            }
             Self::Parse {
                 kind,
                 byte_start,
@@ -2912,8 +2961,10 @@ pub fn parse_text(words: &[WordLike], options: &ParseOptions) -> Result<TextSynt
 
 /// A continuation query stopped before it reached the requested cut.
 #[invariant(true)]
+#[invariant(::InvalidPreparedTokenOrder(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContinuationError {
+    InvalidPreparedTokenOrder(PreparedTokenOrderError),
     TimedOut,
     RecoveryLimit,
     /// The cancellation flag stopped the query. This is not a recovery limit.
@@ -3034,18 +3085,19 @@ pub struct SyntaxWarningDisplay {
 }
 
 #[requires(!source_label.is_empty())]
-#[ensures(!ret.source_label.is_empty())]
+#[ensures(ret.as_ref().map_or(true, |display| !display.source_label.is_empty()))]
 pub fn syntax_warning_display(
     source_label: &str,
     source: &str,
     words: &[Token],
     warning: &SyntaxWarning,
-) -> SyntaxWarningDisplay {
+) -> Result<SyntaxWarningDisplay, PreparedTokenOrderError> {
+    grammar::validate_prepared_token_order(words)?;
     let (selection_start, selection_length) = warning_selection(warning);
     let (line, column) = char_offset_to_line_column(source, selection_start);
     let experimental_cmavo = experimental_cmavo_text(warning);
     let message = warning_message(warning);
-    new!(SyntaxWarningDisplay {
+    Ok(new!(SyntaxWarningDisplay {
         source_label: source_label.to_owned(),
         kind: warning.kind,
         message: message,
@@ -3055,7 +3107,7 @@ pub fn syntax_warning_display(
         selection_length: selection_length,
         experimental_cmavo: experimental_cmavo,
         context: warning_context(words, warning.anchor_index),
-    })
+    }))
 }
 
 #[requires(true)]
@@ -3364,10 +3416,11 @@ mod tests {
             "mi cusku lu do cadzu i do klama ni'o do tavla li'u ni'o ",
             "do cadzu",
         ));
-        let paragraphs = partition_syntax_text_units(&tokens, SyntaxTextUnitGranularity::Paragraph);
+        let paragraphs = partition_syntax_text_units(&tokens, SyntaxTextUnitGranularity::Paragraph)
+            .expect("ordered tokens");
         assert_eq!(paragraphs.len(), 3);
 
-        let structure = syntax_text_structure(&tokens);
+        let structure = syntax_text_structure(&tokens).expect("ordered tokens");
         assert_eq!(
             structure
                 .iter()
@@ -3388,8 +3441,56 @@ mod tests {
 
         let quoted_i = formal_tokens("mi klama zo i do cadzu ni'o do tavla");
         assert_eq!(
-            partition_syntax_text_units(&quoted_i, SyntaxTextUnitGranularity::Statement).len(),
+            partition_syntax_text_units(&quoted_i, SyntaxTextUnitGranularity::Statement)
+                .expect("ordered tokens")
+                .len(),
             2,
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn caller_built_token_streams_reject_decreasing_full_span_starts() {
+        let source = "mi viska lo ku lo ku";
+        let mut words =
+            jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+        words[2..].rotate_left(2);
+        let tokens = syntax_tokens(&words);
+        let options = ParseOptions::default();
+        let expected = PreparedTokenOrderError {
+            token_index: 4,
+            previous_byte_start: 18,
+            byte_start: 9,
+        };
+
+        assert_eq!(
+            generated_model::parse_text(&tokens, &options).unwrap_err(),
+            SyntaxError::InvalidPreparedTokenOrder(expected),
+        );
+        assert!(matches!(
+            parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
+                &tokens, source, &options
+            ).result.into_data(),
+            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) if error == expected,
+        ));
+        assert_eq!(
+            expected_continuations(&words, &options),
+            Err(ContinuationError::InvalidPreparedTokenOrder(expected)),
+        );
+        assert_eq!(
+            partition_syntax_text_units(&tokens, SyntaxTextUnitGranularity::Paragraph),
+            Err(expected),
+        );
+        assert_eq!(syntax_text_structure(&tokens), Err(expected));
+        let warning = SyntaxWarning::experimental_construct(
+            ExperimentalConstruct::ExperimentalEmptyPrenex,
+            0,
+            tokens[0].clone(),
+        );
+        assert_eq!(
+            syntax_warning_display("input", source, &tokens, &warning).unwrap_err(),
+            expected,
         );
     }
 
@@ -5328,6 +5429,7 @@ mod tests {
             data!(SyntaxRecoveryParse::Interrupted) => {
                 panic!("valid input must not be interrupted")
             }
+            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => panic!("{error}"),
         }
     }
 

@@ -21,6 +21,7 @@ use crate::{
 
 #[doc(hidden)]
 pub mod generated_model {
+    use crate::grammar::location::TokenLocation;
     use crate::tree::{SyntaxRecoveryItem as RecoveryTreeItem, WithFreeModifiers};
 
     use super::*;
@@ -6667,6 +6668,7 @@ pub mod generated_model {
         words: &[Token],
         options: &ParseOptions,
     ) -> Result<TextSyntax, crate::SyntaxError> {
+        crate::grammar::validate_prepared_token_order(words)?;
         parse_text_attempt(words, options)
             .result
             .map(|parsed| parsed.text)
@@ -6715,8 +6717,8 @@ pub mod generated_model {
         pub trace: Option<TraceReport>,
         pub unconsumed_directives: usize,
         pub recovery_directives: Vec<RecoveryDirective>,
-        pub effective_fail_token_indices: Vec<usize>,
-        pub completed_recovery_boundary_location: Option<usize>,
+        pub effective_fail_token_indices: Vec<TokenLocation>,
+        pub completed_recovery_boundary_location: Option<TokenLocation>,
         pub continuation_expectations: Vec<crate::SyntaxExpectation>,
     }
 
@@ -6724,7 +6726,7 @@ pub mod generated_model {
     pub(in crate::grammar) struct GeneratedRecoveryParseSession<'tokens> {
         memo_session: SyntaxRecoveryMemoSession<'tokens>,
         parser: BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>>,
-        continuation_sentinel_index: Option<usize>,
+        continuation_sentinel_index: Option<TokenLocation>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     }
 
@@ -6748,7 +6750,7 @@ pub mod generated_model {
         #[bityzba::ensures(ret.continuation_time_limit == continuation_time_limit)]
         pub(in crate::grammar) fn new_for_expected_continuations(
             entry: SyntaxParseEntry,
-            sentinel_index: usize,
+            sentinel_index: TokenLocation,
             continuation_time_limit: Option<ContinuationTimeLimit>,
         ) -> Self {
             Self {
@@ -6825,12 +6827,12 @@ pub mod generated_model {
         parse_text_detailed_tracked_attempt_inner(entry, words, options, None, None)
     }
 
-    #[bityzba::requires(sentinel_index < words.len())]
+    #[bityzba::requires(sentinel_index < TokenLocation::eof(words.len()))]
     #[bityzba::ensures(ret.result.is_err())]
     pub(in crate::grammar) fn parse_text_detailed_tracked_attempt_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
-        sentinel_index: usize,
+        sentinel_index: TokenLocation,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> GeneratedParsedTextDetailedAttempt {
         parse_text_detailed_tracked_attempt_inner(
@@ -6842,13 +6844,13 @@ pub mod generated_model {
         )
     }
 
-    #[bityzba::requires(continuation_sentinel_index.is_none_or(|index| index < words.len()))]
+    #[bityzba::requires(continuation_sentinel_index.is_none_or(|index| index < TokenLocation::eof(words.len())))]
     #[bityzba::ensures(continuation_sentinel_index.is_some() -> ret.result.is_err())]
     fn parse_text_detailed_tracked_attempt_inner(
         entry: SyntaxParseEntry,
         words: &[Token],
         options: &ParseOptions,
-        continuation_sentinel_index: Option<usize>,
+        continuation_sentinel_index: Option<TokenLocation>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> GeneratedParsedTextDetailedAttempt {
         let tokens = spanned_tokens(words);

@@ -10,6 +10,7 @@ use jbotci_morphology::{Cmavo, Selmaho, Word, WordKind, WordLike, WordLikeData};
 use super::{
     BoxedParser, ParserState, SpannedToken, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind,
     SyntaxParseError,
+    location::FailureSite,
     parser_core::{InputRef, Parser, RichReason, SimpleSpan, Spanned, custom},
 };
 use crate::{
@@ -156,6 +157,7 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
             }
             Some(word) => {
                 let span = input.token_span_since(&cursor);
+                let site = FailureSite::new(position, input.position());
                 input.rewind(checkpoint);
                 let byte_start = span.start;
                 let byte_end = span.end;
@@ -172,10 +174,11 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     Arc::clone(&expected),
                     new!(SyntaxFound::Token(word)),
                 )
-                .at_position(position))
+                .at_site(site))
             }
             None => {
                 let span = input.token_span_since(&cursor);
+                let site = FailureSite::new(position, input.position());
                 input.rewind(checkpoint);
                 let byte_start = span.start;
                 let byte_end = span.end;
@@ -192,7 +195,7 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     Arc::clone(&expected),
                     new!(SyntaxFound::EndOfInput),
                 )
-                .at_position(position))
+                .at_site(site))
             }
         }
     })

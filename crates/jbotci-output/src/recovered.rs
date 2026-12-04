@@ -186,6 +186,9 @@ pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
         ))
     })?;
     let (diagnostic_code, expected) = match error {
+        SyntaxError::InvalidPreparedTokenOrder(error) => {
+            return Err(OutputError::Recovery(error.to_string()));
+        }
         SyntaxError::NotImplemented => (
             "syntax.not-implemented".to_owned(),
             vec!["implemented syntax parser".to_owned()],
@@ -1519,6 +1522,10 @@ mod tests {
     #[ensures(!ret.0.is_empty() && ret.1.0 <= ret.1.1)]
     fn syntax_error_code_and_span(error: &SyntaxError) -> (&'static str, (usize, usize)) {
         match error {
+            SyntaxError::InvalidPreparedTokenOrder(error) => (
+                "syntax.invalid-prepared-token-order",
+                (error.byte_start, error.byte_start),
+            ),
             SyntaxError::NotImplemented => ("syntax.not-implemented", (0, 0)),
             SyntaxError::Interrupted => ("syntax.interrupted", (0, 0)),
             SyntaxError::Parse {

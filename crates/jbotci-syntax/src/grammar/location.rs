@@ -1,0 +1,65 @@
+use bityzba::{ensures, invariant, requires};
+
+use super::parser_core::SimpleSpan;
+
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct TokenLocation {
+    index: usize,
+}
+
+impl TokenLocation {
+    #[requires(index <= token_count)]
+    #[ensures(ret.index == index)]
+    pub(super) fn at_index(index: usize, token_count: usize) -> Self {
+        let _ = token_count;
+        Self { index }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.index == token_count)]
+    pub(super) fn eof(token_count: usize) -> Self {
+        Self { index: token_count }
+    }
+
+    #[requires(self.index < token_count)]
+    #[ensures(ret.index == self.index + 1)]
+    pub(super) fn next(self, token_count: usize) -> Self {
+        Self::at_index(self.index + 1, token_count)
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.index)]
+    pub(super) fn as_index(self) -> usize {
+        self.index
+    }
+}
+
+#[invariant(!rule.is_empty())]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct RuleInstance {
+    pub rule: &'static str,
+    pub start: TokenLocation,
+}
+
+#[invariant(at <= extent_end)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FailureSite {
+    pub at: TokenLocation,
+    pub extent_end: TokenLocation,
+}
+
+impl FailureSite {
+    #[requires(at <= extent_end)]
+    #[ensures(ret.at == at && ret.extent_end == extent_end)]
+    pub(super) fn new(at: TokenLocation, extent_end: TokenLocation) -> Self {
+        bityzba::new!(FailureSite { at, extent_end })
+    }
+}
+
+#[invariant(true)]
+pub(super) struct ProbeSuccess<O> {
+    pub value: O,
+    pub span: SimpleSpan,
+    pub end_location: TokenLocation,
+}

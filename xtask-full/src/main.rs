@@ -14913,6 +14913,9 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
                 FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
             }
         },
+        Err(SyntaxError::InvalidPreparedTokenOrder(error)) => {
+            FacetResult::failed(error.to_string())
+        }
         Err(SyntaxError::NotImplemented) => {
             FacetResult::failed("syntax parser returned NotImplemented")
         }
