@@ -2351,7 +2351,13 @@ mod tests {
             snapshot.completions_cancellable(cursor, &CompletionCancellationToken::new())
         });
         assert!(visits > 0, "a clear token reaches prefix recognition");
-        let _ = open;
+        assert!(
+            matches!(
+                open.as_data(),
+                data!(CompletionResult::Complete { items }) if !items.is_empty()
+            ),
+            "a clear token finishes prefix recognition"
+        );
         let cancellation = CompletionCancellationToken::new();
         cancellation.cancel();
 
