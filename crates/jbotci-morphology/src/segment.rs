@@ -10,6 +10,7 @@ use crate::{
 };
 
 mod phonotactics;
+pub mod rafsi;
 mod recognition_cache;
 pub use phonotactics::ConsonantPairClass;
 pub(crate) use phonotactics::{
@@ -977,23 +978,6 @@ pub(crate) fn parse_lujvo_parts_with_canonical_phonemes(
     let ranges = analyze_lujvo_part_ranges_chars(&shape_chars).ok()?;
     let parts = lujvo_ranges_to_parts(&canonical_chars, ranges.into_iter().collect())?;
     Vec1::try_from_vec(parts).ok()
-}
-
-#[requires(true)]
-#[ensures(ret.iter().all(|parts| !parts.is_empty()))]
-pub(crate) fn parse_cmevla_lujvo_part_candidates_with_canonical_phonemes(
-    shape_word: &str,
-    canonical_word: &str,
-) -> Vec<Vec<LujvoPart>> {
-    let shape_chars = text_chars(shape_word);
-    let canonical_chars = text_chars(canonical_word);
-    if shape_chars.len() != canonical_chars.len() {
-        return Vec::new();
-    }
-    analyze_cmevla_lujvo_part_range_candidates_chars(&shape_chars)
-        .into_iter()
-        .filter_map(|ranges| lujvo_ranges_to_parts(&canonical_chars, ranges))
-        .collect()
 }
 
 #[requires(true)]
@@ -3271,225 +3255,6 @@ fn lujvo_ranges_to_parts(chars: &[char], ranges: Vec<LujvoPartRange>) -> Option<
         .collect()
 }
 
-#[requires(true)]
-#[ensures(ret.iter().all(|ranges| !ranges.is_empty()))]
-fn analyze_cmevla_lujvo_part_range_candidates_chars(chars: &[char]) -> Vec<Vec<LujvoPartRange>> {
-    if chars.len() <= 3 || !chars.iter().all(|value| is_lujvo_char(*value)) {
-        return Vec::new();
-    }
-    let mut candidates = Vec::new();
-    collect_cmevla_lujvo_part_ranges_from(chars, 0, &mut Vec::new(), &mut candidates);
-    unique_cmevla_lujvo_part_range_candidates(candidates)
-}
-
-#[requires(candidates.iter().all(|ranges| !ranges.is_empty()))]
-#[ensures(ret.iter().all(|ranges| !ranges.is_empty()))]
-fn unique_cmevla_lujvo_part_range_candidates(
-    candidates: Vec<Vec<LujvoPartRange>>,
-) -> Vec<Vec<LujvoPartRange>> {
-    let mut unique = Vec::new();
-    for candidate in candidates {
-        if !unique.contains(&candidate) {
-            unique.push(candidate);
-        }
-    }
-    unique
-}
-
-#[requires(index <= chars.len())]
-#[requires(acc.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
-#[requires(out.iter().all(|ranges| !ranges.is_empty()))]
-#[ensures(out.iter().all(|ranges| !ranges.is_empty()))]
-fn collect_cmevla_lujvo_part_ranges_from(
-    chars: &[char],
-    index: usize,
-    acc: &mut Vec<LujvoPartRange>,
-    out: &mut Vec<Vec<LujvoPartRange>>,
-) {
-    if index == chars.len() {
-        if cmevla_lujvo_ranges_match_bonded(chars, acc) {
-            out.push(acc.clone());
-        }
-        return;
-    }
-
-    for ranges in cmevla_lujvo_range_candidates(chars, index, acc) {
-        let Some(next) = ranges.last().map(|range| range.end) else {
-            continue;
-        };
-        let previous_len = acc.len();
-        acc.extend(ranges);
-        collect_cmevla_lujvo_part_ranges_from(chars, next, acc, out);
-        acc.truncate(previous_len);
-    }
-}
-
-#[requires(index < chars.len())]
-#[requires(acc.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
-#[ensures(ret.iter().all(|ranges| !ranges.is_empty()))]
-fn cmevla_lujvo_range_candidates(
-    chars: &[char],
-    index: usize,
-    acc: &[LujvoPartRange],
-) -> Vec<Vec<LujvoPartRange>> {
-    let mut candidates = Vec::new();
-    if acc
-        .last()
-        .is_some_and(|range| range.kind == LujvoPartRangeKind::Rafsi)
-        && let Some(hyphen) = cmevla_lujvo_standalone_hyphen_range(chars, index)
-    {
-        candidates.push(vec![hyphen]);
-    }
-
-    candidates.extend(
-        cmevla_lujvo_cvv_rafsi_ends(chars, index)
-            .into_iter()
-            .map(|end| vec![LujvoPartRange::rafsi(index, end)]),
-    );
-
-    if let Some(ranges) = cmevla_lujvo_y_hyphenated_rafsi_ranges(chars, index) {
-        candidates.push(ranges);
-    }
-
-    if let Some(range) = cmevla_lujvo_final_long_vowel_range(chars, index) {
-        candidates.push(vec![range]);
-    }
-    if let Some(range) = cmevla_lujvo_final_long_consonant_range(chars, index) {
-        candidates.push(vec![range]);
-    }
-
-    if let Some(end) = cvc_rafsi_end(chars, index) {
-        candidates.push(vec![LujvoPartRange::rafsi(index, end)]);
-    }
-    if let Some(end) = ccv_rafsi_end(chars, index) {
-        candidates.push(vec![LujvoPartRange::rafsi(index, end)]);
-    }
-
-    candidates
-}
-
-#[requires(index <= chars.len())]
-#[ensures(ret.as_ref().is_none_or(|range| range.start == index && range.end > index && range.end <= chars.len()))]
-fn cmevla_lujvo_standalone_hyphen_range(chars: &[char], index: usize) -> Option<LujvoPartRange> {
-    rafsi_hyphen_end(chars, index)
-        .or_else(|| r_hyphen_end(chars, index))
-        .or_else(|| n_hyphen_end(chars, index))
-        .map(|end| LujvoPartRange::hyphen(index, end))
-}
-
-#[requires(index <= chars.len())]
-#[ensures(ret.iter().all(|end| *end > index && *end <= chars.len()))]
-fn cmevla_lujvo_cvv_rafsi_ends(chars: &[char], index: usize) -> Vec<usize> {
-    let mut ends = cvv_rafsi_base_ends(chars, index);
-    ends.sort_by_key(|end| (*end, *end - index));
-    ends
-}
-
-#[requires(index <= chars.len())]
-#[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-fn cmevla_lujvo_y_hyphenated_rafsi_ranges(
-    chars: &[char],
-    index: usize,
-) -> Option<Vec<LujvoPartRange>> {
-    long_rafsi_ends(chars, index)
-        .into_iter()
-        .chain(cvc_rafsi_end(chars, index))
-        .find_map(|base_end| {
-            rafsi_hyphen_end(chars, base_end).map(|end| {
-                vec![
-                    LujvoPartRange::rafsi(index, base_end),
-                    LujvoPartRange::hyphen(base_end, end),
-                ]
-            })
-        })
-}
-
-#[requires(index <= chars.len())]
-#[ensures(ret.as_ref().is_none_or(|range| range.start == index && range.end == chars.len()))]
-fn cmevla_lujvo_final_long_vowel_range(chars: &[char], index: usize) -> Option<LujvoPartRange> {
-    is_gismu_slice(chars, index, chars.len()).then_some(LujvoPartRange::rafsi(index, chars.len()))
-}
-
-#[requires(index <= chars.len())]
-#[ensures(ret.as_ref().is_none_or(|range| range.start == index && range.end == chars.len()))]
-fn cmevla_lujvo_final_long_consonant_range(chars: &[char], index: usize) -> Option<LujvoPartRange> {
-    long_rafsi_ends(chars, index)
-        .into_iter()
-        .any(|end| end == chars.len())
-        .then_some(LujvoPartRange::rafsi(index, chars.len()))
-}
-
-#[requires(ranges.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
-#[ensures(true)]
-fn cmevla_lujvo_ranges_match_bonded(chars: &[char], ranges: &[LujvoPartRange]) -> bool {
-    let rafsi_texts = cmevla_lujvo_rafsi_texts(chars, ranges);
-    if rafsi_texts.len() < 2 {
-        return false;
-    }
-    let Some(bonded) = crate::bond_rafsis(&rafsi_texts) else {
-        return false;
-    };
-    cmevla_lujvo_raw_ranges_match_bonded(chars, ranges, &bonded)
-}
-
-#[requires(ranges.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
-#[ensures(ret.iter().all(|text| !text.is_empty()))]
-fn cmevla_lujvo_rafsi_texts(chars: &[char], ranges: &[LujvoPartRange]) -> Vec<String> {
-    ranges
-        .iter()
-        .filter(|range| range.kind == LujvoPartRangeKind::Rafsi)
-        .map(|range| chars[range.start..range.end].iter().collect())
-        .collect()
-}
-
-/// Whether the written cmevla spells exactly what bonding its rafsi
-/// produces, so the split is the word's own composition rather than a
-/// phonotactically possible one.
-///
-/// The one licensed difference is the `r`/`n` bonding hyphen a lujvo would
-/// need before an `r`-initial rafsi: a cmevla ends in a consonant, so its
-/// shape already holds the word together and that hyphen may go unwritten.
-/// `bau` and `rok` bond as `bau` + `n` + `rok`, yet the written `baurok` is
-/// still those two rafsi. Everything else — including a plain chain such as
-/// `fek` + `lat` that needs no hyphen at all — must match the bonded
-/// spelling letter for letter.
-#[requires(ranges.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
-#[ensures(true)]
-fn cmevla_lujvo_raw_ranges_match_bonded(
-    chars: &[char],
-    ranges: &[LujvoPartRange],
-    bonded: &[String],
-) -> bool {
-    let mut range_index = 0;
-    for bonded_part in bonded {
-        if ranges
-            .get(range_index)
-            .is_some_and(|range| cmevla_lujvo_range_text_is(chars, range, bonded_part))
-        {
-            range_index += 1;
-            continue;
-        }
-        if crate::is_bonding_hyphen(bonded_part)
-            && ranges.get(range_index).is_some_and(|range| {
-                range.kind == LujvoPartRangeKind::Rafsi && chars.get(range.start) == Some(&'r')
-            })
-        {
-            continue;
-        }
-        return false;
-    }
-    range_index == ranges.len()
-}
-
-#[requires(range.start < range.end && range.end <= chars.len())]
-#[ensures(true)]
-fn cmevla_lujvo_range_text_is(chars: &[char], range: &LujvoPartRange, text: &str) -> bool {
-    chars[range.start..range.end]
-        .iter()
-        .copied()
-        .eq(text.chars())
-}
-
 #[requires(start < end && end <= chars.len())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
@@ -4384,6 +4149,15 @@ fn extended_rafsi_ends_until_with_cache(
     for base_end in fuhivla_rafsi_base_ends_until_with_cache(chars, index, end, cache) {
         if let Some(next) = rafsi_hyphen_end(chars, base_end)
             && next <= end
+            && rafsi::recognize_fuhivla_rafsi_at(
+                chars,
+                index,
+                base_end,
+                next,
+                end,
+                rafsi::RafsiStressEvidence::UnstressedRule,
+                cache,
+            )
         {
             ends.push(next);
         }
@@ -4395,11 +4169,18 @@ fn extended_rafsi_ends_until_with_cache(
             .iter()
             .copied()
         {
-            if chars[index..base_end].iter().any(|value| is_y(*value)) {
-                continue;
-            }
             if let Some(next) = hy_rafsi_hyphen_end(chars, base_end)
                 && next <= end
+                && base_end > index
+                && rafsi::recognize_brivla_rafsi_at(
+                    chars,
+                    index,
+                    base_end,
+                    next,
+                    end,
+                    rafsi::RafsiStressEvidence::UnstressedRule,
+                    cache,
+                )
             {
                 ends.push(next);
             }
@@ -4634,7 +4415,15 @@ pub(crate) fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
     }
     let chars = stem.chars().chain(std::iter::once('y')).collect::<Vec<_>>();
     let mut cache = MorphologyRecognitionCache::new(chars.len());
-    fuhivla_rafsi_base_slice_with_cache(&chars, 0, chars.len() - 1, chars.len(), &mut cache)
+    rafsi::recognize_fuhivla_rafsi_at(
+        &chars,
+        0,
+        chars.len() - 1,
+        chars.len(),
+        chars.len(),
+        rafsi::RafsiStressEvidence::UnstressedRule,
+        &mut cache,
+    )
 }
 
 /// Return whether a vowel-final head is a fu'ivla rafsi before `'y`.
@@ -4676,10 +4465,15 @@ pub(crate) fn is_fuhivla_rafsi_head_before_apostrophe_y(head: &str) -> bool {
         return false;
     }
     let mut cache = MorphologyRecognitionCache::new(chars.len());
-    brivla_head_ends_until_with_cache(&chars, 0, chars.len(), chars.len(), &mut cache)
-        .iter()
-        .any(|end| *end == head_end)
-        && hy_rafsi_hyphen_end(&chars, head_end) == Some(chars.len())
+    rafsi::recognize_brivla_rafsi_at(
+        &chars,
+        0,
+        head_end,
+        chars.len(),
+        chars.len(),
+        rafsi::RafsiStressEvidence::UnstressedRule,
+        &mut cache,
+    )
 }
 
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
@@ -6481,7 +6275,7 @@ fn syllable_ends(
     ends
 }
 
-/// Both syllable flags at one index.
+/// Syllable and coda flags at one index.
 ///
 /// The sentinel at `end` is `(false, false)`. A consonant whose next character
 /// is inside the span and whose onset check fails depends on the next index.
@@ -6491,7 +6285,8 @@ fn syllable_ends(
 #[derive(Clone, Copy, Debug)]
 struct SyllableFlags {
     starts_any: bool,
-    coda_takes_next: bool,
+    coda_before_syllable: bool,
+    has_nonempty_coda: bool,
 }
 
 #[requires(index <= lookahead_end && lookahead_end <= chars.len())]
@@ -6501,7 +6296,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
     if index >= end {
         return SyllableFlags {
             starts_any: false,
-            coda_takes_next: false,
+            coda_before_syllable: false,
+            has_nonempty_coda: false,
         };
     }
     let mut pending = Vec::new();
@@ -6510,7 +6306,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
         if cursor >= end {
             break SyllableFlags {
                 starts_any: false,
-                coda_takes_next: false,
+                coda_before_syllable: false,
+                has_nonempty_coda: false,
             };
         }
         recognition_cache::note_syllable_step();
@@ -6520,7 +6317,8 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
         if !consonant || onset || !next_inside {
             break SyllableFlags {
                 starts_any: onset,
-                coda_takes_next: false,
+                coda_before_syllable: false,
+                has_nonempty_coda: coda_reaches_pause(chars, cursor, end),
             };
         }
         pending.push(cursor);
@@ -6529,11 +6327,13 @@ fn syllable_flags_at(chars: &[char], index: usize, lookahead_end: usize) -> Syll
     let mut next_flags = terminal;
     for source in pending.into_iter().rev() {
         let next_is_syllabic = is_syllabic(chars[source + 1]);
-        let consonantal = next_is_syllabic && next_flags.coda_takes_next;
+        let consonantal = next_is_syllabic && next_flags.has_nonempty_coda;
         let starts_any = consonantal;
         next_flags = SyllableFlags {
             starts_any: starts_any,
-            coda_takes_next: !starts_any && next_flags.starts_any,
+            coda_before_syllable: !starts_any && next_flags.starts_any,
+            has_nonempty_coda: (!starts_any && next_flags.starts_any)
+                || coda_reaches_pause(chars, source, end),
         };
     }
     next_flags
@@ -6555,15 +6355,21 @@ fn consonantal_syllable_ends(
     {
         return Vec::new();
     }
-    // consonantal_syllable <- consonant &syllabic coda
-    // `coda_ends(index + 1)` is `[index + 1]` plus maybe `[index + 2]`.
-    // The filter keeps only the second of those. The coda consonant stays in
-    // the span. `&any_syllable` reads to `lookahead_end`, so a later `y`
-    // nucleus still counts.
-    if index + 2 <= span_end && syllable_flags_at(chars, index + 1, lookahead_end).coda_takes_next {
-        vec![index + 2]
-    } else {
-        Vec::new()
+    // The final coda can contain two consonants. Its boundary remains the
+    // real pause, even when this production has a shorter consumption span.
+    coda_ends(chars, index + 1, span_end, lookahead_end)
+        .into_iter()
+        .filter(|end| *end > index + 1)
+        .collect()
+}
+
+#[requires(index <= end && end <= chars.len())]
+#[ensures(true)]
+fn coda_reaches_pause(chars: &[char], index: usize, end: usize) -> bool {
+    match &chars[index..end] {
+        [consonant] => is_consonant(*consonant),
+        [syllabic, consonant] => is_syllabic(*syllabic) && is_consonant(*consonant),
+        _ => false,
     }
 }
 
@@ -6574,8 +6380,13 @@ fn coda_ends(chars: &[char], index: usize, span_end: usize, lookahead_end: usize
     ends.push(index);
     // coda <- !any_syllable consonant &any_syllable / syllabic? consonant? &pause
     // The consonant stays in the span. Both syllable tests read to the lookahead.
-    if index < span_end && syllable_flags_at(chars, index, lookahead_end).coda_takes_next {
+    if index < span_end && syllable_flags_at(chars, index, lookahead_end).coda_before_syllable {
         ends.push(index + 1);
+    }
+    // BPFK coda-before-pause: [syllabic] consonant &pause.
+    // Name contexts need this branch for the real suffix's stress test.
+    if span_end == lookahead_end && coda_reaches_pause(chars, index, lookahead_end) {
+        ends.push(lookahead_end);
     }
     ends
 }
@@ -9176,7 +8987,10 @@ mod tests {
     #[ensures(true)]
     fn coda_scan_matches_the_old_recurrence_and_stays_linear() {
         for length in 1..=14 {
-            let chars = vec!['l'; length];
+            // The old recurrence omits codas before a pause. Compare its
+            // medial rule on a run that ends in a vowel-bearing syllable.
+            let mut chars = vec!['l'; length];
+            chars.push('a');
             let (old_ends, old_calls, old_starts) = legacy_coda_ends(&chars, 0, chars.len());
             let start_steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             assert_eq!(
@@ -9215,6 +9029,24 @@ mod tests {
         assert_eq!(ends.first().copied(), Some(0));
         assert!(ends.len() <= 2, "{ends:?}");
         assert!(steps.get() <= chars.len() as u64, "steps={}", steps.get());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn coda_before_pause_uses_the_actual_boundary() {
+        // BPFK coda-before-pause permits one consonant or a syllabic
+        // consonant followed by another consonant. A medial span is not a pause.
+        for (text, expected) in [("m", vec![0, 1]), ("rm", vec![0, 2]), ("jr", vec![0])] {
+            let chars = text.chars().collect::<Vec<_>>();
+            assert_eq!(
+                coda_ends(&chars, 0, chars.len(), chars.len()),
+                expected,
+                "{text}"
+            );
+        }
+        let chars = "rmklama".chars().collect::<Vec<_>>();
+        assert!(!coda_ends(&chars, 0, 2, chars.len()).contains(&2));
     }
 
     #[test]

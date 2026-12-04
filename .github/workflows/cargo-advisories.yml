@@ -30,7 +30,7 @@ jobs:
         id: diff
         run: |
           git rev-parse HEAD^1 HEAD
-          if git diff --quiet --no-renames HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.lock'; then
+          if git diff --quiet --no-renames HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.lock' osv-scanner.toml; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             code=$?

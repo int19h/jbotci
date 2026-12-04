@@ -1850,7 +1850,11 @@ mod bounded_output_tests {
                 )
                 .unwrap(),
                 ipa_morphology_text_with_limit(&words, source, unlimited).unwrap(),
-                raw_with_limit(&words, raw_indent, unlimited).unwrap(),
+                if raw_indent == Some(Indentation::compact()) {
+                    format!("{words:?}\n")
+                } else {
+                    format!("{words:#?}\n")
+                },
             ];
             for (format, expected) in outputs.iter().enumerate() {
                 for bytes in [expected.len() - 1, expected.len()] {

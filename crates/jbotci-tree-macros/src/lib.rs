@@ -2,6 +2,7 @@
 
 extern crate proc_macro;
 
+mod pretty_debug;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,17 @@ use syn::{
 pub fn tree_model(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as syn::File);
     expand_tree_model(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Generate pretty Debug from the declaration's original fields.
+#[requires(true)]
+#[ensures(true)]
+#[proc_macro_derive(PrettyDebug)]
+pub fn derive_pretty_debug(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::DeriveInput);
+    pretty_debug::derive(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
@@ -47,8 +59,13 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
     let wrapper_impls = wrapper_trait_impls(false, options.generate_with_free_modifiers);
     let valid_state_impls = valid_field_state_impls(&items)?;
     let valid_module = valid_module(&items);
+    let debug_impls = if options.generate_pretty_debug {
+        pretty_debug::implementations(&items)?
+    } else {
+        quote!()
+    };
     let recovered_module = if options.generate_recovered {
-        recovered_module(&items, &node_names, &aliases)?
+        recovered_module(&items, &node_names, &aliases, options.generate_pretty_debug)?
     } else {
         quote!()
     };
@@ -119,12 +136,14 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
         #atom_impls
         #trait_impls
         #valid_state_impls
+        #debug_impls
     })
 }
 
 #[invariant(true)]
 struct TreeModelOptions {
     generate_recovered: bool,
+    generate_pretty_debug: bool,
     generate_view: bool,
     generate_with_free_modifiers: bool,
 }
@@ -133,6 +152,7 @@ struct TreeModelOptions {
 #[ensures(true)]
 fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     let mut generate_recovered = false;
+    let mut generate_pretty_debug = false;
     let mut generate_view = false;
     let mut generate_with_free_modifiers = false;
     for attr in attrs {
@@ -144,6 +164,14 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_recovered = true;
+        } else if attr.path().is_ident("tree_pretty_debug") {
+            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "tree_pretty_debug does not take arguments",
+                ));
+            }
+            generate_pretty_debug = true;
         } else if attr.path().is_ident("tree_view") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
@@ -163,7 +191,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
         } else {
             return Err(syn::Error::new_spanned(
                 attr,
-                "tree_model! accepts only the inner attributes `#![tree_recovered]` and `#![tree_with_free_modifiers]`",
+                "unrecognized tree_model! inner attribute: expected tree_recovered, tree_pretty_debug, tree_view, or tree_with_free_modifiers",
             ));
         }
     }
@@ -175,6 +203,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     }
     Ok(TreeModelOptions {
         generate_recovered,
+        generate_pretty_debug,
         generate_view,
         generate_with_free_modifiers,
     })
@@ -208,6 +237,7 @@ fn recovered_module(
     items: &[Item],
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    generate_pretty_debug: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let mut recovered_items = recovered_items(items, node_names, aliases)?;
     let recovered_aliases = collect_type_aliases(&recovered_items);
@@ -225,7 +255,13 @@ fn recovered_module(
     let trait_impls = tree_node_trait_impls(&recovered_items, node_names)?;
     let atom_impls = atom_trait_impls(&recovered_atom_types);
     let wrapper_impls = wrapper_trait_impls(true, has_with_free_modifiers);
-    let with_free_modifiers = recovered_with_free_modifiers(has_with_free_modifiers);
+    let with_free_modifiers =
+        recovered_with_free_modifiers(has_with_free_modifiers, generate_pretty_debug);
+    let debug_impls = if generate_pretty_debug {
+        pretty_debug::implementations(&recovered_items)?
+    } else {
+        quote!()
+    };
     let conversion_impls =
         recovered_conversion_impls(&recovered_items, items, node_names, aliases)?;
     let state_impls = recovered_field_state_impls(
@@ -302,6 +338,7 @@ fn recovered_module(
             #trait_impls
             #state_impls
             #conversion_impls
+            #debug_impls
         }
     })
 }
@@ -821,10 +858,14 @@ fn is_wrapper_ident(ident: &Ident) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn recovered_with_free_modifiers(emit: bool) -> proc_macro2::TokenStream {
+fn recovered_with_free_modifiers(
+    emit: bool,
+    generate_pretty_debug: bool,
+) -> proc_macro2::TokenStream {
     if !emit {
         return quote!();
     }
+    let pretty_debug = generate_pretty_debug.then(|| quote!(#[derive(::jbotci_tree::PrettyDebug)]));
     quote! {
         // `WithFreeModifiers` and `FreeModifierSyntax` are jbotci syntax-model
         // conventions used by generated recovered syntax trees.
@@ -834,6 +875,7 @@ fn recovered_with_free_modifiers(emit: bool) -> proc_macro2::TokenStream {
         // its nodes has to be able to share this sequence too; it is carried by
         // every word in the tree. The default keeps every existing
         // single-argument use compiling unchanged.
+        #pretty_debug
         #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
         pub struct WithFreeModifiers<T, F = Recovered<FreeModifierSyntax>> {
             pub value: T,
@@ -1597,7 +1639,7 @@ fn recovered_enum_from_valid_impl(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
-    let uses_data_patterns = enum_uses_data_patterns(item);
+    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -2587,7 +2629,7 @@ fn node_ref_struct_from_impl(item: &ItemStruct) -> proc_macro2::TokenStream {
 #[ensures(true)]
 fn node_ref_enum_from_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
-    let uses_data_patterns = enum_uses_data_patterns(item);
+    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -3606,7 +3648,7 @@ fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::Token
 fn walk_enum_functions(item: &ItemEnum) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let enum_ident = &item.ident;
     let enum_function = walk_function_ident_for_type(enum_ident);
-    let uses_data_patterns = enum_uses_data_patterns(item);
+    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
     let enum_arms = item
         .variants
         .iter()
@@ -4179,7 +4221,7 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
 #[ensures(true)]
 fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
-    let uses_data_patterns = enum_uses_data_patterns(item);
+    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -4375,8 +4417,8 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_uses_data_patterns(item: &ItemEnum) -> bool {
-    item.attrs
+fn enum_uses_data_patterns(attrs: &[Attribute]) -> bool {
+    attrs
         .iter()
         .filter(|attr| {
             attr.path().is_ident("invariant") || attr.path().is_ident("expensive_invariant")

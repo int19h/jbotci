@@ -19,7 +19,8 @@ use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
-pub use jbotci_tree_macros::tree_model;
+pub use jbotci_tree_macros::{PrettyDebug, tree_model};
+pub mod pretty_debug;
 pub mod view;
 
 /// Reserve for one recursive tree edge in debug builds (see [`with_tree_stack`]).
@@ -122,7 +123,7 @@ pub fn with_tree_stack_unit(mut body: impl FnMut()) {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chain<E, Links> {
     pub first: E,
     pub links: Links,
@@ -271,7 +272,7 @@ fn zero_width_missing_marker(item: &impl RecoveryItemState) -> Option<MissingRec
 #[invariant(::Valid(_) => true)]
 #[invariant(::Error(_) => true)]
 #[invariant(::Prefix(_) => true)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum Recovered<T, E> {
     Valid(Box<T>),
@@ -283,7 +284,7 @@ pub enum Recovered<T, E> {
 ///
 /// The non-empty error-list invariant is encoded by `Vec1`.
 #[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveredPrefix<T, E> {
     pub errors: Vec1<E>,
     pub value: Box<T>,

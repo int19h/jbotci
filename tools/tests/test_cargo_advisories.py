@@ -101,7 +101,7 @@ class AdvisoryPolicyTests(unittest.TestCase):
         return {**issue, "body": payload["body"], "user": {"login": "github-actions[bot]"}}
 
     def test_checked_in_exceptions_use_the_policy_schema(self):
-        gate.read_exceptions(REPOSITORY_ROOT / "osv-scanner.toml")
+        gate.read_exceptions(REPOSITORY_ROOT / gate.EXCEPTION_FILE)
 
     def test_clean_scan_does_not_create_an_issue(self):
         with patch.object(gate, "gh_api", return_value=[[]]) as api:
@@ -305,7 +305,7 @@ class AdvisoryWorkflowTests(unittest.TestCase):
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
 
-    def test_every_pr_event_can_run_the_gate_when_lockfiles_change(self):
+    def test_every_pr_event_can_run_the_gate_when_scan_inputs_change(self):
         self.assertEqual(set(self.jobs), {"advisory-gate", "daily-advisories"})
         self.assertEqual(self.gate["name"], "Cargo advisory gate")
         self.assertEqual(self.gate["if"], "github.event_name == 'pull_request'")
@@ -327,10 +327,13 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             ],
         )
 
-    def test_detector_and_scanner_use_the_same_lockfile_pathspec(self):
+    def test_detector_pathspec_matches_the_scan_inputs(self):
         diff_line = next(line for line in self.diff["run"].splitlines() if line.startswith("if git diff "))
         arguments = shlex.split(diff_line.removeprefix("if ").removesuffix("; then"))
-        self.assertEqual(tuple(arguments[arguments.index("--") + 1:]), gate.CARGO_LOCKFILE_PATHSPEC)
+        self.assertEqual(
+            tuple(arguments[arguments.index("--") + 1:]),
+            (*gate.CARGO_LOCKFILE_PATHSPEC, str(gate.EXCEPTION_FILE)),
+        )
 
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
@@ -359,6 +362,7 @@ class AdvisoryWorkflowTests(unittest.TestCase):
     def make_base(self, root):
         self.git(root, "init", "--initial-branch=main")
         (root / "Cargo.lock").write_text("base lock", encoding="utf-8")
+        (root / "osv-scanner.toml").write_text("# Base exceptions\n", encoding="utf-8")
         self.git(root, "add", ".")
         self.git(root, "commit", "-m", "Base")
 
@@ -387,8 +391,14 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / "output").exists())
 
-    def test_lockfile_diff_uses_the_pr_merge_base_side(self):
-        for relative in ("README.md", "Cargo.lock", "vendor/wrapped/Cargo.lock"):
+    def test_scan_input_diff_uses_the_pr_merge_base_side(self):
+        for relative, expected in (
+            ("README.md", "false"),
+            ("vendor/wrapped/osv-scanner.toml", "false"),
+            ("Cargo.lock", "true"),
+            ("vendor/wrapped/Cargo.lock", "true"),
+            ("osv-scanner.toml", "true"),
+        ):
             with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 self.make_base(root)
@@ -399,30 +409,31 @@ class AdvisoryWorkflowTests(unittest.TestCase):
                 self.git(root, "add", ".")
                 self.git(root, "commit", "-m", "PR")
                 self.git(root, "checkout", "main")
-                if relative == "README.md":
+                if expected == "false":
                     (root / "Cargo.lock").write_text("main lock update", encoding="utf-8")
-                    self.git(root, "commit", "-am", "Change lock on main only")
+                    (root / "osv-scanner.toml").write_text("# Main exceptions\n", encoding="utf-8")
+                    self.git(root, "commit", "-am", "Change scan inputs on main only")
                 self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", "pr")
 
-                expected = "false" if relative == "README.md" else "true"
                 self.assertEqual(self.changed(root), f"changed={expected}\n")
 
     def test_retargeting_same_pr_head_rechecks_the_new_base(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.make_base(root)
-            self.git(root, "checkout", "-b", "dependency")
-            (root / "Cargo.lock").write_text("dependency lock update", encoding="utf-8")
-            self.git(root, "commit", "-am", "Update dependencies")
-            self.git(root, "checkout", "-b", "pr")
-            (root / "README.md").write_text("child PR", encoding="utf-8")
-            self.git(root, "add", "README.md")
-            self.git(root, "commit", "-m", "Child PR")
-            head = self.git(root, "rev-parse", "pr")
+        for relative in ("Cargo.lock", "osv-scanner.toml"):
+            with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.make_base(root)
+                self.git(root, "checkout", "-b", "dependency")
+                (root / relative).write_text("# Updated scan input\n", encoding="utf-8")
+                self.git(root, "commit", "-am", "Change scan input")
+                self.git(root, "checkout", "-b", "pr")
+                (root / "README.md").write_text("child PR", encoding="utf-8")
+                self.git(root, "add", "README.md")
+                self.git(root, "commit", "-m", "Child PR")
+                head = self.git(root, "rev-parse", "pr")
 
-            for base, expected in (("dependency", "false"), ("main", "true")):
-                with self.subTest(base=base):
-                    self.git(root, "checkout", "--detach", base)
-                    self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", head)
-                    self.assertEqual(self.git(root, "rev-parse", "HEAD^2"), head)
-                    self.assertEqual(self.changed(root), f"changed={expected}\n")
+                for base, expected in (("dependency", "false"), ("main", "true")):
+                    with self.subTest(base=base):
+                        self.git(root, "checkout", "--detach", base)
+                        self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", head)
+                        self.assertEqual(self.git(root, "rev-parse", "HEAD^2"), head)
+                        self.assertEqual(self.changed(root), f"changed={expected}\n")

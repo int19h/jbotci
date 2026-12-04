@@ -22,7 +22,7 @@ use jbotci_dictionary::{
     normalize_lookup_query, universal_gismu_rafsi_forms,
 };
 use jbotci_interrupt::CancellationToken;
-use jbotci_jvozba::decompose_lujvo_like;
+use jbotci_jvozba::{LujvoDecompositionOrigin, decompose_lujvo_like};
 use jbotci_morphology::possible_short_rafsi_forms;
 use jbotci_phonetic::{
     IpaSegmentId, IpaTokenSequenceView, PronunciationTargetId, PronunciationTargetSequenceView,
@@ -532,7 +532,11 @@ fn leak_sound_index(entries: &[GeneratedSoundEntry]) -> &'static [DictionarySoun
 /// decides; the Lensisku word type is an editorial classification and does
 /// not get a second vote. A cmevla built from rafsi therefore lands in the
 /// index alongside a lujvo, and a word that does not decompose stays out of
-/// it whatever it is classified as.
+/// it whatever it is classified as. One index-only rule applies on top:
+/// a cmevla split enters the index only when every rafsi in it names a
+/// word, so a name that merely splits into a pinned stem and a rafsi
+/// (`boldymor` into `bold` and `mor`) stays out, even though jvozba
+/// accepts such a split for a cmevla given as an input.
 #[requires(true)]
 #[ensures(true)]
 fn build_lujvo_index(dictionary: &Dictionary<'static>) -> Vec<GeneratedLujvoEntry> {
@@ -546,8 +550,17 @@ fn build_lujvo_index(dictionary: &Dictionary<'static>) -> Vec<GeneratedLujvoEntr
                 entry.word,
                 &jbotci_interrupt::CancellationToken::never(),
             )
-            .expect("dictionary build is not cancelled")?
-            .into_data();
+            .expect("dictionary build is not cancelled")?;
+            if decomposition.origin == LujvoDecompositionOrigin::Cmevla
+                && decomposition
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.kind.is_rafsi())
+                    .any(|segment| segment.sources.is_empty())
+            {
+                return None;
+            }
+            let decomposition = decomposition.into_data();
             Some(GeneratedLujvoEntry {
                 entry_index: EntryIndex(index),
                 segments: decomposition

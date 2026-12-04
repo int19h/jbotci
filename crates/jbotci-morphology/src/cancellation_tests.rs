@@ -60,14 +60,14 @@ fn cancellation_stops_a_long_brivla_and_is_not_an_invalid_word() {
     );
 }
 
-/// Copies of `zbasu` before the closing `y` in the slow-loop test.
+/// Copies of `zbasu` before the closing `y` in the mid-loop test.
 ///
-/// Release time of strict segmentation of this input with a clear token
-/// is 87.67 s. The test trips at check 1,000, inside the word-start
-/// search, and does not repeat the clear-token run.
+/// 700 copies plus `y` are 3,501 letters. Each letter is one word end.
+/// The cmevla scan visits one end after each cancellation poll. A missing
+/// poll visits every end. 3,501 ends exceed `SLOW_LOOP_TRIP`, so the
+/// visit budget fails.
 const SLOW_ZBASU_COPIES: usize = 700;
 const SLOW_LOOP_TRIP: usize = 1_000;
-const SLOW_LOOP_BOUND: Duration = Duration::from_secs(10);
 
 #[test]
 #[requires(true)]
@@ -113,18 +113,14 @@ fn a_late_trip_stops_one_lexical_word_after_recognition() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn a_mid_loop_trip_stops_a_long_brivla_quickly() {
+fn a_mid_loop_trip_stops_a_long_brivla() {
     let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-    let started = Instant::now();
     let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
     let options = MorphologyOptions::default().with_cancellation(&token);
-    let segmentation =
-        super::segment_words_with_modifiers_with_options_and_source_id(&input, &options, None);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < SLOW_LOOP_BOUND,
-        "morphology kept running for {elapsed:?}; a missing loop check runs the whole word"
-    );
+    let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+        super::segment_words_with_modifiers_with_options_and_source_id(&input, &options, None)
+    });
+    assert!(visits > 0, "the query must reach the boundary scan");
     assert!(
         segmentation.is_err_and(|error| error.is_interrupted()),
         "the early trip must be an interrupt, not an invalid word"

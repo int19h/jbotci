@@ -359,7 +359,7 @@ thread_local! {
 #[cfg(feature = "continuation_test_clock")]
 #[requires(true)]
 #[ensures(true)]
-fn continuation_test_elapsed() -> Option<Duration> {
+pub(crate) fn continuation_test_elapsed() -> Option<Duration> {
     CONTINUATION_TEST_ELAPSED.with(|cell| cell.get())
 }
 
@@ -373,7 +373,8 @@ fn continuation_test_elapsed() -> Option<Duration> {
 /// Store the test elapsed time and return the previous value.
 #[cfg(feature = "continuation_test_clock")]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(continuation_test_elapsed() == elapsed)]
+#[ensures(ret == old(continuation_test_elapsed()))]
 pub(crate) fn replace_continuation_test_elapsed(elapsed: Option<Duration>) -> Option<Duration> {
     CONTINUATION_TEST_ELAPSED.with(|cell| cell.replace(elapsed))
 }
@@ -403,6 +404,42 @@ enum ParseStop {
     Cancelled,
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARSE_STOP_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+#[invariant(true)]
+struct RestoreParseStopBudget {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for RestoreParseStopBudget {
+    #[requires(true)]
+    #[ensures(PARSE_STOP_BUDGET.with(|remaining| remaining.get() == self.previous))]
+    fn drop(&mut self) {
+        PARSE_STOP_BUDGET.with(|remaining| remaining.set(self.previous));
+    }
+}
+
+/// Run one test with a limit on parser checks that continue.
+/// Return the result and the number of checks that continued.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.1 <= limit)]
+#[ensures(PARSE_STOP_BUDGET.with(Cell::get) == old(PARSE_STOP_BUDGET.with(Cell::get)))]
+pub(crate) fn with_parse_stop_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+    let previous = PARSE_STOP_BUDGET.with(|remaining| remaining.replace(Some(limit)));
+    let _restore = RestoreParseStopBudget { previous };
+    let result = run();
+    let remaining = PARSE_STOP_BUDGET
+        .with(|remaining| remaining.get())
+        .expect("the parse-stop budget is set for the test");
+    (result, limit - remaining)
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn parse_stop(
@@ -413,15 +450,30 @@ fn parse_stop(
     // `is_some_and` does not read the clock when no completion limit is armed.
     // A server parse passes None, so this stays one acquire load.
     let timed_out = time_limit.is_some_and(ContinuationTimeLimit::exhausted);
-    if timed_out {
-        // Completion keeps its existing timeout when the flag and the clock
-        // both say stop.
+    // Completion keeps its existing timeout when the flag and the clock
+    // both say stop.
+    let stop = if timed_out {
         ParseStop::TimeLimit
     } else if cancelled {
         ParseStop::Cancelled
     } else {
         ParseStop::Continue
+    };
+    // Count a continuation after the poll that guards it. A missing poll
+    // keeps returning Continue, and an installed test budget then fails.
+    #[cfg(test)]
+    if matches!(stop, ParseStop::Continue) {
+        PARSE_STOP_BUDGET.with(|budget| {
+            if let Some(remaining) = budget.get() {
+                budget.set(Some(
+                    remaining
+                        .checked_sub(1)
+                        .expect("parse stop budget exceeded"),
+                ));
+            }
+        });
     }
+    stop
 }
 
 /// Record a stop and report whether the caller should leave its loop.
@@ -5094,22 +5146,21 @@ fn note_syntax_memo_store() {
     SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// Return recovery trials and recovery-memo stores since the last read, then reset both to zero.
+/// Return work since the last read and reset the counts to zero.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
-#[ensures(true)]
-pub(crate) fn take_recovery_work() -> (u64, u64) {
-    let trials = RECOVERY_TRIALS.with(|count| count.replace(0));
-    let stores = RECOVERY_MEMO_STORES.with(|count| count.replace(0));
-    (trials, stores)
-}
-
-/// Return syntax-memo stores since the last read, then reset the count to zero.
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn take_syntax_memo_stores() -> u64 {
-    SYNTAX_MEMO_STORES.with(|count| count.replace(0))
+#[ensures(ret.trials == old(RECOVERY_TRIALS.with(Cell::get)))]
+#[ensures(ret.recovery_memo_stores == old(RECOVERY_MEMO_STORES.with(Cell::get)))]
+#[ensures(ret.syntax_memo_stores == old(SYNTAX_MEMO_STORES.with(Cell::get)))]
+#[ensures(RECOVERY_TRIALS.with(Cell::get) == 0)]
+#[ensures(RECOVERY_MEMO_STORES.with(Cell::get) == 0)]
+#[ensures(SYNTAX_MEMO_STORES.with(Cell::get) == 0)]
+pub fn take_parser_work() -> crate::ParserWork {
+    new!(crate::ParserWork {
+        trials: RECOVERY_TRIALS.with(|count| count.replace(0)),
+        recovery_memo_stores: RECOVERY_MEMO_STORES.with(|count| count.replace(0)),
+        syntax_memo_stores: SYNTAX_MEMO_STORES.with(|count| count.replace(0)),
+    })
 }
 
 #[requires(!trial_directives.is_empty())]

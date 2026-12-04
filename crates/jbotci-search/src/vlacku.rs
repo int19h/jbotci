@@ -1748,7 +1748,8 @@ thread_local! {
 /// Return similarity tables started since the last read, then reset to zero.
 #[cfg(test)]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == old(SOUND_RANK_TABLES.with(std::cell::Cell::get)))]
+#[ensures(SOUND_RANK_TABLES.with(std::cell::Cell::get) == 0)]
 fn take_sound_rank_tables() -> usize {
     SOUND_RANK_TABLES.with(|tables| tables.replace(0))
 }
@@ -2382,12 +2383,14 @@ fn decompose_query<'a>(
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
             | JvozbaError::FinalConsonant { .. }
             | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
             | JvozbaError::AmbiguousFuivlaRafsi { .. }
             | JvozbaError::LujvoPartWithoutSource { .. }
             | JvozbaError::TooMuchWork { .. }
             | JvozbaError::CouldNotBuildLujvo
-            | JvozbaError::CouldNotBuildCompound),
+            | JvozbaError::CouldNotBuildCompound
+            | JvozbaError::NameStemAtLujvoEnd { .. }),
         ) => {
             unreachable!("vlacku lujvo decomposition failed without the cancellation flag: {error}")
         }
@@ -2852,8 +2855,6 @@ fn is_lojban_vowel(value: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
     use bityzba::requires;
     use jbotci_dictionary::{
@@ -2863,6 +2864,7 @@ mod tests {
     use jbotci_interrupt::assert_exit_check;
     use jbotci_morphology::{
         is_period_character, is_separator_character, segment_words_with_modifiers,
+        with_cmevla_boundary_budget,
     };
 
     #[requires(true)]
@@ -6087,6 +6089,50 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn name_search_retains_the_pinned_final_borrowing_source() {
+        use jbotci_jvozba::{JvozbaInput, JvozbaMode, build_best_jvozba_detailed};
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { decompose_lujvo: true });
+        for left in ["sel", "spageti"] {
+            let built = build_best_jvozba_detailed(
+                JvozbaMode::Cmevla,
+                dictionary,
+                &[
+                    JvozbaInput::FixedRafsi(left.to_owned()),
+                    JvozbaInput::FixedRafsi("enr".to_owned()),
+                ],
+                &CancellationToken::never(),
+            )
+            .unwrap();
+            let result = search(dictionary, &[VlackuRequest::lujvo(&built.word)], &options);
+            let card = result
+                .cards
+                .iter()
+                .find(|card| card.word == built.word)
+                .unwrap();
+            let final_part = card.decomposition.last().unwrap();
+            assert_eq!(canonicalize_text(&final_part.surface), "enr");
+            assert_eq!(final_part.kind, VlackuCompositionKind::FuivlaRafsi);
+            assert_eq!(
+                final_part
+                    .sources
+                    .iter()
+                    .map(|source| source.word.as_str())
+                    .collect::<Vec<_>>(),
+                ["enri"]
+            );
+            assert!(
+                result
+                    .cards
+                    .iter()
+                    .any(|card| card.word == "enri" && card.known)
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_fuivla_stem_lists_both_entries_and_keeps_jvozba_unambiguous() {
         use jbotci_dictionary::{
             Rafsi, RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, WordType,
@@ -6197,6 +6243,47 @@ mod tests {
         )
         .expect("English has one source entry for the stem");
         assert_eq!(built.word, lujvo);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lujvo_decomposition_agrees_with_jvozba_on_a_self_sourced_final_part() {
+        // #1161: the final part of a lujvo-form input is its own source.
+        // The decomposition view offers that part as a word in its own
+        // right (a missing card when the dictionary has no entry), and
+        // jvozba builds with it, so the two agree.
+        use jbotci_jvozba::{JvozbaInput, JvozbaMode, build_best_jvozba_detailed};
+
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! {
+            decompose_lujvo: true,
+        });
+        for (lujvo, source_word, final_part, built) in [
+            ("aktyiismu", "akti", "iismu", "bajy'aktyiismu"),
+            ("klalefmo", "klama", "lefmo", "bajyklalefmo"),
+        ] {
+            let result = search(dictionary, &[VlackuRequest::valsi(lujvo)], &options);
+            let card_words = words(&result.cards);
+            assert!(card_words.contains(&source_word), "{lujvo}: {card_words:?}");
+            let final_card = result
+                .cards
+                .iter()
+                .find(|card| card.word == final_part)
+                .unwrap_or_else(|| panic!("{lujvo}: no card for {final_part}: {card_words:?}"));
+            assert!(!final_card.known, "{lujvo}: {final_part} is unlisted");
+            let built_word = build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[
+                    JvozbaInput::Word("bajra".to_owned()),
+                    JvozbaInput::Word(lujvo.to_owned()),
+                ],
+                &options.cancellation,
+            )
+            .expect("jvozba builds with the self-sourced final part");
+            assert_eq!(built_word.word, built, "{lujvo}");
+        }
     }
 
     #[test]
@@ -6703,33 +6790,39 @@ mod tests {
         );
     }
 
-    /// Copies of `zbasu` before the closing `y` in the slow-loop test.
+    /// Copies of `zbasu` before the closing `y` in the lujvo test.
     ///
-    /// Release time of this lujvo query with a clear token is 66.04 s. The
-    /// time is the morphology of the query. The test trips at check 1,000
-    /// and does not repeat that run.
+    /// 400 copies plus `y` are 2,001 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 2,001 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_ZBASU_COPIES: usize = 400;
     /// Copies of `zbasu` before the closing `y` in the sound-mode test.
     ///
-    /// Release time of this sound query with a clear token is 90.02 s. The
-    /// time is query segmentation, before ranking. The test trips at check
-    /// 1,000 and does not repeat that run.
+    /// 700 copies plus `y` are 3,501 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 3,501 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_SOUND_ZBASU_COPIES: usize = 700;
     /// Copies of `a` inside brackets in the sound-ranking test.
     ///
-    /// Release time of ranking this bracketed query with a clear token is
-    /// 88.19 s. Preparation is outside that time. The test trips at check
-    /// 1,000 and does not repeat that run.
-    const SLOW_BRACKETED_A_COPIES: usize = 16_500;
+    /// One `a` is one IPA phone. The English sound index has 31,384 entries.
+    /// The loop polls once per entry and counts a table when the entry is
+    /// scored. The entry filter does not read the query length, so one `a`
+    /// scores the same entries as a long query. A missing poll counts more
+    /// tables than `SLOW_LOOP_TRIP`. One phone still writes cells, so the
+    /// cell count stays above zero.
+    const SLOW_BRACKETED_A_COPIES: usize = 1;
     /// Copies of `zbasu` before the closing `y` in the vote-filter test.
     ///
-    /// Release time of the vote-filter lexical scan on this query with a
-    /// clear token is 103.53 s. That scan is the whole query, and it runs
-    /// before the later lookup. The test trips at check 1,000 and does not
-    /// repeat that run.
+    /// 900 copies plus `y` are 4,501 letters. Each letter is one word end.
+    /// The cmevla scan visits one end after each cancellation poll. A missing
+    /// poll visits every end. 4,501 ends exceed `SLOW_LOOP_TRIP`, so the
+    /// visit budget fails.
     const SLOW_VALSI_ZBASU_COPIES: usize = 900;
+    // Each boundary visit follows a clear cancellation poll. The visits
+    // cannot outnumber the clear polls that the trip allows.
     const SLOW_LOOP_TRIP: usize = 1_000;
-    const SLOW_LOOP_BOUND: Duration = Duration::from_secs(10);
 
     #[requires(true)]
     #[ensures(ret.cancellation == *token)]
@@ -6760,21 +6853,18 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_lujvo_query_quickly() {
+    fn a_mid_loop_trip_stops_a_long_lujvo_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::lujvo(query.as_str())],
-            &options_with(&token),
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check decomposes the whole query"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::lujvo(query.as_str())],
+                &options_with(&token),
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6784,25 +6874,22 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_valsi_vote_filter_quickly() {
+    fn a_mid_loop_trip_stops_a_long_valsi_vote_filter() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_VALSI_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
             min_votes: Some(1),
         });
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::valsi(query.as_str())],
-            &options,
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check scans the whole vote-filter word"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::valsi(query.as_str())],
+                &options,
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not a missing-word card"
@@ -6812,24 +6899,21 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_sound_query_quickly() {
+    fn a_mid_loop_trip_stops_a_long_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("{}y", "zbasu".repeat(SLOW_SOUND_ZBASU_COPIES));
-        let started = Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
         let options = VlackuSearchOptions::default().with_data(data! {
             cancellation: token,
         });
-        let result = super::run_vlacku_requests(
-            dictionary,
-            &[VlackuRequest::sound(query.as_str())],
-            &options,
-        );
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "vlacku kept running for {elapsed:?}; a missing loop check segments the whole sound query"
-        );
+        let (result, visits) = with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options,
+            )
+        });
+        assert!(visits > 0, "the query must reach the boundary scan");
         assert!(
             matches!(result, Err(jbotci_interrupt::Interrupted)),
             "the early trip must be an interrupt, not an invalid-query card"
@@ -6856,7 +6940,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_bracketed_sound_query_quickly() {
+    fn a_mid_loop_trip_stops_a_bracketed_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(SLOW_BRACKETED_A_COPIES));
         let clear = CancellationToken::never();
