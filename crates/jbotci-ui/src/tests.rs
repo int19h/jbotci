@@ -767,6 +767,7 @@ fn unlinked_lojban_word_cell(word: &str) -> CllCmavoListCell {
         inlines: vec![CllInline::LanguageSpan {
             kind: CllLanguageSpanKind::JboPhrase,
             language: Some("jbo".to_owned()),
+            role: None,
             inlines: vec![CllInline::Text(word.to_owned())],
         }],
         valsi_words: Vec::new(),
@@ -789,6 +790,7 @@ fn lojban_part(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
         language: Some("jbo".to_owned()),
+        role: None,
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -1057,6 +1059,44 @@ fn adjacent_valsi_parts_render_side_by_side_in_the_reader() {
         !html.contains("</span> <span class=\"dictionary-tooltip-host\""),
         "{html}"
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_reader_renders_phrase_role_classes() {
+    let mut dom = VirtualDom::new(|| {
+        let pending = use_signal(|| None);
+        let index = build_page_find_index("", &[]);
+        let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
+        let zbalermorna = CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::ForeignPhrase,
+            language: Some("jbo".to_owned()),
+            role: Some(CllPhraseRole::Zbalermorna),
+            inlines: vec![CllInline::Text("\u{eda0}\u{ed86}\u{eda2}".to_owned())],
+        };
+        let hangul = CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase,
+            language: Some("ko".to_owned()),
+            role: Some(CllPhraseRole::Hangul),
+            inlines: vec![CllInline::Text("자모".to_owned())],
+        };
+        rsx! {
+            p {
+                { render_cll_inline(&zbalermorna, pending, "", GentufaScript::Latin, false, &page_find) }
+                { render_cll_inline(&hangul, pending, "", GentufaScript::Latin, false, &page_find) }
+            }
+        }
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    assert!(
+        html.contains("class=\"spa-cll-foreignphrase zbalermorna\" lang=\"jbo\""),
+        "{html}"
+    );
+    assert!(html.contains("\u{eda0}\u{ed86}\u{eda2}"), "{html}");
+    assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
+    assert!(html.contains("자모"), "{html}");
 }
 
 #[allow(non_snake_case)]
@@ -2894,6 +2934,22 @@ fn zbalermorna_linked_lojban_css_uses_lojban_font() {
             "{selector}"
         );
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_zbalermorna_role_and_legacy_language_share_the_same_style() {
+    let css = include_str!("../assets/main.css");
+    let role = css_rule(css, ".cll-page .zbalermorna");
+    let legacy = css_rule(css, ".cll-page [lang=\"zlm\"]");
+    let (_, role_style) = role.split_once('{').expect("role style");
+    let (_, legacy_style) = legacy.split_once('{').expect("legacy style");
+    assert_eq!(role_style, legacy_style);
+    assert!(role_style.contains("font-family: var(--lojban-font);"));
+    assert!(role_style.contains("font-style: normal;"));
+    assert!(role_style.contains("font-size: 1.1em;"));
+    assert!(role_style.contains("font-weight: 400;"));
 }
 
 #[test]

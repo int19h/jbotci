@@ -982,12 +982,10 @@ fn collect_cll_inline_page_find_entries(
         CllInline::LanguageSpan {
             kind,
             language,
+            role,
             inlines,
         } => {
-            let child_context = lojban_context
-                || *kind == CllLanguageSpanKind::JboPhrase
-                || *kind == CllLanguageSpanKind::MarkedValsi
-                || cll_language_is_lojban(language.as_deref());
+            let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), *role, lojban_context);
             collect_cll_inlines_page_find_entries(entries, inlines, script, child_context);
         }
         CllInline::CiteTitle { inlines }

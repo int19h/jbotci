@@ -482,6 +482,7 @@ pub(crate) fn dictionary_word_link(target: &str, shown: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
         language: Some(language),
+        role: None,
         inlines,
     } if language == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
 ))]
@@ -489,6 +490,7 @@ fn lojban_phrase_span(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
         language: Some("jbo".to_owned()),
+        role: None,
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -515,6 +517,7 @@ fn lojban_word_span(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::MarkedValsi,
         language: Some(language),
+        role: None,
         inlines,
     } if language == "jbo" && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
 ))]
@@ -522,6 +525,7 @@ pub(crate) fn marked_valsi_span(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::MarkedValsi,
         language: Some("jbo".to_owned()),
+        role: None,
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -797,11 +801,13 @@ mod tests {
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language: None,
+                role: None,
                 inlines: vec![CllInline::Text(" a".to_owned())],
             },
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language: None,
+                role: None,
                 inlines: vec![CllInline::Text("nai".to_owned())],
             },
         ];
@@ -810,11 +816,13 @@ mod tests {
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language: None,
+                role: None,
                 inlines: vec![CllInline::Text("a  \nb".to_owned())],
             },
             CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language: None,
+                role: None,
                 inlines: vec![CllInline::Text("z".to_owned())],
             },
         ];

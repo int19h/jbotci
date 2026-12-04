@@ -364,6 +364,13 @@ pub(crate) fn render_inlines_markdown(
                 output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
                 output.push('"');
             }
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase,
+                inlines,
+                ..
+            } => {
+                output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
+            }
             CllInline::LanguageSpan { inlines, .. } | CllInline::CiteTitle { inlines } => {
                 match dialect {
                     CllMarkdownDialect::GitHub => {
@@ -1514,6 +1521,7 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
+                    role: None,
                     inlines: vec![CllInline::Text("*www.example.com".to_owned())],
                 },
                 CllInline::Link {
@@ -1579,11 +1587,13 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
+                    role: None,
                     inlines: vec![CllInline::Text("a|b".to_owned())],
                 },
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
+                    role: None,
                     inlines: vec![CllInline::Text("z".to_owned())],
                 },
             ],
@@ -1622,11 +1632,13 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
+                    role: None,
                     inlines: vec![CllInline::Text("a|b\r\nc\nd\re".to_owned())],
                 },
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
+                    role: None,
                     inlines: vec![CllInline::Text("z".to_owned())],
                 },
             ],

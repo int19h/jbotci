@@ -229,6 +229,21 @@ fn parse_chapter(
     ),
     CllError,
 > {
+    for node in root
+        .descendants()
+        .filter(|node| node.has_tag_name("foreignphrase") || node.has_tag_name("phrase"))
+    {
+        if let Some(value) = node.attribute("role")
+            && CllPhraseRole::parse(value).is_none()
+        {
+            let pos = node.document().text_pos_at(node.range().start);
+            return Err(CllError::Parse(format!(
+                "{source_path}:{pos}: unknown role {value:?} on <{}>",
+                node.tag_name().name()
+            )));
+        }
+    }
+
     // Every vendored division carries an `xml:id` and a title; the fallbacks
     // below only keep a malformed division addressable, and never invent a
     // designation the book does not use.
@@ -1849,12 +1864,26 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
                         inlines.push(CllInline::CiteTitle { inlines: nested });
                     }
                 }
-                "foreignphrase" => {
-                    let nested = trim_inline_runs(parse_inlines(*child));
+                "foreignphrase" | "phrase"
+                    if child.has_tag_name("foreignphrase") || child.attribute("role").is_some() =>
+                {
+                    let (kind, nested) = if child.has_tag_name("foreignphrase") {
+                        (
+                            CllLanguageSpanKind::ForeignPhrase,
+                            trim_inline_runs(parse_inlines(*child)),
+                        )
+                    } else {
+                        (CllLanguageSpanKind::Phrase, parse_inlines(*child))
+                    };
                     if !nested.is_empty() {
+                        let role = child.attribute("role").map(|value| {
+                            CllPhraseRole::parse(value)
+                                .expect("phrase roles are validated before chapter import")
+                        });
                         inlines.push(CllInline::LanguageSpan {
-                            kind: CllLanguageSpanKind::ForeignPhrase,
+                            kind,
                             language: attr_string(*child, "lang"),
+                            role,
                             inlines: nested,
                         });
                     }
@@ -1865,6 +1894,7 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
                         inlines.push(CllInline::LanguageSpan {
                             kind: CllLanguageSpanKind::JboPhrase,
                             language: attr_string(*child, "lang"),
+                            role: None,
                             inlines: nested,
                         });
                     }
@@ -4536,6 +4566,65 @@ mod tests {
         parse_inlines(document.root_element())
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn docbook_phrase_roles_survive_inline_import() {
+        for (kind, tag) in [
+            (CllLanguageSpanKind::ForeignPhrase, "foreignphrase"),
+            (CllLanguageSpanKind::Phrase, "phrase"),
+        ] {
+            for (name, role, lang, text) in [
+                ("IPA", CllPhraseRole::Ipa, "en", "[a]"),
+                ("X-SAMPA", CllPhraseRole::Xsampa, "en", "[a]"),
+                ("logical-vowel", CllPhraseRole::LogicalVowel, "jbo", "A"),
+                ("status-mark", CllPhraseRole::StatusMark, "en", "rule"),
+                ("zbalermorna", CllPhraseRole::Zbalermorna, "jbo", "\u{eda0}"),
+                ("hangul", CllPhraseRole::Hangul, "ko", "자모"),
+            ] {
+                let xml = format!(
+                    "<para>before <{tag} role=\"{name}\" xml:lang=\"{lang}\">{text}</{tag}> after</para>"
+                );
+                let inlines = probe_inlines(&xml);
+                assert_eq!(
+                    inlines,
+                    [
+                        CllInline::Text("before ".to_owned()),
+                        CllInline::LanguageSpan {
+                            kind,
+                            language: Some(lang.to_owned()),
+                            role: Some(role),
+                            inlines: vec![CllInline::Text(text.to_owned())],
+                        },
+                        CllInline::Text(" after".to_owned()),
+                    ],
+                    "{xml}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_reports_unknown_phrase_roles() {
+        for tag in ["foreignphrase", "phrase"] {
+            let xml = format!(
+                "<appendix><title>Probe</title>\n<para><{tag} role=\"unknown\">x</{tag}></para></appendix>"
+            );
+            let document = Document::parse(&xml).expect("well-formed XML");
+            let error = parse_chapter(document.root_element(), CllDivision::Appendix, "probe.xml")
+                .expect_err("unknown role must fail the import");
+            let CllError::Parse(message) = error else {
+                panic!("expected an import error, got {error:?}");
+            };
+            assert_eq!(
+                message,
+                format!("probe.xml:2:7: unknown role \"unknown\" on <{tag}>")
+            );
+        }
+    }
+
     /// The tags a probe places `name` under. A disposition has to be probed in
     /// a container the book really uses, or the answer it records is about a
     /// shape the importer never meets.
@@ -5715,6 +5804,7 @@ mod tests {
                     Some(CllInline::LanguageSpan {
                         kind: CllLanguageSpanKind::JboPhrase,
                         language: Some(language),
+                        role: None,
                         inlines,
                     }) if language == "jbo"
                         && matches!(inlines.as_slice(), [CllInline::Text(text)] if text == "mi,o")
@@ -6297,6 +6387,7 @@ mod tests {
             [CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language: Some("jbo".to_owned()),
+                role: None,
                 inlines: vec![CllInline::Text("coi.co'o".to_owned())],
             }]
             .as_slice()
@@ -6440,6 +6531,7 @@ mod tests {
                     CllInline::LanguageSpan {
                         kind: CllLanguageSpanKind::MarkedValsi,
                         language: Some(language),
+                        role: None,
                         inlines,
                     },
                     CllInline::Text(tail),
@@ -6513,6 +6605,7 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::MarkedValsi,
                     language,
+                    role: None,
                     inlines,
                 },
                 CllInline::Text(close),
@@ -6531,6 +6624,7 @@ mod tests {
             [CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::MarkedValsi,
                 language,
+                role: None,
                 inlines,
             }] if language.as_deref() == Some("jbo")
                 && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)
@@ -6545,6 +6639,7 @@ mod tests {
             [CllInline::LanguageSpan {
                 kind: CllLanguageSpanKind::JboPhrase,
                 language,
+                role: None,
                 inlines,
             }] if language.as_deref() == Some("jbo")
                 && matches!(inlines.as_slice(), [CllInline::Text(shown)] if shown == text)

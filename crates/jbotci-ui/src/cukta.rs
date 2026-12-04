@@ -1945,13 +1945,12 @@ pub(super) fn render_cll_inline(
         CllInline::LanguageSpan {
             kind,
             language,
+            role,
             inlines,
         } => {
-            let class_name = cll_language_span_class(*kind);
-            let child_context = lojban_context
-                || *kind == CllLanguageSpanKind::JboPhrase
-                || *kind == CllLanguageSpanKind::MarkedValsi
-                || cll_language_is_lojban(language.as_deref());
+            let class_name = cll_language_span_classes(*kind, *role);
+            let child_context =
+                cll_span_uses_lojban_script(*kind, language.as_deref(), *role, lojban_context);
             rsx! {
                 span { class: "{class_name}", lang: language.clone().unwrap_or_default(),
                     for child in inlines.iter() {
@@ -2914,12 +2913,22 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn cll_language_span_class(kind: CllLanguageSpanKind) -> &'static str {
-    match kind {
-        CllLanguageSpanKind::ForeignPhrase => "spa-cll-foreignphrase",
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => "spa-cll-jbophrase",
-    }
+#[ensures(role == Some(CllPhraseRole::Zbalermorna) -> !ret)]
+pub(super) fn cll_span_uses_lojban_script(
+    kind: CllLanguageSpanKind,
+    language: Option<&str>,
+    role: Option<CllPhraseRole>,
+    lojban_context: bool,
+) -> bool {
+    // A Zbalermorna example keeps its script when the reader changes the
+    // script used for ordinary Lojban text.
+    role != Some(CllPhraseRole::Zbalermorna)
+        && (lojban_context
+            || matches!(
+                kind,
+                CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi
+            )
+            || cll_language_is_lojban(language))
 }
 
 #[requires(true)]

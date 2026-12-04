@@ -1257,6 +1257,8 @@ pub enum CllInline {
     LanguageSpan {
         kind: CllLanguageSpanKind,
         language: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<CllPhraseRole>,
         inlines: Vec<CllInline>,
     },
     CiteTitle {
@@ -1294,6 +1296,7 @@ pub enum CllInline {
 #[serde(rename_all = "kebab-case")]
 pub enum CllLanguageSpanKind {
     ForeignPhrase,
+    Phrase,
     JboPhrase,
     /// A marked word that stays unlinked.
     ///
@@ -1301,6 +1304,57 @@ pub enum CllLanguageSpanKind {
     /// finds the word. The tags use the same normalization as a dictionary
     /// link. A `jbophrase` span does not use this kind.
     MarkedValsi,
+}
+
+/// A DocBook role on a phrase or foreign phrase in the CLL.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CllPhraseRole {
+    /// Pronunciation in the International Phonetic Alphabet.
+    #[serde(rename = "IPA")]
+    Ipa,
+    /// Pronunciation written with the ASCII symbols of X-SAMPA.
+    #[serde(rename = "X-SAMPA")]
+    Xsampa,
+    /// A component vowel in Lojban logical connectives.
+    LogicalVowel,
+    /// A statement with a rule status in the DocBook condition attribute.
+    StatusMark,
+    /// Text written in the Zbalermorna script.
+    Zbalermorna,
+    /// Text written in the Korean Hangul script.
+    Hangul,
+}
+
+impl CllPhraseRole {
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|role| role.as_str() == value))]
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "IPA" => Self::Ipa,
+            "X-SAMPA" => Self::Xsampa,
+            "logical-vowel" => Self::LogicalVowel,
+            "status-mark" => Self::StatusMark,
+            "zbalermorna" => Self::Zbalermorna,
+            "hangul" => Self::Hangul,
+            _ => return None,
+        })
+    }
+
+    /// The DocBook role value and its class name in HTML.
+    #[requires(true)]
+    #[ensures(!ret.is_empty() && !ret.chars().any(char::is_whitespace))]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ipa => "IPA",
+            Self::Xsampa => "X-SAMPA",
+            Self::LogicalVowel => "logical-vowel",
+            Self::StatusMark => "status-mark",
+            Self::Zbalermorna => "zbalermorna",
+            Self::Hangul => "hangul",
+        }
+    }
 }
 
 #[invariant(true)]

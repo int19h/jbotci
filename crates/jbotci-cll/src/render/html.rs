@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 #[requires(true)]
@@ -272,10 +274,11 @@ fn render_inlines_html(
             CllInline::LanguageSpan {
                 kind,
                 language,
+                role,
                 inlines,
             } => {
                 output.push_str("<span class=\"");
-                output.push_str(language_span_class(*kind));
+                output.push_str(&cll_language_span_classes(*kind, *role));
                 output.push('"');
                 output.push_str(&render_optional_lang(language.as_deref(), scope));
                 output.push('>');
@@ -945,13 +948,23 @@ fn render_ebnf_link_body_html(
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-fn language_span_class(kind: CllLanguageSpanKind) -> &'static str {
-    match kind {
-        CllLanguageSpanKind::ForeignPhrase => "spa-cll-foreignphrase",
-        // A marked word uses the jbophrase class. A new class would change
-        // the HTML of every unlinked marked word.
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => "spa-cll-jbophrase",
+#[ensures(role.is_none_or(|role| ret.split_whitespace().filter(|class| *class == role.as_str()).count() == 1))]
+pub fn cll_language_span_classes(
+    kind: CllLanguageSpanKind,
+    role: Option<CllPhraseRole>,
+) -> Cow<'static, str> {
+    let base = match kind {
+        CllLanguageSpanKind::ForeignPhrase => Some("spa-cll-foreignphrase"),
+        CllLanguageSpanKind::Phrase => None,
+        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
+            Some("spa-cll-jbophrase")
+        }
+    };
+    match (base, role) {
+        (Some(base), Some(role)) => Cow::Owned(format!("{base} {}", role.as_str())),
+        (Some(base), None) => Cow::Borrowed(base),
+        (None, Some(role)) => Cow::Borrowed(role.as_str()),
+        (None, None) => Cow::Borrowed(""),
     }
 }
 
