@@ -330,10 +330,11 @@ class AdvisoryWorkflowTests(unittest.TestCase):
     def test_detector_pathspec_matches_the_scan_inputs(self):
         diff_line = next(line for line in self.diff["run"].splitlines() if line.startswith("if git diff "))
         arguments = shlex.split(diff_line.removeprefix("if ").removesuffix("; then"))
-        self.assertEqual(
-            tuple(arguments[arguments.index("--") + 1:]),
-            (*gate.CARGO_LOCKFILE_PATHSPEC, str(gate.EXCEPTION_FILE)),
-        )
+        self.assertEqual(tuple(arguments[arguments.index("--") + 1:]), gate.SCAN_PATHSPEC)
+
+    def test_scan_pathspec_names_the_wrapper_and_workflow(self):
+        self.assertIn(Path(gate.__file__).resolve().relative_to(REPOSITORY_ROOT).as_posix(), gate.SCAN_PATHSPEC)
+        self.assertIn(WORKFLOW.relative_to(REPOSITORY_ROOT).as_posix(), gate.SCAN_PATHSPEC)
 
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
@@ -363,6 +364,10 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         self.git(root, "init", "--initial-branch=main")
         (root / "Cargo.lock").write_text("base lock", encoding="utf-8")
         (root / "osv-scanner.toml").write_text("# Base exceptions\n", encoding="utf-8")
+        for relative in ("tools/cargo_advisories.py", ".github/workflows/cargo-advisories.yml"):
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Base scan input\n", encoding="utf-8")
         self.git(root, "add", ".")
         self.git(root, "commit", "-m", "Base")
 
@@ -398,6 +403,8 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             ("Cargo.lock", "true"),
             ("vendor/wrapped/Cargo.lock", "true"),
             ("osv-scanner.toml", "true"),
+            ("tools/cargo_advisories.py", "true"),
+            (".github/workflows/cargo-advisories.yml", "true"),
         ):
             with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -416,6 +423,26 @@ class AdvisoryWorkflowTests(unittest.TestCase):
                 self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", "pr")
 
                 self.assertEqual(self.changed(root), f"changed={expected}\n")
+
+    def test_detector_selects_renames_deletions_and_mode_changes(self):
+        for label, args in (
+            ("Rename wrapper", ("mv", "tools/cargo_advisories.py", "tools/osv_gate.py")),
+            ("Rename workflow", ("mv", ".github/workflows/cargo-advisories.yml", ".github/workflows/osv-gate.yml")),
+            ("Delete wrapper", ("rm", "tools/cargo_advisories.py")),
+            ("Change wrapper mode", ("update-index", "--chmod=+x", "tools/cargo_advisories.py")),
+        ):
+            with self.subTest(change=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.make_base(root)
+                # Use the staged mode even if the filesystem lacks executable bits.
+                self.git(root, "config", "core.filemode", "false")
+                self.git(root, "checkout", "-b", "pr")
+                self.git(root, *args)
+                self.git(root, "commit", "-m", label)
+                self.git(root, "checkout", "main")
+                self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", "pr")
+
+                self.assertEqual(self.changed(root), "changed=true\n")
 
     def test_retargeting_same_pr_head_rechecks_the_new_base(self):
         for relative in ("Cargo.lock", "osv-scanner.toml"):
