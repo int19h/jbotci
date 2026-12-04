@@ -10,6 +10,7 @@ use bityzba::{invariant, requires};
 pub(crate) enum RecognizerKind {
     Nucleus,
     RangeFacts,
+    ExplicitStress,
     SyllableFlags,
     SyllableEnds,
     ImplicitStress,
@@ -27,6 +28,7 @@ pub(crate) enum RecognizerKind {
     GreedyRafsiLanding,
     LujvoDecomposition,
     NameDecomposition,
+    CmavoForm,
     CmavoTail,
     WholeWord,
     PrefixWord,

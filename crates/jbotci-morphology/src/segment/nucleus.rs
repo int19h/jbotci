@@ -167,6 +167,81 @@ pub(crate) struct NucleusLookahead<'a> {
     offset: usize,
 }
 
+#[invariant(start < end)]
+#[derive(Debug, Clone, Copy)]
+struct SelectedNucleus {
+    start: usize,
+    end: usize,
+    single: bool,
+    stressable: bool,
+}
+
+/// Successors for the diphthong-first scan in the complete nucleus view.
+#[invariant(!first.is_empty() && first.last().unwrap().is_none())]
+#[derive(Debug)]
+pub(super) struct SelectedNuclei {
+    first: Box<[Option<SelectedNucleus>]>,
+}
+
+impl SelectedNuclei {
+    #[requires(true)]
+    #[ensures(ret.first.len() == nuclei.chars.len() + 1)]
+    pub(super) fn new(nuclei: NucleusLookahead<'_>) -> Self {
+        let end = nuclei.chars.len();
+        let mut first = vec![None; end + 1];
+        for at in (0..end).rev() {
+            super::count_recognition_work!(Nucleus, Read);
+            let single = nuclei.single_end(at, end);
+            first[at] = match nuclei.diphthong_end(at, end) {
+                Some((_, next)) => Some(new!(SelectedNucleus {
+                    start: at,
+                    end: next,
+                    single: single.is_some(),
+                    stressable: true,
+                })),
+                None if single.is_some() => Some(new!(SelectedNucleus {
+                    start: at,
+                    end: at + 1,
+                    single: true,
+                    stressable: !is_y(nuclei.chars[at]),
+                })),
+                None => first[at + 1],
+            };
+        }
+        new!(SelectedNuclei {
+            first: first.into_boxed_slice(),
+        })
+    }
+
+    #[requires(start <= end && end < self.first.len())]
+    #[ensures(true)]
+    pub(super) fn has_two(&self, start: usize, end: usize) -> bool {
+        // If the first diphthong crosses the end, no second letter follows
+        // its first vowel inside the span. For a second diphthong that crosses
+        // the end, the original single-vowel alternative can still count.
+        super::count_recognition_work!(Nucleus, Evaluate);
+        self.first[start]
+            .filter(|first| first.end < end)
+            .and_then(|first| self.first[first.end])
+            .is_some_and(|second| second.end <= end || (second.start < end && second.single))
+    }
+
+    #[requires(start <= end && end < self.first.len())]
+    #[ensures(true)]
+    pub(super) fn stressable_ends(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.first[start], |nucleus| self.first[nucleus.end])
+            .take_while(move |nucleus| nucleus.end < end)
+            .inspect(|_| {
+                super::count_recognition_work!(CvcyCore, VisitCandidate);
+            })
+            .filter_map(|nucleus| nucleus.stressable.then_some(nucleus.end))
+    }
+}
+
 impl<'a> NucleusLookahead<'a> {
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.chars.len() == end - start)]
@@ -302,6 +377,7 @@ pub(crate) enum ExplicitStress {
 /// Stress at every possible prefix end, with lookahead stopped at that end.
 #[invariant(statuses.is_empty() || statuses.len() == *len + 1)]
 #[invariant(statuses.first().is_none_or(|status| *status == ExplicitStress::Unmarked))]
+#[derive(Debug)]
 pub(crate) struct ExplicitStressPrefixes {
     len: usize,
     // Empty when the entire slice has no acute marks.

@@ -8,6 +8,50 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Word",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Cmavo",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::PostWord",
+        "The query payload bounds the continuation start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Candidate",
+        "The query payload orders the origin, candidate end, and lookahead end.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Continuation::Brivla",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Continuation::NextCandidate",
+        "The query payload bounds the next candidate end.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:NucleusPart::Single",
+        "The selected nucleus contains one emitted letter.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:NucleusPart::Diphthong",
+        "The letters come from the accepted diphthong in the cache view.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::Ys",
+        "The witness uses its bounds to recover the run of y letters.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::Digit",
+        "The spelling comes from the digit table.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::WithNuclei",
+        "The private recognizer supplies the onset and the first completed tail.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameBorrowingStem",
         "The kind selects a sourced final borrowing stem.",
     ),
