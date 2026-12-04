@@ -93,7 +93,7 @@ pub(super) fn two_syllables(
         return value;
     }
     count_recognition_work!(TwoSyllableLookahead, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, limit, limit);
     let value = syllables::ends(cache, start, limit, limit, SyllableKind::Vowel)
         .iter()
@@ -127,7 +127,7 @@ pub(super) fn eligible(
         return value;
     }
     count_recognition_work!(HeadEligibility, Evaluate);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, limit, limit);
     let value = match kind {
         HeadKind::Brivla => {
@@ -150,6 +150,10 @@ pub(super) fn eligible(
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(
+    (tail == HeadTailKind::FuhivlaCore && end != limit)
+        || super::reference_checks::unless_cancelled(cache, || ret == reference_accepts(cache, start, end, limit, kind, tail))
+)]
 pub(super) fn accepts(
     cache: &MorphologyRecognitionCache,
     start: usize,
@@ -165,9 +169,54 @@ pub(super) fn accepts(
         // This alternative requires at least one `unstressed_syllable` before the onset.
         return syllables::ends(cache, start, end, limit, SyllableKind::Unstressed)
             .iter()
-            .any(|next| fold(cache, next, end, limit, tail));
+            .any(|next| {
+                count_recognition_work!(HeadTail, VisitCandidate);
+                fold(cache, next, end, limit, tail)
+            });
     }
     fold(cache, start, end, limit, tail)
+}
+
+#[requires(start <= end && end <= limit && limit <= cache.char_count())]
+#[requires(tail != HeadTailKind::FuhivlaCore || end == limit)]
+#[ensures(true)]
+fn reference_accepts(
+    cache: &MorphologyRecognitionCache,
+    start: usize,
+    end: usize,
+    limit: usize,
+    kind: HeadKind,
+    tail: HeadTailKind,
+) -> bool {
+    let endpoints = match kind {
+        HeadKind::Brivla => super::fresh_brivla_head_ends(start, end, limit, cache),
+        HeadKind::Fuhivla => super::fresh_fuhivla_head_ends(start, end, limit, cache),
+    };
+    let nuclei = cache.nuclei();
+    endpoints.iter().copied().any(|at| match tail {
+        HeadTailKind::ExactEnd => at == end,
+        HeadTailKind::FuhivlaCore => {
+            super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
+                .into_iter()
+                .any(|next| super::consonantal_chain_then_final(nuclei, next, end))
+        }
+        HeadTailKind::StressedBrivlaRafsi => {
+            at < end
+                && super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit).contains(&end)
+        }
+        HeadTailKind::StressedFuhivlaRafsi => {
+            at < end
+                && super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
+                    .into_iter()
+                    .any(|next| super::consonantal_chain_then_onset(nuclei, next, end, limit))
+        }
+        HeadTailKind::FuhivlaBaseOnset => {
+            start < at
+                && at < end
+                && cache.chars().get(at) != Some(&'\'')
+                && super::has_parse_onset_end(nuclei, at, end)
+        }
+    })
 }
 
 #[requires(at <= end && end <= limit && limit <= cache.char_count())]
@@ -192,7 +241,7 @@ fn fold(
             let end = query.end.0;
             let limit = query.point.lookahead_end.0;
             count_recognition_work!(HeadTail, Evaluate);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(at, end, limit);
             if tail_accepts(cache, query) {
                 Step::Complete(true)

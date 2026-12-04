@@ -574,7 +574,7 @@ fn greedy_landings_share_each_successor_at_a_fixed_end() {
 fn baseline_flag_probe_revisits_each_suffix() {
     let chars = "lm".repeat(32).chars().collect::<Vec<_>>();
     let index = crate::segment::NucleusIndex::new(&chars);
-    let nuclei = index.read(&chars);
+    let nuclei = index.read();
     let n = chars.len() as u64;
     let work = RequestWorkGuard::begin(n * (n + 1) * 2);
     for at in 0..chars.len() {
@@ -1205,3 +1205,36 @@ fn assert_cmavo_witness(
     );
     assert_eq!(witness.map(|witness| witness.render()), fresh);
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn bounded_endpoint_views_keep_one_payload_through_cancel_and_drop() {
+    use crate::segment::recognition_payload::live;
+    use jbotci_interrupt::CancellationSource;
+
+    let chars = crate::segment::text_chars("klamymabla");
+    let end = chars.len();
+    let start_payload = live();
+    for cancel in [true, false] {
+        let source = CancellationSource::new();
+        let cache = MorphologyRecognitionCache::with_cancellation(&chars, source.token());
+        let _ = syllables::ends(&cache, 0, end, end, syllables::SyllableKind::Vowel);
+        let cold = live();
+        assert!(cold.endpoint_slots > start_payload.endpoint_slots);
+        for cap in (0..=end).rev() {
+            let _ = syllables::ends(&cache, 0, cap, end, syllables::SyllableKind::Vowel)
+                .iter()
+                .count();
+        }
+        assert_eq!(live(), cold);
+        if cancel {
+            source.cancel();
+            let _ = syllables::ends(&cache, 1, end, end, syllables::SyllableKind::Vowel);
+            assert_eq!(live(), cold);
+        }
+    }
+    assert_eq!(live(), start_payload);
+}
+
+mod matrix;

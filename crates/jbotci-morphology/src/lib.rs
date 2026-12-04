@@ -52,7 +52,6 @@ pub use segment::rafsi::{
     OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
     RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession,
     RafsiStressEvidence, RafsiUse, RecognizedRafsi, ordinary_rafsi_form, rafsi_onset,
-    recognize_bonding_hyphen_at,
 };
 pub use segment::rafsi::{
     RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
@@ -69,6 +68,9 @@ pub use grammar::with_cmevla_boundary_budget;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
 pub use segment::with_recognition_cache_constructions;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[doc(hidden)]
+pub use segment::{compound_boundary_allowance, with_recognition_work};
 
 #[cfg(test)]
 mod cancellation_tests;

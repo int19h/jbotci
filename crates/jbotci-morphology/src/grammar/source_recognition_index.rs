@@ -1,3 +1,4 @@
+use crate::MorphologyError;
 use crate::segment::NormalizationError;
 
 use super::{
@@ -15,6 +16,7 @@ pub(super) struct SourceRecognitionIndex {
     // Store exact converter outcomes, including rejected input. Compatible
     // suffix candidates use the same backing storage and their own origin.
     normalized: RefCell<HashMap<SourceQuery, Result<NormalizedCandidate, NormalizationError>>>,
+    diagnostics: RefCell<HashMap<SourceQuery, MorphologyError>>,
 }
 
 impl SourceRecognitionIndex {
@@ -55,6 +57,7 @@ impl SourceRecognitionIndex {
             permissive: permissive.into_boxed_slice(),
             trailing_commas: trailing_commas.into_boxed_slice(),
             normalized: RefCell::new(HashMap::new()),
+            diagnostics: RefCell::new(HashMap::new()),
         })
     }
 
@@ -101,5 +104,21 @@ impl SourceRecognitionIndex {
             .borrow_mut()
             .insert(query, candidate.clone());
         candidate
+    }
+
+    /// Speculative word reads and the selected reader report the same error.
+    #[requires(query.end.0 <= self.len())]
+    #[ensures(true)]
+    pub(super) fn diagnostic(
+        &self,
+        query: SourceQuery,
+        diagnose: impl FnOnce() -> MorphologyError,
+    ) -> MorphologyError {
+        if let Some(error) = self.diagnostics.borrow().get(&query).cloned() {
+            return error;
+        }
+        let error = diagnose();
+        self.diagnostics.borrow_mut().insert(query, error.clone());
+        error
     }
 }

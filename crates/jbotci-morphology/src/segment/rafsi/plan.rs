@@ -63,7 +63,7 @@ impl<'a> RafsiPlan<'a> {
                 if index + 2 == self.pieces.len()
                     && let [_, _, _] = final_suffix
                     && is_unaccented_short_final_rafsi_slice(
-                        NucleusIndex::new(final_suffix).read(final_suffix),
+                        NucleusIndex::new(final_suffix).read(),
                         0,
                         final_suffix.len(),
                     )

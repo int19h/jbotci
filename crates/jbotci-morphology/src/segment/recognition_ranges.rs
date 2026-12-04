@@ -56,6 +56,13 @@ impl RangeFacts {
         })
     }
 
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> usize {
+        self.prefix.len() + self.hyphen.len()
+    }
+
     #[requires(true)]
     #[ensures(ret + 1 == self.prefix.len())]
     pub(super) fn len(&self) -> usize {

@@ -87,7 +87,7 @@ impl ShapeIndex {
                 || cache.is_cancelled(),
                 |key| {
                     count_recognition_work!(WordShape, Evaluate);
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
                     cache.note_context(key.at.0, key.view_end.0, cache.char_count());
                     if let Some(event) = event_at(whole, key.at.0, key.kind) {
                         Step::Complete(Some(RecognitionSpan::new(event.start, event.end)))
@@ -180,6 +180,9 @@ fn event_at(nuclei: NucleusLookahead<'_>, at: usize, kind: ShapeEventKind) -> Op
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == super::blocks_word_shape(cache.nuclei().slice(start, end))
+))]
 pub(super) fn blocks(cache: &MorphologyRecognitionCache, start: usize, end: usize) -> bool {
     [
         ShapeEventKind::Apostrophe,

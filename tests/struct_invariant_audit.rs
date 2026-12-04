@@ -8,6 +8,46 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:SuffixMatch",
+        "The match result applies to the stored candidate view.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:IndexedNuclei",
+        "The private constructors own or borrow the text before the table is created.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/reference_checks.rs:ReferenceCheck",
+        "The guard restores the reference check flag when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/grammar.rs:CandidateBacking",
+        "The candidate type validates the text and the test guard tracks its allocation.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_payload.rs:PayloadCounts",
+        "The three measurements are independent counts.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_payload.rs:PayloadAllocation",
+        "The guard owns the counts that it adds and removes.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests/matrix.rs:Family",
+        "The table selects a generator, its optional decorations, and the reader to call.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:OwnerWork",
+        "The tests compare the observed counts with the generator bounds.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkSnapshot",
+        "The snapshot records independent counts from one request.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:MatrixCapacity",
+        "The generator assigns the bounds for source positions and recognition windows.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiSpellingSession",
         "The session keeps the request token and the cache owners for supplied spellings.",
     ),

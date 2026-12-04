@@ -235,15 +235,6 @@ fn rafsi_onset_with(
     }
 }
 
-/// Read a written hyphen with the same onset predicates as morphology.
-#[requires(index <= chars.len())]
-#[ensures(ret.is_none_or(|hyphen| index + hyphen.as_str().len() <= chars.len()))]
-pub fn recognize_bonding_hyphen_at(chars: &[char], index: usize) -> Option<BondingHyphen> {
-    let suffix = &chars[index..];
-    let nuclei = NucleusIndex::new(suffix);
-    recognize_indexed_bonding_hyphen_at(nuclei.read(suffix), 0)
-}
-
 #[requires(index <= nuclei.chars.len())]
 #[ensures(ret.is_none_or(|hyphen| index + hyphen.as_str().len() <= nuclei.chars.len()))]
 fn recognize_indexed_bonding_hyphen_at(
@@ -443,7 +434,7 @@ pub fn ordinary_rafsi_form(text: &str) -> Option<RafsiFormKind> {
         })
     } else {
         let chars = text.chars().collect::<Vec<_>>();
-        if long_rafsi_ends(NucleusIndex::new(&chars).read(&chars), 0).contains(&chars.len()) {
+        if long_rafsi_ends(NucleusIndex::new(&chars).read(), 0).contains(&chars.len()) {
             Some(RafsiFormKind::Long)
         } else if is_gismu_slice(&chars, 0, chars.len()) {
             Some(RafsiFormKind::FinalGismu)
