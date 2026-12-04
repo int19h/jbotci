@@ -7,7 +7,7 @@ use jbotci_interrupt::CancellationToken;
 use std::collections::HashMap;
 
 mod session;
-pub use session::RafsiRecognitionSession;
+pub use session::{RafsiRecognitionSession, RafsiSpellingSession};
 
 mod search;
 pub use search::*;

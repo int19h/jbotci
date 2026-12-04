@@ -65,6 +65,36 @@ thread_local! {
     static PEAK_SLOTS: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+thread_local! {
+    static CONSTRUCTED_SPELLINGS: RefCell<Option<Vec<Vec<char>>>> = const { RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[invariant(true)]
+struct ConstructionScope;
+
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+impl Drop for ConstructionScope {
+    #[requires(true)]
+    #[ensures(CONSTRUCTED_SPELLINGS.with_borrow(Option::is_none))]
+    fn drop(&mut self) {
+        CONSTRUCTED_SPELLINGS.replace(None);
+    }
+}
+
+/// Run one test request and record the spelling of each new cache owner.
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[requires(CONSTRUCTED_SPELLINGS.with_borrow(Option::is_none))]
+#[ensures(CONSTRUCTED_SPELLINGS.with_borrow(Option::is_none))]
+pub fn with_recognition_cache_constructions<T>(run: impl FnOnce() -> T) -> (T, Vec<Vec<char>>) {
+    CONSTRUCTED_SPELLINGS.replace(Some(Vec::new()));
+    let _scope = ConstructionScope;
+    let result = run();
+    let spellings = CONSTRUCTED_SPELLINGS.take().expect("active request");
+    (result, spellings)
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn note_recognition_body() {
@@ -411,9 +441,16 @@ struct StressQuery {
 /// The bounds count work. They are not a cutoff. Every key still returns the
 /// body's own answer.
 #[invariant(true)]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct MorphologyRecognitionCache {
-    text: Rc<RecognitionText>,
+    state: Rc<RecognitionStorage>,
+    cancellation: CancellationToken,
+}
+
+#[invariant(true)]
+#[derive(Debug)]
+pub(crate) struct RecognitionStorage {
+    text: RecognitionText,
     pub(super) syllables: super::syllables::SyllableMemo,
     pub(super) heads: super::heads::HeadMemo,
     pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
@@ -449,15 +486,30 @@ pub(crate) struct MorphologyRecognitionCache {
     cvv_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
     /// `initial_rafsi* brivla_core` ending strictly before this span.
     pub(super) cvcy_core_before: super::recognition_eval::ForwardMemo<LookaheadPoint, bool>,
-    /// Shared with the admission that owns this segmentation.
-    ///
-    /// A recognizer loads this flag once at the start of each memoized body.
-    /// `record_*` refuses to insert after the flag is set, so a cancelled
-    /// answer is not stored even in this per-call table.
-    cancellation: CancellationToken,
+}
+
+impl std::ops::Deref for MorphologyRecognitionCache {
+    type Target = RecognitionStorage;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn deref(&self) -> &RecognitionStorage {
+        &self.state
+    }
 }
 
 impl MorphologyRecognitionCache {
+    /// Once segmentation selects a word, its parts are rendered even if
+    /// cancellation arrives. Only the word search can be interrupted here.
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret.chars(), self.chars()))]
+    pub(super) fn for_emission(&self) -> Self {
+        Self {
+            state: Rc::clone(&self.state),
+            cancellation: CancellationToken::never(),
+        }
+    }
+
     #[requires(true)]
     #[ensures(ret.len() == self.char_count())]
     pub(crate) fn chars(&self) -> &[char] {
@@ -535,8 +587,14 @@ impl MorphologyRecognitionCache {
     pub(crate) fn with_cancellation(chars: &[char], cancellation: CancellationToken) -> Self {
         #[cfg(test)]
         CACHE_CONSTRUCTIONS.set(CACHE_CONSTRUCTIONS.get() + 1);
-        let cache = Self {
-            text: Rc::new(RecognitionText::new(chars)),
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        CONSTRUCTED_SPELLINGS.with_borrow_mut(|capture| {
+            if let Some(spellings) = capture {
+                spellings.push(chars.to_vec());
+            }
+        });
+        let state = RecognitionStorage {
+            text: RecognitionText::new(chars),
             syllables: super::syllables::SyllableMemo::new(),
             heads: super::heads::HeadMemo::new(),
             lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
@@ -548,7 +606,6 @@ impl MorphologyRecognitionCache {
             cmavo_tail: super::recognition_eval::ForwardMemo::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
-            cancellation: cancellation,
             lujvo_from: RefCell::new(HashMap::new()),
             brivla_word: RefCell::new(HashMap::new()),
             lujvo_slice: RefCell::new(HashMap::new()),
@@ -570,6 +627,10 @@ impl MorphologyRecognitionCache {
             y_less_rafsi_unstressed: RefCell::new(HashMap::new()),
             cvv_rafsi_unstressed: RefCell::new(HashMap::new()),
             cvcy_core_before: super::recognition_eval::ForwardMemo::new(),
+        };
+        let cache = Self {
+            state: Rc::new(state),
+            cancellation,
         };
         cache.sync_accounted();
         cache

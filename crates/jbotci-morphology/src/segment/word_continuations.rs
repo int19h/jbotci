@@ -44,7 +44,6 @@ pub(super) enum Query {
     Candidate(CandidateEndQuery),
 }
 
-#[invariant(::Return => true)]
 #[invariant(::Brivla(_) => true)]
 #[invariant(::NextCandidate(_) => true)]
 #[derive(Debug, Clone, Copy)]

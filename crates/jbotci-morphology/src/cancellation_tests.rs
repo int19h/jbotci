@@ -1,7 +1,5 @@
 //! Cancellation during and after recognition.
 
-use std::time::{Duration, Instant};
-
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
 use jbotci_interrupt::{CancellationToken, assert_exit_check};

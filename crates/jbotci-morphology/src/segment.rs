@@ -31,6 +31,8 @@ pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
     permissible_consonant_pair,
 };
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+pub use recognition_cache::with_recognition_cache_constructions;
 pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
 
 macro_rules! count_recognition_work {
@@ -524,17 +526,6 @@ pub(crate) fn walk_converter_units<E>(
     Ok(())
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn first_unnormalizable_word_char(
-    raw: &str,
-    options: &MorphologyOptions,
-) -> Option<(usize, char)> {
-    normalize_source_chars_checked(raw.chars().enumerate(), options)
-        .err()
-        .map(|error| (error.source_index, error.source_value))
-}
-
 /// One normalized letter and its source range.
 ///
 /// `ends_unit` marks the last letter of an atomic converter unit (see
@@ -1006,17 +997,38 @@ fn acute_vowel(ch: char) -> char {
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(!word.contains(','))]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
-pub(crate) fn parse_lujvo_parts_with_canonical_phonemes(
+pub(crate) fn parse_canonical_lujvo_parts(word: &str) -> Option<Vec1<LujvoPart>> {
+    let chars = text_chars(word);
+    if chars.is_empty() {
+        return None;
+    }
+    let cache = MorphologyRecognitionCache::new(&chars);
+    let (kind, phonemes) = classify_brivla(word, 0, chars.len(), &cache)?;
+    if kind != WordKind::Lujvo {
+        return None;
+    }
+    lujvo_parts_with_cache(word, &phonemes, Some(&cache))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
+pub(crate) fn lujvo_parts_with_cache(
     shape_word: &str,
     canonical_word: &str,
+    cache: Option<&MorphologyRecognitionCache>,
 ) -> Option<Vec1<LujvoPart>> {
     let shape_chars = text_chars(shape_word);
     let canonical_chars = text_chars(canonical_word);
     if shape_chars.len() != canonical_chars.len() {
         return None;
     }
-    let ranges = analyze_lujvo_part_ranges_chars(&shape_chars).ok()?;
+    let ranges = match cache.filter(|cache| cache.chars() == shape_chars) {
+        Some(cache) => analyze_lujvo_part_ranges_chars_with_cache(&cache.for_emission()),
+        None => analyze_lujvo_part_ranges_chars(&shape_chars),
+    }
+    .ok()?;
     let parts = lujvo_ranges_to_parts(&canonical_chars, ranges.into_iter().collect())?;
     Vec1::try_from_vec(parts).ok()
 }
@@ -2287,7 +2299,6 @@ fn parse_cmavo_form_span_into(
 }
 
 #[cfg(test)]
-#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
@@ -2307,6 +2318,7 @@ fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn append_cmavo_char(output: &mut Option<&mut String>, value: char) {
@@ -5642,6 +5654,7 @@ fn lojban_word_slice(chars: &[char], start: usize, end: usize) -> bool {
     lojban_word_slice_with_cache(start, end, &cache)
 }
 
+#[cfg(test)]
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn lojban_word_slice_with_cache(

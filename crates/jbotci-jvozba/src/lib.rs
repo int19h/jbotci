@@ -10,10 +10,12 @@ use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     BondingHyphen, GismuShape, LujvoBuildMode, LujvoCandidate, LujvoCandidateSegment,
     LujvoCandidateSegmentData, LujvoPart, NameHyphenConstraint, RafsiCandidate, RafsiDomain,
-    RafsiFormKind, RafsiOrigin, RafsiPlan, RecognizedRafsiPlan, WordData, WordKind,
-    brivla_rafsi_plan_from_word, canonicalize_text, ends_with_consonant, find_name_rafsi_plan,
-    is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
+    RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiSpellingSession, RecognizedRafsiPlan, WordData,
+    WordKind, canonicalize_text, ends_with_consonant, is_fuhivla_rafsi_form,
+    normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
 };
+#[cfg(test)]
+use jbotci_morphology::{brivla_rafsi_plan_from_word, find_name_rafsi_plan};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -311,7 +313,7 @@ pub fn build_best_jvozba_detailed_within(
         raw_inputs,
         limits,
         cancellation,
-        |mode, choices, inputs, cancellation, limits| {
+        |mode, choices, inputs, cancellation, limits, recognition| {
             kept_joints::search_with_local_switches(
                 mode,
                 dictionary,
@@ -319,6 +321,7 @@ pub fn build_best_jvozba_detailed_within(
                 choices,
                 limits,
                 cancellation,
+                recognition,
             )
         },
     )
@@ -338,8 +341,10 @@ fn build_best_jvozba_with_evaluator(
         &[ExpandedInput<'_>],
         &CancellationToken,
         JvozbaBuildLimits,
+        &RafsiSpellingSession<'_>,
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
 ) -> Result<JvozbaBuildResult, JvozbaError> {
+    let recognition = RafsiSpellingSession::new(cancellation);
     let mut plans = Vec::with_capacity(raw_inputs.len().min(limits.max_pieces));
     let mut count = Some(0usize);
     for input in raw_inputs {
@@ -348,25 +353,30 @@ fn build_best_jvozba_with_evaluator(
         if cancellation.is_cancelled() {
             return Err(JvozbaError::Interrupted);
         }
-        let plan =
-            match plan_expansion(dictionary, input, limits.max_spelling_letters, cancellation) {
-                Ok(plan) => plan,
-                Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
-                Err(error) => {
-                    // When the earlier inputs are over the piece limit, their
-                    // candidates are not made, and the plan error stands.
-                    if count.is_none_or(|count| count > limits.max_pieces) {
-                        return Err(error);
-                    }
-                    return Err(first_error_before_failed_plan(
-                        mode,
-                        dictionary,
-                        plans,
-                        error,
-                        cancellation,
-                    ));
+        let plan = match plan_expansion_with_session(
+            dictionary,
+            input,
+            limits.max_spelling_letters,
+            cancellation,
+            &recognition,
+        ) {
+            Ok(plan) => plan,
+            Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
+            Err(error) => {
+                // When the earlier inputs are over the piece limit, their
+                // candidates are not made, and the plan error stands.
+                if count.is_none_or(|count| count > limits.max_pieces) {
+                    return Err(error);
                 }
-            };
+                return Err(first_error_before_failed_plan(
+                    mode,
+                    dictionary,
+                    plans,
+                    error,
+                    cancellation,
+                ));
+            }
+        };
         count = count.and_then(|count| count.checked_add(plan.piece_count()));
         // Count every occurrence for the exact refusal reason. Retain a plan
         // only while the eventual expansion can still fit the piece limit.
@@ -413,6 +423,7 @@ fn build_best_jvozba_with_evaluator(
         &expanded_inputs,
         cancellation,
         limits,
+        &recognition,
     )?;
     let Some(candidate) = candidate else {
         return Err(match mode {
@@ -530,18 +541,36 @@ pub fn decompose_lujvo_like<'a>(
     raw_word: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+    decompose_lujvo_like_with_session(
+        dictionary,
+        raw_word,
+        cancellation,
+        &RafsiSpellingSession::new(cancellation),
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn decompose_lujvo_like_with_session<'a>(
+    dictionary: &Dictionary<'a>,
+    raw_word: &str,
+    cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
+) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
     let normalized = normalize_lujvo_like_input(raw_word);
     if normalized.is_empty() {
         return Ok(None);
     }
 
-    let Some(word) =
-        single_bare_word(&normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    let Some(word) = recognition
+        .single_bare_word(&normalized)
+        .map_err(|_| JvozbaError::Interrupted)?
     else {
         return Ok(None);
     };
-    if let Some(plan) =
-        brivla_rafsi_plan_from_word(&word, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    if let Some(plan) = recognition
+        .brivla_plan_from_word(&word)
+        .map_err(|_| JvozbaError::Interrupted)?
     {
         // The first parse already supplies the marked stress and glides.
         let data!(Word::Lujvo { parts, .. }) = word.into_data() else {
@@ -558,18 +587,19 @@ pub fn decompose_lujvo_like<'a>(
         return Ok(None);
     }
 
-    find_name_rafsi_plan(&normalized, cancellation, |plan, final_form| {
-        let binding = resolve_name_final_source(final_form, dictionary).ok()?;
-        let decomposition =
-            decomposition_from_parts(dictionary, plan, plan.parts()?, Some(binding))?;
-        match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
-            Ok(_) => Some(Ok(decomposition)),
-            Err(JvozbaError::Interrupted) => Some(Err(JvozbaError::Interrupted)),
-            Err(_) => None,
-        }
-    })
-    .map_err(|_| JvozbaError::Interrupted)?
-    .transpose()
+    recognition
+        .find_name_plan(&normalized, |plan, final_form| {
+            let binding = resolve_name_final_source(final_form, dictionary).ok()?;
+            let decomposition =
+                decomposition_from_parts(dictionary, plan, plan.parts()?, Some(binding))?;
+            match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
+                Ok(_) => Some(Ok(decomposition)),
+                Err(JvozbaError::Interrupted) => Some(Err(JvozbaError::Interrupted)),
+                Err(_) => None,
+            }
+        })
+        .map_err(|_| JvozbaError::Interrupted)?
+        .transpose()
 }
 
 #[invariant(segments
@@ -817,11 +847,30 @@ fn first_error_before_failed_plan(
 
 #[requires(true)]
 #[ensures(true)]
+#[cfg(test)]
 fn plan_expansion<'input>(
     dictionary: &Dictionary<'_>,
     input: &'input JvozbaInput,
     max_spelling_letters: usize,
     cancellation: &CancellationToken,
+) -> Result<ExpansionPlan<'input>, JvozbaError> {
+    plan_expansion_with_session(
+        dictionary,
+        input,
+        max_spelling_letters,
+        cancellation,
+        &RafsiSpellingSession::new(cancellation),
+    )
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn plan_expansion_with_session<'input>(
+    dictionary: &Dictionary<'_>,
+    input: &'input JvozbaInput,
+    max_spelling_letters: usize,
+    cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<ExpansionPlan<'input>, JvozbaError> {
     let (input, word_text) = match input {
         // A word of spaces only names nothing. A word of other characters that
@@ -857,7 +906,8 @@ fn plan_expansion<'input>(
         }
     }
     if let Some(text) = word_text
-        && let Some(decomposition) = decompose_lujvo_like(dictionary, text, cancellation)?
+        && let Some(decomposition) =
+            decompose_lujvo_like_with_session(dictionary, text, cancellation, recognition)?
     {
         Ok(new!(ExpansionPlan::Decomposed {
             pieces: decomposition_pieces(dictionary, text, &decomposition, cancellation)?,
@@ -956,7 +1006,17 @@ fn decomposition_pieces(
                 .sources
                 .first()
                 .and_then(|source| dictionary.entry_for_index(source.entry_index));
-            let kind = final_part_kind(&form, entry, cancellation)?;
+            let kind = if segment.role == Some(RafsiFormKind::FinalGismu) {
+                // The brivla reader already matched the full gismu shape.
+                // Its consonants separate both vowels and its consonant
+                // pair is allowed. The standalone parser reads it as one gismu.
+                if cancellation.is_cancelled() {
+                    return Err(JvozbaError::Interrupted);
+                }
+                FinalPartKind::Gismu
+            } else {
+                final_part_kind(&form, entry, cancellation)?
+            };
             if decomposition.origin == LujvoDecompositionOrigin::Cmevla
                 && kind == FinalPartKind::Rafsi
                 && segment.sources.is_empty()
@@ -5822,7 +5882,7 @@ mod tests {
                     &inputs,
                     limits,
                     &jbotci_interrupt::CancellationToken::never(),
-                    |_, _, _, _, _| {
+                    |_, _, _, _, _, _| {
                         evaluations.set(evaluations.get() + 1);
                         Ok(None)
                     },
