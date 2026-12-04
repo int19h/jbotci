@@ -797,7 +797,7 @@ fn diagnostic_source_order(left: &Diagnostic, right: &Diagnostic) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -1115,24 +1115,32 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assert_provisional_timing(assert_literal_boundary: bool) {
+    fn assert_provisional_work() {
         let old_source = format!(
             "{}do cadzu\nni'o\nmi ku i do",
             "mi klama\nni'o\n".repeat(20),
         );
         let confirmed = DocumentSnapshot::new(old_source.clone(), 1);
         let new_source = old_source.replacen("do cadzu", "do cadzu le zarci", 1);
-        let started = Instant::now();
+        let _ = jbotci_syntax::take_parser_work();
         let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2);
-        let elapsed = started.elapsed();
+        let work = jbotci_syntax::take_parser_work();
         assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
         assert_provisional_matches_confirmation(prepared);
-        if assert_literal_boundary {
-            assert!(
-                elapsed < Duration::from_millis(500),
-                "provisional diagnostics took {elapsed:?}",
-            );
-        }
+        // This edit recorded 1,147 syntax memo stores.
+        // It recorded no recovery trials and no recovery stores.
+        // The cap adds 10 percent to the syntax stores.
+        // Those stores are the paragraph parse. A removed counter fails the
+        // next check. A larger parse fails the cap.
+        assert!(
+            work.syntax_memo_stores > 0,
+            "the syntax memo counter recorded no stores"
+        );
+        assert!(
+            work.syntax_memo_stores <= 1_262,
+            "provisional syntax stores {} exceed the budget of 1262",
+            work.syntax_memo_stores
+        );
     }
 
     #[cfg(not(feature = "expensive_contracts"))]
@@ -1140,7 +1148,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn provisional_diagnostics_meet_local_latency_boundary() {
-        assert_provisional_timing(std::env::var_os("CI").is_none());
+        assert_provisional_work();
     }
 
     #[cfg(feature = "expensive_contracts")]
@@ -1148,7 +1156,7 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn provisional_diagnostics_timing_functional_twin() {
-        assert_provisional_timing(false);
+        assert_provisional_work();
     }
 
     #[test]
@@ -1176,11 +1184,9 @@ mod tests {
         let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), edited, 2);
         let timings = prepared.timings();
         assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
-        assert!(
-            timings.total < Duration::from_millis(500),
-            "reference provisional diagnostics took {:?}",
-            timings.total,
-        );
+        // The reference document is supplied by the caller.
+        // This probe prints the time. It does not fail on a fixed ceiling.
+        // The synthetic document above carries the work budget.
         let confirmation_started = Instant::now();
         assert_provisional_matches_confirmation(prepared);
         let confirmation = confirmation_started.elapsed();

@@ -900,9 +900,9 @@ pub fn compose_gismu(
         CANDIDATE_VISITS_LEFT.with(|budget| {
             if let Some(remaining) = budget.get() {
                 budget.set(Some(
-                    remaining
-                        .checked_sub(1)
-                        .expect("candidate visit budget exceeded"),
+                    remaining.checked_sub(1).expect(
+                        "candidate visit budget exceeded. A token that stays clear walks the full shape set",
+                    ),
                 ));
             }
         });
@@ -3317,21 +3317,16 @@ mod tests {
     /// Clear loads the trip allows before the next load reports cancellation.
     const SLOW_LOOP_TRIP: usize = 1_000;
 
-    /// Visits this input recorded before that next load.
+    /// Candidate visits allowed for this trip.
     ///
-    /// The count follows the loads morphology spends on each candidate.
-    /// The budget does not require a later run to match this count.
-    const MEASURED_CANDIDATE_VISITS: usize = 37;
-
-    /// Extra visits the budget allows above the measurement.
-    ///
-    /// The margin equals the measurement. One load added or removed per
-    /// candidate stays inside the budget. A token that
-    /// `valid_gismu_candidate` does not receive walks the shape set, and
-    /// the visit budget fails.
-    const CANDIDATE_VISIT_MARGIN: usize = MEASURED_CANDIDATE_VISITS;
-
-    const CANDIDATE_VISIT_BUDGET: usize = MEASURED_CANDIDATE_VISITS + CANDIDATE_VISIT_MARGIN;
+    /// Each candidate calls `valid_gismu_candidate` once.
+    /// That call loads the token once for each morphology check.
+    /// A recorded run stopped after 37 visits, so those 1,000 loads were
+    /// about 27 checks per candidate.
+    /// The budget is one visit above the trip.
+    /// One check per candidate still stops at this budget.
+    /// A token that stays clear walks the full shape set and goes past this budget.
+    const CANDIDATE_VISIT_BUDGET: usize = SLOW_LOOP_TRIP + 1;
 
     #[requires(true)]
     #[ensures(true)]
@@ -3383,10 +3378,6 @@ mod tests {
             compose_gismu(dictionary, &request, &token)
         });
         assert!(visits > 0, "the trip must reach a candidate");
-        assert!(
-            visits <= CANDIDATE_VISIT_BUDGET,
-            "visits {visits} exceed budget {CANDIDATE_VISIT_BUDGET}; measurement {MEASURED_CANDIDATE_VISITS}, margin {CANDIDATE_VISIT_MARGIN}"
-        );
         assert!(
             matches!(result, Err(GimfihiError::Interrupted)),
             "the early trip must be an interrupt, not a finished score"

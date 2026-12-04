@@ -33,6 +33,22 @@ fn setup_test_dir() -> tempfile::TempDir {
 const PACK_SOCKET_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 const PACK_HANG_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+std::thread_local! {
+    static PACK_WAIT_ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PACK_WAIT_TIMEOUTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Return wait entries and timed-out waits since the last read.
+/// Both counts are then zero.
+#[requires(true)]
+#[ensures(true)]
+fn take_pack_wait_counts() -> (u32, u32) {
+    (
+        PACK_WAIT_ENTRIES.with(|count| count.replace(0)),
+        PACK_WAIT_TIMEOUTS.with(|count| count.replace(0)),
+    )
+}
+
 /// One read from the pack server socket.
 /// `Line` keeps the bytes through the newline, or through end of file.
 /// That text is not empty.
@@ -297,19 +313,20 @@ fn record_pack_response_start(progress: &Mutex<PackProgress>, wake: &Condvar) {
 fn read_pack_response_header_for(
     stream: &mut impl std::io::Read,
     limit: std::time::Duration,
+    now: &impl Fn() -> std::time::Instant,
 ) -> String {
     use std::ops::ControlFlow;
-    let started = std::time::Instant::now();
+    let started = now();
     xtask_common::stub_io::read_bytes_loop(
         stream,
         |_| {
-            if started.elapsed() >= limit {
+            if now().saturating_duration_since(started) >= limit {
                 panic!("this limit only stops a hang");
             }
             ControlFlow::Continue(())
         },
         |bytes| {
-            if started.elapsed() >= limit {
+            if now().saturating_duration_since(started) >= limit {
                 panic!("this limit only stops a hang");
             }
             if bytes.ends_with(b"\r\n\r\n") {
@@ -319,7 +336,7 @@ fn read_pack_response_header_for(
             }
         },
         |bytes| {
-            if started.elapsed() >= limit {
+            if now().saturating_duration_since(started) >= limit {
                 panic!("this limit only stops a hang");
             }
             String::from_utf8_lossy(&bytes).into_owned()
@@ -355,7 +372,7 @@ fn read_pack_response_header(stream: &mut std::net::TcpStream) -> String {
     if remaining.is_zero() {
         panic!("this limit only stops a hang");
     }
-    read_pack_response_header_for(stream, remaining)
+    read_pack_response_header_for(stream, remaining, &std::time::Instant::now)
 }
 
 /// Read one file chunk.
@@ -431,18 +448,33 @@ impl std::io::Read for AlwaysInterrupt {
 #[requires(true)]
 #[ensures(true)]
 fn read_pack_response_header_reaches_a_100_ms_limit_on_persistent_interrupts() {
+    // The clock moves 1 ms on each check.
+    // The check runs once before the loop and once before each read.
+    // A 100 ms limit therefore stops after about 100 reads.
+    // 400 reads is four times that count.
+    // A longer limit fails this bound. The wall clock does not.
     let mut reader = AlwaysInterrupt { calls: 0 };
-    let started = std::time::Instant::now();
+    let origin = std::time::Instant::now();
+    let ticks = std::cell::Cell::new(0u64);
+    let now = || {
+        let tick = ticks.get();
+        ticks.set(tick.saturating_add(1));
+        origin + std::time::Duration::from_millis(tick)
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        read_pack_response_header_for(&mut reader, std::time::Duration::from_millis(100));
+        read_pack_response_header_for(&mut reader, std::time::Duration::from_millis(100), &now);
     }));
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
     let message = panic_payload_text(result.expect_err("the hang limit fires"));
     assert!(
         message.contains("this limit only stops a hang"),
         "{message}"
     );
-    assert!(reader.calls > 0);
+    assert!(reader.calls > 0, "the reader must be polled");
+    assert!(
+        reader.calls <= 400,
+        "a 100 ms limit took {} reads",
+        reader.calls
+    );
 }
 
 #[test]
@@ -1056,9 +1088,13 @@ fn wait_for_pack_milestone(
         if remaining.is_zero() {
             panic!("this limit only stops a hang");
         }
-        let (next, _) = wake
+        PACK_WAIT_ENTRIES.with(|count| count.set(count.get().saturating_add(1)));
+        let (next, waited) = wake
             .wait_timeout(guard, remaining)
             .expect("the pack server milestone is open");
+        if waited.timed_out() {
+            PACK_WAIT_TIMEOUTS.with(|count| count.set(count.get().saturating_add(1)));
+        }
         guard = next;
     }
 }
@@ -1092,27 +1128,46 @@ fn pack_server_shutdown_joins_without_a_client() {
 #[requires(true)]
 #[ensures(true)]
 fn pack_worker_panic_wakes_a_milestone_wait() {
+    // The publisher waits until this wait is about to sleep.
+    // It then stores the worker error and wakes the wait.
+    // A wake returns before the limit, so the timeout count stays at zero.
+    // 30 s only fails a wait that never sees that wake.
     let progress = Arc::new(Mutex::new(fresh_pack_progress()));
     let wake = Arc::new(Condvar::new());
+    let entered = Arc::new(AtomicBool::new(false));
     let progress_worker = Arc::clone(&progress);
     let wake_worker = Arc::clone(&wake);
+    let entered_worker = Arc::clone(&entered);
     let publisher = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !entered_worker.load(AtomicOrdering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                panic!("the milestone wait did not reach its sleep");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let payload = std::panic::catch_unwind(|| panic!("pack worker sentinel"))
             .expect_err("the worker panics");
         let result = Err(pack_server_panic_message(payload));
         publish_pack_worker_result(&progress_worker, &wake_worker, &result);
     });
-    let started = std::time::Instant::now();
+    let _ = take_pack_wait_counts();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_pack_milestone(
             &progress,
             &wake,
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             |state| !state.accept_ready,
-            |_| {},
+            |_| {
+                entered.store(true, AtomicOrdering::Release);
+            },
         );
     }));
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let (entries, timeouts) = take_pack_wait_counts();
+    assert_eq!(
+        timeouts, 0,
+        "the wake must arrive before the hang limit. entries={entries}"
+    );
     let message = panic_payload_text(caught.expect_err("the wait reports the worker panic"));
     assert!(message.contains("pack worker sentinel"), "{message}");
     assert!(
@@ -1131,19 +1186,23 @@ fn pack_wait_sees_a_result_published_before_sleep() {
     // The wait reads that error before it sleeps.
     let progress = Mutex::new(fresh_pack_progress());
     let wake = Condvar::new();
-    let started = std::time::Instant::now();
+    let _ = take_pack_wait_counts();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_pack_milestone(
             &progress,
             &wake,
-            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(5),
             |state| !state.accept_ready,
             |state| {
                 state.worker_result = Some(Err("connection reset".to_owned()));
             },
         );
     }));
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let (entries, _timeouts) = take_pack_wait_counts();
+    assert_eq!(
+        entries, 0,
+        "a result stored before sleep must be seen before the wait"
+    );
     let message = panic_payload_text(caught.expect_err("the wait reports the worker error"));
     assert!(message.contains("connection reset"), "{message}");
     assert!(
@@ -1490,11 +1549,17 @@ fn pack_server_reports_an_unreadable_file() {
     });
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("404"), "{text}");
+    // The worker has already failed. Shutdown joins that thread.
+    // 30 s only fails a join that does not return.
     let started = std::time::Instant::now();
     let error = server
         .shutdown()
         .expect_err("the pack server reports the file error");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "shutdown took {:?}",
+        started.elapsed()
+    );
     assert!(error.contains("big"), "{error}");
     assert!(error.to_lowercase().contains(cause), "{error}");
     drop(client);

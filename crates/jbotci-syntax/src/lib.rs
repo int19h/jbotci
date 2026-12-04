@@ -3641,10 +3641,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn traced_recovery_of_connective_inputs_finishes() {
-        // Regression for #1089 round 6: with the sensitivity reasons split
-        // the wrong way, traced recovery reclassified trial memo entries
-        // and these connective inputs did not finish in 60 seconds; on
-        // main each takes well under a second.
+        // Regression for #1089 round 6. A wrong sensitivity split reclassified
+        // trial memo entries, and these connective inputs did not finish.
+        // The budget panics inside that walk.
+        // The heaviest input recorded 27 trials, 43,040 recovery stores, and
+        // 49,952 syntax stores. The caps add one trial and 10 percent more stores.
         let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
             TraceLevel::Top,
             None,
@@ -3658,17 +3659,18 @@ mod tests {
         ] {
             let words =
                 jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
-            let started = std::time::Instant::now();
-            let traced = parse_syntax_tree_recovered_with_source_and_options(
-                &words,
-                source,
-                &traced_options,
-            )
-            .expect("traced recovered parse");
+            let (traced, work) = grammar::with_parser_work_budget(28, 47_344, 54_948, || {
+                parse_syntax_tree_recovered_with_source_and_options(&words, source, &traced_options)
+                    .expect("traced recovered parse")
+            });
+            assert!(work.trials > 0, "{source} recorded no recovery trials");
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(60),
-                "{source} took {:?}",
-                started.elapsed(),
+                work.recovery_memo_stores > 0,
+                "{source} recorded no recovery memo stores"
+            );
+            assert!(
+                work.syntax_memo_stores > 0,
+                "{source} recorded no syntax memo stores"
             );
             let untraced = parse_syntax_tree_recovered_with_source_and_options(
                 &words,

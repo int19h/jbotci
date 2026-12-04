@@ -2273,12 +2273,9 @@ pub fn run_tool_jvozba_with_limits(
 #[cfg(test)]
 mod cancellation_tests {
     use std::num::NonZeroUsize;
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     #[allow(unused_imports)]
     use bityzba::{ensures, new, requires};
-    use jbotci_interrupt::CancellationSource;
     use jbotci_jvozba::JvozbaBuildLimits;
     use jbotci_output::budget::{ByteLimit, RenderLimits};
 
@@ -2286,20 +2283,17 @@ mod cancellation_tests {
         ToolExecutionLimits, ToolGentufaFormat, ToolGentufaRequest, run_tool_gentufa_with_limits,
     };
 
-    /// Same family as the syntax cancellation test. The tool boundary must
-    /// surface that stop as [`jbotci_interrupt::Interrupted`], which the server
-    /// downcasts. It must not be a rendered syntax error.
-    const LO_COPIES: usize = 700;
-    const CANCEL_AFTER: Duration = Duration::from_millis(200);
-    const MUST_STOP_WITHIN: Duration = Duration::from_secs(4);
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn cancellation_is_a_typed_tool_error() {
-        // These request and limit types carry only the audited no-op invariant.
+        // The constructor checks the new token once before it returns.
+        // The dispatch check is the next load. It arms the flag and still returns clear.
+        // The parser's next load stops the parse.
+        // The tool must surface that stop as [`jbotci_interrupt::Interrupted`].
+        // A token that never reaches the parser returns a document instead.
         let request = ToolGentufaRequest {
-            text: "lo".repeat(LO_COPIES),
+            text: "mi klama".to_owned(),
             format: ToolGentufaFormat::Brackets,
             dialect: None,
             show_defs: false,
@@ -2323,21 +2317,9 @@ mod cancellation_tests {
                 max_bytes: 4_000_000,
             }),
         };
-        let source = CancellationSource::new();
-        let token = source.token();
-        let canceller = thread::spawn(move || {
-            thread::sleep(CANCEL_AFTER);
-            source.cancel();
-        });
-        let started = Instant::now();
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(2);
         let error = run_tool_gentufa_with_limits(request, &limits, &token)
             .expect_err("a stopped gentufa call must not return a document");
-        let elapsed = started.elapsed();
-        canceller.join().expect("canceller");
-        assert!(
-            elapsed < MUST_STOP_WITHIN,
-            "gentufa kept running for {elapsed:?} after the flag was set"
-        );
         assert!(
             error
                 .downcast_ref::<jbotci_interrupt::Interrupted>()

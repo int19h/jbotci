@@ -5123,13 +5123,47 @@ thread_local! {
     static SYNTAX_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static RECOVERY_TRIAL_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+    static RECOVERY_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+    static SYNTAX_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn charge_counted_work(
+    count: &'static std::thread::LocalKey<Cell<u64>>,
+    limit: &'static std::thread::LocalKey<Cell<Option<u64>>>,
+    what: &str,
+) {
+    let next = count.with(|count| {
+        let next = count.get().saturating_add(1);
+        count.set(next);
+        next
+    });
+    if let Some(limit) = limit.with(Cell::get) {
+        if next > limit {
+            panic!("{what} budget exceeded: {next} > {limit}");
+        }
+    }
+}
+
 /// Record one recovery trial.
 #[inline(always)]
 #[requires(true)]
 #[ensures(true)]
 fn note_recovery_trial() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    RECOVERY_TRIALS.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        #[cfg(test)]
+        {
+            charge_counted_work(&RECOVERY_TRIALS, &RECOVERY_TRIAL_LIMIT, "recovery trial");
+        }
+        #[cfg(not(test))]
+        RECOVERY_TRIALS.with(|count| count.set(count.get().saturating_add(1)));
+    }
 }
 
 /// Record one store into the recovery memo.
@@ -5138,7 +5172,18 @@ fn note_recovery_trial() {
 #[ensures(true)]
 fn note_recovery_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    RECOVERY_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        #[cfg(test)]
+        {
+            charge_counted_work(
+                &RECOVERY_MEMO_STORES,
+                &RECOVERY_MEMO_LIMIT,
+                "recovery memo store",
+            );
+        }
+        #[cfg(not(test))]
+        RECOVERY_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    }
 }
 
 /// Record one syntax-memo store in strict or recovered mode.
@@ -5147,7 +5192,14 @@ fn note_recovery_memo_store() {
 #[ensures(true)]
 fn note_syntax_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        #[cfg(test)]
+        {
+            charge_counted_work(&SYNTAX_MEMO_STORES, &SYNTAX_MEMO_LIMIT, "syntax memo store");
+        }
+        #[cfg(not(test))]
+        SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    }
 }
 
 /// Return work since the last read and reset the counts to zero.
@@ -5165,6 +5217,56 @@ pub fn take_parser_work() -> crate::ParserWork {
         recovery_memo_stores: RECOVERY_MEMO_STORES.with(|count| count.replace(0)),
         syntax_memo_stores: SYNTAX_MEMO_STORES.with(|count| count.replace(0)),
     })
+}
+
+#[cfg(test)]
+#[invariant(true)]
+struct RestoreParserWorkBudget {
+    trials: Option<u64>,
+    recovery_memo_stores: Option<u64>,
+    syntax_memo_stores: Option<u64>,
+}
+
+#[cfg(test)]
+impl Drop for RestoreParserWorkBudget {
+    #[requires(true)]
+    #[ensures(RECOVERY_TRIAL_LIMIT.with(Cell::get) == self.trials)]
+    #[ensures(RECOVERY_MEMO_LIMIT.with(Cell::get) == self.recovery_memo_stores)]
+    #[ensures(SYNTAX_MEMO_LIMIT.with(Cell::get) == self.syntax_memo_stores)]
+    fn drop(&mut self) {
+        RECOVERY_TRIAL_LIMIT.with(|limit| limit.set(self.trials));
+        RECOVERY_MEMO_LIMIT.with(|limit| limit.set(self.recovery_memo_stores));
+        SYNTAX_MEMO_LIMIT.with(|limit| limit.set(self.syntax_memo_stores));
+    }
+}
+
+/// Run one test with limits on recovery trials and memo stores.
+/// Counts from earlier tests are cleared first.
+/// Return the result and the work this run recorded.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.1.trials <= trials)]
+#[ensures(ret.1.recovery_memo_stores <= recovery_memo_stores)]
+#[ensures(ret.1.syntax_memo_stores <= syntax_memo_stores)]
+pub(crate) fn with_parser_work_budget<R>(
+    trials: u64,
+    recovery_memo_stores: u64,
+    syntax_memo_stores: u64,
+    run: impl FnOnce() -> R,
+) -> (R, crate::ParserWork) {
+    let trials_previous = RECOVERY_TRIAL_LIMIT.with(|limit| limit.replace(Some(trials)));
+    let recovery_previous =
+        RECOVERY_MEMO_LIMIT.with(|limit| limit.replace(Some(recovery_memo_stores)));
+    let syntax_previous = SYNTAX_MEMO_LIMIT.with(|limit| limit.replace(Some(syntax_memo_stores)));
+    let _restore = RestoreParserWorkBudget {
+        trials: trials_previous,
+        recovery_memo_stores: recovery_previous,
+        syntax_memo_stores: syntax_previous,
+    };
+    let _ = take_parser_work();
+    let result = run();
+    let work = take_parser_work();
+    (result, work)
 }
 
 #[requires(!trial_directives.is_empty())]
@@ -9128,7 +9230,11 @@ mod tests {
             tokens.push(expected_continuation_sentinel(cut_byte));
             let sentinel_index = tokens.len() - 1;
 
-            let started = Instant::now();
+            // The owner document is supplied by the caller and is not in this tree.
+            // This ignored test cannot carry a work budget measured on that document.
+            // The jbotci-ide completion tests bound parser work for a smaller phrase
+            // of the same family. This test still checks the cut and the error count
+            // when the document is present.
             let tracked_attempt = generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
                 &options,
@@ -9156,8 +9262,6 @@ mod tests {
                 Some(sentinel_index),
                 None,
             );
-            let elapsed = started.elapsed();
-
             let data!(RecoveryParseOutcome::Recovered {
                 parse,
                 continuation_cut_reached,
@@ -9174,10 +9278,6 @@ mod tests {
                 parse.errors.len(),
                 14,
                 "the winning recovery must retain every prior owner-document error",
-            );
-            assert!(
-                elapsed <= Duration::from_secs(30),
-                "unbounded issue #463 recovery took {elapsed:?}; the generous ceiling guards memo-retention regressions",
             );
         });
     }
