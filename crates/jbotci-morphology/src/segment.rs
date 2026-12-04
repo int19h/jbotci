@@ -531,7 +531,7 @@ pub(crate) struct NormalizationError {
     pub source_value: char,
 }
 
-#[invariant(true)]
+#[invariant(source.is_ok() || *kind == MorphologyErrorKind::InvalidApostrophe, "only an inserted apostrophe has no written text")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MorphologyViolation {
     pub kind: MorphologyErrorKind,
@@ -708,9 +708,11 @@ pub(crate) fn first_morphology_violation(
             };
             matched.then_some((MorphologyErrorKind::Slinkuhi, 0..values.len()))
         });
-    range.map(|(kind, range)| MorphologyViolation {
-        kind,
-        source: source_range_from_normalized_range(chars, range),
+    range.map(|(kind, range)| {
+        new!(MorphologyViolation {
+            kind: kind,
+            source: source_range_from_normalized_range(chars, range),
+        })
     })
 }
 
