@@ -300,7 +300,7 @@ fn reference_analysis_for_tree<'tree>(
     })
 }
 #[requires(true)]
-#[ensures(!matches!(&ret, Ok(TreeValue::Collection(items)) if items.len() == 1))]
+#[ensures(true)]
 pub(crate) fn projected_generated_syntax_tree_value_with_index(
     tree: &GeneratedTextSyntax,
     source: &str,
@@ -313,7 +313,7 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
 }
 
 #[requires(true)]
-#[ensures(!matches!(&ret, TreeValue::Collection(items) if items.len() == 1))]
+#[ensures(true)]
 fn project_text_tree(value: TreeValue) -> TreeValue {
     generated_singleton_collection_projection(project_text_names_and_fields(value))
 }
@@ -361,6 +361,9 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
     }
 }
 
+// Follow leading syntax wrappers and unwrap one singleton collection. The item
+// can still be a collection. An exact check would need to retain and compare
+// the original subtree, including the IDs that syntax_value drops or merges.
 #[requires(true)]
 #[ensures(true)]
 fn generated_singleton_collection_projection(value: TreeValue) -> TreeValue {
@@ -437,7 +440,6 @@ fn render_recovered_generated_model_tree_with_limit(
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-#[ensures(!matches!(&ret, Ok(TreeValue::Collection(items)) if items.len() == 1))]
 fn projected_recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -2906,6 +2908,25 @@ mod tests {
         GlideMark, PhonemeRenderOptions, StressMark, segment_words_with_modifiers,
     };
     use jbotci_syntax::parse_syntax_tree;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn text_projection_unwraps_only_one_collection_layer() {
+        let inner = TreeValue::Collection(vec![TreeValue::Word {
+            constructor: "Cmavo",
+            phonemes: "i".to_owned(),
+            span: None,
+            elided: false,
+        }]);
+        let nested = TreeValue::Collection(vec![inner.clone()]);
+        let with_empty_ids = TreeValue::Collection(vec![TreeValue::Syntax {
+            syntax_ids: Vec::new(),
+            value: Box::new(inner.clone()),
+        }]);
+        assert_eq!(project_text_tree(nested), inner);
+        assert_eq!(project_text_tree(with_empty_ids), inner);
+    }
 
     #[test]
     #[requires(true)]

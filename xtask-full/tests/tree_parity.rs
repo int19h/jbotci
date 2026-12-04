@@ -18,6 +18,7 @@ use xtask_common::fixtures::{fixture_morphology_options, fixture_paths, load_fix
 #[ensures(true)]
 fn strict_and_recovered_tree_renderers_agree_on_valid_fixtures() {
     let counts = compare_fixture_trees();
+    assert!(counts.all_compared > 0, "expected a valid fixture");
     assert_eq!(counts.all_mismatches, 0);
 }
 
@@ -27,6 +28,10 @@ fn strict_and_recovered_tree_renderers_agree_on_valid_fixtures() {
 #[ensures(true)]
 fn strict_and_recovered_leading_i_renderers_agree_on_valid_fixtures() {
     let counts = compare_fixture_trees();
+    assert!(
+        counts.leading_i_compared > 0,
+        "expected a valid leading I fixture"
+    );
     assert_eq!(counts.leading_i_mismatches, 0);
 }
 
@@ -44,7 +49,7 @@ struct FixtureTreeParityCounts {
 }
 
 #[requires(true)]
-#[ensures(ret.all_compared > 0 && ret.leading_i_compared > 0)]
+#[ensures(true)]
 fn compare_fixture_trees() -> FixtureTreeParityCounts {
     run_on_normal_stack(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
