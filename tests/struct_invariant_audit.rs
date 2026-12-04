@@ -676,6 +676,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The writer is open, with its job sender and thread, or closed after the join. The process handle stays independent of that state.",
     ),
     (
+        "apps/jbotci/tests/support/trace_registry.rs:TraceSample",
+        "The sample can contain empty source text. The dialect parser reads any supplied dialect string.",
+    ),
+    (
         "crates/bityzba/tests/contract_scanner/complete/src/lib.rs:ImplType",
         "contract scanner fixture intentionally contains accepted no-op markers",
     ),

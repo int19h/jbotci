@@ -2624,15 +2624,6 @@ mod tests {
         }
     }
 
-    #[requires(true)]
-    #[ensures(ret.len() == bytes.len() * 2)]
-    fn hex_bytes(bytes: &[u8]) -> String {
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    }
-
     #[requires(!body.is_empty())]
     #[requires(!timestamp.is_empty())]
     #[ensures(!ret.0.is_empty() && !ret.1.is_empty())]
@@ -2645,7 +2636,10 @@ mod tests {
         signed.extend_from_slice(timestamp.as_bytes());
         signed.extend_from_slice(body.as_bytes());
         let signature = key.sign(&signed);
-        (timestamp.to_owned(), hex_bytes(&signature.to_bytes()))
+        (
+            timestamp.to_owned(),
+            base16ct::lower::encode_string(&signature.to_bytes()),
+        )
     }
 
     #[requires(true)]
@@ -3617,7 +3611,7 @@ mod tests {
     async fn discord_route_remains_outside_public_cors() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let response = router(test_config(test_static_dir()))
             .oneshot(
@@ -4604,7 +4598,7 @@ mod tests {
     async fn discord_rejects_missing_and_invalid_signatures() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4642,7 +4636,7 @@ mod tests {
     async fn discord_refuses_a_body_that_is_not_an_interaction() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4673,7 +4667,7 @@ mod tests {
     async fn discord_accepts_signed_ping_and_subcommands() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
 
@@ -4712,7 +4706,7 @@ mod tests {
     async fn discord_rejects_url_unsafe_interaction_identifiers() {
         let _env_guard = lock_test_env();
         let key = test_discord_signing_key();
-        let public_key = hex_bytes(&key.verifying_key().to_bytes());
+        let public_key = base16ct::lower::encode_string(&key.verifying_key().to_bytes());
         configure_discord_test_env(&public_key);
         let app = router(test_config(test_static_dir()));
         // An identifier that could travel into a URL path is not read at
@@ -4889,12 +4883,12 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("br")
         );
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response
@@ -4934,12 +4928,12 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_ENCODING).is_none());
-        assert_eq!(
+        assert!(
             response
                 .headers()
                 .get(VARY)
-                .and_then(|value| value.to_str().ok()),
-            Some("Accept-Encoding")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("Accept-Encoding"))
         );
         assert_eq!(
             response

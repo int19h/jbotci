@@ -2716,7 +2716,7 @@ pub(crate) fn word_category<'tokens>(category: SyntaxWordCategory) -> BoxedParse
     if category == SyntaxWordCategory::ReplacementQuote {
         return token_matching(
             "replacement quote",
-            "LOhAI/LEhAI quote",
+            category.trace_label(),
             vec![
                 new!(SyntaxExpectedToken::Cmavo(Cmavo::Lohai)),
                 new!(SyntaxExpectedToken::Cmavo(Cmavo::Sahai)),
@@ -2732,7 +2732,7 @@ pub(crate) fn word_category<'tokens>(category: SyntaxWordCategory) -> BoxedParse
     }
     token_matching_with_experimental_context(
         category.display_name(),
-        category.display_name(),
+        category.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(category))],
         word_category_experimental_context(category),
         move |token, _state| token_matches_word_category(token, category),
@@ -2765,7 +2765,7 @@ pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token
 pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
     let brivla = token_matching(
         SyntaxWordCategory::SelbriWord.display_name(),
-        SyntaxWordCategory::SelbriWord.display_name(),
+        SyntaxWordCategory::SelbriWord.trace_label(),
         vec![new!(SyntaxExpectedToken::WordCategory(
             SyntaxWordCategory::SelbriWord,
         ))],

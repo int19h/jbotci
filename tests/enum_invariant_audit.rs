@@ -1896,6 +1896,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic enum records rejected quote input",
     ),
     (
+        "crates/jbotci-morphology/src/trace.rs:MorphologyTraceLabel::WordKind",
+        "Every WordKind has a trace label. The variant carries only the word kind.",
+    ),
+    (
         "crates/jbotci-morphology/src/tree.rs:LujvoPart::Hyphen",
         "Phonemes owns canonical non-empty phoneme validity",
     ),

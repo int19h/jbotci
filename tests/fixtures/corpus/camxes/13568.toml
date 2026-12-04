@@ -43,61 +43,65 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥65) {
-  i: Cmavo @[1‥2) "i",
-  niho: [
-    Cmavo @[3‥7) "no'i",
+Text @[1‥65) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
   ],
-  BridiWithLeadingTerms @[8‥65) {
-    leading_terms: [
-      DescriptorWithGadriSumti @[8‥47) {
-        description: Cmavo @[8‥10) "le",
-        tail: DescriptionTail @[11‥47) {
-          leading_tail_elements: LeadingDescriptionTailElements {},
-          tail: AbstractionTanruUnit @[11‥47) {
-            nu: Cmavo @[11‥13) "nu",
-            subbridi: BridiWithLeadingTerms @[14‥47) {
-              leading_terms: [
-                Cmavo @[14‥16) "my",
-              ],
-              cu: Cmavo @[18‥20) "cu",
-              bridi_tail: SelbriSimpleBridiTail @[21‥47) {
-                selbri: Gismu @[21‥26) "dúnda",
-                terms: [
-                  Cmavo @[27‥29) "mi",
-                  DescriptorWithGadriSumti @[30‥47) {
-                    description: Cmavo @[30‥32) "le",
-                    tail: DescriptionTail @[33‥47) {
-                      leading_tail_elements: LeadingDescriptionTailElements {},
-                      tail: TanruSelbri @[33‥47) {
-                        first_selbri: Gismu @[33‥38) "cízra",
-                        additional_selbri: [
-                          TanruUnitAtom @[39‥47) {
-                            conversions: [
-                              Cmavo @[39‥41) "se",
-                            ],
-                            base: Gismu @[42‥47) "dúndu",
-                          },
-                        ],
+  Paragraph @[3‥65) {
+    niho: [
+      Cmavo @[3‥7) "no'i",
+    ],
+    BridiWithLeadingTerms @[8‥65) {
+      leading_terms: [
+        DescriptorWithGadriSumti @[8‥47) {
+          description: Cmavo @[8‥10) "le",
+          tail: DescriptionTail @[11‥47) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: AbstractionTanruUnit @[11‥47) {
+              nu: Cmavo @[11‥13) "nu",
+              subbridi: BridiWithLeadingTerms @[14‥47) {
+                leading_terms: [
+                  Cmavo @[14‥16) "my",
+                ],
+                cu: Cmavo @[18‥20) "cu",
+                bridi_tail: SelbriSimpleBridiTail @[21‥47) {
+                  selbri: Gismu @[21‥26) "dúnda",
+                  terms: [
+                    Cmavo @[27‥29) "mi",
+                    DescriptorWithGadriSumti @[30‥47) {
+                      description: Cmavo @[30‥32) "le",
+                      tail: DescriptionTail @[33‥47) {
+                        leading_tail_elements: LeadingDescriptionTailElements {},
+                        tail: TanruSelbri @[33‥47) {
+                          first_selbri: Gismu @[33‥38) "cízra",
+                          additional_selbri: [
+                            TanruUnitAtom @[39‥47) {
+                              conversions: [
+                                Cmavo @[39‥41) "se",
+                              ],
+                              base: Gismu @[42‥47) "dúndu",
+                            },
+                          ],
+                        },
                       },
                     },
-                  },
-                ],
+                  ],
+                },
               },
             },
           },
         },
-      },
-    ],
-    cu: Cmavo @[48‥50) "cu",
-    bridi_tail: ConnectedSelbri @[51‥65) {
-      leading_selbri: Gismu @[51‥56) "cáfne",
-      continuations: [
-        SimpleConnectedSelbriContinuation @[57‥65) {
-          connective: Cmavo @[57‥59) "je",
-          trailing_selbri: Gismu @[60‥65) "lákne",
-        },
       ],
+      cu: Cmavo @[48‥50) "cu",
+      bridi_tail: ConnectedSelbri @[51‥65) {
+        leading_selbri: Gismu @[51‥56) "cáfne",
+        continuations: [
+          SimpleConnectedSelbriContinuation @[57‥65) {
+            connective: Cmavo @[57‥59) "je",
+            trailing_selbri: Gismu @[60‥65) "lákne",
+          },
+        ],
+      },
     },
   },
 }"""

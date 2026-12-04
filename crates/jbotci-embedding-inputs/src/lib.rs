@@ -1,7 +1,6 @@
 //! Canonical text inputs for embedding-based jbotci search.
 
 use std::fmt;
-use std::fmt::Write as _;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
@@ -452,18 +451,7 @@ fn filter_not_blank<const N: usize>(values: [&str; N]) -> Vec<String> {
 #[requires(true)]
 #[ensures(ret.len() == 64)]
 pub fn sha256_hex_bytes(bytes: &[u8]) -> String {
-    lowercase_hex(Sha256::digest(bytes))
-}
-
-#[requires(true)]
-#[ensures(ret.len() == bytes.as_ref().len() * 2)]
-pub fn lowercase_hex(bytes: impl AsRef<[u8]>) -> String {
-    let bytes = bytes.as_ref();
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(&mut output, "{byte:02x}").expect("writing hex to a String cannot fail");
-    }
-    output
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 #[requires(true)]
@@ -479,7 +467,7 @@ pub fn dictionary_fingerprint(dictionary: &Dictionary<'_>) -> String {
         hasher.update(input.as_bytes());
         hasher.update([0]);
     }
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]
@@ -493,7 +481,7 @@ pub fn cll_fingerprint(chunks: &[CllSearchChunk]) -> String {
         hasher.update(input.as_bytes());
         hasher.update([0]);
     }
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]
@@ -574,7 +562,7 @@ fn input_documents_hash(corpus_id: &str, documents: &[EmbeddingInputDocument]) -
         }
         hasher.update([0]);
     }
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]
@@ -595,7 +583,7 @@ fn combined_input_hash(dictionary_hash: &str, cll_hash: &str) -> String {
     hasher.update(dictionary_hash.as_bytes());
     hasher.update([0]);
     hasher.update(cll_hash.as_bytes());
-    lowercase_hex(hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 #[requires(true)]

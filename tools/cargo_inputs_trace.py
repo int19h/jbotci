@@ -1817,7 +1817,7 @@ def require_trace_environment(env: dict[str, str], workspace: Path, target: Path
 
 
 def trace(workspace: Path, target: Path, journal: Path, command: list[str]) -> int:
-    # Reject a bad pin before the first compiler query. dx probes nightly before it builds.
+    # Reject a bad pin before the first compiler query. dx 0.7.10 still probes nightly before it builds.
     env = rustup_environment()
     require_trace_environment(env, workspace, target, shared_rustup_home())
     dx_version = dioxus_cli_version()
