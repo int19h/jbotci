@@ -10,11 +10,9 @@ use jbotci_diagnostics::{Diagnostic, DiagnosticLabel, DiagnosticPhase, Diagnosti
 use jbotci_morphology::{Selmaho, WordLike, map_word_like_spans};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
-    SyntaxParseEntry, SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData,
-    SyntaxTextUnitGranularity, Token, generated_model, partition_syntax_text_units,
-    syntax_text_structure, syntax_tokens,
+    SyntaxParseEntry, SyntaxRecoveryParseData, SyntaxTextUnitGranularity, Token,
+    partition_syntax_text_units, syntax_text_structure, syntax_tokens,
 };
-use jbotci_tree::TreeVisitor;
 use jbotci_web_core::{
     GentufaMorphologyAnalysis, GentufaWebOptions, analyze_gentufa_morphology_source,
     analyze_gentufa_syntax_diagnostics_for_words, complete_gentufa_source_analysis,
@@ -220,45 +218,6 @@ enum DiagnosticParagraphSide {
     CrossesBoundary,
 }
 
-#[invariant(true)]
-struct ValidTokenCollector {
-    tokens: Vec<Token>,
-}
-
-impl<'tree> TreeVisitor<'tree> for ValidTokenCollector {
-    type Node = generated_model::NodeRef<'tree>;
-    type Atom = generated_model::AtomRef<'tree>;
-
-    #[requires(true)]
-    #[ensures(self.tokens.len() == old(self.tokens.len()) + 1)]
-    fn visit_atom(&mut self, atom: Self::Atom) {
-        let generated_model::AtomRef::Token(token) = atom;
-        self.tokens.push(token.clone());
-    }
-}
-
-#[invariant(true)]
-struct RecoveredTokenCollector {
-    tokens: Vec<Token>,
-}
-
-impl<'tree> generated_model::recovered::TreeWalker<'tree> for RecoveredTokenCollector {
-    #[requires(true)]
-    #[ensures(self.tokens.len() == old(self.tokens.len()) + 1)]
-    fn walk_atom(&mut self, atom: generated_model::recovered::AtomRef<'tree>) {
-        let generated_model::recovered::AtomRef::Token(token) = atom;
-        self.tokens.push(token.clone());
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_recovered_error(&mut self, item: &'tree SyntaxRecoveryItem) {
-        if let Some(tokens) = item.skipped_tokens() {
-            self.tokens.extend_from_slice(tokens);
-        }
-    }
-}
-
 #[requires(confirmed.version < version)]
 #[ensures(ret.1.is_some() == (ret.0 == IncrementalDiagnosticGate::Passed))]
 fn provisional_diagnostics(
@@ -268,7 +227,17 @@ fn provisional_diagnostics(
     morphology: &GentufaMorphologyAnalysis,
 ) -> (IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>) {
     let edit = document_edit(&confirmed.text, &text);
-    let old_tokens = confirmed_tree_tokens(&confirmed.parse);
+    // Recovery can store skipped tokens before earlier source tokens in a field.
+    // Partition the same token stream that the confirmed parse read.
+    let old_tokens = match confirmed.parse.as_data() {
+        SyntaxRecoveryParseData::Valid { .. } | SyntaxRecoveryParseData::Recovered { .. } => {
+            syntax_tokens(&confirmed.words.words)
+        }
+        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. }
+        | SyntaxRecoveryParseData::Interrupted => {
+            return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+        }
+    };
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
         return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
     };
@@ -473,28 +442,6 @@ fn byte_offset_for_char(text: &str, char_offset: usize) -> usize {
     text.char_indices()
         .nth(char_offset)
         .map_or(text.len(), |(byte, _)| byte)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn confirmed_tree_tokens(parse: &SyntaxRecoveryParse) -> Vec<Token> {
-    match parse.as_data() {
-        SyntaxRecoveryParseData::Valid { parse } => {
-            let mut collector = ValidTokenCollector { tokens: Vec::new() };
-            generated_model::TreeNode::visit_in_order(&parse.parse_tree, &mut collector);
-            collector.tokens
-        }
-        SyntaxRecoveryParseData::Recovered { parse } => {
-            let mut collector = RecoveredTokenCollector { tokens: Vec::new() };
-            generated_model::recovered::TreeWalkable::walk_with(
-                parse.parse_tree.as_ref(),
-                &mut collector,
-            );
-            collector.tokens
-        }
-        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. }
-        | SyntaxRecoveryParseData::Interrupted => Vec::new(),
-    }
 }
 
 #[requires(true)]
