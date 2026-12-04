@@ -348,6 +348,80 @@ fn segment(input: &str) {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn compound_readers_and_segmenter_reuse_the_whole_spelling() {
+    use crate::{
+        NameHyphenConstraint, RafsiDomain, RafsiFormKind, RafsiLayout, RafsiPlan,
+        RafsiSpellingSession,
+    };
+    use jbotci_interrupt::CancellationToken;
+
+    let cancellation = CancellationToken::never();
+    for k in [8, 32, 128] {
+        let brivla = format!("{}klama", "klamy".repeat(k));
+        let phonemes = crate::segment::text_chars(&brivla);
+        let mut pieces = (0..k)
+            .map(|position| {
+                bityzba::new!(RafsiLayout {
+                    start: 5 * position,
+                    body_end: 5 * position + 4,
+                    hyphen_end: 5 * position + 5,
+                    kind: RafsiFormKind::Long,
+                    constraint: NameHyphenConstraint::Generated,
+                })
+            })
+            .collect::<Vec<_>>();
+        pieces.push(bityzba::new!(RafsiLayout {
+            start: k * 5,
+            body_end: phonemes.len(),
+            hyphen_end: phonemes.len(),
+            kind: RafsiFormKind::FinalGismu,
+            constraint: NameHyphenConstraint::Generated,
+        }));
+        let plan = bityzba::new!(RafsiPlan {
+            phonemes: phonemes.as_slice(),
+            pieces: pieces.as_slice(),
+            domain: RafsiDomain::Brivla,
+        });
+        let (recognized, owners) = crate::with_recognition_cache_constructions(|| {
+            crate::recognize_rafsi_plan(&plan, &cancellation)
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(recognized.parts().len(), k + 1);
+        assert_eq!(owners, [phonemes.clone()]);
+
+        let (parts, owners) = crate::with_recognition_cache_constructions(|| {
+            crate::parse_lujvo_word_parts(&brivla).unwrap()
+        });
+        assert_eq!(parts.len(), 2 * k + 1);
+        assert_eq!(owners, [phonemes.clone()]);
+
+        let (word, owners) = crate::with_recognition_cache_constructions(|| {
+            crate::lujvo::single_bare_word(&brivla, &cancellation)
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(word.kind(), crate::WordKind::Lujvo);
+        assert_eq!(owners, [phonemes]);
+
+        let name = format!("{}klam", "bacy".repeat(k));
+        let (found, owners) = crate::with_recognition_cache_constructions(|| {
+            let recognition = RafsiSpellingSession::new(&cancellation);
+            let word = recognition.single_bare_word(&name).unwrap().unwrap();
+            assert_eq!(word.kind(), crate::WordKind::Cmevla);
+            recognition.find_name_plan(&name, |_, _| Some(())).unwrap()
+        });
+        assert!(found.is_some());
+        assert_eq!(owners, [crate::segment::text_chars(&name)]);
+        eprintln!(
+            "k={k} supported construction, brivla segmentation, lujvo parts, and name owners=1 each"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn bacy_name_reader_visits_each_complete_partition_once() {
     for k in [8, 16, 32, 64, 128] {
         let spelling = format!("{}klam", "bacy".repeat(k));

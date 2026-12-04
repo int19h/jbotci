@@ -8,6 +8,18 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiSpellingSession",
+        "The session keeps the request token and the cache owners for supplied spellings.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionStorage",
+        "The text fixes the region, and each table checks its query bounds.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:ConstructionScope",
+        "The guard clears the test counter when it drops and stores no data.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Tail",
         "The cache key and the evaluator keep each nucleus and its continuation inside the word.",
     ),

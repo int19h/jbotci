@@ -99,8 +99,10 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
+    cache: Option<MorphologyRecognitionCache>,
 ) -> MorphologySegmentAttempt {
-    let segmenter = Segmenter::new(input, options, source_id);
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    segmenter.recognition_cache = cache;
     segmenter.segment_attempt()
 }
 
@@ -282,6 +284,7 @@ struct Segmenter<'a> {
     source_id: Option<SourceId>,
     chars: Vec<SourceChar>,
     source_index: SourceRecognitionIndex,
+    recognition_cache: Option<MorphologyRecognitionCache>,
     index: usize,
     pending: Option<SaReplacement>,
     warnings: Vec<MorphologyWarning>,
@@ -579,6 +582,7 @@ impl<'a> Segmenter<'a> {
             source_id,
             chars,
             source_index,
+            recognition_cache: None,
             index: 0,
             pending: None,
             warnings: Vec::new(),
@@ -1854,10 +1858,18 @@ impl<'a> Segmenter<'a> {
     #[requires(normalized.source_char_count == query.end.0 - query.start.0)]
     #[ensures(self.word_regions.borrow().last().is_some_and(|region| region.source == query))]
     fn push_word_region(&self, query: SourceQuery, normalized: &NormalizedCandidate) {
-        let cache = MorphologyRecognitionCache::with_cancellation(
-            normalized.stripped_chars(),
-            self.options.cancellation.clone(),
-        );
+        let chars = normalized.stripped_chars();
+        let cache = self
+            .recognition_cache
+            .as_ref()
+            .filter(|cache| cache.chars() == chars)
+            .cloned()
+            .unwrap_or_else(|| {
+                MorphologyRecognitionCache::with_cancellation(
+                    chars,
+                    self.options.cancellation.clone(),
+                )
+            });
         let region = new!(ActiveWordRegion {
             source: query,
             normalized: normalized.clone(),
@@ -3412,20 +3424,23 @@ impl<'a> Segmenter<'a> {
                 .map(|source_char| source_char.value)
                 .collect::<String>()
                 .replace(',', "");
-            let parts = crate::segment::parse_lujvo_parts_with_canonical_phonemes(
-                &shape,
-                phonemes.as_str(),
-            )
-            .ok_or_else(|| {
-                let detail = crate::segment::invalid_lujvo_error_detail(&shape);
-                self.invalid_span_with_detail(
-                    lujvo_detail_kind(detail.as_ref()),
-                    start,
-                    end,
-                    self.context(MorphologyContextKind::Lujvo, start, end),
-                    detail,
-                )
-            })?;
+            let cache = self
+                .word_regions
+                .borrow()
+                .last()
+                .map(|region| region.cache.clone());
+            let parts =
+                crate::segment::lujvo_parts_with_cache(&shape, phonemes.as_str(), cache.as_ref())
+                    .ok_or_else(|| {
+                    let detail = crate::segment::invalid_lujvo_error_detail(&shape);
+                    self.invalid_span_with_detail(
+                        lujvo_detail_kind(detail.as_ref()),
+                        start,
+                        end,
+                        self.context(MorphologyContextKind::Lujvo, start, end),
+                        detail,
+                    )
+                })?;
             Word::lujvo(parts, span)
         } else {
             Word::from_kind(kind, phonemes, span)
@@ -4146,6 +4161,7 @@ mod candidate {
             &self.text.text[self.origin.text_end..self.origin.text_end + end.text_end]
         }
 
+        #[cfg(test)]
         #[requires(from.text_end <= to.text_end && to.text_end <= self.text.text.len() - self.origin.text_end)]
         #[ensures(true)]
         pub(super) fn text_between(&self, from: UnitBoundary, to: UnitBoundary) -> &str {
@@ -4690,16 +4706,6 @@ fn find_nth_matching_word_index(
     None
 }
 
-#[cfg(test)]
-#[requires(true)]
-#[ensures(true)]
-fn boundary_repeats_diphthong_semivowel(prefix: &str, remainder: &str) -> bool {
-    boundary_repeats_diphthong_semivowel_chars(
-        &crate::segment::text_chars(prefix),
-        &crate::segment::text_chars(remainder),
-    )
-}
-
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn boundary_repeats_diphthong_semivowel_chars(
@@ -5087,11 +5093,15 @@ mod tests {
     fn unfinished_replacement_fault_keeps_its_anchor_and_detail() {
         for marker in ["lo'ai", "sa'ai"] {
             let source = format!("mi {marker}");
-            let error =
-                segment_words_with_modifiers_attempt(&source, &MorphologyOptions::default(), None)
-                    .into_data()
-                    .result
-                    .expect_err("a surviving unfinished quote is a fault");
+            let error = segment_words_with_modifiers_attempt(
+                &source,
+                &MorphologyOptions::default(),
+                None,
+                None,
+            )
+            .into_data()
+            .result
+            .expect_err("a surviving unfinished quote is a fault");
             assert_invalid_error(
                 &error,
                 MorphologyErrorKind::ExpectedWord,
@@ -5115,8 +5125,9 @@ mod tests {
         let dialect =
             jbotci_dialect::parse_dialect_definition("(+permissive-lexer)").expect("dialect");
         let options = MorphologyOptions::default().with_dialect_definition(&dialect);
-        let attempt = segment_words_with_modifiers_attempt("lo'ai si fa'o @namzi", &options, None)
-            .into_data();
+        let attempt =
+            segment_words_with_modifiers_attempt("lo'ai si fa'o @namzi", &options, None, None)
+                .into_data();
         assert!(attempt.result.expect("SI erases the fault").is_empty());
         assert!(
             attempt.warnings.is_empty(),
@@ -5245,8 +5256,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn mz_relaxation_accepts_gismu_shape_with_warning() {
-        let attempt =
-            segment_words_with_modifiers_attempt("namzi", &MorphologyOptions::default(), None);
+        let attempt = segment_words_with_modifiers_attempt(
+            "namzi",
+            &MorphologyOptions::default(),
+            None,
+            None,
+        );
         let data = attempt.into_data();
         let words = data
             .result
@@ -5263,8 +5278,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn mz_relaxation_accepts_lujvo_boundary_with_warning() {
-        let attempt =
-            segment_words_with_modifiers_attempt("kamzifre", &MorphologyOptions::default(), None);
+        let attempt = segment_words_with_modifiers_attempt(
+            "kamzifre",
+            &MorphologyOptions::default(),
+            None,
+            None,
+        );
         let data = attempt.into_data();
         let words = data
             .result
@@ -5949,8 +5968,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn cgv_relaxation_accepts_fuhivla_glide_onset_with_warning() {
-        let attempt =
-            segment_words_with_modifiers_attempt("atkuila", &MorphologyOptions::default(), None);
+        let attempt = segment_words_with_modifiers_attempt(
+            "atkuila",
+            &MorphologyOptions::default(),
+            None,
+            None,
+        );
         let data = attempt.into_data();
         let words = data
             .result
@@ -5975,8 +5998,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn cgv_relaxation_accepts_comma_crossing_fuhivla_glide_onset_with_warning() {
-        let attempt =
-            segment_words_with_modifiers_attempt("atku,ila", &MorphologyOptions::default(), None);
+        let attempt = segment_words_with_modifiers_attempt(
+            "atku,ila",
+            &MorphologyOptions::default(),
+            None,
+            None,
+        );
         let data = attempt.into_data();
         let words = data
             .result
@@ -6008,8 +6035,12 @@ mod tests {
         ];
 
         for (source, expected_phonemes, expected_start, expected_end, expected_text) in cases {
-            let attempt =
-                segment_words_with_modifiers_attempt(source, &MorphologyOptions::default(), None);
+            let attempt = segment_words_with_modifiers_attempt(
+                source,
+                &MorphologyOptions::default(),
+                None,
+                None,
+            );
             let data = attempt.into_data();
             let words = data.result.unwrap_or_else(|error| {
                 panic!("{source} should permit cluster plus glide onset: {error:?}")
@@ -6037,8 +6068,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn cgv_relaxation_after_cmavo_prefix_keeps_word_scan_order() {
-        let attempt =
-            segment_words_with_modifiers_attempt("patriarko", &MorphologyOptions::default(), None);
+        let attempt = segment_words_with_modifiers_attempt(
+            "patriarko",
+            &MorphologyOptions::default(),
+            None,
+            None,
+        );
         let data = attempt.into_data();
         let words = data
             .result
@@ -6070,6 +6105,7 @@ mod tests {
         let attempt = segment_words_with_modifiers_attempt(
             "cipnrxakuila",
             &MorphologyOptions::default(),
+            None,
             None,
         );
         let data = attempt.into_data();
