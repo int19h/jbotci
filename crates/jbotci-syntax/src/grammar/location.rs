@@ -38,7 +38,7 @@ impl TokenLocation {
 /// The two parser locations associated with one completion request.
 #[invariant(sentinel.as_index().checked_add(1) == Some(eof.as_index()))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CompletionCut {
+pub(crate) struct CompletionCut {
     sentinel: TokenLocation,
     eof: TokenLocation,
 }

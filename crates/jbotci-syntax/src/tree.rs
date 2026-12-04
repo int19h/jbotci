@@ -12,7 +12,7 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
+use jbotci_morphology::{Cmavo, Selmaho, SourceAttributionOrder, Word, WordLike};
 use jbotci_source::SourceSpan;
 use jbotci_tree::FieldRef;
 use jbotci_tree::pretty_debug::{NamedField, PrettyDebug, PrettyDebugWriter};
@@ -106,51 +106,36 @@ fn syntax_recovery_tokens_have_ordered_source_attribution(tokens: &Vec1<Token>) 
     order.is_ordered()
 }
 
-/// Incremental checker for parser-stream source attribution.
-///
-/// Spans are disjoint and in order within and across tokens. Words from the
-/// same dialect expansion can repeat the exact same span.
-#[invariant(*ordered || previous.is_some(), "only a non-empty stream can become invalid")]
+/// Visit syntax tokens with the same attribution rule as morphology words.
+#[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct TokenSourceAttributionOrder<'tokens> {
-    previous: Option<(&'tokens SourceSpan, Option<&'tokens SourceSpan>)>,
-    ordered: bool,
-}
+pub(crate) struct TokenSourceAttributionOrder<'tokens>(SourceAttributionOrder<'tokens>);
 
 impl<'tokens> TokenSourceAttributionOrder<'tokens> {
     #[requires(true)]
-    #[ensures(ret.previous.is_none() && ret.ordered)]
+    #[ensures(ret.is_ordered())]
     pub(crate) fn new() -> Self {
-        new!(TokenSourceAttributionOrder {
-            previous: None,
-            ordered: true,
-        })
+        Self(SourceAttributionOrder::new())
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn observe_token(&mut self, token: &'tokens Token) {
-        if !self.ordered {
-            return;
-        }
-        let mut previous = self.previous;
-        let mut ordered = true;
         token
             .as_indicators()
-            .visit_source_attributions(&mut |span, origin| {
-                if let Some((previous_span, previous_origin)) = previous {
-                    ordered &= previous_span.byte_end <= span.byte_start
-                        || (span == previous_span && origin.is_some() && origin == previous_origin);
-                }
-                previous = Some((span, origin));
-            });
-        *self = new!(TokenSourceAttributionOrder { previous, ordered });
+            .visit_source_attributions(&mut |span, origin| self.0.observe(span, origin));
     }
 
     #[requires(true)]
-    #[ensures(ret == self.ordered)]
+    #[ensures(ret == self.conflict().is_none())]
     pub(crate) fn is_ordered(&self) -> bool {
-        self.ordered
+        self.conflict().is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|(previous_end, start)| start < previous_end))]
+    pub(crate) fn conflict(&self) -> Option<(usize, usize)> {
+        self.0.conflict()
     }
 }
 
@@ -163,6 +148,7 @@ mod source_attribution_tests {
     use jbotci_source::{SourceId, SourceSpan};
 
     use super::*;
+    use crate::{ContinuationError, ParseOptions, PreparedTokenOrderError, SyntaxError};
 
     #[requires(!phonemes.is_empty())]
     #[requires(byte_start < byte_end)]
@@ -209,7 +195,49 @@ mod source_attribution_tests {
             .with_cancellation(&cancellation);
         let words = segment_words_with_modifiers_with_options_and_source_id(input, &options, None)
             .expect("valid morphology");
-        crate::syntax_tokens(&words)
+        crate::syntax_tokens(&words).expect("ordered dialect expansion")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_rejected_words(words: &[WordLike], expected: PreparedTokenOrderError) {
+        let budget = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+        let options = ParseOptions::default().with_cancellation(&budget);
+        assert_eq!(crate::syntax_tokens(words).unwrap_err(), expected);
+        assert_eq!(
+            crate::expected_continuations(words, &options),
+            Err(ContinuationError::InvalidPreparedTokenOrder(expected)),
+        );
+        let error = SyntaxError::InvalidPreparedTokenOrder(expected);
+        assert_eq!(
+            crate::parse_syntax_tree_with_options(words, &options).unwrap_err(),
+            error
+        );
+        assert_eq!(
+            crate::parse_syntax_tree_recovered_with_source_and_options(words, "", &options)
+                .unwrap_err(),
+            error,
+        );
+        assert_eq!(
+            crate::parse_syntax_tree_recovered_with_source_and_options_attempt(words, "", &options)
+                .result
+                .unwrap_err(),
+            error,
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_rejected_tokens(tokens: &[Token], expected: PreparedTokenOrderError) {
+        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
+            &Vec1::try_from_vec(tokens.to_vec()).unwrap(),
+        ));
+        assert_eq!(crate::syntax_text_structure(tokens).unwrap_err(), expected,);
+        let words = tokens
+            .iter()
+            .map(|token| token.core_word().clone())
+            .collect::<Vec<_>>();
+        assert_rejected_words(&words, expected);
     }
 
     #[test]
@@ -308,40 +336,124 @@ mod source_attribution_tests {
             first.core_word().bare_word().unwrap().dialect_origin(),
             second.dialect_origin()
         );
-        let tokens = Vec1::try_from_vec(vec![first, Token::bare(WordLike::bare(second))]).unwrap();
-        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
-            &tokens
-        ));
+        assert_rejected_tokens(
+            &[first, Token::bare(WordLike::bare(second))],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 2,
+                byte_start: 0,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_words_cannot_share_a_span() {
+        assert_rejected_tokens(
+            &[
+                token_with_span("mi", None, 0, 2),
+                token_with_span("do", None, 0, 2),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 2,
+                byte_start: 0,
+            }),
+        );
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn nonidentical_overlapping_attribution_is_rejected() {
-        let tokens = Vec1::try_from_vec(vec![
-            token_with_span("lo", None, 2, 5),
-            token_with_span("do", None, 4, 6),
-        ])
-        .expect("non-empty tokens");
-
-        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
-            &tokens
-        ));
+        assert_rejected_tokens(
+            &[
+                token_with_span("lo", None, 2, 5),
+                token_with_span("do", None, 4, 6),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 5,
+                byte_start: 4,
+            }),
+        );
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn matching_offsets_from_different_sources_are_rejected() {
-        let tokens = Vec1::try_from_vec(vec![
-            token_with_span("lo", Some("left"), 2, 4),
-            token_with_span("do", Some("right"), 2, 4),
-        ])
-        .expect("non-empty tokens");
+        assert_rejected_tokens(
+            &[
+                token_with_span("lo", Some("left"), 2, 4),
+                token_with_span("do", Some("right"), 2, 4),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 4,
+                byte_start: 2,
+            }),
+        );
+    }
 
-        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
-            &tokens
-        ));
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn out_of_order_bahe_is_rejected_before_attachment() {
+        let span = SourceSpan::new(None, 3, 8, 3, 8).unwrap();
+        let phonemes = Phonemes::from_canonical("viska".to_owned()).unwrap();
+        let viska = Word::from_kind(WordKind::Gismu, phonemes, span);
+        assert_rejected_tokens(
+            &[
+                token_with_span("mi", None, 0, 2),
+                Token::bare(WordLike::bare(viska)),
+                token_with_span("ba'e", None, 18, 22),
+                token_with_span("lo", None, 9, 11),
+                token_with_span("ku", None, 12, 14),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 3,
+                previous_byte_end: 22,
+                byte_start: 9,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_rejects_out_of_order_trailing_bahe() {
+        let span = SourceSpan::new(None, 4, 9, 4, 9).unwrap();
+        let phonemes = Phonemes::from_canonical("klama".to_owned()).unwrap();
+        let klama = Word::from_kind(WordKind::Gismu, phonemes, span);
+        assert_rejected_words(
+            &[
+                WordLike::bare(klama),
+                WordLike::bare(word_with_span("ba'e", None, 2, 12)),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 9,
+                byte_start: 2,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_validation_checks_spans_inside_one_word_like() {
+        let base = WordLike::bare(word_with_span("mi", None, 0, 2));
+        let letter = WordLike::letter(base, word_with_span("bu", None, 1, 3));
+        assert_rejected_words(
+            &[letter],
+            new!(PreparedTokenOrderError {
+                token_index: 0,
+                previous_byte_end: 2,
+                byte_start: 1,
+            }),
+        );
     }
 }
 
@@ -611,6 +723,7 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
 }
 
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
+#[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Token(Arc<WithIndicators<WordLike>>);
@@ -892,6 +1005,14 @@ impl WithIndicators<WordLike> {
     #[ensures(true)]
     pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a SourceSpan>) {
         self.visit_source_attributions(&mut |span, _| out.push(span));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_ordered_source_attribution(&self) -> bool {
+        let mut order = SourceAttributionOrder::new();
+        self.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+        order.conflict().is_none()
     }
 
     #[requires(true)]

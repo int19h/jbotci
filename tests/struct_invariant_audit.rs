@@ -2196,6 +2196,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "recovery parse attempt combines a validated strict-or-recovered outcome with an independent optional trace report",
     ),
     (
+        "crates/jbotci-syntax/src/tree.rs:TokenSourceAttributionOrder",
+        "The visitor adds syntax tokens to the validated source attribution state.",
+    ),
+    (
         "crates/jbotci-syntax/src/tree.rs:TokenIdentity",
         "private Arc-backed cache key is constructed only from validated Token and intentionally defines identity by allocation address",
     ),

@@ -95,8 +95,9 @@ impl TreeRegionProjection {
         line_index: &LineIndex,
     ) -> Self {
         let mut regions = collect_parse_regions(parse, line_index);
-        let tokens = syntax_tokens(words);
-        append_paragraph_regions(&mut regions, &tokens, line_index);
+        if let Ok(tokens) = syntax_tokens(words) {
+            append_paragraph_regions(&mut regions, &tokens, line_index);
+        }
 
         if let SyntaxRecoveryParseData::Recovered { parse } = parse.as_data() {
             let mut skipped = new!(SkippedTokenRunCollector {

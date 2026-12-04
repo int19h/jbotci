@@ -197,23 +197,38 @@ pub enum SyntaxTextBoundaryKind {
     Niho,
 }
 
-/// The first token whose full source span starts before the preceding token.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error(
-    "prepared token {token_index} starts at byte {byte_start}, before the preceding token at byte {previous_byte_start}"
-)]
+/// The first conflicting span in a caller-supplied word or token stream.
+#[invariant(byte_start < previous_byte_end)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedTokenOrderError {
+    /// Index in the supplied slice. For words, this is before modifier attachment.
     pub token_index: usize,
-    pub previous_byte_start: usize,
+    pub previous_byte_end: usize,
     pub byte_start: usize,
 }
 
+impl std::fmt::Display for PreparedTokenOrderError {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "source span in stream item {} starts at byte {}, before the preceding span ends at byte {}",
+            self.token_index, self.byte_start, self.previous_byte_end,
+        )
+    }
+}
+
+impl std::error::Error for PreparedTokenOrderError {}
+
 /// Normalize morphology words into the exact token stream consumed by syntax parsing.
+///
+/// Return an error if the supplied words have conflicting source spans.
 #[requires(true)]
 #[ensures(true)]
-pub fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
-    grammar::syntax_tokens(words)
+pub fn syntax_tokens(words: &[WordLike]) -> Result<Vec<Token>, PreparedTokenOrderError> {
+    grammar::validate_word_source_attribution_order(words)?;
+    Ok(grammar::syntax_tokens(words))
 }
 
 /// Partition syntax tokens at formal top-level text boundaries.
@@ -673,8 +688,8 @@ pub struct RecoveredSyntaxParse {
 #[derive(Debug, Clone)]
 #[invariant(true)]
 pub struct RecoveredSyntaxParseAttempt {
-    /// `Err(SyntaxError::Interrupted)` when the flag stopped the parse.
-    /// A tree API cannot invent a recovered tree for that outcome.
+    /// Returns an error if cancellation stopped the parse or the input spans
+    /// violate the source attribution order.
     pub result: Result<RecoveredSyntaxParse, SyntaxError>,
     pub trace: Option<TraceReport>,
 }
@@ -3264,7 +3279,7 @@ fn parse_syntax_tree_with_source_and_options_attempt_inner(
         recovered.errors.is_empty() == recovered_syntax_tree_has_no_error_slots(&recovered.parse_tree)
             && recovered_syntax_parse_conserves_word_spans(words, recovered)
     }
-    Err(error) => matches!(error, SyntaxError::Interrupted),
+    Err(error) => matches!(error, SyntaxError::Interrupted | SyntaxError::InvalidPreparedTokenOrder(_)),
 })]
 pub fn parse_syntax_tree_recovered_with_source_and_options(
     words: &[WordLike],
@@ -3285,7 +3300,7 @@ pub fn parse_syntax_tree_recovered_with_source_and_options(
         recovered.errors.is_empty() == recovered_syntax_tree_has_no_error_slots(&recovered.parse_tree)
             && recovered_syntax_parse_conserves_word_spans(words, recovered)
     }
-    Err(error) => matches!(error, SyntaxError::Interrupted),
+    Err(error) => matches!(error, SyntaxError::Interrupted | SyntaxError::InvalidPreparedTokenOrder(_)),
 })]
 pub fn parse_syntax_tree_recovered_with_source_and_options_attempt(
     words: &[WordLike],
@@ -3404,7 +3419,7 @@ mod tests {
     fn formal_tokens(source: &str) -> Vec<Token> {
         let words = jbotci_morphology::segment_words_with_modifiers(source)
             .expect("formal-boundary fixture has valid morphology");
-        syntax_tokens(&words)
+        syntax_tokens(&words).expect("formal-boundary fixture has ordered source spans")
     }
 
     #[test]
@@ -3455,15 +3470,18 @@ mod tests {
         let source = "mi viska lo ku lo ku";
         let mut words =
             jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
+        let mut tokens = syntax_tokens(&words).expect("ordered source spans");
         words[2..].rotate_left(2);
-        let tokens = syntax_tokens(&words);
-        let options = ParseOptions::default();
-        let expected = PreparedTokenOrderError {
+        tokens[2..].rotate_left(2);
+        let options = ParseOptions::default()
+            .with_cancellation(&CancellationToken::trip_after_checks(1_000_000));
+        let expected = new!(PreparedTokenOrderError {
             token_index: 4,
-            previous_byte_start: 18,
+            previous_byte_end: 20,
             byte_start: 9,
-        };
+        });
 
+        assert_eq!(syntax_tokens(&words).unwrap_err(), expected);
         assert_eq!(
             generated_model::parse_text(&tokens, &options).unwrap_err(),
             SyntaxError::InvalidPreparedTokenOrder(expected),

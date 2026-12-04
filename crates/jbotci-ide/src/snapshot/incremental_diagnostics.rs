@@ -229,14 +229,14 @@ fn provisional_diagnostics(
     let edit = document_edit(&confirmed.text, &text);
     // Recovery can store skipped tokens before earlier source tokens in a field.
     // Partition the same token stream that the confirmed parse read.
-    let old_tokens = match confirmed.parse.as_data() {
-        SyntaxRecoveryParseData::Valid { .. } | SyntaxRecoveryParseData::Recovered { .. } => {
-            syntax_tokens(&confirmed.words.words)
-        }
-        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. }
-        | SyntaxRecoveryParseData::Interrupted => {
-            return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
-        }
+    if !matches!(
+        confirmed.parse.as_data(),
+        SyntaxRecoveryParseData::Valid { .. } | SyntaxRecoveryParseData::Recovered { .. }
+    ) {
+        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+    }
+    let Ok(old_tokens) = syntax_tokens(&confirmed.words.words) else {
+        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
     };
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
         return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
@@ -257,8 +257,11 @@ fn provisional_diagnostics(
         return (IncrementalDiagnosticGate::FlankMismatch, None);
     };
     let old_paragraph_tokens = &old_tokens[paragraph.token_start..paragraph.token_end];
-    let new_paragraph_tokens =
-        syntax_tokens(&morphology.morphology().words[new_word_range.clone()]);
+    let Ok(new_paragraph_tokens) =
+        syntax_tokens(&morphology.morphology().words[new_word_range.clone()])
+    else {
+        return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
+    };
     let structures = syntax_text_structure(old_paragraph_tokens)
         .and_then(|old| syntax_text_structure(&new_paragraph_tokens).map(|new| (old, new)));
     if !structures.is_ok_and(|(old, new)| old == new) {

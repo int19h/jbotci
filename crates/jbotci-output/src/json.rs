@@ -578,22 +578,43 @@ mod tests {
     use crate::compact_json_value;
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
-    use jbotci_morphology::segment_words_with_modifiers;
+    use jbotci_morphology::{
+        MorphologyOptions, segment_words_with_modifiers_with_options_and_source_id,
+    };
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn morphology_tree_json_matches_existing_compact_shape() {
-        for text in [
-            "mi klama",
-            "zo broda cu melbi",
-            "zoi gy hello gy",
-            "mi broda zei brode",
+        for (text, dialect) in [
+            ("mi klama", None),
+            ("zo broda cu melbi", None),
+            ("zoi gy hello gy", None),
+            ("mi broda zei brode", None),
+            ("mi viska ko'oi", Some("((ko'oi -> lo ba'e mlatu ku))")),
         ] {
-            let words = segment_words_with_modifiers(text).expect("morphology");
+            let mut options = MorphologyOptions::default();
+            if let Some(dialect) = dialect {
+                let dialect = jbotci_dialect::parse_dialect_definition(dialect).unwrap();
+                options = options.with_dialect_definition(&dialect);
+            }
+            let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+            let options = options.with_cancellation(&cancellation);
+            let words =
+                segment_words_with_modifiers_with_options_and_source_id(text, &options, None)
+                    .expect("morphology");
+            let expected = morphology_json_value(&words, PhonemeRenderOptions::default());
             assert_eq!(
-                morphology_json_value(&words, PhonemeRenderOptions::default()),
-                compact_json_value(&words).expect("serde compact JSON")
+                compact_json_value(&words).expect("serde compact JSON"),
+                expected
+            );
+            assert_eq!(
+                morphology_projection_with_limit(
+                    &words,
+                    crate::budget::ByteLimit::new(8192).unwrap()
+                )
+                .expect("bounded compact JSON"),
+                expected,
             );
         }
     }

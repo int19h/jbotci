@@ -3105,9 +3105,9 @@ pub fn pronunciation_syllables(phonemes: &Phonemes) -> Result<Vec<String>, Strin
 }
 
 #[requires(true)]
-#[bityzba::expensive_requires(word_starts_in_source_order(&words))]
+#[bityzba::expensive_requires(words_have_ordered_source_attribution(&words))]
 #[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| word_starts_in_source_order(words)))]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 fn apply_compiled_dialect_entries(
     words: Vec<WordLike>,
     dialect: &CompiledDialectDefinition,
@@ -3124,13 +3124,64 @@ fn apply_compiled_dialect_entries(
     Ok(expanded)
 }
 
+/// Source spans must be disjoint and ordered. Words from the same dialect
+/// expansion can repeat the exact same span.
+#[invariant(conflict.is_none_or(|(previous_end, start)| previous.is_some() && start < previous_end))]
+#[derive(Debug)]
+pub struct SourceAttributionOrder<'a> {
+    previous: Option<(&'a SourceSpan, Option<&'a SourceSpan>)>,
+    conflict: Option<(usize, usize)>,
+}
+
+impl<'a> SourceAttributionOrder<'a> {
+    #[requires(true)]
+    #[ensures(ret.previous.is_none() && ret.conflict().is_none())]
+    pub fn new() -> Self {
+        new!(SourceAttributionOrder {
+            previous: None,
+            conflict: None,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.conflict()).is_some() -> self.conflict() == old(self.conflict()))]
+    pub fn observe(&mut self, span: &'a SourceSpan, origin: Option<&'a SourceSpan>) {
+        if self.conflict.is_some() {
+            return;
+        }
+        let conflict = self.previous.and_then(|(previous_span, previous_origin)| {
+            (previous_span.byte_end > span.byte_start
+                && !(span == previous_span && origin.is_some() && origin == previous_origin))
+                .then_some((previous_span.byte_end, span.byte_start))
+        });
+        *self = new!(SourceAttributionOrder {
+            previous: Some((span, origin)),
+            conflict,
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn observe_word(&mut self, word: &'a WordLike) {
+        word.visit_source_attributions(&mut |span, origin| self.observe(span, origin));
+    }
+
+    /// The preceding span's end and the conflicting span's start.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|(previous_end, start)| start < previous_end))]
+    pub fn conflict(&self) -> Option<(usize, usize)> {
+        self.conflict
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
-fn word_starts_in_source_order(words: &[WordLike]) -> bool {
-    words
-        .iter()
-        .map(|word| word.byte_range().map_or(0, |range| range.start))
-        .is_sorted()
+fn words_have_ordered_source_attribution(words: &[WordLike]) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    for word in words {
+        order.observe_word(word);
+    }
+    order.conflict().is_none()
 }
 
 // Errors own a shared formula so that recovery does not copy it for each word.

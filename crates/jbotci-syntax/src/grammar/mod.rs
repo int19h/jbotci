@@ -1,5 +1,8 @@
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
@@ -18,13 +21,17 @@ use jbotci_diagnostics::{
 };
 use jbotci_dialect::DialectFeature;
 use jbotci_interrupt::CancellationToken;
-use jbotci_morphology::{Cmavo, Phonemes, Selmaho, Word, WordKind, WordLike};
+use jbotci_morphology::{
+    Cmavo, Phonemes, Selmaho, SourceAttributionOrder, Word, WordKind, WordLike,
+};
 use jbotci_source::SourceSpan;
 use jbotci_tree::{RecoveryItemState, TreeVisitor};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vec1::Vec1;
 
-use crate::tree::{SyntaxRecoveryItem, SyntaxRecoveryItemData, TokenIdentity};
+use crate::tree::{
+    SyntaxRecoveryItem, SyntaxRecoveryItemData, TokenIdentity, TokenSourceAttributionOrder,
+};
 use crate::{
     ContinuationError, ExperimentalConstruct, ParseOptions, PreparedTokenOrderError,
     RecoveredSyntaxParse, RecoveredSyntaxParseAttempt, SyntaxError, SyntaxExpectation, SyntaxParse,
@@ -4055,21 +4062,39 @@ fn trace_word_label(token: &Token) -> String {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| error.token_index < tokens.len() && error.byte_start < error.previous_byte_start))]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.token_index < tokens.len()))]
 pub(crate) fn validate_prepared_token_order(
     tokens: &[Token],
 ) -> Result<(), PreparedTokenOrderError> {
-    let mut previous_byte_start = 0;
+    let mut order = TokenSourceAttributionOrder::new();
     for (token_index, token) in tokens.iter().enumerate() {
-        let byte_start = tokens::word_byte_range(token).map_or(0, |range| range.start);
-        if byte_start < previous_byte_start {
-            return Err(PreparedTokenOrderError {
+        order.observe_token(token);
+        if let Some((previous_byte_end, byte_start)) = order.conflict() {
+            return Err(new!(PreparedTokenOrderError {
                 token_index,
-                previous_byte_start,
+                previous_byte_end,
                 byte_start,
-            });
+            }));
         }
-        previous_byte_start = byte_start;
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.token_index < words.len()))]
+pub(crate) fn validate_word_source_attribution_order(
+    words: &[WordLike],
+) -> Result<(), PreparedTokenOrderError> {
+    let mut order = SourceAttributionOrder::new();
+    for (token_index, word) in words.iter().enumerate() {
+        order.observe_word(word);
+        if let Some((previous_byte_end, byte_start)) = order.conflict() {
+            return Err(new!(PreparedTokenOrderError {
+                token_index,
+                previous_byte_end,
+                byte_start,
+            }));
+        }
     }
     Ok(())
 }
@@ -4127,13 +4152,15 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
     words: &[WordLike],
     options: &ParseOptions,
 ) -> SyntaxParseAttempt {
-    let tokens = syntax_tokens(words);
-    if let Err(error) = validate_prepared_token_order(&tokens) {
-        return SyntaxParseAttempt {
-            result: Err(error.into()),
-            trace: None,
-        };
-    }
+    let tokens = match crate::syntax_tokens(words) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            return SyntaxParseAttempt {
+                result: Err(error.into()),
+                trace: None,
+            };
+        }
+    };
     let parsed = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
     // No completion limit is armed here. `parse_stop` still owns the read so a
     // later limit cannot disagree with this discard.
@@ -4217,9 +4244,9 @@ pub(crate) fn expected_continuations(
         ParseStop::Cancelled => return Err(ContinuationError::Interrupted),
         ParseStop::Continue => {}
     }
+    validate_word_source_attribution_order(words)
+        .map_err(ContinuationError::InvalidPreparedTokenOrder)?;
     let (tokens, cut) = prepare_continuation_tokens(words);
-
-    validate_prepared_token_order(&tokens).map_err(ContinuationError::InvalidPreparedTokenOrder)?;
 
     let tracked_attempt =
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
@@ -4273,6 +4300,7 @@ pub(crate) fn expected_continuations(
 }
 
 #[requires(true)]
+#[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
 #[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
 fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
@@ -4330,8 +4358,22 @@ pub(crate) fn parse_generated_model_syntax_tree_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
-    let tokens = syntax_tokens(words);
+    let tokens = match crate::syntax_tokens(words) {
+        Ok(tokens) => tokens,
+        Err(error) => return invalid_prepared_token_order_attempt(error),
+    };
     parse_generated_model_syntax_entry_tokens_with_recovery_attempt(entry, tokens, source, options)
+}
+
+#[requires(true)]
+#[ensures(matches!(ret.result.as_data(), data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. })))]
+fn invalid_prepared_token_order_attempt(
+    error: PreparedTokenOrderError,
+) -> SyntaxRecoveryParseAttempt {
+    SyntaxRecoveryParseAttempt {
+        result: new!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }),
+        trace: None,
+    }
 }
 
 #[requires(true)]
@@ -4341,6 +4383,9 @@ pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
+    if let Err(error) = validate_prepared_token_order(&tokens) {
+        return invalid_prepared_token_order_attempt(error);
+    }
     parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         SyntaxParseEntry::Text,
         tokens,
@@ -4350,6 +4395,7 @@ pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
 }
 
 #[requires(true)]
+#[expensive_requires(validate_prepared_token_order(&tokens).is_ok())]
 #[ensures(true)]
 fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     entry: SyntaxParseEntry,
@@ -4357,12 +4403,6 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
-    if let Err(error) = validate_prepared_token_order(&tokens) {
-        return SyntaxRecoveryParseAttempt {
-            result: new!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }),
-            trace: None,
-        };
-    }
     let strict_attempt = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
     if matches!(
         parse_stop(&options.cancellation, None),
@@ -6250,14 +6290,16 @@ fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
 }
 
 #[requires(true)]
+#[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(true)]
 pub(crate) fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
     prepare_syntax_tokens(words.iter().cloned().map(Token::bare).collect())
 }
 
 #[requires(true)]
+#[expensive_requires(validate_prepared_token_order(&tokens).is_ok())]
 #[ensures(true)]
-#[expensive_ensures(old(validate_prepared_token_order(&tokens).is_ok()) -> validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
     attach_indicators(attach_bahe(tokens))
 }
