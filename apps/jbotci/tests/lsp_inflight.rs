@@ -21,15 +21,15 @@
 //! The Linux burst finishes inside the bound.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::num::NonZeroUsize;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{thread, time};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 
 #[path = "support/lsp_frame.rs"]
 mod lsp_frame;
+#[path = "support/lsp_stdin.rs"]
+mod lsp_stdin;
 #[path = "support/test_process.rs"]
 mod test_process;
 
@@ -72,14 +74,18 @@ fn burst_len() -> u64 {
 #[invariant(*pid == process.lock().expect("server process lock poisoned").id())]
 struct RunningServer {
     pid: u32,
-    process: Mutex<test_process::TestProcess>,
+    process: Arc<Mutex<test_process::TestProcess>>,
     stderr: Arc<Mutex<String>>,
 }
 
 impl RunningServer {
     #[requires(true)]
     #[ensures(ret.0.pid > 0)]
-    fn spawn() -> (Self, ChildStdin, std::sync::mpsc::Receiver<Value>) {
+    fn spawn() -> (
+        Self,
+        lsp_stdin::StdinWriter,
+        std::sync::mpsc::Receiver<Value>,
+    ) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jbotci"));
         command
             .arg("lsp")
@@ -118,10 +124,12 @@ impl RunningServer {
         let mut process = test_process::TestProcess::new(child);
         process.add_reader(stderr_reader);
         process.add_reader(stdout_reader);
+        let process = Arc::new(Mutex::new(process));
+        let stdin = lsp_stdin::StdinWriter::spawn(stdin, Arc::clone(&process));
         (
             new!(RunningServer {
                 pid,
-                process: Mutex::new(process),
+                process,
                 stderr: stderr_log,
             }),
             stdin,
@@ -131,11 +139,11 @@ impl RunningServer {
 
     #[requires(true)]
     #[ensures(true)]
-    fn try_wait(&self) -> Option<ExitStatus> {
+    fn wait_until(&self, deadline: Instant) -> Option<ExitStatus> {
         self.process
             .lock()
             .expect("server process lock poisoned")
-            .try_wait()
+            .wait_until(deadline)
             .expect("poll LSP server")
     }
 
@@ -148,7 +156,7 @@ impl RunningServer {
     #[requires(true)]
     #[ensures(true)]
     fn stop(&self) {
-        // `try_wait` can panic while it holds this lock.
+        // A wait can panic while it holds this lock.
         // Recover the poison so cleanup does not hide that panic.
         self.process
             .lock()
@@ -230,19 +238,8 @@ fn first_allowed_cpu_rejects_an_empty_mask() {
 
 #[requires(message.is_object())]
 #[ensures(true)]
-fn write_message(stdin: &mut ChildStdin, message: &Value) {
-    let body = serde_json::to_vec(message).expect("serialize LSP message");
-    write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).expect("write LSP header");
-    stdin.write_all(&body).expect("write LSP body");
-    stdin.flush().expect("flush LSP message");
-}
-
-#[requires(message.is_object())]
-#[ensures(true)]
-fn push_message(buffer: &mut Vec<u8>, message: &Value) {
-    let body = serde_json::to_vec(message).expect("serialize LSP message");
-    buffer.extend(format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes());
-    buffer.extend(body);
+fn write_message(stdin: &lsp_stdin::StdinWriter, message: &Value, deadline: Instant) {
+    stdin.write_until(message, deadline);
 }
 
 #[requires(!method.is_empty())]
@@ -338,7 +335,11 @@ fn burst_methods() -> Vec<&'static str> {
 
 #[requires(message.is_object())]
 #[ensures(true)]
-fn reply_to_server_request(stdin: &mut ChildStdin, message: &Value) -> bool {
+fn reply_to_server_request(
+    stdin: &lsp_stdin::StdinWriter,
+    message: &Value,
+    deadline: Instant,
+) -> bool {
     let Some(id) = message.get("id") else {
         return false;
     };
@@ -352,6 +353,7 @@ fn reply_to_server_request(stdin: &mut ChildStdin, message: &Value) -> bool {
             "id": id,
             "result": null,
         }),
+        deadline,
     );
     true
 }
@@ -360,7 +362,7 @@ fn reply_to_server_request(stdin: &mut ChildStdin, message: &Value) -> bool {
 #[ensures(ret.is_object())]
 fn wait_for_id(
     messages: &std::sync::mpsc::Receiver<Value>,
-    stdin: &mut ChildStdin,
+    stdin: &lsp_stdin::StdinWriter,
     id: u64,
     deadline: Instant,
     server: &RunningServer,
@@ -378,7 +380,7 @@ fn wait_for_id(
                 server.stderr_text(),
             )
         });
-        if reply_to_server_request(stdin, &message) {
+        if reply_to_server_request(stdin, &message, deadline) {
             continue;
         }
         if message.get("method").is_some() {
@@ -412,24 +414,28 @@ fn stdio_server_answers_a_burst_larger_than_the_worker_pool() {
 #[ensures(true)]
 fn drive_stdio_server(
     server: &RunningServer,
-    mut stdin: ChildStdin,
+    stdin: lsp_stdin::StdinWriter,
     messages: std::sync::mpsc::Receiver<Value>,
 ) {
     let deadline = Instant::now() + RESPONSE_DEADLINE;
     write_message(
-        &mut stdin,
+        &stdin,
         &request_message(1, "initialize", initialize_params()),
+        deadline,
     );
-    let initialized = wait_for_id(&messages, &mut stdin, 1, deadline, server);
+    let initialized = wait_for_id(&messages, &stdin, 1, deadline, server);
     assert!(initialized.get("error").is_none(), "{initialized}");
     assert!(initialized["result"]["capabilities"]["diagnosticProvider"].is_object());
-    write_message(&mut stdin, &notification_message("initialized", json!({})));
+    write_message(
+        &stdin,
+        &notification_message("initialized", json!({})),
+        deadline,
+    );
 
     let methods = burst_methods();
     let mut expected = HashSet::new();
-    let mut buffer = Vec::new();
-    push_message(
-        &mut buffer,
+    write_message(
+        &stdin,
         &notification_message(
             "textDocument/didOpen",
             json!({
@@ -441,25 +447,26 @@ fn drive_stdio_server(
                 }
             }),
         ),
+        deadline,
     );
     for (offset, method) in methods.iter().enumerate() {
         let id = 2 + u64::try_from(offset).expect("offset fits");
         expected.insert(id);
-        push_message(
-            &mut buffer,
+        write_message(
+            &stdin,
             &request_message(id, method, params_for(method, DOCUMENT_URI)),
+            deadline,
         );
     }
     // Id 2 is the first heavy request.
     // Id 10 is the cheap resolve request.
     let cancel_id = 2;
     let resolve_id = 2 + 8;
-    push_message(
-        &mut buffer,
+    write_message(
+        &stdin,
         &notification_message("$/cancelRequest", json!({ "id": cancel_id })),
+        deadline,
     );
-    stdin.write_all(&buffer).expect("write the in-flight burst");
-    stdin.flush().expect("flush the in-flight burst");
 
     let mut responses = HashMap::new();
     let mut arrival = Vec::new();
@@ -480,7 +487,7 @@ fn drive_stdio_server(
                 server.stderr_text(),
             )
         });
-        if reply_to_server_request(&mut stdin, &message) || message.get("method").is_some() {
+        if reply_to_server_request(&stdin, &message, deadline) || message.get("method").is_some() {
             continue;
         }
         let id = message
@@ -501,7 +508,7 @@ fn drive_stdio_server(
     assert_eq!(HashSet::from_iter(arrival.iter().copied()), expected);
 
     write_message(
-        &mut stdin,
+        &stdin,
         &notification_message(
             "textDocument/didChange",
             json!({
@@ -509,17 +516,19 @@ fn drive_stdio_server(
                 "contentChanges": [{ "text": EDITED_TEXT }]
             }),
         ),
+        deadline,
     );
     let edited_id = 2 + burst_len();
     write_message(
-        &mut stdin,
+        &stdin,
         &request_message(
             edited_id,
             "textDocument/diagnostic",
             params_for("textDocument/diagnostic", DOCUMENT_URI),
         ),
+        deadline,
     );
-    let edited = wait_for_id(&messages, &mut stdin, edited_id, deadline, server);
+    let edited = wait_for_id(&messages, &stdin, edited_id, deadline, server);
     assert!(edited.get("error").is_none(), "{edited}");
     let result_id = edited["result"]["resultId"]
         .as_str()
@@ -530,26 +539,27 @@ fn drive_stdio_server(
 
     let shutdown_id = edited_id + 1;
     write_message(
-        &mut stdin,
+        &stdin,
         &request_message(shutdown_id, "shutdown", Value::Null),
+        deadline,
     );
-    let shutdown = wait_for_id(&messages, &mut stdin, shutdown_id, deadline, server);
+    let shutdown = wait_for_id(&messages, &stdin, shutdown_id, deadline, server);
     assert_eq!(shutdown["result"], Value::Null, "{shutdown}");
-    write_message(&mut stdin, &notification_message("exit", Value::Null));
-    drop(stdin);
+    let exit_deadline = Instant::now() + EXIT_DEADLINE;
+    write_message(
+        &stdin,
+        &notification_message("exit", Value::Null),
+        exit_deadline,
+    );
+    stdin.close_for_exit();
 
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = server.try_wait() {
-            break status;
-        }
-        assert!(
-            started.elapsed() < EXIT_DEADLINE,
-            "LSP server did not exit. stderr: {}",
+    let status = server.wait_until(exit_deadline).unwrap_or_else(|| {
+        panic!(
+            "LSP server did not exit within {} seconds. stderr: {}",
+            EXIT_DEADLINE.as_secs(),
             server.stderr_text(),
-        );
-        thread::sleep(time::Duration::from_millis(20));
-    };
+        )
+    });
     assert!(
         status.success(),
         "LSP exit status {status}. stderr: {}",
@@ -587,22 +597,33 @@ fn large_document_text() -> String {
 #[ensures(true)]
 fn initialize_server(
     server: &RunningServer,
-    stdin: &mut ChildStdin,
+    stdin: &lsp_stdin::StdinWriter,
     messages: &std::sync::mpsc::Receiver<Value>,
     deadline: Instant,
 ) {
     write_message(
         stdin,
         &request_message(1, "initialize", initialize_params()),
+        deadline,
     );
     let initialized = wait_for_id(messages, stdin, 1, deadline, server);
     assert!(initialized.get("error").is_none(), "{initialized}");
-    write_message(stdin, &notification_message("initialized", json!({})));
+    write_message(
+        stdin,
+        &notification_message("initialized", json!({})),
+        deadline,
+    );
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn open_document(stdin: &mut ChildStdin, uri: &str, version: i32, text: &str) {
+fn open_document(
+    stdin: &lsp_stdin::StdinWriter,
+    uri: &str,
+    version: i32,
+    text: &str,
+    deadline: Instant,
+) {
     write_message(
         stdin,
         &notification_message(
@@ -616,6 +637,7 @@ fn open_document(stdin: &mut ChildStdin, uri: &str, version: i32, text: &str) {
                 }
             }),
         ),
+        deadline,
     );
 }
 
@@ -623,24 +645,28 @@ fn open_document(stdin: &mut ChildStdin, uri: &str, version: i32, text: &str) {
 #[ensures(true)]
 fn shutdown_server(
     server: &RunningServer,
-    stdin: &mut ChildStdin,
+    stdin: &lsp_stdin::StdinWriter,
     messages: &std::sync::mpsc::Receiver<Value>,
     id: u64,
     deadline: Instant,
 ) {
-    write_message(stdin, &request_message(id, "shutdown", Value::Null));
+    write_message(
+        stdin,
+        &request_message(id, "shutdown", Value::Null),
+        deadline,
+    );
     let shutdown = wait_for_id(messages, stdin, id, deadline, server);
     assert_eq!(shutdown["result"], Value::Null, "{shutdown}");
-    write_message(stdin, &notification_message("exit", Value::Null));
+    write_message(stdin, &notification_message("exit", Value::Null), deadline);
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn confirmed_hover_returns_before_waits_on_a_new_document() {
-    let (server, mut stdin, messages) = RunningServer::spawn();
+    let (server, stdin, messages) = RunningServer::spawn();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        drive_confirmed_hover(&server, &mut stdin, &messages);
+        drive_confirmed_hover(&server, &stdin, &messages);
     }));
     server.stop();
     if let Err(payload) = result {
@@ -652,14 +678,14 @@ fn confirmed_hover_returns_before_waits_on_a_new_document() {
 #[ensures(true)]
 fn drive_confirmed_hover(
     server: &RunningServer,
-    stdin: &mut ChildStdin,
+    stdin: &lsp_stdin::StdinWriter,
     messages: &std::sync::mpsc::Receiver<Value>,
 ) {
     let deadline = Instant::now() + RESPONSE_DEADLINE;
     initialize_server(server, stdin, messages, deadline);
     let confirmed = "file:///confirmed.jbo";
     let fresh = "file:///fresh.jbo";
-    open_document(stdin, confirmed, 1, DOCUMENT_TEXT);
+    open_document(stdin, confirmed, 1, DOCUMENT_TEXT, deadline);
     write_message(
         stdin,
         &request_message(
@@ -667,6 +693,7 @@ fn drive_confirmed_hover(
             "textDocument/foldingRange",
             params_for("textDocument/foldingRange", confirmed),
         ),
+        deadline,
     );
     let confirmed_folding = wait_for_id(messages, stdin, 2, deadline, server);
     assert!(
@@ -676,9 +703,8 @@ fn drive_confirmed_hover(
 
     let pool = pinned_worker_pool_size();
     let hover_id = 50_u64;
-    let mut buffer = Vec::new();
-    push_message(
-        &mut buffer,
+    write_message(
+        stdin,
         &notification_message(
             "textDocument/didOpen",
             json!({
@@ -690,32 +716,31 @@ fn drive_confirmed_hover(
                 }
             }),
         ),
+        deadline,
     );
     let mut folding_ids = Vec::new();
     for offset in 0..pool {
         let id = 100 + u64::try_from(offset).expect("pool offset fits");
         folding_ids.push(id);
-        push_message(
-            &mut buffer,
+        write_message(
+            stdin,
             &request_message(
                 id,
                 "textDocument/foldingRange",
                 params_for("textDocument/foldingRange", fresh),
             ),
+            deadline,
         );
     }
-    push_message(
-        &mut buffer,
+    write_message(
+        stdin,
         &request_message(
             hover_id,
             "textDocument/hover",
             params_for("textDocument/hover", confirmed),
         ),
+        deadline,
     );
-    stdin
-        .write_all(&buffer)
-        .expect("write the waiting requests");
-    stdin.flush().expect("flush the waiting requests");
 
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -730,7 +755,7 @@ fn drive_confirmed_hover(
                 server.stderr_text(),
             )
         });
-        if reply_to_server_request(stdin, &message) || message.get("method").is_some() {
+        if reply_to_server_request(stdin, &message, deadline) || message.get("method").is_some() {
             continue;
         }
         let id = message
@@ -760,9 +785,9 @@ fn drive_confirmed_hover(
 #[requires(true)]
 #[ensures(true)]
 fn cancel_of_a_waiting_folding_range_returns_cancelled() {
-    let (server, mut stdin, messages) = RunningServer::spawn();
+    let (server, stdin, messages) = RunningServer::spawn();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        drive_cancelled_folding_range(&server, &mut stdin, &messages);
+        drive_cancelled_folding_range(&server, &stdin, &messages);
     }));
     server.stop();
     if let Err(payload) = result {
@@ -774,15 +799,14 @@ fn cancel_of_a_waiting_folding_range_returns_cancelled() {
 #[ensures(true)]
 fn drive_cancelled_folding_range(
     server: &RunningServer,
-    stdin: &mut ChildStdin,
+    stdin: &lsp_stdin::StdinWriter,
     messages: &std::sync::mpsc::Receiver<Value>,
 ) {
     let deadline = Instant::now() + RESPONSE_DEADLINE;
     initialize_server(server, stdin, messages, deadline);
     let fresh = "file:///cancelled.jbo";
-    let mut buffer = Vec::new();
-    push_message(
-        &mut buffer,
+    write_message(
+        stdin,
         &notification_message(
             "textDocument/didOpen",
             json!({
@@ -794,23 +818,22 @@ fn drive_cancelled_folding_range(
                 }
             }),
         ),
+        deadline,
     );
-    push_message(
-        &mut buffer,
+    write_message(
+        stdin,
         &request_message(
             2,
             "textDocument/foldingRange",
             params_for("textDocument/foldingRange", fresh),
         ),
+        deadline,
     );
-    push_message(
-        &mut buffer,
+    write_message(
+        stdin,
         &notification_message("$/cancelRequest", json!({ "id": 2 })),
+        deadline,
     );
-    stdin
-        .write_all(&buffer)
-        .expect("write the cancelled folding range");
-    stdin.flush().expect("flush the cancelled folding range");
     let response = wait_for_id(messages, stdin, 2, deadline, server);
     assert_eq!(
         response["error"]["code"].as_i64(),

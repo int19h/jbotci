@@ -814,6 +814,43 @@ pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANDIDATE_VISITS_LEFT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[invariant(true)]
+struct RestoreCandidateVisitBudget {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for RestoreCandidateVisitBudget {
+    #[requires(true)]
+    #[ensures(CANDIDATE_VISITS_LEFT.with(|remaining| remaining.get() == self.previous))]
+    fn drop(&mut self) {
+        CANDIDATE_VISITS_LEFT.with(|remaining| remaining.set(self.previous));
+    }
+}
+
+/// Run one test with a limit on candidate visits.
+/// Return the result and the number of visits.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.1 <= limit)]
+#[ensures(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get) == old(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get)))]
+pub(crate) fn with_candidate_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+    let previous = CANDIDATE_VISITS_LEFT.with(|remaining| remaining.replace(Some(limit)));
+    let _restore = RestoreCandidateVisitBudget { previous };
+    let result = run();
+    let remaining = CANDIDATE_VISITS_LEFT
+        .with(|remaining| remaining.get())
+        .expect("the candidate visit budget is set for the test");
+    (result, limit - remaining)
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn compose_gismu(
@@ -855,11 +892,20 @@ pub fn compose_gismu(
         &shapes,
         request.all_letters || request.scorer == GimfihiScorer::Phonetic,
     ) {
-        // One load per candidate. The shapes are a fixed set, and the work
-        // that grows is scoring every word in that set.
-        if cancellation.is_cancelled() {
-            return Err(GimfihiError::Interrupted);
-        }
+        // `valid_gismu_candidate` loads this token. A load before that call
+        // only skips one segmentation after the flag is already set.
+        // Count that call. The test budget fails when the call receives a
+        // token that stays clear.
+        #[cfg(test)]
+        CANDIDATE_VISITS_LEFT.with(|budget| {
+            if let Some(remaining) = budget.get() {
+                budget.set(Some(
+                    remaining
+                        .checked_sub(1)
+                        .expect("candidate visit budget exceeded"),
+                ));
+            }
+        });
         if !valid_gismu_candidate(&word, cancellation) {
             // A rejected shape is "not a gismu" only while the flag is clear.
             // Segmentation reports a set flag the same way it reports a bad word.
@@ -3268,13 +3314,24 @@ mod tests {
         assert!(uncovered.is_empty(), "uncovered letters: {uncovered:?}");
     }
 
-    /// Clear-token release time of the full letter inventory on both shapes
-    /// is 0.50 s. That is the whole shape set. It does not reach 60 s. The
-    /// early trip must still come back as an interrupt. A run that scores
-    /// the inventory is not an interrupt, so a deleted loop check fails
-    /// this test even though the inventory itself is short.
+    /// Clear loads the trip allows before the next load reports cancellation.
     const SLOW_LOOP_TRIP: usize = 1_000;
-    const SLOW_LOOP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Visits this input recorded before that next load.
+    ///
+    /// The count follows the loads morphology spends on each candidate.
+    /// The budget does not require a later run to match this count.
+    const MEASURED_CANDIDATE_VISITS: usize = 37;
+
+    /// Extra visits the budget allows above the measurement.
+    ///
+    /// The margin equals the measurement. One load added or removed per
+    /// candidate stays inside the budget. A token that
+    /// `valid_gismu_candidate` does not receive walks the shape set, and
+    /// the visit budget fails.
+    const CANDIDATE_VISIT_MARGIN: usize = MEASURED_CANDIDATE_VISITS;
+
+    const CANDIDATE_VISIT_BUDGET: usize = MEASURED_CANDIDATE_VISITS + CANDIDATE_VISIT_MARGIN;
 
     #[requires(true)]
     #[ensures(true)]
@@ -3314,20 +3371,21 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_the_full_shape_set_quickly() {
+    fn a_mid_loop_trip_stops_the_full_shape_set() {
         let dictionary = jbotci_dictionary_data::english();
         let request = GimfihiRequest {
             shapes: default_shapes(),
             all_letters: true,
             ..small_scoring_request()
         };
-        let started = std::time::Instant::now();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let result = compose_gismu(dictionary, &request, &token);
-        let elapsed = started.elapsed();
+        let (result, visits) = with_candidate_visit_budget(CANDIDATE_VISIT_BUDGET, || {
+            compose_gismu(dictionary, &request, &token)
+        });
+        assert!(visits > 0, "the trip must reach a candidate");
         assert!(
-            elapsed < SLOW_LOOP_BOUND,
-            "gimfihi kept running for {elapsed:?}; a missing loop check scores the whole shape set"
+            visits <= CANDIDATE_VISIT_BUDGET,
+            "visits {visits} exceed budget {CANDIDATE_VISIT_BUDGET}; measurement {MEASURED_CANDIDATE_VISITS}, margin {CANDIDATE_VISIT_MARGIN}"
         );
         assert!(
             matches!(result, Err(GimfihiError::Interrupted)),

@@ -14,10 +14,13 @@ use std::{
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
 use jbotci_tree::FieldRef;
+use jbotci_tree::pretty_debug::{NamedField, PrettyDebug, PrettyDebugWriter};
 use serde::ser::{SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
+// Derive from the original variant fields before bityzba wraps the enum.
+#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::MissingRequiredField => span.is_empty() && !expected.is_empty())]
 #[expensive_invariant(::SkippedTokens => syntax_recovery_tokens_have_ordered_source_attribution(tokens))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,7 +328,7 @@ mod source_attribution_tests {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq)]
 pub struct WithFreeModifiers<T, F> {
     pub value: T,
     pub free_modifiers: Vec<F>,
@@ -483,6 +486,70 @@ impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
                 .field("nai", nai)
                 .finish(),
         }
+    }
+}
+
+// Match the custom Debug layout for this recursive wrapper.
+#[::bityzba::contract_trait]
+impl<T: PrettyDebug> PrettyDebug for WithIndicators<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
+        jbotci_tree::with_tree_stack(|| match self.as_data() {
+            data!(WithIndicators::Plain(value)) => out.tuple("Plain", &[value]),
+            data!(WithIndicators::Emphasized {
+                bahe,
+                extra_bahe,
+                word_like
+            }) => out.record(
+                "Emphasized",
+                &[
+                    new!(NamedField {
+                        name: "bahe",
+                        value: bahe,
+                    }),
+                    new!(NamedField {
+                        name: "extra_bahe",
+                        value: extra_bahe,
+                    }),
+                    new!(NamedField {
+                        name: "word_like",
+                        value: word_like,
+                    }),
+                ],
+            ),
+            data!(WithIndicators::WithIndicator {
+                base,
+                indicator_bahe,
+                indicator,
+                nai_bahe,
+                nai
+            }) => out.record(
+                "WithIndicator",
+                &[
+                    new!(NamedField {
+                        name: "base",
+                        value: base,
+                    }),
+                    new!(NamedField {
+                        name: "indicator_bahe",
+                        value: indicator_bahe,
+                    }),
+                    new!(NamedField {
+                        name: "indicator",
+                        value: indicator,
+                    }),
+                    new!(NamedField {
+                        name: "nai_bahe",
+                        value: nai_bahe,
+                    }),
+                    new!(NamedField {
+                        name: "nai",
+                        value: nai,
+                    }),
+                ],
+            ),
+        })
     }
 }
 
@@ -713,6 +780,15 @@ impl fmt::Debug for Token {
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_indicators().fmt(formatter)
+    }
+}
+
+#[::bityzba::contract_trait]
+impl PrettyDebug for Token {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
+        self.as_indicators().fmt_pretty(out)
     }
 }
 

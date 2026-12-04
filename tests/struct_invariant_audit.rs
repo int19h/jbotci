@@ -8,6 +8,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
+        "The test guard saves any prior boundary budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-interrupt/src/clock.rs:SystemClock",
         "The OS clock adapter holds no state.",
     ),
@@ -540,10 +544,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLI progress policy is derived from terminal capability and caller-selected verbosity",
     ),
     (
-        "apps/jbotci/src/lib.rs:CliTraceConfig",
-        "trace limit is validated once at CLI entry and phase is a closed enum",
-    ),
-    (
         "apps/jbotci/src/lib.rs:CuktaInput",
         "CLI cukta input delegates raw mode and target validation to validate_cukta_input",
     ),
@@ -670,6 +670,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "apps/jbotci/tests/support/test_process.rs:TestProcess",
         "test process owner reaps its child and joins its readers in Drop, so both states are valid",
+    ),
+    (
+        "apps/jbotci/tests/support/lsp_stdin.rs:StdinWriter",
+        "The writer is open, with its job sender and thread, or closed after the join. The process handle stays independent of that state.",
     ),
     (
         "apps/jbotci/tests/support/trace_registry.rs:TraceSample",
@@ -1200,6 +1204,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "text sizes are produced by usvg bounding boxes and checked by focused renderer tests",
     ),
     (
+        "crates/jbotci-gimfihi/src/lib.rs:RestoreCandidateVisitBudget",
+        "The test guard saves any prior candidate-visit budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiCandidate",
         "gimfihi candidates are generated only after morphology validation and scoring",
     ),
@@ -1316,6 +1324,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "raw-brackets depth and construct-filter settings are independent and every typed combination is valid",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:JointObservations",
+        "Each field records a different possible outcome. A joint can have any combination of outcomes across candidate spellings.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:ErasureWordsCase",
         "Test data keeps source text and expected words independent. The test assertion compares their parsed result.",
     ),
@@ -1414,6 +1426,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/lib.rs:TreeRenderOptions",
         "render options are independent flags with no cross-field invariant",
+    ),
+    (
+        "crates/jbotci-output/src/recovered.rs:DebugWriteCount",
+        "The test counts writes and bytes as they arrive. A write can contain any number of bytes.",
     ),
     (
         "crates/jbotci-output/src/recovered.rs:RecoveredBracketBuilder",
@@ -2116,6 +2132,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParseStopBudget",
+        "The test guard saves any prior parse-stop budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",
         "test clock stores the previous elapsed value so Drop can restore it; every duration is valid",
     ),
@@ -2126,10 +2146,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:ParseOptions",
         "parse options are independent caller-selected controls",
-    ),
-    (
-        "crates/jbotci-syntax/src/lib.rs:ParserWork",
-        "parser work counts are three independent totals read by tests",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:RecoveredSyntaxErrorIndexVisitor",
@@ -2178,6 +2194,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree-macros/src/view.rs:FieldView",
         "syntax fragments hold the projected type and both source expressions. The compiler constrains the generated code",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:IndentLeaf",
+        "A leaf borrows the writer prefix. Its line position can change independently.",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:PrettyDebugWriter",
+        "The writer mutates its fields in place. The impl contracts enforce the indentation rule.",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:RawDebug",
+        "The wrapper borrows a value. The value type defines all constraints.",
     ),
     (
         "crates/jbotci-tree/src/view.rs:ChainView",

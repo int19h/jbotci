@@ -72,14 +72,13 @@ fn cancellation_stops_unspaced_lo_and_is_not_a_syntax_error() {
     );
 }
 
-/// Copies of unspaced `lo` in the slow-loop test.
+/// Copies of unspaced `lo` in the mid-loop test.
 ///
-/// Release time of the recovered parse, after morphology, with a clear
-/// token is 76.52 s. The test segments first, then trips the parse at
-/// check 1,000. It does not repeat the clear-token run.
+/// The recovered parse of this text performs more than `SLOW_LOOP_TRIP`
+/// continuation checks. The only parser cancellation poll is that check.
+/// A missing poll continues past the check budget.
 const SLOW_LO_COPIES: usize = 320;
 const SLOW_LOOP_TRIP: usize = 1_000;
-const SLOW_LOOP_BOUND: Duration = Duration::from_secs(10);
 
 #[test]
 #[requires(true)]
@@ -122,7 +121,7 @@ fn a_late_trip_stops_a_recovered_parse_that_has_errors() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn a_mid_loop_trip_stops_unspaced_lo_quickly() {
+fn a_mid_loop_trip_stops_unspaced_lo() {
     let text = "lo".repeat(SLOW_LO_COPIES);
     let words = jbotci_morphology::segment_words_with_modifiers(&text)
         .expect("repeated lo is a run of cmavo, not an invalid word");
@@ -130,25 +129,23 @@ fn a_mid_loop_trip_stops_unspaced_lo_quickly() {
         .name("syntax-slow-trip".to_owned())
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
-            let started = Instant::now();
             let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-            let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-                &words,
-                &text,
-                &ParseOptions::default().with_cancellation(&token),
-            );
+            let (attempt, visits) = super::with_parse_stop_budget(SLOW_LOOP_TRIP, || {
+                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    &text,
+                    &ParseOptions::default().with_cancellation(&token),
+                )
+            });
             let interrupted = matches!(
                 attempt.result.as_data(),
                 SyntaxRecoveryParseData::Interrupted
             );
-            (started.elapsed(), interrupted)
+            (visits, interrupted)
         })
         .expect("syntax slow-trip worker");
-    let (elapsed, interrupted) = worker.join().expect("syntax slow-trip worker");
-    assert!(
-        elapsed < SLOW_LOOP_BOUND,
-        "syntax kept running for {elapsed:?}; a missing loop check parses the whole text"
-    );
+    let (visits, interrupted) = worker.join().expect("syntax slow-trip worker");
+    assert!(visits > 0, "the parse must reach a continuation check");
     assert!(
         interrupted,
         "the early trip must be an interrupt, not a recovered or failed tree"

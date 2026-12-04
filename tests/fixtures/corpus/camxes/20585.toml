@@ -47,82 +47,86 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = '''
-Paragraph @[1‥91) {
-  i: Cmavo @[1‥2) "i",
-  niho: [
-    Cmavo @[3‥7) "ni'o",
+Text @[1‥91) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
   ],
-  BridiWithLeadingTerms @[8‥91) {
-    leading_terms: [
-      Cmavo @[8‥10) "mi",
+  Paragraph @[3‥91) {
+    niho: [
+      Cmavo @[3‥7) "ni'o",
     ],
-    bridi_tail: SelbriSimpleBridiTail @[11‥91) {
-      selbri: TanruSelbri @[11‥26) {
-        first_selbri: Gismu @[11‥16) "mútce",
-        additional_selbri: [
-          JaiModalTanruUnit @[17‥26) {
-            jai: Cmavo @[17‥20) "jaĭ",
-            inner_unit: Gismu @[21‥26) "múkti",
-          },
-        ],
-      },
-      terms: [
-        DescriptorWithGadriSumti @[27‥91) {
-          description: Cmavo @[27‥29) "le",
-          tail: DescriptionTail @[30‥91) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: AbstractionTanruUnit @[30‥91) {
-              nu: Cmavo @[30‥32) "nu",
-              subbridi: SelbriSimpleBridiTail @[33‥91) {
-                selbri: Gismu @[33‥38) "círke",
-                terms: [
-                  NameSumti @[39‥47) {
-                    la: Cmavo @[39‥41) "la",
-                    names: [
-                      Cmevla @[42‥47) "tikik",
-                    ],
-                  },
-                  PlaceTaggedSumtiTerm @[48‥91) {
-                    fa: Cmavo @[48‥51) "faĭ",
-                    sumti: DescriptorWithGadriSumti @[52‥91) {
-                      description: Cmavo @[52‥54) "le",
-                      tail: DescriptionTail @[55‥91) {
-                        leading_tail_elements: LeadingDescriptionTailElements {},
-                        tail: AbstractionTanruUnit @[55‥91) {
-                          nu: Cmavo @[55‥57) "nu",
-                          subbridi: BridiWithLeadingTerms @[58‥91) {
-                            leading_terms: [
-                              Cmavo @[58‥60) "mi",
-                            ],
-                            bridi_tail: SelbriSimpleBridiTail @[61‥91) {
-                              selbri: Gismu @[61‥66) "cíkre",
-                              terms: [
-                                DescriptorWithGadriSumti @[67‥91) {
-                                  description: Cmavo @[67‥69) "le",
-                                  tail: DescriptionTail @[70‥91) {
-                                    leading_tail_elements: LeadingDescriptionTailElements {},
-                                    tail: TanruSelbri @[70‥91) {
-                                      first_selbri: Gismu @[70‥75) "rálju",
-                                      additional_selbri: [
-                                        Lujvo @[76‥85) "samsélpla",
-                                        Gismu @[86‥91) "vréji",
-                                      ],
+    BridiWithLeadingTerms @[8‥91) {
+      leading_terms: [
+        Cmavo @[8‥10) "mi",
+      ],
+      bridi_tail: SelbriSimpleBridiTail @[11‥91) {
+        selbri: TanruSelbri @[11‥26) {
+          first_selbri: Gismu @[11‥16) "mútce",
+          additional_selbri: [
+            JaiModalTanruUnit @[17‥26) {
+              jai: Cmavo @[17‥20) "jaĭ",
+              inner_unit: Gismu @[21‥26) "múkti",
+            },
+          ],
+        },
+        terms: [
+          DescriptorWithGadriSumti @[27‥91) {
+            description: Cmavo @[27‥29) "le",
+            tail: DescriptionTail @[30‥91) {
+              leading_tail_elements: LeadingDescriptionTailElements {},
+              tail: AbstractionTanruUnit @[30‥91) {
+                nu: Cmavo @[30‥32) "nu",
+                subbridi: SelbriSimpleBridiTail @[33‥91) {
+                  selbri: Gismu @[33‥38) "círke",
+                  terms: [
+                    NameSumti @[39‥47) {
+                      la: Cmavo @[39‥41) "la",
+                      names: [
+                        Cmevla @[42‥47) "tikik",
+                      ],
+                    },
+                    PlaceTaggedSumtiTerm @[48‥91) {
+                      fa: Cmavo @[48‥51) "faĭ",
+                      sumti: DescriptorWithGadriSumti @[52‥91) {
+                        description: Cmavo @[52‥54) "le",
+                        tail: DescriptionTail @[55‥91) {
+                          leading_tail_elements: LeadingDescriptionTailElements {},
+                          tail: AbstractionTanruUnit @[55‥91) {
+                            nu: Cmavo @[55‥57) "nu",
+                            subbridi: BridiWithLeadingTerms @[58‥91) {
+                              leading_terms: [
+                                Cmavo @[58‥60) "mi",
+                              ],
+                              bridi_tail: SelbriSimpleBridiTail @[61‥91) {
+                                selbri: Gismu @[61‥66) "cíkre",
+                                terms: [
+                                  DescriptorWithGadriSumti @[67‥91) {
+                                    description: Cmavo @[67‥69) "le",
+                                    tail: DescriptionTail @[70‥91) {
+                                      leading_tail_elements: LeadingDescriptionTailElements {},
+                                      tail: TanruSelbri @[70‥91) {
+                                        first_selbri: Gismu @[70‥75) "rálju",
+                                        additional_selbri: [
+                                          Lujvo @[76‥85) "samsélpla",
+                                          Gismu @[86‥91) "vréji",
+                                        ],
+                                      },
                                     },
                                   },
-                                },
-                              ],
+                                ],
+                              },
                             },
                           },
                         },
                       },
                     },
-                  },
-                ],
+                  ],
+                },
               },
             },
           },
-        },
-      ],
+        ],
+      },
     },
   },
 }'''

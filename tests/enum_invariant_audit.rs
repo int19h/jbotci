@@ -8,6 +8,70 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameBorrowingStem",
+        "The kind selects a sourced final borrowing stem.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:CandidateSource::Dictionary",
+        "The candidate names an entry before source qualification.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/name_source.rs:SourceBinding::Ordinary",
+        "The dictionary bounds the entry index at source resolution.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/name_source.rs:SourceBinding::UniqueBorrowing",
+        "Source resolution proves that the entry names one borrowing.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameFinalKind::GismuStem",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Ordinary",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Long",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameNonFinalKind::Extended",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameHyphenConstraint::Generated",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameHyphenConstraint::Prescribed",
+        "The payload is a typed role or constraint without another field relationship.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiFormKind::Extended",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::BrivlaNonFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::NameNonFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:RafsiProof::NameFinal",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointDecision::Blocked",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi.rs:JointDecision::ContextFailure",
+        "The payload retains a typed role, proof, or failure reason.",
+    ),
+    (
         "crates/jbotci-interrupt/src/process.rs:ChildPoll::Exited",
         "The variant carries the child's own exit status.",
     ),
@@ -56,12 +120,48 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The builder accepts raw rafsi text so it can report invalid input.",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::FinalPart",
+        "The payload is a validated final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::KeptRafsi",
+        "The payload is a validated kept rafsi.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:ExpandedInput::UnlistedWord",
         "The builder accepts raw dictionary misses and tests their morphology.",
     ),
     (
         "crates/jbotci-jvozba/src/lib.rs:ExpansionPlan::Plain",
         "The plan carries one expanded input.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::FullBrivla",
+        "The kind is a closed selector for a kept final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::Gismu",
+        "The kind is a closed selector for a kept final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::GismuStem",
+        "The kind is a closed selector for a kept final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameRafsi",
+        "The kind is a closed selector for a final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::Rafsi",
+        "The kind is a closed selector for a kept final part.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:LujvoDecompositionOrigin::Cmevla",
+        "The origin is a closed selector for a decomposition.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:LujvoDecompositionOrigin::Lujvo",
+        "The origin is a closed selector for a decomposition.",
     ),
     (
         "crates/jbotci-output/src/lib.rs:OutputError::Limit",
@@ -1804,6 +1904,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the error reports the input word and a rafsi from its decomposition that has no source entry",
     ),
     (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::MissingGismuStem",
+        "The strings are the displayed source word and the requested stem.",
+    ),
+    (
+        "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NameStemAtLujvoEnd",
+        "the error reports the bare gismu stem that cannot end a lujvo",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:JvozbaError::NoDictionaryEntry",
         "error payload is created only from the validated jvozba build path and rendered immediately",
     ),
@@ -3230,6 +3338,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservationId::Strict",
         "identity of one observing frame; the nonzero counters are unique by construction within the state that issues them and no combination of them is invalid",
+    ),
+    (
+        "apps/jbotci/tests/support/lsp_stdin.rs:WriterState::Open",
+        "The open variant owns the job sender and the writer thread together. Those two values have no further constraint.",
     ),
 ];
 

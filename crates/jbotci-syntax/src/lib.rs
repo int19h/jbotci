@@ -12,6 +12,8 @@ mod grammar;
 
 #[cfg(test)]
 mod cancellation_tests;
+#[cfg(test)]
+pub(crate) use grammar::with_parse_stop_budget;
 #[cfg(feature = "expensive_contracts")]
 #[doc(hidden)]
 pub use grammar::with_recovery_reachability_instrumentation;
@@ -66,7 +68,8 @@ pub struct ContinuationTestClock {
 #[cfg(feature = "continuation_test_clock")]
 impl ContinuationTestClock {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(grammar::continuation_test_elapsed() == Some(elapsed))]
+    #[ensures(ret.previous == old(grammar::continuation_test_elapsed()))]
     pub fn elapsed(elapsed: Duration) -> Self {
         let previous = grammar::replace_continuation_test_elapsed(Some(elapsed));
         Self { previous }
@@ -76,10 +79,42 @@ impl ContinuationTestClock {
 #[cfg(feature = "continuation_test_clock")]
 impl Drop for ContinuationTestClock {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(grammar::continuation_test_elapsed() == self.previous)]
     fn drop(&mut self) {
         let previous = self.previous;
         let _ = grammar::replace_continuation_test_elapsed(previous);
+    }
+}
+
+#[cfg(all(test, feature = "continuation_test_clock"))]
+mod continuation_clock_tests {
+    use std::time::Duration;
+
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    use super::ContinuationTestClock;
+    use super::grammar;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_nested_guard_restores_the_outer_clock() {
+        assert_eq!(grammar::continuation_test_elapsed(), None);
+        let outer = ContinuationTestClock::elapsed(Duration::from_secs(1));
+        assert_eq!(
+            grammar::continuation_test_elapsed(),
+            Some(Duration::from_secs(1))
+        );
+        let inner = ContinuationTestClock::elapsed(Duration::ZERO);
+        assert_eq!(grammar::continuation_test_elapsed(), Some(Duration::ZERO));
+        drop(inner);
+        assert_eq!(
+            grammar::continuation_test_elapsed(),
+            Some(Duration::from_secs(1))
+        );
+        drop(outer);
+        assert_eq!(grammar::continuation_test_elapsed(), None);
     }
 }
 
@@ -90,8 +125,9 @@ impl Drop for ContinuationTestClock {
 /// syntax-memo stores. Normal builds do not compile these counters.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
+#[invariant(*recovery_memo_stores <= *syntax_memo_stores)]
+#[invariant(*trials == 0 -> *recovery_memo_stores == 0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 pub struct ParserWork {
     pub trials: u64,
     pub recovery_memo_stores: u64,
@@ -100,16 +136,7 @@ pub struct ParserWork {
 
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
-#[requires(true)]
-#[ensures(true)]
-pub fn take_parser_work() -> ParserWork {
-    let (trials, recovery_memo_stores) = grammar::take_recovery_work();
-    ParserWork {
-        trials,
-        recovery_memo_stores,
-        syntax_memo_stores: grammar::take_syntax_memo_stores(),
-    }
-}
+pub use grammar::take_parser_work;
 
 /// Labels emitted by the syntax attempt APIs, derived from grammar metadata.
 pub static SYNTAX_TRACE_FILTERS: std::sync::LazyLock<
@@ -6076,7 +6103,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn recovery_progress_suhi_retains_item_and_strict_rejects() {
+    fn recovery_progress_suhi_records_errors_and_strict_rejects() {
         for source in ["su'i", "su'i re"] {
             let words =
                 jbotci_morphology::segment_words_with_modifiers(source).expect("valid morphology");
