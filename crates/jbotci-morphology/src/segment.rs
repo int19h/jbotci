@@ -6980,6 +6980,16 @@ mod tests {
             [Some(0), Some(1), Some(3), Some(4), Some(5), Some(7)]
         );
 
+        let chars = normalize_source_chars("lааá".chars().enumerate(), &options);
+        assert_eq!(
+            normalized_values(&chars).iter().collect::<String>(),
+            "la'aá"
+        );
+        assert_eq!(
+            source_range_from_normalized_range(&chars, 2..3),
+            Err(SourceInsertion { position: 2 })
+        );
+
         for text in ["a'a", "аһа", "а’а", "\u{eda0}\u{ed8a}\u{eda0}"] {
             let chars = normalize_source_chars(text.chars().enumerate(), &options);
             assert_eq!(
@@ -7021,6 +7031,10 @@ mod tests {
             ("уа,аи", 1),
             ("ъа,аа", 1),
             ("аа,а💚а", 1),
+            ("mi klama lololololololololmlmlmlmlmlmlmlmlааá", 43),
+            ("lааá", 2),
+            ("ааá", 1),
+            ("аá", 0),
         ];
         for permissive_lexer in [false, true] {
             let options = MorphologyOptions {
@@ -7028,10 +7042,10 @@ mod tests {
                 ..MorphologyOptions::default()
             };
             for (text, position) in cases {
-                let (code, start, end) = if text == "аа,а💚а" && !permissive_lexer {
-                    ("morphology.invalid-character", 4, 5)
-                } else {
-                    ("morphology.invalid-apostrophe", position, position)
+                let (code, start, end) = match text {
+                    "аа,а💚а" if !permissive_lexer => ("morphology.invalid-character", 4, 5),
+                    "аá" => ("morphology.vowel-hiatus", 0, 2),
+                    _ => ("morphology.invalid-apostrophe", position, position),
                 };
                 let error = crate::segment_words_with_modifiers_with_options_and_source_id(
                     text, &options, None,
@@ -7044,6 +7058,7 @@ mod tests {
                 let offsets = text
                     .char_indices()
                     .map(|(index, _)| index)
+                    .chain(std::iter::once(text.len()))
                     .collect::<Vec<_>>();
                 assert_eq!(
                     (span.byte_start, span.byte_end),
