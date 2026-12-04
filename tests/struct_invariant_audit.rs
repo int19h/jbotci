@@ -1428,6 +1428,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test-only guard stores the previous syllable-step cap, and every u64 is a valid saved cap",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Evaluation",
+        "the evaluator uses this local state to record the active key and the waiting parents",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:ForwardMemo",
+        "the table records the state of each key independently",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Pending",
+        "a suspended frame holds a key and the data for its next step",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_ranges.rs:Counts",
+        "the range index builds the prefix counts from the text in order",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionSlotPeak",
         "test-only guard stores the previous slot-peak watermark, and every u64 is a valid saved peak",
     ),
@@ -1454,6 +1470,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:SegmentationCase",
         "the generator can join any four strings, including empty strings",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:Ends",
+        "the caller can apply any cap to the shared list",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:StressQuery",
+        "each validated point accepts either stress terminal",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:SyllableMemo",
+        "the memo tables store independent recognizer results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:SyllableQuery",
+        "each validated point accepts any syllable kind",
     ),
     (
         "crates/jbotci-orthography/src/lib.rs:NormalizedLatinChar",

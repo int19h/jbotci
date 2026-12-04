@@ -302,7 +302,6 @@ pub(super) fn recognize_brivla_rafsi_at(
     cache: &MorphologyRecognitionCache,
 ) -> bool {
     let nuclei = cache.nuclei();
-    let chars = cache.chars();
     if body_end + 1 >= lookahead_end || !recognize_y_at(nuclei, body_end + 1, lookahead_end) {
         return false;
     }
@@ -310,8 +309,8 @@ pub(super) fn recognize_brivla_rafsi_at(
         RafsiStressEvidence::UnstressedRule => {
             hy_rafsi_hyphen_end(nuclei, body_end)
                 .is_some_and(|end| end == hyphen_end || hyphen_end == body_end + 2)
-                && brivla_rafsi_two_syllable_lookahead(nuclei, start, lookahead_end)
-                && !chars[start..body_end].iter().any(|value| is_y(*value))
+                && brivla_rafsi_two_syllable_lookahead(cache, start, lookahead_end)
+                && cache.ranges().y_count(start, body_end) == 0
                 && brivla_head_ends_until_with_cache(start,
                     lookahead_end,
                     lookahead_end,

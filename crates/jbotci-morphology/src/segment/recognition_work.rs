@@ -9,9 +9,11 @@ use bityzba::{invariant, requires};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum RecognizerKind {
     Nucleus,
+    RangeFacts,
     SyllableFlags,
     SyllableEnds,
     ImplicitStress,
+    NucleusStressTail,
     HyphenStressTail,
     ConsonantalChain,
     HeadEndpoints,

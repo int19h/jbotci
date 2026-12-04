@@ -2134,9 +2134,9 @@ impl<'a> Segmenter<'a> {
             return Some(None);
         };
         if !stripped_prefix.is_empty()
-            && stripped_prefix
-                .iter()
-                .all(|value| matches!(value, 'y' | 'ý'))
+            && self.with_shared_cache(start, normalized, |offset, cache| {
+                cache.ranges().y_count(offset, offset + local_stripped_end) == local_stripped_end
+            })
             && let Some(phonemes) =
                 self.stripped_cmavo_phonemes(start, normalized, normalized.start_boundary(), whole)
         {
