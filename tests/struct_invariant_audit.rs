@@ -696,6 +696,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture keeps a sole true invariant so a struct with no stronger contract stays accepted",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroSoleTrue",
+        "contract scanner fixture keeps a sole true invariant inside tree_model! so a struct with no stronger contract stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainMarker",
         "bityzba fixture covers explicit no-op type markers",
     ),

@@ -216,4 +216,18 @@ fn redundant_true_markers_are_rejected() {
     assert!(!output.contains("CheapTrueBesideExpensiveInvariant"));
     assert!(!output.contains("ExpensiveTrueBesideCheapInvariant"));
     assert!(!output.contains("CheapTrueImpl"));
+    assert!(output.contains(
+        "src/lib.rs:200: redundant bityzba `invariant(true)` marker on enum `MacroChoice`"
+    ));
+    assert_eq!(
+        output.matches("on enum `MacroChoice`").count(),
+        1,
+        "a true variant arm inside tree_model! is not a redundant whole-item marker: {output}"
+    );
+    assert!(!output.contains("src/lib.rs:190:"));
+    assert!(!output.contains("src/lib.rs:202:"));
+    assert!(!output.contains("src/lib.rs:203:"));
+    assert!(!output.contains("src/lib.rs:214:"));
+    assert!(!output.contains("MacroSoleTrue"));
+    assert!(!output.contains("HiddenLabel"));
 }

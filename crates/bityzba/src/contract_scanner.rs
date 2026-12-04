@@ -12,7 +12,7 @@ use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
+    Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMacro, ItemMod,
     ItemStruct, ItemTrait, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
@@ -245,8 +245,28 @@ impl FileScanner {
             Item::Trait(item) => self.scan_trait(item),
             Item::Impl(item) => self.scan_impl(item),
             Item::Mod(item) => self.scan_mod(item),
+            Item::Macro(item) => self.scan_tree_model_invocation(item),
             _ => {}
         }
+    }
+
+    /// `tree_model!` holds ordinary item syntax, so the same contract rules
+    /// apply to the items in its body. A body that does not parse as a file is
+    /// skipped; the `tree_model!` proc macro rejects that body as well.
+    ///
+    /// `macro_rules!` bodies are not expanded. A marker that exists only inside
+    /// a declarative-macro template stays invisible to this scanner.
+    fn scan_tree_model_invocation(&mut self, item: &ItemMacro) {
+        let Some(segment) = item.mac.path.segments.last() else {
+            return;
+        };
+        if segment.ident != "tree_model" {
+            return;
+        }
+        let Ok(file) = syn::parse2::<File>(item.mac.tokens.clone()) else {
+            return;
+        };
+        self.scan_file(&file);
     }
 
     fn scan_mod(&mut self, item: &ItemMod) {

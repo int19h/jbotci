@@ -184,3 +184,37 @@ struct ExpensiveTrueBesideCheapInvariant {
 #[invariant(true)]
 #[expensive_invariant(self.value > 0)]
 impl CheapTrueImpl {}
+
+// A sole true marker inside `tree_model!` is the whole contract, so it stays.
+tree_model! {
+    #[invariant(true)]
+    struct MacroSoleTrue {
+        value: u32,
+    }
+}
+
+// A derive between the whole-item true marker and the variant arms must still
+// be rejected. This item is invisible unless `tree_model!` bodies are scanned.
+crate::tree_model! {
+    #![tree_recovered]
+    #[invariant(true)]
+    #[derive(Debug)]
+    #[invariant(::Child(_) => true)]
+    #[invariant(::Named => true)]
+    enum MacroChoice {
+        Child(u32),
+        Named { value: u32 },
+    }
+}
+
+// `macro_rules!` bodies are not expanded. The scanner must not report this
+// redundant pair; a lexical inventory of macro material still sees it.
+macro_rules! hidden_labels {
+    () => {
+        #[invariant(true)]
+        #[invariant(::WordKind => kind_is_recorded())]
+        enum HiddenLabel {
+            WordKind { kind: u32 },
+        }
+    };
+}

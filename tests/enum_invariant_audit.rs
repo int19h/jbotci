@@ -1016,6 +1016,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroChoice::Child",
+        "contract scanner fixture keeps a true variant arm inside tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroChoice::Named",
+        "contract scanner fixture keeps a true variant arm inside tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainChoice::Named",
         "bityzba fixture covers plain enum arm marker behavior",
     ),

@@ -300,5 +300,6 @@ do not require variant arms.
 Diagnostics are intentionally worded for coding agents: they ask for the real
 contract to be reasoned through and describe `true` markers as a last resort,
 not as the default response. The scanner is syntactic and stable-Rust
-compatible; it does not inspect macro expansions and does not treat `cfg_attr`
-as a visible contract in v1.
+compatible. It parses each `tree_model!` invocation body as items, because that
+body is ordinary item syntax. It does not expand `macro_rules!` bodies, and it
+does not treat `cfg_attr` as a visible contract in v1.
