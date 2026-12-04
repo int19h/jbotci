@@ -16,13 +16,13 @@ use crate::segment::{
 };
 use crate::trace::MorphologyTraceLabel;
 use crate::{
-    Cmavo, ExpectedWordDetailKind, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
-    MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
-    MorphologyOptions, MorphologySegmentAttempt, MorphologyWarning, MorphologyWarningKind,
-    Phonemes, RecoveredMorphologySegmentAttempt, RecoveredMorphologySegmentation,
-    ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, Verbatim, Word, WordKind, WordLike,
-    WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text,
-    morphology_error_recovery_start,
+    Cmavo, ExpectedWordDetailKind, LexicalSegmentationAttempt, ModifierSegmentation,
+    MorphologyContext, MorphologyContextKind, MorphologyError, MorphologyErrorDetail,
+    MorphologyErrorDetailData, MorphologyErrorKind, MorphologyOptions, MorphologySegmentAttempt,
+    MorphologyWarning, MorphologyWarningKind, Phonemes, RecoveredMorphologySegmentAttempt,
+    RecoveredMorphologySegmentation, ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, Verbatim,
+    Word, WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq,
+    canonicalize_text, morphology_error_recovery_start,
 };
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
@@ -73,26 +73,45 @@ pub(crate) fn lex_single_word(
     input: &str,
     options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
-    let mut segmenter = Segmenter::new(input, options, None);
-    let word = match segmenter.next_plain_word() {
-        Ok(word) => Some(word),
-        Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => None,
-    };
-    if options.cancellation.is_cancelled() {
-        return Err(MorphologyError::Interrupted);
-    }
-    let Some(word) = word else {
-        return Ok(None);
-    };
-    segmenter.skip_separators();
-    if segmenter.index != segmenter.chars.len() {
-        return Ok(None);
-    }
-    match word.into_data() {
-        data!(WordLike::PlainWord(word)) => Ok(Some(word)),
-        _ => Ok(None),
-    }
+    Segmenter::new(input, options, None).lex_single_word()
+}
+
+#[invariant(result.as_ref().is_ok() || result.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+pub(crate) struct LexicalWordAttempt {
+    pub result: Result<Option<Word>, MorphologyError>,
+    pub warnings: Vec<MorphologyWarning>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn lex_single_word_attempt(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> LexicalWordAttempt {
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    let result = segmenter.lex_single_word();
+    segmenter.push_ignored_characters_advice();
+    new!(LexicalWordAttempt {
+        result,
+        warnings: segmenter.warnings,
+    })
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn lex_words_attempt(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> LexicalSegmentationAttempt {
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    let result = segmenter.lex_words();
+    segmenter.push_ignored_characters_advice();
+    new!(LexicalSegmentationAttempt {
+        result,
+        warnings: segmenter.warnings,
+    })
 }
 
 #[requires(true)]
@@ -102,8 +121,6 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
-    // v1 deliberately dropped v0's raw/--no-postproc boundary; this is the
-    // single non-display segmentation entry point.
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_attempt()
 }
@@ -1275,9 +1292,49 @@ impl<'a> Segmenter<'a> {
         Ok(())
     }
 
+    #[requires(self.index == 0)]
+    #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+    fn lex_single_word(&mut self) -> Result<Option<Word>, MorphologyError> {
+        let word = match self.next_lexical_word() {
+            Ok(word) => Some(word),
+            Err(error) if error.is_interrupted() => return Err(error),
+            Err(_) => None,
+        };
+        self.skip_separators();
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
+        if self.index != self.chars.len() {
+            return Ok(None);
+        }
+        Ok(word)
+    }
+
+    #[requires(self.index == 0)]
+    #[ensures(ret.is_err() || self.index == self.chars.len())]
+    fn lex_words(&mut self) -> Result<Vec<Word>, MorphologyError> {
+        let mut words = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.options.cancellation.is_cancelled() {
+                return Err(MorphologyError::Interrupted);
+            }
+            if self.index == self.chars.len() {
+                return Ok(words);
+            }
+            words.push(self.next_lexical_word()?);
+        }
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn next_plain_word(&mut self) -> Result<WordLike, MorphologyError> {
+        self.next_lexical_word().map(WordLike::bare)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
+    fn next_lexical_word(&mut self) -> Result<Word, MorphologyError> {
         if self.options.cancellation.is_cancelled() {
             return Err(MorphologyError::Interrupted);
         }
@@ -1306,7 +1363,7 @@ impl<'a> Segmenter<'a> {
                 end,
                 || Some(raw.to_owned()),
             );
-            return self.word_with_modifiers(start, end, kind, phonemes);
+            return self.build_word(start, end, kind, phonemes);
         }
         // A cancelled search returns no candidate. That is not an unrecognized word.
         if self.options.cancellation.is_cancelled() {
@@ -3114,6 +3171,20 @@ impl<'a> Segmenter<'a> {
         kind: WordKind,
         phonemes: String,
     ) -> Result<WordLike, MorphologyError> {
+        self.build_word(start, end, kind, phonemes)
+            .map(WordLike::bare)
+    }
+
+    #[requires(start <= end && end <= self.chars.len())]
+    #[requires(!phonemes.is_empty())]
+    #[ensures(true)]
+    fn build_word(
+        &mut self,
+        start: usize,
+        end: usize,
+        kind: WordKind,
+        phonemes: String,
+    ) -> Result<Word, MorphologyError> {
         let normalized = self.normalized_source_chars(start, end);
         if let Some(range) = crate::segment::required_breve_not_glide_source_range(&normalized) {
             return Err(self.invalid_span_with_detail(
@@ -3158,7 +3229,7 @@ impl<'a> Segmenter<'a> {
             Word::from_kind(kind, phonemes, span)
         };
         self.warn_word_morphology(start, end, kind, &normalized);
-        Ok(WordLike::bare(word))
+        Ok(word)
     }
 
     #[requires(start <= end && end <= self.chars.len())]

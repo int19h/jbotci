@@ -2711,6 +2711,26 @@ pub fn lex_single_word(
     grammar::lex_single_word(input, options)
 }
 
+/// The lexical words and warnings from one pass over the input.
+#[bityzba::expensive_invariant(result.as_ref().is_err() || result.as_ref().is_ok_and(|words|
+    words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start)))]
+#[derive(Debug)]
+pub struct LexicalSegmentationAttempt {
+    pub result: Result<Vec<Word>, MorphologyError>,
+    pub warnings: Vec<MorphologyWarning>,
+}
+
+/// Split the input into lexical words before word operations and dialect expansion.
+#[requires(true)]
+#[ensures(true)]
+pub fn lex_words(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> LexicalSegmentationAttempt {
+    grammar::lex_words_attempt(input, options, source_id)
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub fn segment_words_with_modifiers(input: &str) -> Result<Vec<WordLike>, MorphologyError> {
@@ -2732,58 +2752,68 @@ pub fn segment_words_with_modifiers_recovered(input: &str) -> RecoveredMorpholog
     )
 }
 
+/// Analyze one written word before the parser applies word operations.
 #[requires(true)]
 #[ensures(ret.input == input)]
-#[ensures(matches!(ret.result.status, ValsiAnalysisStatus::Valid | ValsiAnalysisStatus::Invalid | ValsiAnalysisStatus::Interrupted | ValsiAnalysisStatus::NotSingleWord))]
+#[ensures(!ret.result.is_valid() || ret.result.word.as_ref().and_then(WordLike::bare_word).is_some())]
+#[ensures(ret.result.status != ValsiAnalysisStatus::NotSingleWord || ret.result.words.len() != 1)]
 pub fn analyze_valsi_with_options_and_source_id(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> ValsiAnalysis {
-    let attempt =
-        segment_words_with_modifiers_with_options_and_source_id_attempt(input, options, source_id);
-    let attempt = attempt.into_data();
-    let result = match attempt.result {
-        Ok(words) if words.len() == 1 => {
-            let word = words
-                .into_iter()
-                .next()
-                .expect("length checked above guarantees a word");
-            let classification = valsi_classification(&word);
-            new!(ValsiAnalysisResult {
+    let lexical = grammar::lex_single_word_attempt(input, options, source_id.clone()).into_data();
+    let (result, warnings) = match lexical.result {
+        Ok(Some(word)) => {
+            let classification = new!(ValsiClassification::PlainWord {
+                word: plain_word_classification(&word),
+            });
+            let result = new!(ValsiAnalysisResult {
                 status: ValsiAnalysisStatus::Valid,
-                word: Some(word),
+                word: Some(WordLike::bare(word)),
                 classification: Some(classification),
                 error: None,
                 words: Vec::new(),
-            })
+            });
+            (result, lexical.warnings)
         }
-        Ok(words) => new!(ValsiAnalysisResult {
-            status: ValsiAnalysisStatus::NotSingleWord,
-            word: None,
-            classification: None,
-            error: None,
-            words: words,
-        }),
-        Err(error) if error.is_interrupted() => new!(ValsiAnalysisResult {
-            status: ValsiAnalysisStatus::Interrupted,
-            word: None,
-            classification: None,
-            error: Some(error),
-            words: Vec::new(),
-        }),
-        Err(error) => new!(ValsiAnalysisResult {
-            status: ValsiAnalysisStatus::Invalid,
-            word: None,
-            classification: None,
-            error: Some(error),
-            words: Vec::new(),
-        }),
+        Ok(None) => {
+            let lexical = lex_words(input, options, source_id).into_data();
+            let result = match lexical.result {
+                Ok(words) => new!(ValsiAnalysisResult {
+                    status: ValsiAnalysisStatus::NotSingleWord,
+                    word: None,
+                    classification: None,
+                    error: None,
+                    words: words.into_iter().map(WordLike::bare).collect(),
+                }),
+                Err(error) => failed_valsi_analysis(error),
+            };
+            (result, lexical.warnings)
+        }
+        Err(error) => (failed_valsi_analysis(error), lexical.warnings),
     };
     new!(ValsiAnalysis {
         input: input.to_owned(),
-        warnings: attempt.warnings,
-        result: result,
+        warnings,
+        result,
+    })
+}
+
+#[requires(true)]
+#[ensures(!ret.is_valid())]
+fn failed_valsi_analysis(error: MorphologyError) -> ValsiAnalysisResult {
+    let status = if error.is_interrupted() {
+        ValsiAnalysisStatus::Interrupted
+    } else {
+        ValsiAnalysisStatus::Invalid
+    };
+    new!(ValsiAnalysisResult {
+        status,
+        word: None,
+        classification: None,
+        error: Some(error),
+        words: Vec::new(),
     })
 }
 
@@ -2797,75 +2827,6 @@ pub fn analyze_valsi_with_options(input: &str, options: &MorphologyOptions) -> V
 #[ensures(true)]
 pub fn analyze_valsi(input: &str) -> ValsiAnalysis {
     analyze_valsi_with_options(input, &MorphologyOptions::default())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn valsi_classification(word_like: &WordLike) -> ValsiClassification {
-    match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => new!(ValsiClassification::PlainWord {
-            word: plain_word_classification(word),
-        }),
-        data!(WordLike::QuotedWord { zo, word }) => new!(ValsiClassification::QuotedWord {
-            marker: plain_word_classification(zo),
-            quoted_word: plain_word_classification(word),
-        }),
-        data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-            new!(ValsiClassification::QuotedWord {
-                marker: plain_word_classification(mahoi),
-                quoted_word: plain_word_classification(word),
-            })
-        }
-        data!(WordLike::DelimitedNonLojbanQuote {
-            zoi,
-            opening_delimiter,
-            ..
-        }) => new!(ValsiClassification::DelimitedNonLojbanQuote {
-            marker: plain_word_classification(zoi),
-            delimiter: opening_delimiter.phonemes().into_string(),
-        }),
-        data!(WordLike::QuotedWords {
-            lohu,
-            quoted_words,
-            ..
-        }) => new!(ValsiClassification::QuotedWords {
-            marker: plain_word_classification(lohu),
-            quoted_words: quoted_words.iter().map(plain_word_classification).collect(),
-        }),
-        data!(WordLike::ReplacementQuote { runs, lehai }) => {
-            let mut words = Vec::new();
-            for run in runs {
-                words.push(new!(ValsiClassification::PlainWord {
-                    word: plain_word_classification(&run.marker)
-                }));
-                words.extend(
-                    run.words
-                        .iter()
-                        .map(|word| valsi_classification(&word.word)),
-                );
-            }
-            words.push(new!(ValsiClassification::PlainWord {
-                word: plain_word_classification(lehai)
-            }));
-            new!(ValsiClassification::ReplacementQuote { words })
-        }
-        data!(WordLike::DelimitedWordQuote { marker, .. }) => {
-            new!(ValsiClassification::DelimitedWordQuote {
-                marker_text: marker.phonemes().into_string(),
-            })
-        }
-        data!(WordLike::LerfuWord { base, bu }) => new!(ValsiClassification::LerfuWord {
-            base: Box::new(valsi_classification(base)),
-            suffix: plain_word_classification(bu),
-        }),
-        data!(WordLike::ZeiCompound { left, zei, right }) => {
-            new!(ValsiClassification::ZeiCompound {
-                left: Box::new(valsi_classification(left)),
-                link: plain_word_classification(zei),
-                right: plain_word_classification(right),
-            })
-        }
-    }
 }
 
 #[requires(true)]
@@ -3714,6 +3675,144 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valsi_analyzes_standalone_magic_words() {
+        for cmavo in Cmavo::ALL.iter().copied().filter(|cmavo| {
+            cmavo.is_quote_opener()
+                || matches!(
+                    cmavo,
+                    Cmavo::Si
+                        | Cmavo::Sa
+                        | Cmavo::Su
+                        | Cmavo::Bu
+                        | Cmavo::Zei
+                        | Cmavo::Faho
+                        | Cmavo::Lehu
+                        | Cmavo::Lu
+                        | Cmavo::Lihu
+                )
+        }) {
+            let input = cmavo.canonical_text();
+            let analysis = analyze_valsi(input);
+            assert!(analysis.result.is_valid(), "{input}");
+            let word = analysis.result.word.as_ref().and_then(WordLike::bare_word);
+            assert_eq!(word.and_then(Word::cmavo), Some(cmavo), "{input}");
+            let options = MorphologyOptions::default();
+            let single = lex_single_word(input, &options).expect("lexical word");
+            let words = lex_words(input, &options, None)
+                .into_data()
+                .result
+                .expect("lexical list");
+            assert_eq!(words.as_slice(), single.as_slice(), "{input}");
+            assert_eq!(word, single.as_ref(), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valsi_lists_written_words_before_magic_operations() {
+        for (input, expected) in [
+            ("latfrOtrikusi", &["latfrOtri", "ku", "si"][..]),
+            ("latfrótrikusi", &["latfrótri", "ku", "si"]),
+            ("abu", &["a", "bu"]),
+            ("blabi zei ckafi", &["blabi", "zei", "ckafi"]),
+            ("broda ku si", &["broda", "ku", "si"]),
+            ("broda sa brode", &["broda", "sa", "brode"]),
+            ("broda su brode", &["broda", "su", "brode"]),
+            ("broda fa'o mi", &["broda", "fa'o", "mi"]),
+            ("zo si", &["zo", "si"]),
+            ("lo'u mi bu le'u", &["lo'u", "mi", "bu", "le'u"]),
+            ("y bu", &["y", "bu"]),
+            ("lo'ai y bu le'ai", &["lo'ai", "y", "bu", "le'ai"]),
+            ("lo'ai a bu le'ai", &["lo'ai", "a", "bu", "le'ai"]),
+            ("sa'ai y bu le'ai", &["sa'ai", "y", "bu", "le'ai"]),
+            (
+                "lo'ai y bu sa'ai a bu le'ai",
+                &["lo'ai", "y", "bu", "sa'ai", "a", "bu", "le'ai"],
+            ),
+        ] {
+            let analysis = analyze_valsi(input);
+            assert_eq!(
+                analysis.result.status,
+                ValsiAnalysisStatus::NotSingleWord,
+                "{input}"
+            );
+            let actual = analysis
+                .result
+                .words
+                .iter()
+                .map(|item| {
+                    let span = item.bare_word().expect("written word").span();
+                    &input[span.byte_start..span.byte_end]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{input}");
+        }
+        let unmarked = analyze_valsi("latfrotrikusi");
+        assert_eq!(
+            unmarked
+                .result
+                .word
+                .as_ref()
+                .and_then(WordLike::bare_word)
+                .map(Word::kind),
+            Some(WordKind::Fuhivla)
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valsi_reports_an_interrupted_lexical_read() {
+        let cancellation = jbotci_interrupt::CancellationSource::new();
+        cancellation.cancel();
+        let options = MorphologyOptions::default().with_cancellation(&cancellation.token());
+        let analysis = analyze_valsi_with_options("klama", &options);
+        assert_eq!(analysis.result.status, ValsiAnalysisStatus::Interrupted);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valsi_keeps_lexical_identity_and_source_before_dialect_expansion() {
+        let dialect = DialectDefinition {
+            cmavo_entries: vec![new!(CmavoDialectEntry::Expansion {
+                source: "la'u".to_owned(),
+                replacement: vec!["la'e".to_owned(), "di'u".to_owned()],
+            })],
+            features: std::collections::BTreeSet::new(),
+        };
+        let options = MorphologyOptions::default().with_dialect_definition(&dialect);
+        let source_id = SourceId("test".to_owned());
+        let single =
+            analyze_valsi_with_options_and_source_id(" .la'u. ", &options, Some(source_id.clone()));
+        assert!(single.result.is_valid());
+        let word = single
+            .result
+            .word
+            .as_ref()
+            .and_then(WordLike::bare_word)
+            .expect("one word");
+        assert_eq!(word.phonemes().as_str(), "la'u");
+        assert_eq!(word.span().source_id.as_ref(), Some(&source_id));
+        assert_eq!((word.span().byte_start, word.span().byte_end), (2, 6));
+
+        let multiple = analyze_valsi_with_options("la'u do", &options);
+        assert_eq!(multiple.result.status, ValsiAnalysisStatus::NotSingleWord);
+        assert_eq!(base_phoneme_texts(&multiple.result.words), ["la'u", "do"]);
+
+        let warned = analyze_valsi(".siatl.");
+        assert!(warned.result.is_valid());
+        assert_eq!(warned.warnings.len(), 1);
+        assert_eq!(
+            warned.warnings[0].kind,
+            MorphologyWarningKind::ExperimentalCgv
+        );
     }
 
     #[test]

@@ -301,4 +301,23 @@ mod tests {
                 .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
         );
     }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vlatai_analyzes_standalone_zoi_as_cmavo() {
+        let options = MorphologyOptions::default();
+        let marker = analyze_vlatai("zoi", &options, None).expect("marker report");
+        assert!(marker.analysis.result.is_valid());
+        assert!(marker.diagnostics.is_empty());
+        let classification = marker
+            .analysis
+            .result
+            .classification
+            .as_ref()
+            .expect("classification");
+        let word = classification.word().expect("lexical word");
+        assert_eq!(word.category, WordKind::Cmavo);
+        assert_eq!(word.selmaho.as_deref(), Some("ZOI"));
+    }
 }

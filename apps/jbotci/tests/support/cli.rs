@@ -135,11 +135,8 @@ fn vlatai_json_reports_machine_readable_statuses() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn vlatai_lists_possible_short_rafsi_for_every_gismu_position() {
-    let run = run_cli_capture(
-        &["jbotci", "vlatai", "sakli", "sa,kli", "sakli zei bridi"],
-        false,
-    );
+fn vlatai_lists_possible_short_rafsi_for_gismu() {
+    let run = run_cli_capture(&["jbotci", "vlatai", "sakli", "sa,kli"], false);
 
     assert_eq!(run.status, CliStatus::Success);
     assert_in_order(
@@ -152,10 +149,6 @@ fn vlatai_lists_possible_short_rafsi_for_every_gismu_position() {
             // so a comma-bearing gismu derives exactly the same forms.
             "valsi: sa,kli\n",
             "possible rafsi: kli sa'i sai sak sal ska\n",
-            "valsi: sakli zei bridi\n",
-            // The prefix mechanism carries the line into nested positions.
-            "left possible rafsi: kli sa'i sai sak sal ska\n",
-            "right possible rafsi: bi'i bid bri ri'i rid\n",
         ],
     );
     // vlatai stays dictionary-free, so it never reports availability.
@@ -171,6 +164,39 @@ fn vlatai_lists_possible_short_rafsi_for_every_gismu_position() {
         serde_json::json!(["kli", "sa'i", "sai", "sak", "sal", "ska"]),
     );
     assert!(json[1]["classification"]["possible-rafsi"].is_null());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_reports_lexical_words_before_magic_operations() {
+    let run = run_cli_capture(
+        &[
+            "jbotci",
+            "vlatai",
+            "si",
+            "latfrOtrikusi",
+            "sakli zei bridi",
+            "lo'ai y bu le'ai",
+        ],
+        false,
+    );
+
+    assert_eq!(run.status, CliStatus::Failure);
+    assert!(run.stderr.is_empty());
+    assert_in_order(
+        &run.stdout,
+        &[
+            "valsi: si\nstatus: valid\ncategory: cmavo\n",
+            "selma'o: SI",
+            "valsi: latfrOtrikusi\nstatus: not-single-word\n",
+            "words: (lat·fró·tri ku si)",
+            "valsi: sakli zei bridi\nstatus: not-single-word\n",
+            "parsed word count: 3",
+            "valsi: lo'ai y bu le'ai\nstatus: not-single-word\n",
+            "parsed word count: 4",
+        ],
+    );
 }
 
 #[test]
