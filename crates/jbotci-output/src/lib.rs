@@ -1437,7 +1437,15 @@ mod tests {
         )
         .expect("tree");
 
-        assert!(tree.contains("i: Cmavo @[0‥1) \"i\""), "{tree}");
+        assert!(
+            tree.starts_with(concat!(
+                "Text @[0‥10) {\n",
+                "  leading_i_statements: [\n",
+                "    Cmavo @[0‥1) \"i\",\n",
+                "  ],\n",
+            )),
+            "{tree}",
+        );
     }
 
     #[test]
