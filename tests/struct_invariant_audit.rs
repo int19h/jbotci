@@ -1360,6 +1360,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the segmenter constructor sets each byte position and comma run end",
     ),
     (
+        "crates/jbotci-morphology/src/grammar.rs:SourcePosition",
+        "the source query checks how positions relate to the input and to each other",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
         "compiled dialect entry validity is enforced by CompiledDialectDefinition and other fields are independent parser options",
     ),
@@ -1396,8 +1400,28 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "slot counter stored beside the recognizer cache, and every u64 is a valid stored count",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:FuhivlaHeadQuery",
+        "each validated span accepts either head policy",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:FuhivlaShapeQuery",
+        "each validated span accepts either y policy",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:LujvoQuery",
+        "each validated span accepts either initial rafsi state",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:MorphologyRecognitionCache",
+        "the text owner fixes the region, and each table validates its query bounds",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionBodyCount",
         "test-only guard stores the previous body-count cap, and every u64 is a valid saved cap",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionPos",
+        "the recognition query checks each position against its text and other bounds",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:SyllableStepCount",

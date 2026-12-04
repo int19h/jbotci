@@ -40,12 +40,12 @@ type JointKey = (
     NameJointConvention,
 );
 
-#[invariant(cache.borrow().char_count == phonemes.len())]
+#[invariant(cache.char_count() == phonemes.len())]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
     phonemes: &'a [char],
     cancellation: &'token CancellationToken,
-    cache: RefCell<MorphologyRecognitionCache>,
+    cache: MorphologyRecognitionCache,
     pieces: RefCell<HashMap<PieceKey, Result<RecognizedRafsi<'a>, RafsiFailure>>>,
     joints: RefCell<HashMap<JointKey, JointDecision<'a>>>,
 }
@@ -57,19 +57,16 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,
-            cache: RefCell::new(MorphologyRecognitionCache::with_cancellation(
-                phonemes.len(),
-                cancellation.clone()
-            )),
+            cache: MorphologyRecognitionCache::with_cancellation(phonemes, cancellation.clone()),
             pieces: RefCell::new(HashMap::new()),
             joints: RefCell::new(HashMap::new()),
         })
     }
 
     #[requires(true)]
-    #[ensures(ret.len() == self.phonemes.len())]
-    pub(super) fn nucleus_index(&self) -> Rc<NucleusIndex> {
-        self.cache.borrow().indexed_nuclei(self.phonemes)
+    #[ensures(ret.chars.len() == self.phonemes.len())]
+    pub(super) fn nuclei(&self) -> NucleusLookahead<'_> {
+        self.cache.nuclei()
     }
 
     #[requires(std::ptr::eq(self.phonemes, context.phonemes))]
@@ -92,7 +89,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
             context,
             kind,
             self.cancellation,
-            &mut self.cache.borrow_mut(),
+            &self.cache,
         )?;
         self.pieces.borrow_mut().insert(key, result.clone());
         Ok(result)

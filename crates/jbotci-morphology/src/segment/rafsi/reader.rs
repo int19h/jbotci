@@ -326,8 +326,7 @@ fn collect_name_plans<'a, T>(
     }
     count_recognition_work!(NameDecomposition, Evaluate);
     let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
-        let nuclei = session.nucleus_index();
-        name_proposals(nuclei.read(chars), start, next_y[start])
+        name_proposals(session.nuclei(), start, next_y[start])
     }));
     for proposal in &*at_start {
         count_recognition_work!(NameDecomposition, VisitCandidate);
