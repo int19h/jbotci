@@ -278,6 +278,12 @@ impl FileScanner {
             &item.ident.to_string(),
             item.ident.span(),
         );
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "struct",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
         if matches!(item.fields, Fields::Named(_)) && !has_type_invariant(&item.attrs) {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
@@ -290,6 +296,12 @@ impl FileScanner {
 
     fn scan_enum(&mut self, item: &ItemEnum) {
         self.require_contract_attribute_order(
+            &item.attrs,
+            "enum",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
+        self.reject_redundant_true_markers(
             &item.attrs,
             "enum",
             &item.ident.to_string(),
@@ -330,6 +342,12 @@ impl FileScanner {
     }
 
     fn scan_trait(&mut self, item: &ItemTrait) {
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "trait",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
         if !has_attr_named(&item.attrs, "contract_trait") {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
@@ -378,6 +396,17 @@ impl FileScanner {
                     self.require_function_contracts(
                         &method.attrs,
                         &method.sig.output,
+                        "method",
+                        &method.sig.ident.to_string(),
+                        method.sig.ident.span(),
+                    );
+                } else {
+                    // Trait impl methods do not repeat the missing-contract
+                    // check. The trait states those markers. A copied true
+                    // marker beside a real marker of the same kind is still
+                    // redundant on this item.
+                    self.reject_redundant_true_markers(
+                        &method.attrs,
                         "method",
                         &method.sig.ident.to_string(),
                         method.sig.ident.span(),
@@ -435,6 +464,7 @@ impl FileScanner {
         item_name: &str,
         span: Span,
     ) {
+        self.reject_redundant_true_markers(attrs, item_kind, item_name, span);
         let line = span.start().line;
         if !has_precondition(attrs) {
             self.diagnostics.push(Diagnostic::new(
@@ -469,6 +499,56 @@ impl FileScanner {
                         "Result-returning {item_kind} `{item_name}` has an `is_ok_and` postcondition without a Result error escape"
                     ),
                     "write Result postconditions with an explicit `ret.is_err()` or `ret.as_ref().err()` escape so legitimate Err returns do not panic",
+                ));
+            }
+        }
+    }
+
+    /// Reject a `true` marker that sits beside a real marker of the same
+    /// attribute. `requires` and `expensive_requires` are different kinds, and
+    /// the same split applies to `ensures`. A cheap `true` marker may sit
+    /// beside an expensive check. Variant arms are not part of this check:
+    /// `#[invariant(::Other => true)]` beside another variant's predicate is a
+    /// real per-variant decision.
+    fn reject_redundant_true_markers(
+        &mut self,
+        attrs: &[Attribute],
+        item_kind: &str,
+        item_name: &str,
+        span: Span,
+    ) {
+        const KINDS: &[&str] = &[
+            "requires",
+            "expensive_requires",
+            "ensures",
+            "expensive_ensures",
+        ];
+        for kind in KINDS {
+            let mut true_lines = Vec::new();
+            let mut real_markers = 0usize;
+            for attr in attrs {
+                if contract_attr_name(attr) != Some(*kind) {
+                    continue;
+                }
+                if attribute_is_true_marker(attr) {
+                    let line = attr.path().segments.last().map_or_else(
+                        || span.start().line,
+                        |segment| segment.ident.span().start().line,
+                    );
+                    true_lines.push(line);
+                } else {
+                    real_markers += 1;
+                }
+            }
+            if real_markers == 0 {
+                continue;
+            }
+            for line in true_lines {
+                self.diagnostics.push(Diagnostic::new(
+                    self.path.clone(),
+                    line,
+                    format!("redundant bityzba `{kind}(true)` marker on {item_kind} `{item_name}`"),
+                    "remove this `true` marker because a real marker of the same kind already states the contract",
                 ));
             }
         }
@@ -518,6 +598,13 @@ fn has_any_attr_named(attrs: &[Attribute], names: &[&str]) -> bool {
 
 fn has_attr_named(attrs: &[Attribute], name: &str) -> bool {
     has_any_attr_named(attrs, &[name])
+}
+
+fn attribute_is_true_marker(attr: &Attribute) -> bool {
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    bityzba_contract_syntax::contract_attribute_is_true_marker(list.tokens.clone())
 }
 
 fn contract_attr_name(attr: &Attribute) -> Option<&'static str> {

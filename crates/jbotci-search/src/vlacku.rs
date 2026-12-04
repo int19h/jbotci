@@ -2714,7 +2714,6 @@ fn regex_pattern_body(pattern: &str) -> Option<&str> {
 }
 
 #[requires(true)]
-#[ensures(true)]
 #[ensures(ret.as_ref().is_ok_and(|pattern| !pattern.tokens.is_empty()) || ret.is_err())]
 fn compile_glob_pattern(pattern: &str) -> Result<GlobPattern, String> {
     // Tokenize the pattern, then key it as one sequence. The key function

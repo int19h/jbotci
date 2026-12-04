@@ -1848,7 +1848,6 @@ fn f2llm_golden_gate(args: F2LlmGoldenGateArgs) -> Result<()> {
     Ok(())
 }
 
-#[requires(true)]
 #[requires(path.components().next().is_some())]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 fn validate_native_adapter_evidence(adapter: &serde_json::Value, path: &Path) -> Result<()> {
@@ -4688,7 +4687,6 @@ enum VectorWorkRetention {
 }
 
 #[requires(!python.trim().is_empty())]
-#[requires(true)]
 #[requires(batch_size > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 #[allow(clippy::too_many_arguments)]
@@ -4773,7 +4771,6 @@ fn run_f2llm_vector_builder(
 }
 
 #[requires(!python.trim().is_empty())]
-#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 #[allow(clippy::too_many_arguments)]
 fn run_f2llm_vector_validator(
@@ -13237,7 +13234,6 @@ fn fixture_test_subprocess_chunks(
     Ok(())
 }
 
-#[requires(true)]
 #[requires(jobs > 0)]
 #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|output| !output.stdout.is_empty() || !output.status.success()))]
 fn fixture_test_chunk_output(

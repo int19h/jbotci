@@ -6919,7 +6919,6 @@ pub mod generated_model {
     }
 
     #[bityzba::requires(!directives.is_empty())]
-    #[bityzba::ensures(true)]
     #[bityzba::ensures(ret.effective_fail_token_indices.len() + ret.unconsumed_directives == ret.recovery_directives.len())]
     pub(in crate::grammar) fn parse_recovered_text_attempt_with_session<'tokens>(
         words: &[Token],

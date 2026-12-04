@@ -133,3 +133,56 @@ fn misordered_contracts_report_order_diagnostics() {
         "order bityzba contract attributes as `requires`, then `ensures`, then `invariant`"
     ));
 }
+
+#[test]
+fn redundant_true_markers_are_rejected() {
+    let error = ContractScanner::new(fixture("redundant_true"))
+        .scan()
+        .expect_err("a true marker beside a real marker of the same kind must fail");
+    let output = error.to_string();
+
+    assert!(output.contains(
+        "src/lib.rs:1: redundant bityzba `requires(true)` marker on function `redundant_requires`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:9: redundant bityzba `requires(true)` marker on function `redundant_requires_after`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:15: redundant bityzba `requires(true)` marker on function `redundant_requires_with_note`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:23: redundant bityzba `ensures(true)` marker on function `redundant_ensures`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:29: redundant bityzba `expensive_requires(true)` marker on function `redundant_expensive_requires`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:37: redundant bityzba `expensive_ensures(true)` marker on function `redundant_expensive_ensures`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:43: redundant bityzba `requires(true)` marker on function `redundant_qualified_requires`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:81: redundant bityzba `requires(true)` marker on function `nested_redundant`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:92: redundant bityzba `requires(true)` marker on trait method `RedundantTrait::trait_method`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:101: redundant bityzba `requires(true)` marker on method `inherent_method`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:111: redundant bityzba `requires(true)` marker on method `trait_method`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:119: redundant bityzba `requires(true)` marker on enum `RedundantEnum`"
+    ));
+    assert!(output.contains(
+        "remove this `true` marker because a real marker of the same kind already states the contract"
+    ));
+    assert!(!output.contains("cheap_true_beside_expensive_requires"));
+    assert!(!output.contains("cheap_true_beside_expensive_ensures"));
+    assert!(!output.contains("sole_true_markers"));
+    assert!(!output.contains("two_real_markers"));
+    assert!(!output.contains("outer_with_nested"));
+}

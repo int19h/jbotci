@@ -1635,7 +1635,6 @@ impl CollisionIndex {
     }
 }
 
-#[requires(true)]
 #[requires(!existing.is_empty())]
 #[ensures(true)]
 fn insert_collision_entry(
@@ -1654,7 +1653,6 @@ fn insert_collision_entry(
     insert_similar_consonant_collisions(collisions, &chars, existing, word_type);
 }
 
-#[requires(true)]
 #[requires(chars.len() == 5)]
 #[requires(!existing.is_empty())]
 #[ensures(true)]
@@ -1678,7 +1676,6 @@ fn insert_final_vowel_collisions(
     }
 }
 
-#[requires(true)]
 #[requires(chars.len() == 5)]
 #[requires(!existing.is_empty())]
 #[ensures(true)]
@@ -1705,7 +1702,6 @@ fn insert_similar_consonant_collisions(
     }
 }
 
-#[requires(true)]
 #[requires(!candidate.is_empty())]
 #[requires(!collision.existing_word.is_empty())]
 #[ensures(true)]

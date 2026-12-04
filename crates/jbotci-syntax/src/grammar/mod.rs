@@ -5494,7 +5494,6 @@ impl RecoveryTokenScan {
     }
 }
 
-#[requires(true)]
 #[requires(scan.cmavo.len() == tokens.len())]
 #[ensures(ret.iter().all(|directive| directive.fail_token_index <= directive.resume_token_index))]
 fn select_recovery_directives(
