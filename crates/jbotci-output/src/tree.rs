@@ -1231,6 +1231,43 @@ fn append_generated_text_body_entries(
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
     last_position: &mut Option<RenderedPosition>,
 ) -> Result<(), OutputError> {
+    // Leading I markers precede a NIhO paragraph. Keep each marker's
+    // connective and free modifiers with that marker, in source order.
+    if let Some(paragraphs @ generated_model::TextParagraphsSyntax::TextNihoParagraphs(_)) =
+        paragraphs
+        && !leading_i_statements.is_empty()
+    {
+        let markers = leading_i_statements
+            .iter()
+            .map(|marker| {
+                required_generated_syntax_subtree_value_with_index(
+                    marker.as_ref(),
+                    source,
+                    options,
+                    leaf_budget,
+                    syntax_index,
+                    last_position,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.push(TreeEntry {
+            label: Some("leading_i_statements"),
+            value: TreeValue::Collection(markers),
+        });
+        entries.push(TreeEntry {
+            label: None,
+            value: required_generated_syntax_subtree_value_with_index(
+                paragraphs,
+                source,
+                options,
+                leaf_budget,
+                syntax_index,
+                last_position,
+            )?,
+        });
+        return Ok(());
+    }
+
     let mut paragraphs_last_position = None;
     let mut paragraph_values = paragraphs
         .into_iter()
@@ -1245,22 +1282,12 @@ fn append_generated_text_body_entries(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // Known defect (#1183): on a NIhO paragraph, `set_generated_paragraph_statement_connective`
-    // overwrites any connective from later leading-I markers as the reverse loop folds toward
-    // index 0, losing those connectives from the tree output. Skipping overwritten connectives
-    // here only avoids charging leaf budget for text that the tree does not keep.
-    let first_paragraph_is_niho = matches!(
-        paragraphs,
-        Some(generated_model::TextParagraphsSyntax::TextNihoParagraphs(_))
-    );
     let mut markers_last_position = None;
     let last_marker_index = leading_i_statements.len().saturating_sub(1);
     for (index, marker) in leading_i_statements.iter().enumerate().rev() {
         let mut marker_last_position = None;
-        let include_connective = !first_paragraph_is_niho || index == 0;
         prepend_generated_leading_i_statement_value(
             marker,
-            include_connective,
             &mut paragraph_values,
             source,
             options,
@@ -1329,7 +1356,6 @@ fn generated_free_modifier_tree_values_with_index(
 #[ensures(true)]
 fn prepend_generated_leading_i_statement_value(
     marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
     paragraph_values: &mut Vec<TreeValue>,
     source: &str,
     options: TreeRenderOptions,
@@ -1354,7 +1380,6 @@ fn prepend_generated_leading_i_statement_value(
         std::mem::replace(&mut paragraph_values[0], TreeValue::Collection(Vec::new()));
     paragraph_values[0] = generated_prepend_marker_to_paragraph_value(
         marker,
-        include_connective,
         first_paragraph,
         source,
         options,
@@ -1369,7 +1394,6 @@ fn prepend_generated_leading_i_statement_value(
 #[ensures(true)]
 fn generated_prepend_marker_to_paragraph_value(
     marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
     paragraph: TreeValue,
     source: &str,
     options: TreeRenderOptions,
@@ -1378,10 +1402,7 @@ fn generated_prepend_marker_to_paragraph_value(
     last_position: &mut Option<RenderedPosition>,
 ) -> Result<TreeValue, OutputError> {
     match paragraph {
-        TreeValue::Node(mut node)
-            if node.constructor == "TextParagraphWithAdditionalNiho"
-                || node.constructor == "TextNihoParagraphs" =>
-        {
+        TreeValue::Node(mut node) if node.constructor == "TextParagraphWithAdditionalNiho" => {
             if let Some(position) = node.entries.iter().position(|entry| {
                 entry.label == Some("text_paragraph_with_additional_niho")
                     || entry.label == Some("text_niho_paragraphs")
@@ -1394,7 +1415,6 @@ fn generated_prepend_marker_to_paragraph_value(
                 );
                 node.entries[position].value = generated_prepend_marker_to_paragraph_value(
                     marker,
-                    include_connective,
                     value,
                     source,
                     options,
@@ -1406,19 +1426,6 @@ fn generated_prepend_marker_to_paragraph_value(
             Ok(TreeValue::Node(node))
         }
         TreeValue::Node(mut node) if node.constructor == "Paragraph" => {
-            if generated_paragraph_has_niho(&node) {
-                prepend_generated_marker_to_paragraph_node(
-                    marker,
-                    include_connective,
-                    &mut node,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?;
-                return Ok(TreeValue::Node(node));
-            }
             let statement_position = node
                 .entries
                 .iter()
@@ -1482,7 +1489,6 @@ fn generated_prepend_marker_to_paragraph_value(
             syntax_ids,
             generated_prepend_marker_to_paragraph_value(
                 marker,
-                include_connective,
                 *value,
                 source,
                 options,
@@ -1508,7 +1514,6 @@ fn generated_prepend_marker_to_paragraph_value(
                     0,
                     generated_prepend_marker_to_paragraph_value(
                         marker,
-                        include_connective,
                         first_item,
                         source,
                         options,
@@ -1529,339 +1534,6 @@ fn generated_prepend_marker_to_paragraph_value(
             syntax_index,
             last_position,
         ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_paragraph_has_niho(node: &TreeNode) -> bool {
-    node.entries.iter().any(|entry| entry.label == Some("niho"))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn prepend_generated_marker_to_paragraph_node(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    node: &mut TreeNode,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    node.entries.insert(
-        0,
-        TreeEntry {
-            label: Some("i"),
-            value: generated_token_tree_value(
-                &marker.i,
-                source,
-                options,
-                leaf_budget,
-                last_position,
-            )?,
-        },
-    );
-    attach_generated_marker_to_niho_paragraph_statement(
-        marker,
-        include_connective,
-        node,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn attach_generated_marker_to_niho_paragraph_statement(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    node: &mut TreeNode,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    let Some(statement_position) = node.entries.iter().position(|entry| entry.label.is_none())
-    else {
-        node.entries.push(TreeEntry {
-            label: None,
-            value: generated_niho_marker_paragraph_statement_value(
-                marker,
-                include_connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        });
-        return Ok(());
-    };
-    let statement = std::mem::replace(
-        &mut node.entries[statement_position].value,
-        TreeValue::Collection(Vec::new()),
-    );
-    node.entries[statement_position].value = attach_generated_marker_to_paragraph_statement_value(
-        marker,
-        include_connective,
-        statement,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_niho_marker_paragraph_statement_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "ParagraphStatement",
-        entries: generated_niho_marker_paragraph_statement_entries(
-            marker,
-            include_connective,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    }))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_niho_marker_paragraph_statement_entries(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<Vec<TreeEntry>, OutputError> {
-    let mut entries = Vec::new();
-    if include_connective && let Some(connective) = &marker.connective {
-        entries.push(TreeEntry {
-            label: Some("connective"),
-            value: generated_paragraph_i_statement_connective_tree_value(
-                connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        });
-    }
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "free_modifiers",
-        generated_free_modifier_tree_values_with_index(
-            &marker.free_modifiers,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ) {
-        entries.push(entry);
-    }
-    Ok(entries)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn attach_generated_marker_to_paragraph_statement_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    statement: TreeValue,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    match statement {
-        TreeValue::Node(mut node) if node.constructor == "ParagraphStatement" => {
-            set_generated_paragraph_statement_connective(
-                marker,
-                include_connective,
-                &mut node,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?;
-            prepend_generated_paragraph_statement_free_modifiers(
-                marker,
-                &mut node,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?;
-            Ok(TreeValue::Node(node))
-        }
-        TreeValue::Syntax { syntax_ids, value } => Ok(syntax_value(
-            syntax_ids,
-            attach_generated_marker_to_paragraph_statement_value(
-                marker,
-                include_connective,
-                *value,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        )),
-        value => {
-            let mut entries = generated_niho_marker_paragraph_statement_entries(
-                marker,
-                include_connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?;
-            entries.push(TreeEntry { label: None, value });
-            Ok(TreeValue::Node(TreeNode {
-                constructor: "ParagraphStatement",
-                entries,
-            }))
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn set_generated_paragraph_statement_connective(
-    marker: &generated_model::LeadingIStatementSyntax,
-    include_connective: bool,
-    node: &mut TreeNode,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    if !include_connective {
-        return Ok(());
-    }
-    if let Some(position) = node
-        .entries
-        .iter()
-        .position(|entry| entry.label == Some("connective"))
-    {
-        node.entries.remove(position);
-    }
-    let Some(connective) = &marker.connective else {
-        return Ok(());
-    };
-    let insertion_index = node
-        .entries
-        .iter()
-        .position(|entry| entry.label == Some("free_modifiers") || entry.label.is_none())
-        .unwrap_or(node.entries.len());
-    node.entries.insert(
-        insertion_index,
-        TreeEntry {
-            label: Some("connective"),
-            value: generated_paragraph_i_statement_connective_tree_value(
-                connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        },
-    );
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn prepend_generated_paragraph_statement_free_modifiers(
-    marker: &generated_model::LeadingIStatementSyntax,
-    node: &mut TreeNode,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    let mut marker_free_modifiers = generated_free_modifier_tree_values_with_index(
-        &marker.free_modifiers,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    if marker_free_modifiers.is_empty() {
-        return Ok(());
-    }
-
-    if let Some(position) = node
-        .entries
-        .iter()
-        .position(|entry| entry.label == Some("free_modifiers"))
-    {
-        let existing = node.entries.remove(position).value;
-        marker_free_modifiers.extend(tree_value_collection_items(existing));
-        node.entries.insert(
-            position,
-            TreeEntry {
-                label: Some("free_modifiers"),
-                value: TreeValue::Collection(marker_free_modifiers),
-            },
-        );
-        return Ok(());
-    }
-
-    let insertion_index = node
-        .entries
-        .iter()
-        .position(|entry| entry.label.is_none())
-        .unwrap_or(node.entries.len());
-    node.entries.insert(
-        insertion_index,
-        TreeEntry {
-            label: Some("free_modifiers"),
-            value: TreeValue::Collection(marker_free_modifiers),
-        },
-    );
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn tree_value_collection_items(value: TreeValue) -> Vec<TreeValue> {
-    match value {
-        TreeValue::Collection(items) => items,
-        value => vec![value],
     }
 }
 
@@ -4269,7 +3941,34 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn discarded_niho_leading_connective_does_not_charge_leaf_budget() {
+    fn leading_i_before_niho_keeps_each_markers_connective_in_source_order() {
+        let cases = [
+            (
+                "i i je ni'o mi klama",
+                "    Cmavo \"i\",\n    LeadingIStatement {\n      i: Cmavo \"i\",\n      connective: Cmavo \"je\",\n    },",
+            ),
+            (
+                "i je i ni'o mi klama",
+                "    LeadingIStatement {\n      i: Cmavo \"i\",\n      connective: Cmavo \"je\",\n    },\n    Cmavo \"i\",",
+            ),
+        ];
+        for (source, expected_markers) in cases {
+            let output = render(source, false);
+            let text = output
+                .strip_prefix("Text {\n  leading_i_statements: [\n")
+                .unwrap_or_else(|| panic!("missing leading I markers in:\n{output}"));
+            let (markers, paragraphs) = text.split_once("\n  ],").expect("end of marker list");
+            assert_eq!(markers, expected_markers, "{source}");
+            assert_eq!(output.matches("Cmavo \"i\"").count(), 2, "{output}");
+            assert_eq!(output.matches("Cmavo \"je\"").count(), 1, "{output}");
+            assert!(paragraphs.contains("Cmavo \"ni'o\""), "{output}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn niho_leading_connective_fits_exact_output_len_and_rejects_one_byte_short() {
         let top_level = format!(
             "i i fi'o broda be zoi gy.{}.gy be'o fe'u bo ni'o mi klama",
             "a".repeat(1_000)
@@ -4278,8 +3977,10 @@ mod tests {
             "tu'e i i fi'o broda be zoi gy.{}.gy be'o fe'u bo ni'o mi klama tu'u",
             "a".repeat(1_000)
         );
+        let quoted = "a".repeat(1_000);
         for source in [top_level, text_body] {
-            assert_generated_tree_exact_fit_and_short(&source);
+            let full = assert_generated_tree_exact_fit_and_short(&source);
+            assert_eq!(full.matches(&quoted).count(), 1, "{full}");
         }
     }
 

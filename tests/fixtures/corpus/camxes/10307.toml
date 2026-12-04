@@ -55,108 +55,112 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥113) {
-  i: Cmavo @[1‥2) "i",
-  niho: [
-    WithIndicator @[2‥10) {
-      Cmavo @[2‥6) "no'i",
-      indicator: Cmavo @[6‥10) "ji'a",
-    },
+Text @[1‥113) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
   ],
-  BridiWithLeadingTerms @[11‥113) {
-    leading_terms: [
-      DescriptorWithoutGadriSumti @[11‥25) {
-        quantifier: Cmavo @[11‥13) "pa",
-        TanruSelbri @[14‥25) {
-          first_selbri: Gismu @[14‥19) "mákcu",
-          additional_selbri: [
-            Gismu @[20‥25) "níxli",
-          ],
-        },
+  Paragraph @[2‥113) {
+    niho: [
+      WithIndicator @[2‥10) {
+        Cmavo @[2‥6) "no'i",
+        indicator: Cmavo @[6‥10) "ji'a",
       },
     ],
-    cu: Cmavo @[26‥28) "cu",
-    bridi_tail: SelbriSimpleBridiTail @[29‥113) {
-      selbri: Gismu @[29‥34) "pléji",
-      terms: [
-        PlaceTaggedSumtiTerm @[35‥40) {
-          fa: Cmavo @[35‥37) "fi",
-          sumti: Cmavo @[38‥40) "mi",
+    BridiWithLeadingTerms @[11‥113) {
+      leading_terms: [
+        DescriptorWithoutGadriSumti @[11‥25) {
+          quantifier: Cmavo @[11‥13) "pa",
+          TanruSelbri @[14‥25) {
+            first_selbri: Gismu @[14‥19) "mákcu",
+            additional_selbri: [
+              Gismu @[20‥25) "níxli",
+            ],
+          },
         },
-        DescriptorWithGadriSumti @[41‥113) {
-          description: Cmavo @[41‥43) "le",
-          tail: DescriptionTail @[43‥113) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: AbstractionTanruUnit @[43‥113) {
-              nu: Cmavo @[43‥45) "nu",
-              subbridi: SelbriSimpleBridiTail @[46‥113) {
-                selbri: Gismu @[46‥51) "kélci",
-                terms: [
-                  TaggedSumtiTerm @[52‥113) {
-                    tense_modal: Cmavo @[52‥56) "ki'u",
-                    sumti: DescriptorWithGadriSumti @[57‥113) {
-                      description: Cmavo @[57‥59) "le",
-                      tail: DescriptionTail @[59‥113) {
-                        leading_tail_elements: LeadingDescriptionTailElements {},
-                        tail: AbstractionTanruUnit @[59‥113) {
-                          nu: Cmavo @[59‥61) "nu",
-                          subbridi: SelbriSimpleBridiTail @[62‥113) {
-                            selbri: TanruUnitAtom @[62‥70) {
-                              conversions: [
-                                Cmavo @[62‥64) "te",
-                              ],
-                              base: Gismu @[65‥70) "cúsku",
-                            },
-                            terms: [
-                              PlaceTaggedSumtiTerm @[71‥113) {
-                                fa: Cmavo @[71‥73) "fe",
-                                sumti: DescriptorWithGadriSumti @[74‥113) {
-                                  description: Cmavo @[74‥76) "le",
-                                  tail: DescriptionTail @[76‥113) {
-                                    leading_tail_elements: LeadingDescriptionTailElements {},
-                                    tail: TanruUnitAtom @[76‥113) {
-                                      conversions: [
-                                        Cmavo @[76‥78) "se",
-                                      ],
-                                      base: AbstractionTanruUnit @[78‥113) {
-                                        nu: Cmavo @[78‥82) "du'u",
-                                        subbridi: BridiWithLeadingTerms @[83‥113) {
-                                          leading_terms: [
-                                            Cmavo @[83‥85) "mi",
-                                          ],
-                                          bridi_tail: TanruSelbri @[86‥113) {
-                                            first_selbri: WordTanruUnit @[86‥107) {
-                                              Gismu @[86‥91) "xámgu",
-                                              free_modifiers: [
-                                                ParentheticalText @[92‥107) {
-                                                  to: Cmavo @[92‥94) "to",
-                                                  text: Lujvo @[95‥103) "malglíco",
-                                                  toi: Cmavo @[104‥107) "toĭ",
-                                                },
+      ],
+      cu: Cmavo @[26‥28) "cu",
+      bridi_tail: SelbriSimpleBridiTail @[29‥113) {
+        selbri: Gismu @[29‥34) "pléji",
+        terms: [
+          PlaceTaggedSumtiTerm @[35‥40) {
+            fa: Cmavo @[35‥37) "fi",
+            sumti: Cmavo @[38‥40) "mi",
+          },
+          DescriptorWithGadriSumti @[41‥113) {
+            description: Cmavo @[41‥43) "le",
+            tail: DescriptionTail @[43‥113) {
+              leading_tail_elements: LeadingDescriptionTailElements {},
+              tail: AbstractionTanruUnit @[43‥113) {
+                nu: Cmavo @[43‥45) "nu",
+                subbridi: SelbriSimpleBridiTail @[46‥113) {
+                  selbri: Gismu @[46‥51) "kélci",
+                  terms: [
+                    TaggedSumtiTerm @[52‥113) {
+                      tense_modal: Cmavo @[52‥56) "ki'u",
+                      sumti: DescriptorWithGadriSumti @[57‥113) {
+                        description: Cmavo @[57‥59) "le",
+                        tail: DescriptionTail @[59‥113) {
+                          leading_tail_elements: LeadingDescriptionTailElements {},
+                          tail: AbstractionTanruUnit @[59‥113) {
+                            nu: Cmavo @[59‥61) "nu",
+                            subbridi: SelbriSimpleBridiTail @[62‥113) {
+                              selbri: TanruUnitAtom @[62‥70) {
+                                conversions: [
+                                  Cmavo @[62‥64) "te",
+                                ],
+                                base: Gismu @[65‥70) "cúsku",
+                              },
+                              terms: [
+                                PlaceTaggedSumtiTerm @[71‥113) {
+                                  fa: Cmavo @[71‥73) "fe",
+                                  sumti: DescriptorWithGadriSumti @[74‥113) {
+                                    description: Cmavo @[74‥76) "le",
+                                    tail: DescriptionTail @[76‥113) {
+                                      leading_tail_elements: LeadingDescriptionTailElements {},
+                                      tail: TanruUnitAtom @[76‥113) {
+                                        conversions: [
+                                          Cmavo @[76‥78) "se",
+                                        ],
+                                        base: AbstractionTanruUnit @[78‥113) {
+                                          nu: Cmavo @[78‥82) "du'u",
+                                          subbridi: BridiWithLeadingTerms @[83‥113) {
+                                            leading_terms: [
+                                              Cmavo @[83‥85) "mi",
+                                            ],
+                                            bridi_tail: TanruSelbri @[86‥113) {
+                                              first_selbri: WordTanruUnit @[86‥107) {
+                                                Gismu @[86‥91) "xámgu",
+                                                free_modifiers: [
+                                                  ParentheticalText @[92‥107) {
+                                                    to: Cmavo @[92‥94) "to",
+                                                    text: Lujvo @[95‥103) "malglíco",
+                                                    toi: Cmavo @[104‥107) "toĭ",
+                                                  },
+                                                ],
+                                              },
+                                              additional_selbri: [
+                                                Gismu @[108‥113) "kélci",
                                               ],
                                             },
-                                            additional_selbri: [
-                                              Gismu @[108‥113) "kélci",
-                                            ],
                                           },
                                         },
                                       },
                                     },
                                   },
                                 },
-                              },
-                            ],
+                              ],
+                            },
                           },
                         },
                       },
                     },
-                  },
-                ],
+                  ],
+                },
               },
             },
           },
-        },
-      ],
+        ],
+      },
     },
   },
 }"""
