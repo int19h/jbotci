@@ -231,3 +231,52 @@ fn redundant_true_markers_are_rejected() {
     assert!(!output.contains("MacroSoleTrue"));
     assert!(!output.contains("HiddenLabel"));
 }
+
+#[test]
+fn tree_model_positions_report_the_same_marker() {
+    let error = ContractScanner::new(fixture("tree_model_positions"))
+        .scan()
+        .expect_err("tree_model! positions and a bad body must fail the scan");
+    let output = error.to_string();
+
+    assert_eq!(
+        output.matches("on enum `ModulePair`").count(),
+        1,
+        "a module tree_model! reports the redundant marker once: {output}"
+    );
+    assert_eq!(
+        output.matches("on enum `FunctionPair`").count(),
+        1,
+        "a function-body tree_model! reports the redundant marker once: {output}"
+    );
+    assert_eq!(
+        output.matches("on enum `ClosurePair`").count(),
+        1,
+        "a closure tree_model! reports the redundant marker once: {output}"
+    );
+    assert_eq!(
+        output.matches("failed to parse tree_model! body").count(),
+        1,
+        "a tree_model! body that is not items reports one parse diagnostic: {output}"
+    );
+    assert!(
+        output.contains(
+            "src/lib.rs:43: failed to parse tree_model! body for bityzba contract scan at 43:4: unexpected end of input, expected one of: `for`, parentheses, `unsafe`, `fn`, `extern`, identifier, `::`, `<`, `dyn`, square brackets, `*`, `&`, `!`, `impl`, `_`, lifetime"
+        ),
+        "the parse diagnostic names the path, the span, and the parse error: {output}"
+    );
+    assert!(
+        output.contains(
+            "src/lib.rs:3: redundant bityzba `invariant(true)` marker on enum `ModulePair`"
+        )
+    );
+    assert!(output.contains(
+        "src/lib.rs:16: redundant bityzba `invariant(true)` marker on enum `FunctionPair`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:30: redundant bityzba `invariant(true)` marker on enum `ClosurePair`"
+    ));
+    assert!(!output.contains("src/lib.rs:5:"));
+    assert!(!output.contains("src/lib.rs:18:"));
+    assert!(!output.contains("src/lib.rs:32:"));
+}

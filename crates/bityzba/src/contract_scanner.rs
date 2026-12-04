@@ -12,8 +12,8 @@ use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMacro, ItemMod,
-    ItemStruct, ItemTrait, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
+    Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
+    ItemStruct, ItemTrait, Macro, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
 
@@ -245,28 +245,44 @@ impl FileScanner {
             Item::Trait(item) => self.scan_trait(item),
             Item::Impl(item) => self.scan_impl(item),
             Item::Mod(item) => self.scan_mod(item),
-            Item::Macro(item) => self.scan_tree_model_invocation(item),
+            Item::Macro(item) => self.scan_tree_model_macro(&item.mac),
             _ => {}
         }
     }
 
-    /// `tree_model!` holds ordinary item syntax, so the same contract rules
-    /// apply to the items in its body. A body that does not parse as a file is
-    /// skipped; the `tree_model!` proc macro rejects that body as well.
+    /// Parse one `tree_model!` body and apply the item rules to it.
     ///
-    /// `macro_rules!` bodies are not expanded. A marker that exists only inside
-    /// a declarative-macro template stays invisible to this scanner.
-    fn scan_tree_model_invocation(&mut self, item: &ItemMacro) {
-        let Some(segment) = item.mac.path.segments.last() else {
+    /// Call this for an item, including an item in an inline module, and from
+    /// the function-body visitor. The visitor reaches a call that is a
+    /// statement, an expression, or a closure body. Const, static, and
+    /// associated-constant initializers are not walked. Other macro calls stay
+    /// opaque, and `macro_rules!` bodies are not expanded.
+    ///
+    /// A parsed body is scanned once, through its items. This function does not
+    /// walk the same tokens again.
+    fn scan_tree_model_macro(&mut self, mac: &Macro) {
+        let Some(segment) = mac.path.segments.last() else {
             return;
         };
         if segment.ident != "tree_model" {
             return;
         }
-        let Ok(file) = syn::parse2::<File>(item.mac.tokens.clone()) else {
-            return;
-        };
-        self.scan_file(&file);
+        match syn::parse2::<File>(mac.tokens.clone()) {
+            Ok(file) => self.scan_file(&file),
+            Err(error) => {
+                let start = error.span().start();
+                self.diagnostics.push(Diagnostic::new(
+                    self.path.clone(),
+                    start.line,
+                    format!(
+                        "failed to parse tree_model! body for bityzba contract scan at {line}:{column}: {error}",
+                        line = start.line,
+                        column = start.column,
+                    ),
+                    "fix the tree_model! body so it parses as items before contract scanning can continue",
+                ));
+            }
+        }
     }
 
     fn scan_mod(&mut self, item: &ItemMod) {
@@ -622,6 +638,12 @@ struct FunctionBodyScanner<'scanner> {
 impl<'ast> Visit<'ast> for FunctionBodyScanner<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         self.scanner.scan_item(item);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        // Statement, expression, and closure macro calls arrive here. An item
+        // macro is scanned from `visit_item` and must not be scanned again.
+        self.scanner.scan_tree_model_macro(mac);
     }
 
     fn visit_block(&mut self, block: &'ast Block) {

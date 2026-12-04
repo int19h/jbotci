@@ -1024,6 +1024,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture keeps a true variant arm inside tree_model! so a per-variant true marker stays accepted",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:ClosurePair::Value",
+        "contract scanner fixture keeps a true variant arm inside a closure tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:FunctionPair::Value",
+        "contract scanner fixture keeps a true variant arm inside a function-body tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:ModulePair::Value",
+        "contract scanner fixture keeps a true variant arm inside a module tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainChoice::Named",
         "bityzba fixture covers plain enum arm marker behavior",
     ),

@@ -343,7 +343,7 @@ a better way to write it is:
 ```
 Here it is immediately clear when looking at the definition of the struct that the text is never empty and what values it can take. Helper functions that exist *solely* to be called from a single contract assertion are thus a code smell. It is okay to define such helper functions only when they are reused, when they need to recurse, or when the function is so complex that its definition would span more than several dozen lines. 
 
-All non-bityzba workspace crates run `bityzba::require_contracts().unwrap()` from `build.rs` with the `contract_scanner` feature enabled. The scanner is syntactic: it checks explicit source attributes under `src`, `tests`, `benches`, `examples`, and `build.rs`. It parses each `tree_model!` invocation body as items, because that body is ordinary item syntax. It does not expand `macro_rules!` bodies and does not count contracts hidden inside `cfg_attr`.
+All non-bityzba workspace crates run `bityzba::require_contracts().unwrap()` from `build.rs` with the `contract_scanner` feature enabled. The scanner is syntactic: it checks explicit source attributes under `src`, `tests`, `benches`, `examples`, and `build.rs`. It parses a `tree_model!` body in two positions. One position is an item, including an item in an inline module. The other position is a function body: a statement, an expression, or a closure. Macro expansion stays outside the scanner. Other macro calls stay uninspected. Const, static, and associated-constant initializers stay uninspected. A contract hidden inside `cfg_attr` stays uncounted.
 
 
 # Architecture
