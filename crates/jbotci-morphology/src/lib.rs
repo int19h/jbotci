@@ -48,6 +48,10 @@ mod syntax_eq;
 mod trace;
 pub mod tree;
 
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
+#[doc(hidden)]
+pub use grammar::with_cmevla_boundary_budget;
+
 #[cfg(test)]
 mod cancellation_tests;
 

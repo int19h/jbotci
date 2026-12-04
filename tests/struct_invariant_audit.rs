@@ -8,6 +8,10 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
+        "The test guard saves any prior boundary budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-interrupt/src/clock.rs:SystemClock",
         "The OS clock adapter holds no state.",
     ),
@@ -1200,6 +1204,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "text sizes are produced by usvg bounding boxes and checked by focused renderer tests",
     ),
     (
+        "crates/jbotci-gimfihi/src/lib.rs:RestoreCandidateVisitBudget",
+        "The test guard saves any prior candidate-visit budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiCandidate",
         "gimfihi candidates are generated only after morphology validation and scoring",
     ),
@@ -2108,6 +2116,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParseStopBudget",
+        "The test guard saves any prior parse-stop budget and restores it on drop.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",
         "test clock stores the previous elapsed value so Drop can restore it; every duration is valid",
     ),
@@ -2118,10 +2130,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:ParseOptions",
         "parse options are independent caller-selected controls",
-    ),
-    (
-        "crates/jbotci-syntax/src/lib.rs:ParserWork",
-        "parser work counts are three independent totals read by tests",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:RecoveredSyntaxErrorIndexVisitor",

@@ -1058,7 +1058,12 @@ thread_local! {
 #[cfg(feature = "aline_work_counter")]
 #[doc(hidden)]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.0 == old(ALINE_CELLS.with(Cell::get)))]
+#[ensures(ret.1 == old(ALINE_EXPECTED.with(Cell::get)))]
+#[ensures(ret.2 == old(ALINE_CALLS.with(Cell::get)))]
+#[ensures(ALINE_CELLS.with(Cell::get) == 0)]
+#[ensures(ALINE_EXPECTED.with(Cell::get) == 0)]
+#[ensures(ALINE_CALLS.with(Cell::get) == 0)]
 pub fn take_aline_work() -> (u64, u64, u64) {
     let cells = ALINE_CELLS.with(|cells| cells.replace(0));
     let expected = ALINE_EXPECTED.with(|expected| expected.replace(0));
