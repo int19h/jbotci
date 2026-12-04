@@ -19,6 +19,7 @@ use super::{FuhivlaHeadPolicy, LujvoParseFailure, LujvoPartRange};
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static CACHE_CONSTRUCTIONS: Cell<usize> = const { Cell::new(0) };
     static BODY_COUNT: Cell<u64> = const { Cell::new(0) };
     static BODY_CAP: Cell<u64> = const { Cell::new(u64::MAX) };
     static SYLLABLE_STEPS: Cell<u64> = const { Cell::new(0) };
@@ -407,6 +408,8 @@ impl MorphologyRecognitionCache {
     #[ensures(ret.char_count == char_count)]
     #[ensures(ret.allocated_slots_for_contract() == 0)]
     pub(crate) fn with_cancellation(char_count: usize, cancellation: CancellationToken) -> Self {
+        #[cfg(test)]
+        CACHE_CONSTRUCTIONS.set(CACHE_CONSTRUCTIONS.get() + 1);
         let cache = new!(MorphologyRecognitionCache {
             char_count: char_count,
             accounted: CacheSlotAccount::new(),

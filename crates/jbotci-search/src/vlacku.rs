@@ -2383,12 +2383,14 @@ fn decompose_query<'a>(
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
             | JvozbaError::FinalConsonant { .. }
             | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
             | JvozbaError::AmbiguousFuivlaRafsi { .. }
             | JvozbaError::LujvoPartWithoutSource { .. }
             | JvozbaError::TooMuchWork { .. }
             | JvozbaError::CouldNotBuildLujvo
-            | JvozbaError::CouldNotBuildCompound),
+            | JvozbaError::CouldNotBuildCompound
+            | JvozbaError::NameStemAtLujvoEnd { .. }),
         ) => {
             unreachable!("vlacku lujvo decomposition failed without the cancellation flag: {error}")
         }
@@ -6090,6 +6092,50 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn name_search_retains_the_pinned_final_borrowing_source() {
+        use jbotci_jvozba::{JvozbaInput, JvozbaMode, build_best_jvozba_detailed};
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! { decompose_lujvo: true });
+        for left in ["sel", "spageti"] {
+            let built = build_best_jvozba_detailed(
+                JvozbaMode::Cmevla,
+                dictionary,
+                &[
+                    JvozbaInput::FixedRafsi(left.to_owned()),
+                    JvozbaInput::FixedRafsi("enr".to_owned()),
+                ],
+                &CancellationToken::never(),
+            )
+            .unwrap();
+            let result = search(dictionary, &[VlackuRequest::lujvo(&built.word)], &options);
+            let card = result
+                .cards
+                .iter()
+                .find(|card| card.word == built.word)
+                .unwrap();
+            let final_part = card.decomposition.last().unwrap();
+            assert_eq!(canonicalize_text(&final_part.surface), "enr");
+            assert_eq!(final_part.kind, VlackuCompositionKind::FuivlaRafsi);
+            assert_eq!(
+                final_part
+                    .sources
+                    .iter()
+                    .map(|source| source.word.as_str())
+                    .collect::<Vec<_>>(),
+                ["enri"]
+            );
+            assert!(
+                result
+                    .cards
+                    .iter()
+                    .any(|card| card.word == "enri" && card.known)
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn shared_fuivla_stem_lists_both_entries_and_keeps_jvozba_unambiguous() {
         use jbotci_dictionary::{
             Rafsi, RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, WordType,
@@ -6200,6 +6246,47 @@ mod tests {
         )
         .expect("English has one source entry for the stem");
         assert_eq!(built.word, lujvo);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lujvo_decomposition_agrees_with_jvozba_on_a_self_sourced_final_part() {
+        // #1161: the final part of a lujvo-form input is its own source.
+        // The decomposition view offers that part as a word in its own
+        // right (a missing card when the dictionary has no entry), and
+        // jvozba builds with it, so the two agree.
+        use jbotci_jvozba::{JvozbaInput, JvozbaMode, build_best_jvozba_detailed};
+
+        let dictionary = jbotci_dictionary_data::english();
+        let options = VlackuSearchOptions::default().with_data(data! {
+            decompose_lujvo: true,
+        });
+        for (lujvo, source_word, final_part, built) in [
+            ("aktyiismu", "akti", "iismu", "bajy'aktyiismu"),
+            ("klalefmo", "klama", "lefmo", "bajyklalefmo"),
+        ] {
+            let result = search(dictionary, &[VlackuRequest::valsi(lujvo)], &options);
+            let card_words = words(&result.cards);
+            assert!(card_words.contains(&source_word), "{lujvo}: {card_words:?}");
+            let final_card = result
+                .cards
+                .iter()
+                .find(|card| card.word == final_part)
+                .unwrap_or_else(|| panic!("{lujvo}: no card for {final_part}: {card_words:?}"));
+            assert!(!final_card.known, "{lujvo}: {final_part} is unlisted");
+            let built_word = build_best_jvozba_detailed(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &[
+                    JvozbaInput::Word("bajra".to_owned()),
+                    JvozbaInput::Word(lujvo.to_owned()),
+                ],
+                &options.cancellation,
+            )
+            .expect("jvozba builds with the self-sourced final part");
+            assert_eq!(built_word.word, built, "{lujvo}");
+        }
     }
 
     #[test]
