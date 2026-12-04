@@ -161,7 +161,7 @@ jobs:
         run: python3 -m tools.cargo_inputs restore
 
       - name: Run workspace tests with import feature
-        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
 
       - name: Run fixture tests
         run: python3 -m tools.cargo_inputs trace -- cargo run -r --locked -p xtask-full -- fixture-test --profile all
