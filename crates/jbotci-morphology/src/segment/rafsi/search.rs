@@ -249,13 +249,25 @@ mod tests {
                 let spelling = plan.phonemes.iter().collect::<String>();
                 if spelling == "lefmybajrybanybauonji" {
                     assert!(matches!(
-                        plan.diagnose_joint(1, &CancellationToken::never())?
-                            .as_data(),
+                        plan.diagnose_joint(
+                            1,
+                            &RafsiRecognitionSession::new(
+                                plan.phonemes,
+                                &CancellationToken::never()
+                            )
+                        )?
+                        .as_data(),
                         data!(JointDecision::Joined { .. })
                     ));
                     assert!(matches!(
-                        plan.diagnose_joint(3, &CancellationToken::never())?
-                            .as_data(),
+                        plan.diagnose_joint(
+                            3,
+                            &RafsiRecognitionSession::new(
+                                plan.phonemes,
+                                &CancellationToken::never()
+                            )
+                        )?
+                        .as_data(),
                         data!(JointDecision::Blocked { .. })
                     ));
                     assert!(recognize_rafsi_plan(plan, &CancellationToken::never())?.is_none());
@@ -308,8 +320,9 @@ mod tests {
                         assert_eq!(plan.domain == RafsiDomain::Brivla, added_s);
                         if added_s {
                             assert!(
-                                recognize_added_s_name(plan, &CancellationToken::never())?
-                                    .is_some()
+                                recognize_rafsi_plan(plan, &CancellationToken::never())?
+                                    .unwrap()
+                                    .accepts_added_s(&CancellationToken::never())?
                             );
                         } else {
                             assert!(

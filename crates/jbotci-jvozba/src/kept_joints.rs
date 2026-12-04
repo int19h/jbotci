@@ -2,7 +2,7 @@
 
 use super::*;
 use jbotci_morphology::{
-    JointDecisionData, recognize_added_s_name, recognize_rafsi_plan, score_rafsi_plan,
+    JointDecisionData, RafsiRecognitionSession, recognize_rafsi_plan, score_rafsi_plan,
     select_better_candidate, visit_rafsi_realizations,
 };
 
@@ -87,6 +87,7 @@ fn find_blocked_kept_joints(
             // A source failure cannot authorize a change at any joint.
             return Ok(());
         }
+        let session = RafsiRecognitionSession::new(plan.phonemes, cancellation);
         for (index, input) in inputs
             .iter()
             .enumerate()
@@ -103,7 +104,7 @@ fn find_blocked_kept_joints(
             }
             let observation = &mut observations[index];
             match plan
-                .diagnose_joint(index, cancellation)
+                .diagnose_joint(index, &session)
                 .map_err(|_| JvozbaError::Interrupted)?
                 .as_data()
             {
@@ -118,6 +119,8 @@ fn find_blocked_kept_joints(
         .into_iter()
         .enumerate()
         .filter_map(|(index, observation)| {
+            // A context failure leaves the local joint undecided. Only
+            // a proved local block across the full set allows a switch.
             (observation.blocked > 0 && !observation.joined && !observation.context_failure).then(
                 || {
                     new!(BlockedKeptJoint {
@@ -157,9 +160,9 @@ fn evaluate_candidates(
         }
         if mode == JvozbaMode::Cmevla
             && plan.domain == RafsiDomain::Brivla
-            && recognize_added_s_name(plan, cancellation)
+            && !recognized
+                .accepts_added_s(cancellation)
                 .map_err(|_| JvozbaError::Interrupted)?
-                .is_none()
         {
             return Ok(());
         }
@@ -197,6 +200,7 @@ pub(super) fn search_with_local_switches(
         &std::collections::BTreeSet::new(),
         cancellation,
         &mut budget,
+        &mut std::collections::HashSet::new(),
     )
 }
 
@@ -211,7 +215,13 @@ fn search_context(
     changed: &std::collections::BTreeSet<usize>,
     cancellation: &CancellationToken,
     budget: &mut WorkBudget,
+    visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
+    // A switch replaces a kept form with a different offered form. The
+    // vector therefore also determines which positions have switched.
+    if !visited.insert(choices.to_vec()) {
+        return Ok(None);
+    }
     check_spelling_limit(choices, limits)?;
     if let Some(candidate) =
         evaluate_candidates(mode, dictionary, inputs, choices, cancellation, budget)?
@@ -259,6 +269,7 @@ fn search_context(
                 &next_changed,
                 cancellation,
                 budget,
+                visited,
             )? {
                 best = Some(select_better_candidate(mode.into(), best.take(), candidate));
             }

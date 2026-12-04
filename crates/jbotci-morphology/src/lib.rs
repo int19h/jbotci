@@ -48,14 +48,13 @@ pub use segment::rafsi::{
     JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
     NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
     OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
-    RafsiOrigin, RafsiProof, RafsiSelection, RafsiStressEvidence, RafsiUse, RecognizedRafsi,
-    join_name_rafsi_in_context, join_rafsi_in_context, ordinary_rafsi_form, rafsi_onset,
-    recognize_any_extended_start, recognize_bonding_hyphen_at, recognize_extended_rafsi_at,
-    recognize_name_boundary, recognize_rafsi_at,
+    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiStressEvidence,
+    RafsiUse, RecognizedRafsi, ordinary_rafsi_form, rafsi_onset, recognize_bonding_hyphen_at,
+    recognize_rafsi_at,
 };
 pub use segment::rafsi::{
-    NameDerivation, NameDerivationData, RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan,
-    parse_brivla_rafsi_plan, parse_name_rafsi_plans, recognize_added_s_name, recognize_name_plan,
+    RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
+    find_name_rafsi_plan, parse_brivla_rafsi_plan, parse_name_rafsi_plans, recognize_name_plan,
     recognize_rafsi_plan, visit_rafsi_realizations,
 };
 mod surface;
@@ -98,11 +97,9 @@ pub use dialect::{
 };
 pub use lujvo::{
     ConsonantPairClass, GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoCandidate,
-    LujvoCandidateData, RafsiShape, ShortRafsiForm, ShortRafsiFormData, ShortRafsiShape,
-    bond_rafsis, choose_best_lujvo_candidate, choose_best_lujvo_candidate_from_parts,
-    choose_best_lujvo_candidate_from_parts_with_filter, consonant_pair_class, ends_with_consonant,
-    ends_with_vowel, ensure_cmevla_word, is_bonding_hyphen, is_cmevla, is_consonant,
-    is_valid_lujvo_candidate_word, is_vowel, offered_fuhivla_rafsi_kind,
+    LujvoCandidateData, LujvoCandidateSegment, LujvoCandidateSegmentData, RafsiShape,
+    ShortRafsiForm, ShortRafsiFormData, ShortRafsiShape, consonant_pair_class, ends_with_consonant,
+    ends_with_vowel, is_cmevla, is_consonant, is_vowel, offered_fuhivla_rafsi_kind,
     permissible_consonant_pair, possible_short_rafsi_forms, propose_raw_rafsi, rafsi_shape,
     score_rafsi_plan, select_better_candidate, single_bare_word, syllables_pattern,
 };
@@ -1242,7 +1239,7 @@ impl LujvoPart {
             .chars()
             .filter(|value| *value != ',')
             .collect();
-        if !is_bonding_hyphen(&folded) {
+        if !BondingHyphen::from_text(&folded).is_some_and(|hyphen| hyphen != BondingHyphen::None) {
             return Err(LujvoFragmentError::InvalidBondingHyphen);
         }
         let phonemes = Phonemes::from_canonical(segment::canonicalize_word_phonemes(&folded))
@@ -3505,22 +3502,6 @@ pub fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
         return None;
     }
     segment::parse_lujvo_parts_with_canonical_phonemes(&shape, &phonemes).map(Vec1::into_vec)
-}
-
-#[requires(true)]
-#[ensures(ret.iter().all(|parts| !parts.is_empty()))]
-pub fn parse_cmevla_lujvo_word_part_candidates(word: &str) -> Vec<Vec<LujvoPart>> {
-    let cancellation = CancellationToken::never();
-    if let Some(plan) =
-        parse_brivla_rafsi_plan(word, &cancellation).expect("the cancellation token stays clear")
-    {
-        return plan.parts().into_iter().collect();
-    }
-    parse_name_rafsi_plans(word, &cancellation)
-        .expect("the cancellation token stays clear")
-        .into_iter()
-        .filter_map(|plan| plan.parts())
-        .collect()
 }
 
 #[requires(true)]
@@ -6931,7 +6912,7 @@ mod tests {
             assert_eq!(parse_lujvo_word_parts(word), lujvo, "{word}");
         }
 
-        let cmevla = parse_cmevla_lujvo_word_part_candidates("ta'arklam");
+        let cmevla = parse_name_rafsi_plans("ta'arklam", &CancellationToken::never()).unwrap();
         assert_eq!(cmevla.len(), 1);
         for word in [
             "TA'Á,rklam",
@@ -6940,7 +6921,7 @@ mod tests {
             "taharklam",
         ] {
             assert_eq!(
-                parse_cmevla_lujvo_word_part_candidates(word),
+                parse_name_rafsi_plans(word, &CancellationToken::never()).unwrap(),
                 cmevla,
                 "{word}"
             );
@@ -7304,8 +7285,10 @@ mod tests {
     #[requires(!source.is_empty())]
     #[ensures(ret.iter().all(|labels| !labels.is_empty()))]
     fn cmevla_lujvo_part_candidate_labels(source: &str) -> Vec<Vec<String>> {
-        parse_cmevla_lujvo_word_part_candidates(source)
-            .iter()
+        parse_name_rafsi_plans(source, &CancellationToken::never())
+            .unwrap()
+            .into_iter()
+            .filter_map(|plan| plan.parts())
             .map(|parts| parts.iter().map(jvopau_label).collect())
             .collect()
     }

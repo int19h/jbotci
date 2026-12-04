@@ -8,19 +8,21 @@ use jbotci_dictionary::{
 };
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
-    BondingHyphen, GismuShape, LujvoBuildMode, LujvoPart, NameHyphenConstraint, OwnedRafsiPlan,
-    RafsiCandidate, RafsiDomain, RafsiFormKind, RafsiOrigin, RafsiProof, RecognizedRafsi,
-    RecognizedRafsiPlan, WordKind, canonicalize_text, ends_with_consonant, ensure_cmevla_word,
-    is_bonding_hyphen, is_fuhivla_rafsi_form, normalize_lojban_input_text, parse_brivla_rafsi_plan,
-    parse_name_rafsi_plans, propose_raw_rafsi, recognize_rafsi_at, single_bare_word,
+    BondingHyphen, GismuShape, LujvoBuildMode, LujvoCandidate, LujvoCandidateSegment,
+    LujvoCandidateSegmentData, LujvoPart, NameHyphenConstraint, RafsiCandidate, RafsiDomain,
+    RafsiFormKind, RafsiOrigin, RafsiPlan, RecognizedRafsiPlan, WordData, WordKind,
+    brivla_rafsi_plan_from_word, canonicalize_text, ends_with_consonant, find_name_rafsi_plan,
+    is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
 };
+#[cfg(test)]
+use jbotci_morphology::{parse_brivla_rafsi_plan, parse_name_rafsi_plans};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// A candidate names a requested source before occurrence qualification.
 #[invariant(true)]
 #[invariant(::Dictionary => true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum CandidateSource {
     Dictionary { entry_index: EntryIndex },
     UnlistedGismuStem,
@@ -112,6 +114,7 @@ pub enum JvozbaSegmentKind {
 #[invariant(::CouldNotBuildLujvo => true)]
 #[invariant(::CouldNotBuildCompound => true)]
 #[invariant(::NameStemAtLujvoEnd { .. } => true)]
+#[invariant(::MissingGismuStem { .. } => true)]
 #[invariant(::Interrupted => true)]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum JvozbaError {
@@ -135,6 +138,8 @@ pub enum JvozbaError {
     },
     #[error("No rafsi available for `{offending}`.")]
     NoRafsiAvailable { offending: String },
+    #[error("The word `{word}` has no rafsi `{stem}`.")]
+    MissingGismuStem { word: String, stem: String },
     #[error("More than one fu'ivla entry has the rafsi `{stem}`. Enter the full source word.")]
     AmbiguousFuivlaRafsi { stem: String },
     /// A lujvo input has a rafsi that names no dictionary word, so the build
@@ -345,24 +350,25 @@ fn build_best_jvozba_with_evaluator(
         if cancellation.is_cancelled() {
             return Err(JvozbaError::Interrupted);
         }
-        let plan = match plan_expansion(dictionary, input, cancellation) {
-            Ok(plan) => plan,
-            Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
-            Err(error) => {
-                // When the earlier inputs are over the piece limit, their
-                // candidates are not made, and the plan error stands.
-                if count.is_none_or(|count| count > limits.max_pieces) {
-                    return Err(error);
+        let plan =
+            match plan_expansion(dictionary, input, limits.max_spelling_letters, cancellation) {
+                Ok(plan) => plan,
+                Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
+                Err(error) => {
+                    // When the earlier inputs are over the piece limit, their
+                    // candidates are not made, and the plan error stands.
+                    if count.is_none_or(|count| count > limits.max_pieces) {
+                        return Err(error);
+                    }
+                    return Err(first_error_before_failed_plan(
+                        mode,
+                        dictionary,
+                        plans,
+                        error,
+                        cancellation,
+                    ));
                 }
-                return Err(first_error_before_failed_plan(
-                    mode,
-                    dictionary,
-                    plans,
-                    error,
-                    cancellation,
-                ));
-            }
-        };
+            };
         count = count.and_then(|count| count.checked_add(plan.piece_count()));
         // Count every occurrence for the exact refusal reason. Retain a plan
         // only while the eventual expansion can still fit the piece limit.
@@ -416,8 +422,7 @@ fn build_best_jvozba_with_evaluator(
             JvozbaMode::Cmevla => JvozbaError::CouldNotBuildCompound,
         });
     };
-    let candidate = candidate.into_data();
-    Ok(build_result_for_mode(mode, candidate.word, candidate.parts))
+    Ok(build_result_for_mode(mode, candidate))
 }
 
 #[requires(true)]
@@ -502,7 +507,9 @@ fn is_morphology_lujvo(
     if normalized.is_empty() {
         return Ok(false);
     }
-    Ok(morphology_lujvo_parts(&normalized, cancellation)?.is_some())
+    Ok(single_bare_word(&normalized, cancellation)
+        .map_err(|_| JvozbaError::Interrupted)?
+        .is_some_and(|word| word.lujvo_parts().is_some()))
 }
 
 /// A missing rafsi is "no", and a set flag is an interrupt. The two must not share one answer.
@@ -530,24 +537,41 @@ pub fn decompose_lujvo_like<'a>(
         return Ok(None);
     }
 
+    let Some(word) =
+        single_bare_word(&normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    else {
+        return Ok(None);
+    };
     if let Some(plan) =
-        parse_brivla_rafsi_plan(&normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
+        brivla_rafsi_plan_from_word(&word, cancellation).map_err(|_| JvozbaError::Interrupted)?
     {
-        return decomposition_from_plan(dictionary, &plan, cancellation);
+        // The first parse already supplies the marked stress and glides.
+        let data!(Word::Lujvo { parts, .. }) = word.into_data() else {
+            unreachable!("a brivla rafsi plan comes from a parsed lujvo");
+        };
+        return Ok(decomposition_from_parts(
+            dictionary,
+            &plan.as_plan(),
+            parts.into_vec(),
+            None,
+        ));
     }
-    for plan in
-        parse_name_rafsi_plans(&normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
-    {
-        if let Some(decomposition) = decomposition_from_plan(dictionary, &plan, cancellation)? {
-            match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
-                Ok(_) => return Ok(Some(decomposition)),
-                Err(JvozbaError::Interrupted) => return Err(JvozbaError::Interrupted),
-                Err(_) => {}
-            }
-        }
+    if word.kind() != WordKind::Cmevla {
+        return Ok(None);
     }
 
-    Ok(None)
+    find_name_rafsi_plan(&normalized, cancellation, |plan, final_form| {
+        let binding = resolve_name_final_source(final_form, dictionary).ok()?;
+        let decomposition =
+            decomposition_from_parts(dictionary, plan, plan.parts()?, Some(binding))?;
+        match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
+            Ok(_) => Some(Ok(decomposition)),
+            Err(JvozbaError::Interrupted) => Some(Err(JvozbaError::Interrupted)),
+            Err(_) => None,
+        }
+    })
+    .map_err(|_| JvozbaError::Interrupted)?
+    .transpose()
 }
 
 #[invariant(segments
@@ -798,6 +822,7 @@ fn first_error_before_failed_plan(
 fn plan_expansion<'input>(
     dictionary: &Dictionary<'_>,
     input: &'input JvozbaInput,
+    max_spelling_letters: usize,
     cancellation: &CancellationToken,
 ) -> Result<ExpansionPlan<'input>, JvozbaError> {
     let (input, word_text) = match input {
@@ -818,6 +843,21 @@ fn plan_expansion<'input>(
         }
         JvozbaInput::FixedRafsi(text) => (ExpandedInput::FixedRafsi(text), None),
     };
+    if max_spelling_letters != usize::MAX
+        && let Some(text) = word_text
+    {
+        let letters = normalized_spelling(text)
+            .chars()
+            .filter(|ch| !jbotci_morphology::is_separator_character(*ch))
+            .count();
+        if letters > max_spelling_letters {
+            return Err(JvozbaError::TooMuchWork {
+                measure: JvozbaWorkMeasure::SpellingLetters,
+                amount: letters as u64,
+                limit: max_spelling_letters as u64,
+            });
+        }
+    }
     if let Some(text) = word_text
         && let Some(decomposition) = decompose_lujvo_like(dictionary, text, cancellation)?
     {
@@ -1397,6 +1437,18 @@ fn candidate_list_for_input(
                     .expect("resolved entry index");
                 return candidate_list_for_entry(mode, dictionary, true, source, entry);
             }
+            if part.kind == FinalPartKind::Gismu
+                && (mode == JvozbaMode::Cmevla || !is_last_input)
+                && let Some(source) = part.source
+            {
+                let stem = long_gismu_stem(&part.form);
+                if !rafsi_part_names_entry(dictionary, &stem, source) {
+                    return Err(JvozbaError::MissingGismuStem {
+                        word: part.into_data().form,
+                        stem,
+                    });
+                }
+            }
             let stem = match part.source {
                 Some(source) if part.kind == FinalPartKind::FullBrivla && !is_last_input => {
                     kept_fuivla_stem(dictionary, &part.form, source)
@@ -1632,52 +1684,34 @@ fn word_type_allows_final_brivla_core(word_type: WordType) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-fn build_result_for_mode(
-    mode: JvozbaMode,
-    base_word: String,
-    parts: Vec<String>,
-) -> JvozbaBuildResult {
-    let base_segments = jvozba_segments_from_parts(&parts);
-    match mode {
-        JvozbaMode::Lujvo => new!(JvozbaBuildResult {
-            word: base_word,
-            segments: base_segments,
-        }),
-        JvozbaMode::Cmevla => {
-            let cmevla_word = ensure_cmevla_word(&base_word);
-            let suffix = cmevla_word
-                .strip_prefix(&base_word)
-                .unwrap_or_default()
-                .to_owned();
-            let mut segments = base_segments;
-            if !suffix.is_empty() {
-                segments.push(new!(JvozbaSegment {
-                    kind: JvozbaSegmentKind::Hyphen,
-                    text: suffix,
-                }));
-            }
-            new!(JvozbaBuildResult {
-                word: cmevla_word,
-                segments,
-            })
-        }
+fn build_result_for_mode(mode: JvozbaMode, candidate: LujvoCandidate) -> JvozbaBuildResult {
+    let candidate = candidate.into_data();
+    let mut segments = jvozba_segments_from_parts(candidate.parts);
+    let mut word = candidate.word;
+    if mode == JvozbaMode::Cmevla && candidate.domain == RafsiDomain::Brivla {
+        word.push('s');
+        segments.push(new!(JvozbaSegment {
+            kind: JvozbaSegmentKind::Hyphen,
+            text: "s".to_owned(),
+        }));
     }
+    new!(JvozbaBuildResult { word, segments })
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn jvozba_segments_from_parts(parts: &[String]) -> Vec<JvozbaSegment> {
+#[ensures(ret.len() == old(parts.len()))]
+fn jvozba_segments_from_parts(parts: Vec<LujvoCandidateSegment>) -> Vec<JvozbaSegment> {
     parts
-        .iter()
-        .map(|part| {
-            new!(JvozbaSegment {
-                kind: if is_bonding_hyphen(part) {
-                    JvozbaSegmentKind::Hyphen
-                } else {
-                    JvozbaSegmentKind::Rafsi
-                },
-                text: part.clone(),
-            })
+        .into_iter()
+        .map(|part| match part.into_data() {
+            data!(LujvoCandidateSegment::Rafsi { text, .. }) => new!(JvozbaSegment {
+                kind: JvozbaSegmentKind::Rafsi,
+                text,
+            }),
+            data!(LujvoCandidateSegment::Hyphen { hyphen }) => new!(JvozbaSegment {
+                kind: JvozbaSegmentKind::Hyphen,
+                text: hyphen.as_str().to_owned(),
+            }),
         })
         .collect()
 }
@@ -1746,57 +1780,24 @@ fn offending_spelling(raw: &str, normalized: &str) -> String {
     }
 }
 
-#[requires(true)]
+#[requires((plan.domain == RafsiDomain::DirectName) == final_source.is_some())]
 #[ensures(true)]
-fn morphology_lujvo_parts(
-    normalized: &str,
-    cancellation: &CancellationToken,
-) -> Result<Option<Vec<LujvoPart>>, JvozbaError> {
-    // `parse_lujvo_word_parts` classifies through a cache that cannot see this
-    // flag. The shared segmenter is the morphology this piece is allowed to run.
-    let Some(word) =
-        single_bare_word(normalized, cancellation).map_err(|_| JvozbaError::Interrupted)?
-    else {
-        return Ok(None);
-    };
-    Ok(word
-        .lujvo_parts()
-        .map(|parts| parts.iter().cloned().collect()))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn decomposition_from_plan<'a>(
+fn decomposition_from_parts<'a>(
     dictionary: &Dictionary<'a>,
-    plan: &OwnedRafsiPlan,
-    cancellation: &CancellationToken,
-) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
-    let parts = if plan.domain == RafsiDomain::Brivla {
-        let spelling = plan.phonemes.iter().collect::<String>();
-        morphology_lujvo_parts(&spelling, cancellation)?
-    } else {
-        plan.parts()
-    };
-    let Some(parts) = parts else { return Ok(None) };
-    let view = plan.as_plan();
-    let mut roles = plan.pieces.iter().enumerate();
+    plan: &RafsiPlan<'_>,
+    parts: Vec<LujvoPart>,
+    final_source: Option<SourceBinding>,
+) -> Option<LujvoDecomposition<'a>> {
+    let mut roles = plan.pieces.iter().peekable();
     let mut segments = Vec::with_capacity(parts.len());
     for segment in parts {
-        let form = if matches!(segment, LujvoPart::Rafsi(_)) {
-            let (index, piece) = roles.next().expect("the plan supplies each rafsi");
-            let Ok(form) = recognize_rafsi_at(&view.context(index), piece.kind, cancellation)
-                .map_err(|_| JvozbaError::Interrupted)?
-            else {
-                return Ok(None);
-            };
-            Some(form)
+        let role = if matches!(segment, LujvoPart::Rafsi(_)) {
+            Some(roles.next().expect("the plan supplies each rafsi").kind)
         } else {
             None
         };
-        let Some(segment) = segment_with_sources(dictionary, segment, form.as_ref()) else {
-            return Ok(None);
-        };
-        segments.push(segment);
+        let binding = final_source.filter(|_| role.is_some() && roles.peek().is_none());
+        segments.push(segment_with_sources(dictionary, segment, role, binding)?);
     }
     let source_words = unique_preserving_order(
         segments
@@ -1804,29 +1805,30 @@ fn decomposition_from_plan<'a>(
             .flat_map(|segment| segment.sources.iter().map(|source| source.word))
             .collect(),
     );
-    Ok(Some(new!(LujvoDecomposition {
+    Some(new!(LujvoDecomposition {
         segments,
         source_words,
         origin: match plan.domain {
             RafsiDomain::Brivla => LujvoDecompositionOrigin::Lujvo,
             RafsiDomain::DirectName => LujvoDecompositionOrigin::Cmevla,
         },
-    })))
+    }))
 }
 
-#[requires(matches!(segment, LujvoPart::Rafsi(_)) == form.is_some())]
+#[requires(matches!(segment, LujvoPart::Rafsi(_)) == role.is_some())]
 #[ensures(true)]
 fn segment_with_sources<'a>(
     dictionary: &Dictionary<'a>,
     segment: LujvoPart,
-    form: Option<&RecognizedRafsi<'_>>,
+    role: Option<RafsiFormKind>,
+    final_source: Option<SourceBinding>,
 ) -> Option<LujvoSegmentInfo<'a>> {
-    let role = form.map(RecognizedRafsi::kind);
-    let (kind, sources) = match (&segment, form) {
+    let (kind, sources) = match (&segment, role) {
         (LujvoPart::Hyphen(_), None) => (DictionaryLujvoSegmentKind::Hyphen, Vec::new()),
-        (LujvoPart::Rafsi(phonemes), Some(form)) => {
-            if matches!(form.proof(), RafsiProof::NameFinal { .. }) {
-                match resolve_name_final_source(form, dictionary).ok()? {
+        (LujvoPart::Rafsi(phonemes), Some(role)) => {
+            // The shape query below selects the source index. The plan supplies the role.
+            if let Some(binding) = final_source {
+                match binding {
                     SourceBinding::UniqueBorrowing { .. } => (
                         DictionaryLujvoSegmentKind::FuivlaRafsi,
                         fuivla_rafsi_source_set(dictionary, phonemes.as_str()),
@@ -1842,7 +1844,7 @@ fn segment_with_sources<'a>(
                         (DictionaryLujvoSegmentKind::Rafsi, Vec::new())
                     }
                 }
-            } else if matches!(form.kind(), RafsiFormKind::Extended { .. })
+            } else if matches!(role, RafsiFormKind::Extended { .. })
                 && is_fuhivla_rafsi_form(phonemes.as_str())
             {
                 (
@@ -2007,6 +2009,7 @@ fn form_names_input(
     kind: RafsiFormKind,
     surface: &str,
 ) -> bool {
+    // Use the shape only to select the dictionary source index. The caller supplies the role.
     let names_entry = |expected: EntryIndex| {
         if kind == RafsiFormKind::NameFuhivlaStem
             || (matches!(kind, RafsiFormKind::Extended { .. }) && is_fuhivla_rafsi_form(surface))
@@ -2100,6 +2103,51 @@ mod tests {
     fn is_cmevla_word(text: &str, cancellation: &CancellationToken) -> Result<bool, JvozbaError> {
         Ok(single_bare_word(text, cancellation)?
             .is_some_and(|word| word.kind() == WordKind::Cmevla))
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn an_expanded_gismu_error_names_its_missing_stem() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let inputs = [
+            JvozbaInput::Word("selbroda".to_owned()),
+            JvozbaInput::Word("klama".to_owned()),
+        ];
+        for mode in [JvozbaMode::Lujvo, JvozbaMode::Cmevla] {
+            let error = build_best_jvozba_detailed(mode, dictionary, &inputs, &token).unwrap_err();
+            assert_eq!(error.to_string(), "The word `broda` has no rafsi `brod`.");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rejects_a_word_over_the_letter_limit_before_expansion() {
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let word = JvozbaInput::Word("ku'arky".repeat(96) + "klam");
+        let error = build_best_jvozba_detailed_within(
+            JvozbaMode::Cmevla,
+            dictionary,
+            &[word, JvozbaInput::Word("klama".to_owned())],
+            new!(JvozbaBuildLimits {
+                max_pieces: 2,
+                max_placements: 1,
+                max_spelling_letters: 256,
+            }),
+            &token,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            JvozbaError::TooMuchWork {
+                measure: JvozbaWorkMeasure::SpellingLetters,
+                amount: 676,
+                limit: 256,
+            }
+        );
     }
 
     #[test]
@@ -3849,7 +3897,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{check_word} has no pieces: {error}"));
             let mut expanded = Vec::new();
             for input in &inputs {
-                plan_expansion(dictionary, input, &token)
+                plan_expansion(dictionary, input, usize::MAX, &token)
                     .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                     .append_to(&mut expanded);
             }
@@ -3927,7 +3975,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{check_word} has no pieces: {error}"));
             let mut expanded = Vec::new();
             for input in inputs {
-                plan_expansion(dictionary, input, &token)
+                plan_expansion(dictionary, input, usize::MAX, &token)
                     .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                     .append_to(&mut expanded);
             }
@@ -4032,7 +4080,7 @@ mod tests {
             assert_eq!(surfaces, expected_rafsi, "rafsi of {}", result.word);
             let mut expanded = Vec::new();
             for input in inputs {
-                plan_expansion(dictionary, input, &token)
+                plan_expansion(dictionary, input, usize::MAX, &token)
                     .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                     .append_to(&mut expanded);
             }
@@ -4180,7 +4228,7 @@ mod tests {
             assert_eq!(surfaces, expected_rafsi, "rafsi of {}", result.word);
             let mut expanded = Vec::new();
             for input in inputs {
-                plan_expansion(dictionary, input, &token)
+                plan_expansion(dictionary, input, usize::MAX, &token)
                     .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                     .append_to(&mut expanded);
             }
@@ -4480,16 +4528,20 @@ mod tests {
                     {
                         decompositions.push(decomposition);
                     }
-                    for plan in parse_name_rafsi_plans(&result.word, &token).unwrap() {
-                        if let Some(decomposition) =
-                            decomposition_from_plan(dictionary, &plan, &token).unwrap()
-                        {
-                            decompositions.push(decomposition);
-                        }
-                    }
+                    find_name_rafsi_plan(&result.word, &token, |plan, final_form| {
+                        let binding = resolve_name_final_source(final_form, dictionary).ok()?;
+                        decompositions.extend(decomposition_from_parts(
+                            dictionary,
+                            plan,
+                            plan.parts()?,
+                            Some(binding),
+                        ));
+                        None::<()>
+                    })
+                    .unwrap();
                     let mut expanded = Vec::new();
                     for input in &inputs {
-                        plan_expansion(dictionary, input, &token)
+                        plan_expansion(dictionary, input, usize::MAX, &token)
                             .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                             .append_to(&mut expanded);
                     }
@@ -4536,7 +4588,9 @@ mod tests {
                         // with, which decide what can join in a lujvo.
                         let reuse_input = word(&result.word);
                         let mut reuse_pieces = Vec::new();
-                        if let Ok(plan) = plan_expansion(dictionary, &reuse_input, &token) {
+                        if let Ok(plan) =
+                            plan_expansion(dictionary, &reuse_input, usize::MAX, &token)
+                        {
                             plan.append_to(&mut reuse_pieces);
                         }
                         let stem_final = matches!(
@@ -4659,7 +4713,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("{inputs:?} does not build: {error}"));
         let mut expanded = Vec::new();
         for input in inputs {
-            plan_expansion(dictionary, input, token)
+            plan_expansion(dictionary, input, usize::MAX, token)
                 .unwrap_or_else(|error| panic!("{input:?} has no plan: {error}"))
                 .append_to(&mut expanded);
         }

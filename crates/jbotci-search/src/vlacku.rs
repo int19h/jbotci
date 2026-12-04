@@ -2382,6 +2382,7 @@ fn decompose_query<'a>(
             | JvozbaError::NonFinalUniversalLongRafsi { .. }
             | JvozbaError::FinalConsonant { .. }
             | JvozbaError::NoRafsiAvailable { .. }
+            | JvozbaError::MissingGismuStem { .. }
             | JvozbaError::NoDictionaryEntry { .. }
             | JvozbaError::AmbiguousFuivlaRafsi { .. }
             | JvozbaError::LujvoPartWithoutSource { .. }

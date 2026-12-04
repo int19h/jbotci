@@ -4,6 +4,10 @@ use super::*;
 #[allow(unused_imports)]
 use bityzba::{ensures, expensive_invariant};
 use jbotci_interrupt::CancellationToken;
+use std::collections::HashMap;
+
+mod session;
+pub use session::RafsiRecognitionSession;
 
 mod search;
 pub use search::*;
@@ -17,7 +21,7 @@ mod plan;
 pub use plan::*;
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiUse {
     Initial,
     StressedBeforeShortFinal,
@@ -27,7 +31,7 @@ pub enum RafsiUse {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtendedRafsiKind {
     BrivlaHead,
     FuhivlaOnset,
@@ -41,7 +45,7 @@ pub enum RafsiStressEvidence {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BondingHyphen {
     None,
     Y,
@@ -94,7 +98,7 @@ impl BondingHyphen {
 
 #[invariant(true)]
 #[invariant(::Extended => true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiFormKind {
     Cvc,
     Ccv,
@@ -153,7 +157,6 @@ pub struct RecognizedRafsi<'a> {
     context: RafsiContext<'a>,
     kind: RafsiFormKind,
     proof: RafsiProof<'a>,
-    onset: RafsiOnset,
     hyphen: BondingHyphen,
 }
 
@@ -338,14 +341,12 @@ pub(super) fn recognize_fuhivla_rafsi_at(
 
 #[requires(true)]
 #[ensures(true)]
-pub fn recognize_extended_rafsi_at<'a>(
+fn recognize_extended_rafsi_at<'a>(
     context: &RafsiContext<'a>,
     kind: ExtendedRafsiKind,
     cancellation: &CancellationToken,
+    cache: &mut MorphologyRecognitionCache,
 ) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
-    if context.usage == RafsiUse::NameNonFinal {
-        return recognize_name_boundary(context, NameNonFinalKind::Extended { kind }, cancellation);
-    }
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
@@ -358,8 +359,6 @@ pub fn recognize_extended_rafsi_at<'a>(
     {
         return Ok(None);
     }
-    let mut cache =
-        MorphologyRecognitionCache::with_cancellation(context.phonemes.len(), cancellation.clone());
     let variants: &[RafsiStressEvidence] = match context.usage {
         RafsiUse::Initial => &[RafsiStressEvidence::UnstressedRule],
         RafsiUse::StressedBeforeShortFinal => &[RafsiStressEvidence::StressedRule],
@@ -378,7 +377,7 @@ pub fn recognize_extended_rafsi_at<'a>(
                 context.hyphen_end,
                 context.phonemes.len(),
                 stress,
-                &mut cache,
+                cache,
             ),
             ExtendedRafsiKind::FuhivlaOnset => recognize_fuhivla_rafsi_at(
                 context.phonemes,
@@ -387,7 +386,7 @@ pub fn recognize_extended_rafsi_at<'a>(
                 context.hyphen_end,
                 context.phonemes.len(),
                 stress,
-                &mut cache,
+                cache,
             ),
         };
         if cancellation.is_cancelled() {
@@ -403,7 +402,6 @@ pub fn recognize_extended_rafsi_at<'a>(
                 context: context.clone(),
                 kind: RafsiFormKind::Extended { kind },
                 proof: RafsiProof::BrivlaNonFinal { stress },
-                onset: rafsi_onset(context.phonemes, context.start),
                 hyphen,
             })));
         }
@@ -412,28 +410,6 @@ pub fn recognize_extended_rafsi_at<'a>(
         return Err(crate::MorphologyError::Interrupted);
     }
     Ok(None)
-}
-
-/// The lookahead reads the complete suffix, including longer possible forms.
-#[requires(true)]
-#[ensures(true)]
-pub fn recognize_any_extended_start(
-    context: &RafsiContext<'_>,
-    cancellation: &CancellationToken,
-) -> Result<bool, crate::MorphologyError> {
-    let mut cache =
-        MorphologyRecognitionCache::with_cancellation(context.phonemes.len(), cancellation.clone());
-    let result = any_extended_rafsi_starts_until_with_cache(
-        context.phonemes,
-        context.start,
-        context.phonemes.len(),
-        &mut cache,
-    );
-    if cancellation.is_cancelled() {
-        Err(crate::MorphologyError::Interrupted)
-    } else {
-        Ok(result)
-    }
 }
 
 /// Shape recognition does not assign a word boundary or a dictionary source.
@@ -481,15 +457,29 @@ pub fn recognize_rafsi_at<'a>(
     kind: RafsiFormKind,
     cancellation: &CancellationToken,
 ) -> Result<Result<RecognizedRafsi<'a>, RafsiFailure>, crate::MorphologyError> {
+    RafsiRecognitionSession::new(context.phonemes, cancellation).recognize(context, kind)
+}
+
+#[requires(cache.char_count == context.phonemes.len())]
+#[ensures(true)]
+fn recognize_piece<'a>(
+    context: &RafsiContext<'a>,
+    kind: RafsiFormKind,
+    cancellation: &CancellationToken,
+    cache: &mut MorphologyRecognitionCache,
+) -> Result<Result<RecognizedRafsi<'a>, RafsiFailure>, crate::MorphologyError> {
     if context.usage == RafsiUse::NameNonFinal {
         let Some(form) = NameNonFinalKind::from_form_kind(kind, context) else {
             return Ok(Err(RafsiFailure::Body));
         };
-        return Ok(recognize_name_boundary(context, form, cancellation)?.ok_or(RafsiFailure::Body));
+        return Ok(
+            recognize_name_boundary(context, form, cancellation, cache)?.ok_or(RafsiFailure::Body)
+        );
     }
     if let RafsiFormKind::Extended { kind } = kind {
         return Ok(
-            recognize_extended_rafsi_at(context, kind, cancellation)?.ok_or(RafsiFailure::Body)
+            recognize_extended_rafsi_at(context, kind, cancellation, cache)?
+                .ok_or(RafsiFailure::Body),
         );
     }
     if cancellation.is_cancelled() {
@@ -499,8 +489,6 @@ pub fn recognize_rafsi_at<'a>(
     let start = context.start;
     let body_end = context.body_end;
     let end = context.hyphen_end;
-    let mut cache =
-        MorphologyRecognitionCache::with_cancellation(chars.len(), cancellation.clone());
     let hyphen = if body_end == end {
         BondingHyphen::None
     } else if let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end)
@@ -522,7 +510,7 @@ pub fn recognize_rafsi_at<'a>(
         RafsiFormKind::Long => long_rafsi_ends(chars, start).contains(&body_end),
         RafsiFormKind::FinalGismu => is_gismu_slice(chars, start, body_end),
         RafsiFormKind::FinalFuhivla => {
-            is_fuhivla_shape_slice_with_cache(chars, start, body_end, &mut cache)
+            is_fuhivla_shape_slice_with_cache(chars, start, body_end, cache)
         }
         // The supported name-final form is offered by the source-form
         // predicate. It is not a BPFK final borrowing production.
@@ -584,8 +572,8 @@ pub fn recognize_rafsi_at<'a>(
         }
         if !uses_y
             && (context.usage != RafsiUse::StressedBeforeShortFinal)
-            && (any_extended_rafsi_starts_until_with_cache(chars, start, chars.len(), &mut cache)
-                || any_extended_rafsi_starts_until_with_cache(chars, end, chars.len(), &mut cache))
+            && (any_extended_rafsi_starts_until_with_cache(chars, start, chars.len(), cache)
+                || any_extended_rafsi_starts_until_with_cache(chars, end, chars.len(), cache))
         {
             if cancellation.is_cancelled() {
                 return Err(crate::MorphologyError::Interrupted);
@@ -593,9 +581,9 @@ pub fn recognize_rafsi_at<'a>(
             return Ok(Err(RafsiFailure::ExtendedLookahead));
         }
         let unstressed = if uses_y {
-            y_rafsi_vowel_is_unstressed_in_context(chars, start, end, chars.len(), &mut cache)
+            y_rafsi_vowel_is_unstressed_in_context(chars, start, end, chars.len(), cache)
         } else {
-            y_less_rafsi_is_unstressed_in_context(chars, start, end, chars.len(), &mut cache)
+            y_less_rafsi_is_unstressed_in_context(chars, start, end, chars.len(), cache)
         };
         match context.usage {
             RafsiUse::Initial if !unstressed => return Ok(Err(RafsiFailure::StressContext)),
@@ -639,7 +627,6 @@ pub fn recognize_rafsi_at<'a>(
         context: context.clone(),
         kind,
         proof,
-        onset: rafsi_onset(chars, start),
         hyphen,
     })))
 }
@@ -685,34 +672,44 @@ pub enum JointDecision<'a> {
     },
 }
 
-/// Test one proposed joint without imposing a word boundary on either piece.
+#[cfg(test)]
 #[requires(left.hyphen_end == right.start)]
 #[requires(std::ptr::eq(left.phonemes, right.phonemes))]
 #[requires(matches!(left.usage, RafsiUse::Initial | RafsiUse::StressedBeforeShortFinal | RafsiUse::NameNonFinal))]
 #[ensures(true)]
-pub fn join_rafsi_in_context<'a>(
+fn join_rafsi_in_context<'a>(
     left: &RafsiContext<'a>,
     left_kind: RafsiFormKind,
     right: &RafsiContext<'a>,
     right_kind: RafsiFormKind,
     cancellation: &CancellationToken,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-    if left.usage == RafsiUse::NameNonFinal {
-        return join_name_rafsi_in_context(
-            left,
-            left_kind,
-            right,
-            right_kind,
-            NameHyphenConstraint::Generated,
-            cancellation,
-        );
-    }
-    let Ok(right_evidence) = recognize_rafsi_at(right, right_kind, cancellation)? else {
+    RafsiRecognitionSession::new(left.phonemes, cancellation).join_rafsi_in_context(
+        left,
+        left_kind,
+        right,
+        right_kind,
+        NameHyphenConstraint::Generated,
+        NameJointConvention::Construction,
+    )
+}
+
+#[requires(left.hyphen_end == right.start)]
+#[requires(left.usage != RafsiUse::NameNonFinal)]
+#[ensures(true)]
+fn join_brivla_pieces<'a>(
+    session: &RafsiRecognitionSession<'a, '_>,
+    left: &RafsiContext<'a>,
+    left_kind: RafsiFormKind,
+    right: &RafsiContext<'a>,
+    right_kind: RafsiFormKind,
+) -> Result<JointDecision<'a>, crate::MorphologyError> {
+    let Ok(right_evidence) = session.recognize(right, right_kind)? else {
         return Ok(new!(JointDecision::ContextFailure {
             reason: JointContextFailure::RightProduction
         }));
     };
-    let left_evidence = match recognize_rafsi_at(left, left_kind, cancellation)? {
+    let left_evidence = match session.recognize(left, left_kind)? {
         Ok(evidence) => evidence,
         Err(RafsiFailure::StressContext | RafsiFailure::FinalContext) => {
             return Ok(new!(JointDecision::ContextFailure {
@@ -726,8 +723,10 @@ pub fn join_rafsi_in_context<'a>(
         }
     };
     let hyphen = left_evidence.hyphen;
-    // Name-final borrowing stems are a project form. They need the same
-    // y-family separation as an extended production or a final borrowing.
+    // BPFK initial-rafsi ends its y-less arm with !extended-rafsi.
+    // See gencmu grammars/lojban/bpfk/morphology.md, sourced from
+    // ilmentufa camxes.peg (778ea138f7). The name matrix in name.rs
+    // also applies the separation to the project's final borrowing stem.
     if matches!(
         right_kind,
         RafsiFormKind::Extended { .. }
@@ -982,10 +981,13 @@ mod tests {
                 hyphen_end,
                 usage: RafsiUse::NameNonFinal,
             });
-            let recognized =
-                recognize_extended_rafsi_at(&context, kind, &CancellationToken::never())
-                    .unwrap()
-                    .unwrap_or_else(|| panic!("{word}"));
+            let recognized = recognize_rafsi_at(
+                &context,
+                RafsiFormKind::Extended { kind },
+                &CancellationToken::never(),
+            )
+            .unwrap()
+            .unwrap_or_else(|error| panic!("{word}: {error:?}"));
             assert_eq!(recognized.stress(), Some(stress), "{word}");
         }
     }
@@ -1010,9 +1012,13 @@ mod tests {
                 usage: RafsiUse::Initial,
             });
             assert_eq!(
-                recognize_extended_rafsi_at(&context, kind, &CancellationToken::never())
-                    .unwrap()
-                    .is_some(),
+                recognize_rafsi_at(
+                    &context,
+                    RafsiFormKind::Extended { kind },
+                    &CancellationToken::never()
+                )
+                .unwrap()
+                .is_ok(),
                 accepted,
                 "{word}"
             );

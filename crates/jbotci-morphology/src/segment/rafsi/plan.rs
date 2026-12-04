@@ -1,6 +1,6 @@
 //! Immutable intended boundaries for construction and local joint diagnosis.
 
-use super::name::{NameJointConvention, join_name_with_convention};
+use super::name::NameJointConvention;
 use super::*;
 
 #[invariant(true)]
@@ -32,6 +32,23 @@ pub struct RafsiPlan<'a> {
 }
 
 impl<'a> RafsiPlan<'a> {
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= self.pieces.len()))]
+    pub fn parts(&self) -> Option<Vec<crate::LujvoPart>> {
+        let mut parts = Vec::with_capacity(self.pieces.len() * 2);
+        for piece in self.pieces {
+            parts.push(rafsi_part(self.phonemes, piece.start, piece.body_end)?);
+            if piece.body_end != piece.hyphen_end {
+                parts.push(hyphen_part(
+                    self.phonemes,
+                    piece.body_end,
+                    piece.hyphen_end,
+                )?);
+            }
+        }
+        Some(parts)
+    }
+
     #[requires(index < self.pieces.len())]
     #[ensures(ret.start == self.pieces[index].start && ret.body_end == self.pieces[index].body_end)]
     pub fn context(&self, index: usize) -> RafsiContext<'a> {
@@ -69,13 +86,9 @@ impl<'a> RafsiPlan<'a> {
     pub fn diagnose_joint(
         &self,
         index: usize,
-        cancellation: &CancellationToken,
+        session: &RafsiRecognitionSession<'a, '_>,
     ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-        self.diagnose_joint_with_name_convention(
-            index,
-            NameJointConvention::Construction,
-            cancellation,
-        )
+        self.diagnose_joint_with_name_convention(index, NameJointConvention::Construction, session)
     }
 
     #[requires(index + 1 < self.pieces.len())]
@@ -84,39 +97,27 @@ impl<'a> RafsiPlan<'a> {
         &self,
         index: usize,
         convention: NameJointConvention,
-        cancellation: &CancellationToken,
+        session: &RafsiRecognitionSession<'a, '_>,
     ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-        let left = self.context(index);
-        let right = self.context(index + 1);
-        if self.domain == RafsiDomain::DirectName {
-            join_name_with_convention(
-                &left,
-                self.pieces[index].kind,
-                &right,
-                self.pieces[index + 1].kind,
-                self.pieces[index].constraint,
-                convention,
-                cancellation,
-            )
-        } else {
-            let decision = join_rafsi_in_context(
-                &left,
-                self.pieces[index].kind,
-                &right,
-                self.pieces[index + 1].kind,
-                cancellation,
-            )?;
-            if let NameHyphenConstraint::Prescribed { hyphen: prescribed } =
-                self.pieces[index].constraint
-                && let data!(JointDecision::Joined { hyphen, .. }) = decision.as_data()
-                && *hyphen != prescribed
-            {
-                return Ok(new!(JointDecision::ContextFailure {
-                    reason: JointContextFailure::Prescription
-                }));
-            }
-            Ok(decision)
+        let constraint = self.pieces[index].constraint;
+        let decision = session.join_rafsi_in_context(
+            &self.context(index),
+            self.pieces[index].kind,
+            &self.context(index + 1),
+            self.pieces[index + 1].kind,
+            constraint,
+            convention,
+        )?;
+        if self.domain == RafsiDomain::Brivla
+            && let NameHyphenConstraint::Prescribed { hyphen: prescribed } = constraint
+            && let data!(JointDecision::Joined { hyphen, .. }) = decision.as_data()
+            && *hyphen != prescribed
+        {
+            return Ok(new!(JointDecision::ContextFailure {
+                reason: JointContextFailure::Prescription
+            }));
         }
+        Ok(decision)
     }
 }
 
@@ -130,6 +131,12 @@ pub struct RecognizedRafsiPlan<'a> {
 }
 
 impl<'a> RecognizedRafsiPlan<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn domain(&self) -> RafsiDomain {
+        self.domain
+    }
+
     #[requires(true)]
     #[ensures(ret.len() >= 2)]
     pub fn parts(&self) -> &[RecognizedRafsi<'a>] {
@@ -170,9 +177,10 @@ fn recognize_plan_with_name_convention<'a>(
     ) {
         return Ok(None);
     }
+    let session = RafsiRecognitionSession::new(plan.phonemes, cancellation);
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
-        let decision = plan.diagnose_joint_with_name_convention(index, convention, cancellation)?;
+        let decision = plan.diagnose_joint_with_name_convention(index, convention, &session)?;
         let data!(JointDecision::Joined { evidence, .. }) = decision.into_data() else {
             return Ok(None);
         };
@@ -230,32 +238,19 @@ fn recognize_plan_with_name_convention<'a>(
     })))
 }
 
-#[invariant(::Direct => plan.domain == RafsiDomain::DirectName)]
-#[invariant(::AddedS => base.domain == RafsiDomain::Brivla)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NameDerivation<'a> {
-    Direct { plan: RecognizedRafsiPlan<'a> },
-    AddedS { base: RecognizedRafsiPlan<'a> },
-}
-
-/// The supplied base has its own real word end because this derivation adds `s`.
-#[requires(plan.domain == RafsiDomain::Brivla)]
-#[ensures(true)]
-pub fn recognize_added_s_name<'a>(
-    plan: &RafsiPlan<'a>,
-    cancellation: &CancellationToken,
-) -> Result<Option<NameDerivation<'a>>, crate::MorphologyError> {
-    let Some(base) = recognize_rafsi_plan(plan, cancellation)? else {
-        return Ok(None);
-    };
-    let mut name = plan.phonemes.iter().collect::<String>();
-    name.push('s');
-    if !crate::lujvo::single_bare_word(&name, cancellation)?
-        .is_some_and(|word| word.kind() == crate::WordKind::Cmevla)
-    {
-        return Ok(None);
+impl RecognizedRafsiPlan<'_> {
+    /// This name uses the already recognized brivla base with its own word end.
+    #[requires(self.domain == RafsiDomain::Brivla)]
+    #[ensures(true)]
+    pub fn accepts_added_s(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, crate::MorphologyError> {
+        let mut name = self.parts[0].context.phonemes.iter().collect::<String>();
+        name.push('s');
+        Ok(crate::lujvo::single_bare_word(&name, cancellation)?
+            .is_some_and(|word| word.kind() == crate::WordKind::Cmevla))
     }
-    Ok(Some(new!(NameDerivation::AddedS { base })))
 }
 
 #[cfg(test)]
@@ -464,14 +459,14 @@ mod tests {
                     pieces: pieces.as_slice(),
                     domain: RafsiDomain::Brivla
                 });
-                let result = recognize_added_s_name(&plan, &CancellationToken::never()).unwrap();
+                let token = CancellationToken::never();
+                let result = recognize_rafsi_plan(&plan, &token)
+                    .unwrap()
+                    .filter(|base| base.accepts_added_s(&token).unwrap());
                 if expected == "!" {
                     assert!(result.is_none(), "{word}: {result:?}");
                 } else {
-                    let result = result.unwrap_or_else(|| panic!("{word}"));
-                    let data!(NameDerivation::AddedS { base }) = result.as_data() else {
-                        panic!("{word}")
-                    };
+                    let base = result.unwrap_or_else(|| panic!("{word}"));
                     assert_eq!(base.parts()[0].kind(), left_kind, "{word}");
                     assert_eq!(base.parts()[1].kind(), right_kind, "{word}");
                     assert_eq!(base.parts()[1].stress(), None);
@@ -509,14 +504,17 @@ mod tests {
             domain: RafsiDomain::Brivla
         });
         assert!(
-            recognize_added_s_name(&plan, &CancellationToken::never())
+            recognize_rafsi_plan(&plan, &CancellationToken::never())
                 .unwrap()
-                .is_none()
+                .is_none_or(|base| !base.accepts_added_s(&CancellationToken::never()).unwrap())
         );
         assert!(matches!(
-            plan.diagnose_joint(0, &CancellationToken::never())
-                .unwrap()
-                .as_data(),
+            plan.diagnose_joint(
+                0,
+                &RafsiRecognitionSession::new(&chars, &CancellationToken::never())
+            )
+            .unwrap()
+            .as_data(),
             data!(JointDecision::ContextFailure {
                 reason: JointContextFailure::RightProduction
             })

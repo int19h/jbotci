@@ -132,7 +132,7 @@ impl NameJoint {
 
 #[invariant(::Generated => true)]
 #[invariant(::Prescribed => true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameHyphenConstraint {
     Generated,
     Prescribed { hyphen: BondingHyphen },
@@ -156,10 +156,11 @@ pub struct NameBoundaryProof<'a> {
 /// The source inventory qualifies a borrowing stem separately from this proof.
 #[requires(context.usage == RafsiUse::NameNonFinal)]
 #[ensures(true)]
-pub fn recognize_name_boundary<'a>(
+pub(super) fn recognize_name_boundary<'a>(
     context: &RafsiContext<'a>,
     form: NameNonFinalKind,
     cancellation: &CancellationToken,
+    cache: &mut MorphologyRecognitionCache,
 ) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
@@ -217,8 +218,6 @@ pub fn recognize_name_boundary<'a>(
     {
         return Ok(None);
     }
-    let mut cache =
-        MorphologyRecognitionCache::with_cancellation(chars.len(), cancellation.clone());
     let mut matched = None;
     for stress in [
         RafsiStressEvidence::UnstressedRule,
@@ -236,7 +235,7 @@ pub fn recognize_name_boundary<'a>(
                         core_end,
                         chars.len(),
                         stress,
-                        &mut cache,
+                        cache,
                     )
             }
             NameNonFinalKind::Extended {
@@ -250,7 +249,7 @@ pub fn recognize_name_boundary<'a>(
                         core_end,
                         chars.len(),
                         stress,
-                        &mut cache,
+                        cache,
                     )
             }
             _ => {
@@ -298,7 +297,7 @@ pub fn recognize_name_boundary<'a>(
                                         start,
                                         core_end,
                                         chars.len(),
-                                        &mut cache,
+                                        cache,
                                     )
                                 }
                                 RafsiStressEvidence::StressedRule => {
@@ -306,7 +305,7 @@ pub fn recognize_name_boundary<'a>(
                                         chars,
                                         start,
                                         chars.len(),
-                                        &mut cache,
+                                        cache,
                                     )
                                     .contains(&core_end)
                                 }
@@ -323,7 +322,7 @@ pub fn recognize_name_boundary<'a>(
                                         start,
                                         core_end,
                                         chars.len(),
-                                        &mut cache,
+                                        cache,
                                     )
                             }
                             RafsiStressEvidence::StressedRule => {
@@ -331,7 +330,7 @@ pub fn recognize_name_boundary<'a>(
                                     chars,
                                     start,
                                     chars.len(),
-                                    &mut cache,
+                                    cache,
                                 )
                                 .contains(&core_end)
                             }
@@ -354,7 +353,6 @@ pub fn recognize_name_boundary<'a>(
     Ok(Some(new!(RecognizedRafsi {
         context: context.clone(),
         kind,
-        onset: rafsi_onset(chars, start),
         hyphen,
         proof: RafsiProof::NameNonFinal {
             boundary: new!(NameBoundaryProof {
@@ -370,16 +368,17 @@ pub fn recognize_name_boundary<'a>(
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum NameJointConvention {
     Construction,
     Reading,
 }
 
+#[cfg(test)]
 #[requires(left.usage == RafsiUse::NameNonFinal && left.hyphen_end == right.start)]
 #[requires(std::ptr::eq(left.phonemes, right.phonemes))]
 #[ensures(true)]
-pub fn join_name_rafsi_in_context<'a>(
+fn join_name_rafsi_in_context<'a>(
     left: &RafsiContext<'a>,
     left_kind: RafsiFormKind,
     right: &RafsiContext<'a>,
@@ -387,14 +386,13 @@ pub fn join_name_rafsi_in_context<'a>(
     constraint: NameHyphenConstraint,
     cancellation: &CancellationToken,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-    join_name_with_convention(
+    RafsiRecognitionSession::new(left.phonemes, cancellation).join_rafsi_in_context(
         left,
         left_kind,
         right,
         right_kind,
         constraint,
         NameJointConvention::Construction,
-        cancellation,
     )
 }
 
@@ -402,15 +400,15 @@ pub fn join_name_rafsi_in_context<'a>(
 #[requires(std::ptr::eq(left.phonemes, right.phonemes))]
 #[ensures(true)]
 pub(super) fn join_name_with_convention<'a>(
+    session: &RafsiRecognitionSession<'a, '_>,
     left: &RafsiContext<'a>,
     left_kind: RafsiFormKind,
     right: &RafsiContext<'a>,
     right_kind: RafsiFormKind,
     constraint: NameHyphenConstraint,
     convention: NameJointConvention,
-    cancellation: &CancellationToken,
 ) -> Result<JointDecision<'a>, crate::MorphologyError> {
-    let Ok(right_evidence) = recognize_rafsi_at(right, right_kind, cancellation)? else {
+    let Ok(right_evidence) = session.recognize(right, right_kind)? else {
         return Ok(new!(JointDecision::ContextFailure {
             reason: JointContextFailure::RightProduction
         }));
@@ -435,7 +433,7 @@ pub(super) fn join_name_with_convention<'a>(
             reason: JointContextFailure::Prescription
         }));
     }
-    let Ok(left_evidence) = recognize_rafsi_at(left, left_kind, cancellation)? else {
+    let Ok(left_evidence) = session.recognize(left, left_kind)? else {
         return Ok(new!(JointDecision::Blocked {
             reason: JointBlockReason::LeftProduction
         }));
@@ -471,6 +469,7 @@ pub(super) fn canonical_name_joint(
     left_last: char,
     right_suffix: &[char],
 ) -> Option<NameJoint> {
+    // Use the BPFK initial-rafsi separation rule documented at join_brivla_pieces.
     let extended_right = matches!(
         right_kind,
         RafsiFormKind::Extended { .. }

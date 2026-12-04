@@ -3,7 +3,7 @@
 use super::*;
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiOrigin {
     Offered,
     Pinned,
@@ -13,7 +13,7 @@ pub enum RafsiOrigin {
 /// `S` belongs to the source layer, which knows the dictionary and its entries.
 #[invariant(!text.is_empty() && !permitted_roles.is_empty())]
 #[expensive_invariant(permits_candidate_roles(text, permitted_roles, *origin))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RafsiCandidate<S> {
     text: String,
     permitted_roles: Vec<RafsiFormKind>,

@@ -4,6 +4,7 @@ use jbotci_interrupt::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 pub use crate::segment::ConsonantPairClass;
+use crate::{BondingHyphen, RafsiDomain, RafsiFormKind};
 
 crate::define_string_enum_metadata! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,11 +16,32 @@ crate::define_string_enum_metadata! {
 
 #[invariant(!word.is_empty())]
 #[invariant(!parts.is_empty())]
+#[expensive_invariant(parts.iter().flat_map(|part| part.as_str().chars()).eq(word.chars()))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LujvoCandidate {
     pub word: String,
-    pub parts: Vec<String>,
+    pub parts: Vec<LujvoCandidateSegment>,
+    pub domain: RafsiDomain,
     pub score: i32,
+}
+
+#[invariant(::Rafsi { text, .. } => !text.is_empty())]
+#[invariant(::Hyphen { hyphen } => *hyphen != BondingHyphen::None)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LujvoCandidateSegment {
+    Rafsi { text: String, role: RafsiFormKind },
+    Hyphen { hyphen: BondingHyphen },
+}
+
+impl LujvoCandidateSegment {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn as_str(&self) -> &str {
+        match self.as_data() {
+            data!(LujvoCandidateSegment::Rafsi { text, .. }) => text,
+            data!(LujvoCandidateSegment::Hyphen { hyphen }) => hyphen.as_str(),
+        }
+    }
 }
 
 crate::define_string_enum_metadata! {
@@ -221,6 +243,7 @@ pub fn propose_raw_rafsi<S>(
     crate::RafsiCandidate::propose(text, roles, source, origin, constraint)
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(choices.iter().flatten().any(|text| text.is_empty()) -> ret.is_none())]
 pub fn choose_best_lujvo_candidate(
@@ -247,36 +270,22 @@ pub fn choose_best_lujvo_candidate(
         .expect("the cancellation token stays clear")
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
-pub fn choose_best_lujvo_candidate_from_parts<S>(
+fn choose_best_lujvo_candidate_from_parts<S>(
     mode: LujvoBuildMode,
     choices: &[Vec<LujvoBuildPart<S>>],
     cancellation: &CancellationToken,
-) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
-    choose_best_lujvo_candidate_from_parts_with_filter(mode, choices, cancellation, |_| true)
-}
-
-/// Only a complete recognized plan reaches the source filter or the scorer.
-#[requires(true)]
-#[ensures(true)]
-pub fn choose_best_lujvo_candidate_from_parts_with_filter<S>(
-    mode: LujvoBuildMode,
-    choices: &[Vec<LujvoBuildPart<S>>],
-    cancellation: &CancellationToken,
-    mut accept: impl FnMut(&crate::RecognizedRafsiPlan<'_>) -> bool,
 ) -> Result<Option<LujvoCandidate>, crate::MorphologyError> {
     let mut best = None;
     crate::visit_rafsi_realizations(mode, choices, cancellation, |plan, _| {
         let Some(recognized) = crate::recognize_rafsi_plan(plan, cancellation)? else {
             return Ok(());
         };
-        if !accept(&recognized) {
-            return Ok(());
-        }
         if mode == LujvoBuildMode::Cmevla
             && plan.domain == crate::RafsiDomain::Brivla
-            && crate::recognize_added_s_name(plan, cancellation)?.is_none()
+            && !recognized.accepts_added_s(cancellation)?
         {
             return Ok(());
         }
@@ -291,16 +300,25 @@ pub fn choose_best_lujvo_candidate_from_parts_with_filter<S>(
 #[ensures(true)]
 pub fn score_rafsi_plan(plan: &crate::RecognizedRafsiPlan<'_>) -> LujvoCandidate {
     let mut parts = Vec::with_capacity(plan.parts().len() * 2);
+    let mut word = String::new();
     for piece in plan.parts() {
-        parts.push(piece.body().iter().collect());
-        if piece.hyphen() != crate::BondingHyphen::None {
-            parts.push(piece.hyphen().as_str().to_owned());
+        let text = piece.body().iter().collect::<String>();
+        word.push_str(&text);
+        parts.push(new!(LujvoCandidateSegment::Rafsi {
+            text,
+            role: piece.kind(),
+        }));
+        let hyphen = piece.hyphen();
+        if hyphen != BondingHyphen::None {
+            word.push_str(hyphen.as_str());
+            parts.push(new!(LujvoCandidateSegment::Hyphen { hyphen }));
         }
     }
     new!(LujvoCandidate {
-        word: parts.concat(),
-        score: lujvo_score(&parts),
+        score: lujvo_score(&word, &parts),
+        word,
         parts,
+        domain: plan.domain(),
     })
 }
 
@@ -337,6 +355,7 @@ pub fn select_better_candidate(
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(rafsis.iter().any(|text| text.is_empty()) -> ret.is_none())]
 pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
@@ -354,6 +373,7 @@ pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
     bond_lujvo_build_parts(&parts)
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= 2))]
 pub(crate) fn bond_lujvo_build_parts(parts: &[LujvoBuildPart]) -> Option<Vec<String>> {
@@ -372,7 +392,13 @@ pub(crate) fn bond_lujvo_build_parts(parts: &[LujvoBuildPart]) -> Option<Vec<Str
         .collect::<Vec<_>>();
     choose_best_lujvo_candidate_from_parts(mode, &choices, &CancellationToken::never())
         .expect("the cancellation token stays clear")
-        .map(|candidate| candidate.into_data().parts)
+        .map(|candidate| {
+            candidate
+                .parts
+                .iter()
+                .map(|part| part.as_str().to_owned())
+                .collect()
+        })
 }
 
 /// Segment `text` into at most one bare word.
@@ -399,6 +425,7 @@ pub fn single_bare_word(
     Ok(word_like.bare_word().cloned())
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret -> !word_text.is_empty())]
 pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
@@ -406,16 +433,6 @@ pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
         single_bare_word(word_text, &CancellationToken::never()),
         Ok(Some(word)) if word.kind() == crate::WordKind::Lujvo
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub fn ensure_cmevla_word(word_text: &str) -> String {
-    if is_cmevla(word_text) {
-        word_text.to_owned()
-    } else {
-        format!("{word_text}s")
-    }
 }
 
 #[requires(true)]
@@ -428,12 +445,6 @@ pub fn ends_with_consonant(word_text: &str) -> bool {
 #[ensures(true)]
 pub fn ends_with_vowel(word_text: &str) -> bool {
     word_text.chars().last().is_some_and(is_vowel)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub fn is_bonding_hyphen(part: &str) -> bool {
-    matches!(part, "y" | "y'" | "'y" | "'y'" | "r" | "n")
 }
 
 #[requires(true)]
@@ -649,17 +660,19 @@ fn classify_syllable_char(value: char) -> Option<char> {
 
 #[requires(true)]
 #[ensures(true)]
-fn lujvo_score(rafsi_sequence: &[String]) -> i32 {
-    let lujvo_text = rafsi_sequence.concat();
+fn lujvo_score(lujvo_text: &str, rafsi_sequence: &[LujvoCandidateSegment]) -> i32 {
     let total_length = lujvo_text.chars().count() as i32;
     let apostrophe_count = lujvo_text.chars().filter(|value| *value == '\'').count() as i32;
     let hyphen_count = rafsi_sequence
         .iter()
-        .filter(|part| is_bonding_hyphen(part))
+        .filter(|part| matches!(part.as_data(), data!(LujvoCandidateSegment::Hyphen { .. })))
         .count() as i32;
     let rafsi_shape_score = rafsi_sequence
         .iter()
-        .map(|part| rafsi_shape(part).score())
+        .filter_map(|part| match part.as_data() {
+            data!(LujvoCandidateSegment::Rafsi { text, .. }) => Some(rafsi_shape(text).score()),
+            data!(LujvoCandidateSegment::Hyphen { .. }) => None,
+        })
         .sum::<i32>();
     let vowel_count = lujvo_text.chars().filter(|value| is_vowel(*value)).count() as i32;
     1000 * total_length - 500 * apostrophe_count + 100 * hyphen_count
@@ -822,8 +835,10 @@ mod tests {
             assert_eq!(parsed_texts, expected_texts, "{word}");
             // The cmevla reader agrees: one of its candidate splits
             // has the same pieces.
-            let cmevla_texts = crate::parse_cmevla_lujvo_word_part_candidates(&word)
-                .iter()
+            let cmevla_texts = crate::parse_brivla_rafsi_plan(&word, &CancellationToken::never())
+                .unwrap()
+                .into_iter()
+                .filter_map(|plan| plan.parts())
                 .map(|candidate| {
                     candidate
                         .iter()

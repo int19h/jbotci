@@ -1,7 +1,12 @@
 //! Structural name plans. Dictionary source qualification follows this stage.
 
-use super::name::{NameJointConvention, join_name_with_convention};
+use super::name::NameJointConvention;
 use super::*;
+
+#[cfg(all(test, feature = "rafsi_work_counts"))]
+thread_local! {
+    static NAME_PROPOSAL_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[invariant(pieces.len() >= 2)]
 #[invariant(pieces.first().is_some_and(|piece| piece.start == 0))]
@@ -28,18 +33,7 @@ impl OwnedRafsiPlan {
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= self.pieces.len()))]
     pub fn parts(&self) -> Option<Vec<crate::LujvoPart>> {
-        let mut parts = Vec::with_capacity(self.pieces.len() * 2);
-        for piece in &self.pieces {
-            parts.push(rafsi_part(&self.phonemes, piece.start, piece.body_end)?);
-            if piece.body_end != piece.hyphen_end {
-                parts.push(hyphen_part(
-                    &self.phonemes,
-                    piece.body_end,
-                    piece.hyphen_end,
-                )?);
-            }
-        }
-        Some(parts)
+        self.as_plan().parts()
     }
 }
 
@@ -53,6 +47,15 @@ pub fn parse_brivla_rafsi_plan(
     let Some(word) = crate::lujvo::single_bare_word(text, cancellation)? else {
         return Ok(None);
     };
+    brivla_rafsi_plan_from_word(&word, cancellation)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|plan| plan.as_ref().is_none_or(|plan| plan.domain == RafsiDomain::Brivla)) || ret.is_err())]
+pub fn brivla_rafsi_plan_from_word(
+    word: &crate::Word,
+    cancellation: &CancellationToken,
+) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
     let Some(parts) = word.lujvo_parts() else {
         return Ok(None);
     };
@@ -129,8 +132,12 @@ pub fn parse_brivla_rafsi_plan(
     // The word parser already proved these joint boundaries. Its input
     // relaxations, such as experimental mz, do not change construction rules.
     let view = plan.as_plan();
+    let session = RafsiRecognitionSession::new(view.phonemes, cancellation);
     for (index, piece) in plan.pieces.iter().enumerate() {
-        if recognize_rafsi_at(&view.context(index), piece.kind, cancellation)?.is_err() {
+        if session
+            .recognize(&view.context(index), piece.kind)?
+            .is_err()
+        {
             return Ok(None);
         }
     }
@@ -150,27 +157,58 @@ pub fn parse_name_rafsi_plans(
     {
         return Ok(Vec::new());
     }
-    let chars = text_chars(&text);
     let mut plans = Vec::new();
-    collect_name_plans(&chars, 0, &mut Vec::new(), &mut plans, cancellation)?;
+    find_name_rafsi_plan(&text, cancellation, |plan, _| {
+        plans.push(new!(OwnedRafsiPlan {
+            phonemes: plan.phonemes.to_vec(),
+            pieces: plan.pieces.to_vec(),
+            domain: plan.domain,
+        }));
+        None::<()>
+    })?;
     Ok(plans)
 }
 
-#[requires(start < chars.len())]
-#[requires(pieces.last().is_none_or(|piece| piece.hyphen_end == start))]
+/// Visit the direct plans of a spelling already parsed as one bare name.
+/// Stop at the first result that the caller accepts.
+#[requires(!text.is_empty())]
+#[bityzba::expensive_requires(crate::canonicalize_text(text) == text)]
 #[ensures(true)]
-fn collect_name_plans(
-    chars: &[char],
-    start: usize,
-    pieces: &mut Vec<RafsiLayout>,
-    plans: &mut Vec<OwnedRafsiPlan>,
+pub fn find_name_rafsi_plan<T>(
+    text: &str,
     cancellation: &CancellationToken,
-) -> Result<(), crate::MorphologyError> {
-    if cancellation.is_cancelled() {
-        return Err(crate::MorphologyError::Interrupted);
+    mut accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+) -> Result<Option<T>, crate::MorphologyError> {
+    let chars = text_chars(text);
+    let session = RafsiRecognitionSession::new(&chars, cancellation);
+    let mut proposals = vec![None; chars.len()];
+    let mut next_y = vec![None; chars.len()];
+    let mut following_y = None;
+    for (index, phoneme) in chars.iter().enumerate().rev() {
+        if is_y(*phoneme) {
+            following_y = Some(index);
+        }
+        next_y[index] = following_y;
     }
+    collect_name_plans(
+        &chars,
+        0,
+        &mut Vec::new(),
+        &mut proposals,
+        &next_y,
+        &session,
+        cancellation,
+        &mut accept,
+    )
+}
+
+#[requires(start < chars.len())]
+#[ensures(ret.iter().all(|piece| piece.start == start && piece.hyphen_end <= chars.len()))]
+fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[RafsiLayout]> {
+    #[cfg(all(test, feature = "rafsi_work_counts"))]
+    NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
     let mut proposals = Vec::new();
-    if !pieces.is_empty() {
+    if start != 0 {
         let kind = if cvc_rafsi_end(chars, start) == Some(chars.len()) {
             RafsiFormKind::Cvc
         } else if long_rafsi_ends(chars, start).contains(&chars.len()) {
@@ -241,36 +279,62 @@ fn collect_name_plans(
             }
         }
     }
-    for body_end in start + 1..chars.len() {
-        let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end) else {
-            continue;
+    // The BPFK head and stress rules consume normal syllables (which
+    // exclude y) and consonantal syllables. Neither extended role can
+    // cross the first y. The real suffix still goes to the recognizer.
+    if let Some(y_index) = next_y {
+        let (body_end, kind) = if y_index > start && chars[y_index - 1] == '\'' {
+            (y_index - 1, ExtendedRafsiKind::BrivlaHead)
+        } else {
+            (y_index, ExtendedRafsiKind::FuhivlaOnset)
         };
-        let kind = match hyphen {
-            BondingHyphen::Y | BondingHyphen::YApostrophe => ExtendedRafsiKind::FuhivlaOnset,
-            BondingHyphen::ApostropheY | BondingHyphen::ApostropheYApostrophe => {
-                ExtendedRafsiKind::BrivlaHead
-            }
-            _ => continue,
-        };
-        let hyphen_end = body_end + hyphen.as_str().len();
-        let body = chars[start..body_end].iter().collect::<String>();
-        if hyphen_end < chars.len()
-            && super::candidate::permits_candidate_roles(
-                &body,
-                &[RafsiFormKind::Extended { kind }],
-                RafsiOrigin::Kept,
-            )
+        if body_end > start
+            && let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end)
         {
-            proposals.push(new!(RafsiLayout {
-                start,
-                body_end,
-                hyphen_end,
-                kind: RafsiFormKind::Extended { kind },
-                constraint: NameHyphenConstraint::Generated
-            }));
+            let hyphen_end = body_end + hyphen.as_str().len();
+            let body = chars[start..body_end].iter().collect::<String>();
+            if hyphen_end < chars.len()
+                && super::candidate::permits_candidate_roles(
+                    &body,
+                    &[RafsiFormKind::Extended { kind }],
+                    RafsiOrigin::Kept,
+                )
+            {
+                proposals.push(new!(RafsiLayout {
+                    start,
+                    body_end,
+                    hyphen_end,
+                    kind: RafsiFormKind::Extended { kind },
+                    constraint: NameHyphenConstraint::Generated
+                }));
+            }
         }
     }
-    for proposal in proposals {
+    proposals.into()
+}
+
+#[requires(start < chars.len() && proposals.len() == chars.len() && next_y.len() == chars.len())]
+#[requires(pieces.last().is_none_or(|piece| piece.hyphen_end == start))]
+#[ensures(true)]
+fn collect_name_plans<'a, T>(
+    chars: &'a [char],
+    start: usize,
+    pieces: &mut Vec<RafsiLayout>,
+    proposals: &mut [Option<Rc<[RafsiLayout]>>],
+    next_y: &[Option<usize>],
+    session: &RafsiRecognitionSession<'a, '_>,
+    cancellation: &CancellationToken,
+    accept: &mut impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+) -> Result<Option<T>, crate::MorphologyError> {
+    if cancellation.is_cancelled() {
+        return Err(crate::MorphologyError::Interrupted);
+    }
+    let at_start = Rc::clone(
+        proposals[start].get_or_insert_with(|| name_proposals(chars, start, next_y[start])),
+    );
+    for proposal in &*at_start {
+        #[cfg(all(test, feature = "rafsi_work_counts"))]
+        NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
         let right = new!(RafsiContext {
             phonemes: chars,
@@ -283,10 +347,7 @@ fn collect_name_plans(
                 RafsiUse::NameNonFinal
             },
         });
-        if recognize_rafsi_at(&right, proposal.kind, cancellation)?.is_err() {
-            continue;
-        }
-        if let Some(previous) = pieces.last() {
+        let right_evidence = if let Some(previous) = pieces.last() {
             let left = new!(RafsiContext {
                 phonemes: chars,
                 start: previous.start,
@@ -294,48 +355,88 @@ fn collect_name_plans(
                 hyphen_end: previous.hyphen_end,
                 usage: RafsiUse::NameNonFinal
             });
-            if !matches!(
-                join_name_with_convention(
-                    &left,
-                    previous.kind,
-                    &right,
-                    proposal.kind,
-                    NameHyphenConstraint::Generated,
-                    NameJointConvention::Reading,
-                    cancellation
-                )?
-                .as_data(),
-                data!(JointDecision::Joined { .. })
-            ) {
+            let decision = session.join_rafsi_in_context(
+                &left,
+                previous.kind,
+                &right,
+                proposal.kind,
+                NameHyphenConstraint::Generated,
+                NameJointConvention::Reading,
+            )?;
+            let data!(JointDecision::Joined { evidence, .. }) = decision.into_data() else {
                 continue;
-            }
-        }
+            };
+            evidence.into_data().right
+        } else {
+            let Ok(evidence) = session.recognize(&right, proposal.kind)? else {
+                continue;
+            };
+            evidence
+        };
         let next = proposal.hyphen_end;
-        pieces.push(proposal);
-        if final_piece {
+        pieces.push(proposal.clone());
+        let result = if final_piece {
             let plan = new!(RafsiPlan {
                 phonemes: chars,
                 pieces: pieces.as_slice(),
                 domain: RafsiDomain::DirectName
             });
-            if recognize_name_plan(&plan, cancellation)?.is_some() {
-                plans.push(new!(OwnedRafsiPlan {
-                    phonemes: chars.to_vec(),
-                    pieces: pieces.clone(),
-                    domain: RafsiDomain::DirectName
-                }));
-            }
+            accept(&plan, &right_evidence)
         } else {
-            collect_name_plans(chars, next, pieces, plans, cancellation)?;
-        }
+            collect_name_plans(
+                chars,
+                next,
+                pieces,
+                proposals,
+                next_y,
+                session,
+                cancellation,
+                accept,
+            )?
+        };
         pieces.pop();
+        if result.is_some() {
+            return Ok(result);
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "rafsi_work_counts")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn name_reader_work_scales_with_the_number_of_pieces() {
+        for stem in ["ku'arky", "lefmy"] {
+            let mut previous = None;
+            for count in [12, 24, 48, 96] {
+                let word = stem.repeat(count) + "klam";
+                let token = CancellationToken::never();
+                NAME_PROPOSAL_WORK.set(0);
+                session::RAFSI_RECOGNITION_WORK.set(0);
+                let result = find_name_rafsi_plan(&word, &token, |plan, _| {
+                    (plan.pieces.len() == count + 1).then_some(())
+                })
+                .unwrap();
+                assert_eq!(result, Some(()), "{stem} x {count}");
+                let proposals = NAME_PROPOSAL_WORK.get();
+                let recognitions = session::RAFSI_RECOGNITION_WORK.get();
+                eprintln!("{stem} x {count}: {proposals} proposals, {recognitions} recognitions");
+                assert!(proposals >= count && recognitions >= count);
+                if let Some((last_proposals, last_recognitions)) = previous {
+                    // The chain doubles. Allow a fixed cost for the different
+                    // first and last positions in each spelling.
+                    assert!(proposals <= 2 * last_proposals + 8, "{proposals}");
+                    assert!(recognitions <= 2 * last_recognitions + 8, "{recognitions}");
+                }
+                previous = Some((proposals, recognitions));
+            }
+        }
+    }
 
     #[test]
     #[requires(true)]
