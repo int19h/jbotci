@@ -532,14 +532,24 @@ fn original_range_for_normalized_match(
 #[requires(true)]
 #[ensures(true)]
 fn push_page_find_entry(entries: &mut Vec<PageFindTextEntry>, text: impl Into<String>) {
-    let text = text.into();
+    push_page_find_leaf(entries, text.into(), false, false);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn push_page_find_leaf(
+    entries: &mut Vec<PageFindTextEntry>,
+    text: String,
+    joins_previous: bool,
+    crossing_only: bool,
+) {
     if !text.is_empty() {
         let key = page_find_text_key(entries, &text);
         entries.push(new!(PageFindTextEntry {
             key,
             text,
-            joins_previous: false,
-            crossing_only: false,
+            joins_previous,
+            crossing_only,
         }));
     }
 }
@@ -971,12 +981,10 @@ fn collect_cll_block_page_find_entries(
         } => {
             for row in rows {
                 let row_context = row.kind.is_lojban();
-                let first = entries.len();
+                let row_start = entries.len();
                 for cell in &row.cells {
-                    collect_cll_inlines_page_find_entries(entries, cell, script, row_context);
-                }
-                if !aligned {
-                    join_page_find_entries(&mut entries[first..]);
+                    let start = if *aligned { entries.len() } else { row_start };
+                    collect_cll_inline_page_find_leaves(entries, cell, script, row_context, start);
                 }
             }
             for comment in comments {
@@ -1084,47 +1092,43 @@ fn collect_cll_inlines_page_find_entries(
     lojban_context: bool,
 ) {
     let first = entries.len();
-    collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context);
-    join_page_find_entries(&mut entries[first..]);
+    collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn join_page_find_entries(entries: &mut [PageFindTextEntry]) {
-    for entry in entries.iter_mut().skip(1) {
-        entry.joins_previous = true;
-    }
-}
-
-#[requires(true)]
+#[requires(first <= entries.len())]
 #[ensures(true)]
 fn collect_cll_inline_page_find_leaves(
     entries: &mut Vec<PageFindTextEntry>,
     inlines: &[CllInline],
     script: GentufaScript,
     lojban_context: bool,
+    first: usize,
 ) {
     for inline in inlines {
-        collect_cll_inline_page_find_entries(entries, inline, script, lojban_context);
+        collect_cll_inline_page_find_entries(entries, inline, script, lojban_context, first);
     }
 }
 
-#[requires(true)]
+#[requires(first <= entries.len())]
 #[ensures(true)]
 fn collect_cll_inline_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     inline: &CllInline,
     script: GentufaScript,
     lojban_context: bool,
+    first: usize,
 ) {
+    let joins_previous = entries.len() > first;
     match inline {
-        CllInline::Text(text) => push_page_find_entry(
+        CllInline::Text(text) => push_page_find_leaf(
             entries,
             display_lojban_text_if(script, text, lojban_context),
+            joins_previous,
+            false,
         ),
         CllInline::Emphasis { language, inlines } | CllInline::Quote { language, inlines } => {
             let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
         CllInline::LanguageSpan {
             kind,
@@ -1133,35 +1137,34 @@ fn collect_cll_inline_page_find_entries(
             inlines,
         } => {
             let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), *role, lojban_context);
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
         CllInline::CiteTitle { inlines }
         | CllInline::Subscript { inlines }
         | CllInline::Superscript { inlines } => {
-            collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
         }
         CllInline::Link { kind, inlines, .. } => {
             let child_context = lojban_context || cll_link_text_is_lojban(*kind);
-            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
-        CllInline::Code(text) => push_page_find_entry(entries, text.clone()),
+        CllInline::Code(text) => push_page_find_leaf(entries, text.clone(), joins_previous, false),
         CllInline::Elidable { shown, inlines, .. } => {
             if inlines.is_empty() {
-                push_page_find_entry(
+                push_page_find_leaf(
                     entries,
                     display_lojban_text_if(script, shown, lojban_context),
+                    joins_previous,
+                    false,
                 );
             } else {
-                collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context);
+                collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
             }
         }
         CllInline::InlineMath { text, .. } => {
-            if !text.is_empty() {
-                push_page_find_entry(entries, text.clone());
-                // MathML is one rendered object. It can be part of a match
-                // across a boundary, but keeps its old standalone count.
-                entries.last_mut().expect("the math text was added").crossing_only = true;
-            }
+            // MathML is one rendered object. It can be part of a match
+            // across a boundary, but keeps its old standalone count.
+            push_page_find_leaf(entries, text.clone(), joins_previous, true);
         }
         CllInline::Anchor { .. } => {}
     }
@@ -1176,6 +1179,10 @@ fn collect_cll_ebnf_tokens_page_find_entries(
     let lines = wrap_ebnf_choice_lines(tokens);
     for line in lines {
         let first = entries.len();
+        let mut push = |text: String| {
+            let joins_previous = entries.len() > first;
+            push_page_find_leaf(entries, text, joins_previous, false);
+        };
         for token in line {
             match token {
                 CllEbnfToken::Text { body }
@@ -1185,16 +1192,15 @@ fn collect_cll_ebnf_tokens_page_find_entries(
                 | CllEbnfToken::ElidableTerminator { body, .. }
                 | CllEbnfToken::Nonterminal { body, .. } => {
                     if let Some((prefix, suffix)) = cll_ebnf_elidable_hash_pieces(&body) {
-                        push_page_find_entry(entries, prefix.to_owned());
-                        push_page_find_entry(entries, "#");
-                        push_page_find_entry(entries, suffix.to_owned());
+                        push(prefix);
+                        push("#".to_owned());
+                        push(suffix);
                     } else {
-                        push_page_find_entry(entries, body.clone());
+                        push(body);
                     }
                 }
             }
         }
-        join_page_find_entries(&mut entries[first..]);
     }
 }
 
