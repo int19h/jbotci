@@ -410,26 +410,17 @@ macro_rules! recovery_tests {
 }
 
 recovery_tests! {
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_expanded_description => 0,
     issue_1180_explicit_description => 1,
     issue_1180_emphasized_head => 2,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_subject_description => 3,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_next_clause => 4,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_emphasized_next_argument => 5,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_emphasized_terminator => 6,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_sequential_expansion => 7,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_adjacent_descriptions => 8,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_nested_description => 9,
     issue_1180_opaque_quotation => 10,
-    #[ignore = "enable when recovery uses token locations"]
     issue_1180_transparent_quotation => 11,
 }
 
@@ -576,4 +567,30 @@ fn issue_1180_complete_before_boundary_relocates_a_failure_on_the_later_sibling(
         errors[0].site().map(|site| site.extent_end),
         Some(TokenLocation::at_index(3, tokens.len())),
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_completion_reaches_the_same_cut_with_expansion() {
+    let dialect = parse_dialect_definition(D).expect("valid test dialect");
+    let options = ParseOptions::default().with_dialect_definition(&dialect);
+    let morphology = MorphologyOptions::default().with_dialect_definition(&dialect);
+    for (expanded, explicit) in [
+        ("mi viska ko'oi", "mi viska lo ku"),
+        ("mi viska ba'e ko'oi", "mi viska ba'e lo ku"),
+        ("mi viska ko'oi ba'e", "mi viska lo ku ba'e"),
+    ] {
+        let words =
+            segment_words_with_modifiers_with_options_and_source_id(expanded, &morphology, None)
+                .expect("valid expanded prefix morphology");
+        let expanded = crate::expected_continuations(&words, &options)
+            .expect("completion reaches the expanded cut");
+        let words = jbotci_morphology::segment_words_with_modifiers(explicit)
+            .expect("valid prefix morphology");
+        let explicit = crate::expected_continuations(&words, &ParseOptions::default())
+            .expect("completion reaches the explicit cut");
+        assert!(!explicit.is_empty());
+        assert_eq!(expanded, explicit);
+    }
 }

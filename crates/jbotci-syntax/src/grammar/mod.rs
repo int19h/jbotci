@@ -51,7 +51,7 @@ mod sumti_operand_tier;
 pub(crate) mod tokens;
 #[cfg(test)]
 use location::FailureSite;
-use location::{RuleInstance, TokenLocation};
+use location::{CompletionCut, RuleInstance, TokenLocation};
 use parse_error::{
     SharedStack, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind, SyntaxParseError,
 };
@@ -1583,7 +1583,7 @@ pub(super) struct ParserState<'tokens> {
     // the two can never disagree (#1089).
     recovery_checkpoint_collection: Option<RecoveryCheckpointCollection>,
     syntax_grammar_env: generated_runtime::SyntaxGrammarEnv,
-    continuation_sentinel_index: Option<TokenLocation>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
     cancellation: CancellationToken,
     _tokens: PhantomData<&'tokens ()>,
@@ -1597,7 +1597,7 @@ pub(super) struct ParserState<'tokens> {
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.effective_fail_token_indices.len() == trial.consumed_directives))]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
 #[invariant(self.recovery_trial.is_none() || self.recovery_checkpoint_collection.is_some())]
-#[invariant(self.continuation_sentinel_index.is_some() || self.continuation_diagnostic_candidates.is_empty())]
+#[invariant(self.continuation_cut.is_some() || self.continuation_diagnostic_candidates.is_empty())]
 #[expensive_invariant(
     true,
     "syntax memo keys are protected by ParserState's private mutation APIs"
@@ -1645,7 +1645,7 @@ impl<'tokens> ParserState<'tokens> {
             self.syntax_grammar_env,
             TraceRecorder::Disabled,
         );
-        state.continuation_sentinel_index = self.continuation_sentinel_index;
+        state.continuation_cut = self.continuation_cut;
         state.continuation_time_limit = self.continuation_time_limit;
         state.cancellation = self.cancellation.clone();
         state
@@ -1685,21 +1685,21 @@ impl<'tokens> ParserState<'tokens> {
             active_syntax_rule_stack: SharedStack::empty(),
             recovery_checkpoint_collection: None,
             syntax_grammar_env,
-            continuation_sentinel_index: None,
+            continuation_cut: None,
             continuation_time_limit: None,
             cancellation: CancellationToken::never(),
             _tokens: PhantomData,
         }
     }
 
-    #[requires(sentinel_index < TokenLocation::eof(words.len()))]
-    #[ensures(ret.continuation_sentinel_index == Some(sentinel_index))]
+    #[requires(cut.eof() == TokenLocation::eof(words.len()))]
+    #[ensures(ret.continuation_cut == Some(cut))]
     #[ensures(ret.continuation_time_limit == continuation_time_limit)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     pub(super) fn new_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
-        sentinel_index: TokenLocation,
+        cut: CompletionCut,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> Self {
         // The strict failure built from this state feeds recovery, whose
@@ -1709,7 +1709,7 @@ impl<'tokens> ParserState<'tokens> {
         // (#1089), so this state must collect checkpoints exactly like the
         // plain tracked parse does.
         let mut state = Self::new_with_recovery_branches(words, options);
-        state.continuation_sentinel_index = Some(sentinel_index);
+        state.continuation_cut = Some(cut);
         state.continuation_time_limit = continuation_time_limit;
         state
     }
@@ -1725,10 +1725,10 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!directives.is_empty())]
-    #[requires(continuation_sentinel_index.is_none_or(|index| index < TokenLocation::eof(words.len())))]
+    #[requires(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(words.len())))]
     #[ensures(ret.anchor_token_identities.len() == words.len())]
     #[ensures(ret.syntax_location_byte_offsets.len() == words.len() + 1)]
-    #[ensures(ret.continuation_sentinel_index == continuation_sentinel_index)]
+    #[ensures(ret.continuation_cut == continuation_cut)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     #[ensures(ret.recovery_trial.is_some())]
     pub(super) fn new_with_recovery(
@@ -1737,7 +1737,7 @@ impl<'tokens> ParserState<'tokens> {
         options: &ParseOptions,
         directives: &[RecoveryDirective],
         memo_trial: SyntaxRecoveryMemoTrial<'tokens>,
-        continuation_sentinel_index: Option<TokenLocation>,
+        continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> Self {
         let mut state = Self::new_with_recovery_branches(words, options);
@@ -1763,15 +1763,16 @@ impl<'tokens> ParserState<'tokens> {
             tokens: words.to_vec(),
             source: source.map(Arc::<str>::from),
         });
-        state.continuation_sentinel_index = continuation_sentinel_index;
+        state.continuation_cut = continuation_cut;
         state.continuation_time_limit = continuation_time_limit;
         state
     }
 
     #[requires(true)]
-    #[ensures(ret == (self.continuation_sentinel_index == Some(location)))]
+    #[ensures(ret == self.continuation_cut.is_some_and(|cut| cut.is_sentinel_token(location)))]
     pub(super) fn is_continuation_sentinel_location(&self, location: TokenLocation) -> bool {
-        self.continuation_sentinel_index == Some(location)
+        self.continuation_cut
+            .is_some_and(|cut| cut.is_sentinel_token(location))
     }
 
     #[requires(true)]
@@ -2960,7 +2961,7 @@ impl<'tokens> ParserState<'tokens> {
         let error = error
             .with_active_contexts(self.active_syntax_context_stack.clone())
             .with_active_rule_contexts(self.active_syntax_rule_stack.clone());
-        if self.diagnostic_candidate_is_at_continuation_sentinel(&error)
+        if self.diagnostic_candidate_is_at_continuation_cut(&error)
             && !self
                 .continuation_diagnostic_candidates
                 .iter()
@@ -3105,7 +3106,7 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(start_location <= failure_location)]
-    #[ensures(self.continuation_sentinel_index.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
+    #[ensures(self.continuation_cut.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
     pub(super) fn record_continuation_rule_failure(
         &mut self,
         start_location: TokenLocation,
@@ -3126,7 +3127,8 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(start_location <= failure_location)]
-    #[ensures(ret -> self.continuation_sentinel_index == Some(failure_location))]
+    #[requires(self.is_continuation_sentinel_location(failure_location))]
+    #[ensures(true)]
     fn continuation_rule_or_enclosing_context_progressed(
         &self,
         start_location: TokenLocation,
@@ -3135,40 +3137,25 @@ impl<'tokens> ParserState<'tokens> {
         if failure_location > start_location {
             return true;
         }
-        let Some(sentinel_index) = self
-            .continuation_sentinel_index
-            .filter(|index| *index == failure_location)
-        else {
-            return false;
-        };
         // At an empty document the grammar cannot consume a token before the
         // sentinel, but descending from the root into a start construct is
         // still meaningful grammar progress. Retain those rule failures so
         // expected continuations cover ordinary statement starts such as a
         // brivla, not only failures recorded directly by terminal parsers.
-        if sentinel_index == TokenLocation::eof(0) {
+        if failure_location == TokenLocation::eof(0) {
             return true;
         }
-        let Some(cut_byte) = self
-            .syntax_location_byte_offsets
-            .get(sentinel_index.as_index())
-        else {
-            return false;
-        };
         self.active_syntax_contexts
             .iter()
-            .any(|context| context.byte_start() < *cut_byte)
+            .any(|context| context.start_location < failure_location)
     }
 
     #[requires(true)]
-    #[ensures(ret -> self.continuation_sentinel_index.is_some())]
-    fn diagnostic_candidate_is_at_continuation_sentinel(
-        &self,
-        error: &SyntaxParseError<'_>,
-    ) -> bool {
-        self.continuation_sentinel_index
-            .and_then(|index| self.syntax_location_byte_offsets.get(index.as_index()))
-            .is_some_and(|byte_offset| error.span().start == *byte_offset)
+    #[ensures(ret -> self.continuation_cut.is_some())]
+    fn diagnostic_candidate_is_at_continuation_cut(&self, error: &SyntaxParseError<'_>) -> bool {
+        self.continuation_cut
+            .zip(error.position())
+            .is_some_and(|(cut, at)| cut.contains(at))
     }
 
     #[requires(checkpoint.replay_log_len <= self.applied_syntax_diagnostic_log.len())]
@@ -3324,14 +3311,6 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(ret < self.syntax_location_byte_offsets.len().max(1))]
-    fn location_for_byte_offset(&self, byte_offset: usize) -> usize {
-        self.syntax_location_byte_offsets
-            .partition_point(|offset| *offset < byte_offset)
-            .min(self.syntax_location_byte_offsets.len().saturating_sub(1))
-    }
-
-    #[requires(true)]
     #[ensures(ret >= start_location)]
     fn memo_failure_end_location(
         &self,
@@ -3339,7 +3318,11 @@ impl<'tokens> ParserState<'tokens> {
         error: &SyntaxParseError<'_>,
     ) -> TokenLocation {
         let token_count = self.syntax_location_byte_offsets.len().saturating_sub(1);
-        let end = self.location_for_byte_offset(error.span().start.max(error.span().end));
+        let span_end = error.span().start.max(error.span().end);
+        let end = self
+            .syntax_location_byte_offsets
+            .partition_point(|offset| *offset < span_end)
+            .min(token_count);
         TokenLocation::at_index(end, token_count).max(start_location)
     }
 
@@ -4244,33 +4227,13 @@ pub(crate) fn expected_continuations(
         ParseStop::Cancelled => return Err(ContinuationError::Interrupted),
         ParseStop::Continue => {}
     }
-    let cut_byte = words
-        .last()
-        .and_then(WordLike::byte_range)
-        .map_or(0, |range| range.end);
-    let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
-    bare_tokens.push(expected_continuation_sentinel(cut_byte));
-    // The sentinel stands for the word that would follow this prefix, so it
-    // must participate in the same modifier preparation as a real word.
-    // In particular, trailing BAhE decorates the sentinel without changing
-    // which grammar terminals are tested at the cut.
-    let mut tokens = prepare_syntax_tokens(bare_tokens);
-    let sentinel_index = TokenLocation::at_index(tokens.len() - 1, tokens.len());
-    // BAhE has now been consumed as the sentinel's prefix. Its source span
-    // must not widen the synthetic zero-width parser token back over the
-    // modifier, and CLL 19.11 guarantees that BAhE does not change its target
-    // word's grammar, so the parser-facing sentinel can remain bare.
-    tokens[sentinel_index.as_index()] =
-        Token::bare(tokens[sentinel_index.as_index()].core_word().clone());
+    let (tokens, cut) = prepare_continuation_tokens(words);
 
     validate_prepared_token_order(&tokens).map_err(ContinuationError::InvalidPreparedTokenOrder)?;
 
     let tracked_attempt =
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
-            &tokens,
-            options,
-            sentinel_index,
-            time_limit,
+            &tokens, options, cut, time_limit,
         );
     let data!(generated::generated_model::GeneratedParsedTextDetailedAttempt {
         result,
@@ -4286,7 +4249,7 @@ pub(crate) fn expected_continuations(
         Ok(_) => unreachable!("the completion sentinel cannot satisfy the root EOF parser"),
         Err(failure) => failure,
     };
-    if syntax_error_start(&failure.public_error) == cut_byte {
+    if cut.contains(failure.reported_location) {
         continuation_expectations.extend(syntax_error_expectations(&failure.public_error));
         return Ok(continuation_expectations);
     }
@@ -4297,7 +4260,7 @@ pub(crate) fn expected_continuations(
         options,
         failure,
         trace,
-        Some(sentinel_index),
+        Some(cut),
         time_limit,
     );
     match recovered.into_data() {
@@ -4317,6 +4280,31 @@ pub(crate) fn expected_continuations(
             }
         }
     }
+}
+
+#[requires(true)]
+#[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
+#[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
+fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
+    let cut_byte = words
+        .last()
+        .and_then(WordLike::byte_range)
+        .map_or(0, |range| range.end);
+    let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
+    bare_tokens.push(expected_continuation_sentinel(cut_byte));
+    // The sentinel stands for the word that would follow this prefix, so it
+    // must participate in the same modifier preparation as a real word.
+    // In particular, trailing BAhE decorates the sentinel without changing
+    // which grammar terminals are tested at the cut.
+    let mut tokens = prepare_syntax_tokens(bare_tokens);
+    let cut = CompletionCut::new(tokens.len());
+    // BAhE has now been consumed as the sentinel's prefix. Its source span
+    // must not widen the synthetic zero-width parser token back over the
+    // modifier, and CLL 19.11 guarantees that BAhE does not change its target
+    // word's grammar, so the parser-facing sentinel can remain bare.
+    tokens[cut.sentinel().as_index()] =
+        Token::bare(tokens[cut.sentinel().as_index()].core_word().clone());
+    (tokens, cut)
 }
 
 #[requires(true)]
@@ -4468,7 +4456,7 @@ fn valid_syntax_recovery_attempt(
     }
 }
 
-#[requires(continuation_sentinel_index.is_none_or(|index| index < TokenLocation::eof(tokens.len())))]
+#[requires(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(tokens.len())))]
 // The variant invariant already holds for every value this function returns.
 #[ensures(true)]
 fn recover_after_strict_failure(
@@ -4478,7 +4466,7 @@ fn recover_after_strict_failure(
     options: &ParseOptions,
     mut failure: generated::generated_model::GeneratedParseFailure,
     mut trace: Option<TraceReport>,
-    continuation_sentinel_index: Option<TokenLocation>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> RecoveryParseOutcome {
     let global_hard_cap = options.recovery_error_policy.global_hard_cap().get();
@@ -4624,7 +4612,7 @@ fn recover_after_strict_failure(
                                 &mut recovery_session,
                                 errors.len(),
                                 global_hard_cap,
-                                errors.last().map_or(0, syntax_error_start),
+                                failure.reported_location,
                             );
                             if matches!(verification, RecoveryTrialClassification::Rejected { .. })
                             {
@@ -4671,7 +4659,7 @@ fn recover_after_strict_failure(
                         &mut recovery_session,
                         errors.len(),
                         global_hard_cap,
-                        errors.last().map_or(0, syntax_error_start),
+                        failure.reported_location,
                     );
                     if observe_parse_stop(
                         &options.cancellation,
@@ -4708,34 +4696,33 @@ fn recover_after_strict_failure(
                                 effective_fail_token_indices: applied_effective_fail_token_indices,
                             }) = trial.into_data();
                             if !natural_stop_enabled || fired_left_of_declared_failure {
-                                let winning_expectations =
-                                    if let Some(sentinel_index) = continuation_sentinel_index {
-                                        let expectations =
-                                            replay_winning_continuation_success_expectations(
-                                                entry,
-                                                &tokens,
-                                                &parser_tokens,
-                                                source,
-                                                options,
-                                                &applied_directives,
-                                                0,
-                                                &applied_effective_fail_token_indices,
-                                                sentinel_index,
-                                                continuation_time_limit,
-                                            )
-                                            .unwrap_or_default();
-                                        if observe_parse_stop(
-                                            &options.cancellation,
+                                let winning_expectations = if let Some(cut) = continuation_cut {
+                                    let expectations =
+                                        replay_winning_continuation_success_expectations(
+                                            entry,
+                                            &tokens,
+                                            &parser_tokens,
+                                            source,
+                                            options,
+                                            &applied_directives,
+                                            0,
+                                            &applied_effective_fail_token_indices,
+                                            cut,
                                             continuation_time_limit,
-                                            &mut continuation_time_limit_exhausted,
-                                            &mut cancelled,
-                                        ) {
-                                            break 'recovery_errors;
-                                        }
-                                        expectations
-                                    } else {
-                                        continuation_expectations
-                                    };
+                                        )
+                                        .unwrap_or_default();
+                                    if observe_parse_stop(
+                                        &options.cancellation,
+                                        continuation_time_limit,
+                                        &mut continuation_time_limit_exhausted,
+                                        &mut cancelled,
+                                    ) {
+                                        break 'recovery_errors;
+                                    }
+                                    expectations
+                                } else {
+                                    continuation_expectations
+                                };
                                 recovery_session.clear_memo();
                                 // This selected success supplies the report for the returned tree.
                                 return recovered_success(
@@ -4743,7 +4730,7 @@ fn recover_after_strict_failure(
                                     &errors,
                                     attempt_trace,
                                     winning_expectations,
-                                    continuation_sentinel_index.is_some(),
+                                    continuation_cut.is_some(),
                                 );
                             }
                             // Keep the report with its saved success, even while later trials run.
@@ -4836,7 +4823,7 @@ fn recover_after_strict_failure(
                 directives: success_directives,
                 effective_fail_token_indices,
             }) = success.into_data();
-            let winning_expectations = if let Some(sentinel_index) = continuation_sentinel_index {
+            let winning_expectations = if let Some(cut) = continuation_cut {
                 let expectations = replay_winning_continuation_success_expectations(
                     entry,
                     &tokens,
@@ -4846,7 +4833,7 @@ fn recover_after_strict_failure(
                     &success_directives,
                     0,
                     &effective_fail_token_indices,
-                    sentinel_index,
+                    cut,
                     continuation_time_limit,
                 )
                 .unwrap_or_default();
@@ -4869,7 +4856,7 @@ fn recover_after_strict_failure(
                 &errors,
                 attempt_trace,
                 winning_expectations,
-                continuation_sentinel_index.is_some(),
+                continuation_cut.is_some(),
             );
         }
 
@@ -4884,13 +4871,8 @@ fn recover_after_strict_failure(
             completed_recovery_boundary_location,
         }) = progress.into_data();
         let trial_reached_continuation_cut =
-            continuation_sentinel_index.is_some_and(|sentinel_index| {
-                syntax_error_start(&next_failure.public_error)
-                    == recovery_byte_at(&tokens, sentinel_index)
-            });
-        if let Some(sentinel_index) =
-            continuation_sentinel_index.filter(|_| trial_reached_continuation_cut)
-        {
+            continuation_cut.is_some_and(|cut| cut.contains(next_failure.reported_location));
+        if let Some(cut) = continuation_cut.filter(|_| trial_reached_continuation_cut) {
             let replayed_expectations = replay_winning_continuation_expectations(
                 entry,
                 &tokens,
@@ -4901,7 +4883,7 @@ fn recover_after_strict_failure(
                 0,
                 &effective_fail_token_indices,
                 &next_failure,
-                sentinel_index,
+                cut,
                 continuation_time_limit,
             );
             continuation_expectations = replayed_expectations
@@ -4917,8 +4899,7 @@ fn recover_after_strict_failure(
         }
         directives = trial_directives;
         errors.push(next_failure.public_error.clone());
-        let previous_failure_token_index =
-            token_index_for_byte_start(&tokens, syntax_error_start(&failure.public_error));
+        let previous_failure_token_index = failure.reported_location;
         let crossed_completed_boundary = completed_recovery_boundary_location
             .is_some_and(|location| location >= previous_failure_token_index);
         if crossed_completed_boundary
@@ -4956,7 +4937,7 @@ fn recover_after_strict_failure(
             &errors,
             &parser_tokens,
             &mut recovery_session,
-            continuation_sentinel_index,
+            continuation_cut,
             continuation_time_limit,
         ) {
             return recovered;
@@ -4987,7 +4968,7 @@ fn recover_after_strict_failure(
     let parse_tree = degraded_recovered_text(&tokens, source, &errors);
     if !continuation_time_limit_exhausted
         && continuation_time_limit.is_none()
-        && continuation_sentinel_index.is_some()
+        && continuation_cut.is_some()
         && continuation_expectations.is_empty()
     {
         continuation_expectations = errors
@@ -5031,7 +5012,7 @@ fn recovered_success(
 
 #[requires(!directives.is_empty())]
 #[requires(expected_effective_fail_token_indices.len() + expected_unconsumed_directives == directives.len())]
-#[requires(continuation_sentinel_index < TokenLocation::eof(tokens.len()))]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.as_ref().is_none_or(|expectations| expectations.iter().all(|expectation| !expectation.tokens.is_empty())))]
 fn replay_winning_continuation_expectations<'tokens>(
     entry: SyntaxParseEntry,
@@ -5043,7 +5024,7 @@ fn replay_winning_continuation_expectations<'tokens>(
     expected_unconsumed_directives: usize,
     expected_effective_fail_token_indices: &[TokenLocation],
     expected_failure: &generated::generated_model::GeneratedParseFailure,
-    continuation_sentinel_index: TokenLocation,
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<Vec<SyntaxExpectation>> {
     let attempt = replay_winning_continuation_attempt(
@@ -5053,7 +5034,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         source,
         options,
         directives,
-        continuation_sentinel_index,
+        continuation_cut,
         continuation_time_limit,
     );
     let data!(generated::generated_model::GeneratedRecoveredParsedTextAttempt {
@@ -5065,9 +5046,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         ..
     }) = attempt.into_data();
     let replay_matches = result.as_ref().is_err_and(|failure| {
-        failure.public_error == expected_failure.public_error
-            && syntax_error_start(&failure.public_error)
-                == recovery_byte_at(tokens, continuation_sentinel_index)
+        continuation_replay_failure_matches(failure, expected_failure, continuation_cut)
             && unconsumed_directives == expected_unconsumed_directives
             && recovery_directives == directives
             && effective_fail_token_indices == expected_effective_fail_token_indices
@@ -5082,9 +5061,22 @@ fn replay_winning_continuation_expectations<'tokens>(
     Some(continuation_expectations)
 }
 
+#[requires(true)]
+#[ensures(ret -> continuation_cut.contains(actual.reported_location))]
+fn continuation_replay_failure_matches(
+    actual: &generated::generated_model::GeneratedParseFailure,
+    expected: &generated::generated_model::GeneratedParseFailure,
+    continuation_cut: CompletionCut,
+) -> bool {
+    actual.reported_location == expected.reported_location
+        && actual.recovery_location == expected.recovery_location
+        && actual.public_error == expected.public_error
+        && continuation_cut.contains(actual.reported_location)
+}
+
 #[requires(!directives.is_empty())]
 #[requires(expected_effective_fail_token_indices.len() + expected_unconsumed_directives == directives.len())]
-#[requires(continuation_sentinel_index < TokenLocation::eof(tokens.len()))]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.as_ref().is_none_or(|expectations| expectations.iter().all(|expectation| !expectation.tokens.is_empty())))]
 fn replay_winning_continuation_success_expectations<'tokens>(
     entry: SyntaxParseEntry,
@@ -5095,7 +5087,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
     directives: &[RecoveryDirective],
     expected_unconsumed_directives: usize,
     expected_effective_fail_token_indices: &[TokenLocation],
-    continuation_sentinel_index: TokenLocation,
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<Vec<SyntaxExpectation>> {
     let attempt = replay_winning_continuation_attempt(
@@ -5105,7 +5097,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
         source,
         options,
         directives,
-        continuation_sentinel_index,
+        continuation_cut,
         continuation_time_limit,
     );
     let data!(
@@ -5126,7 +5118,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
 }
 
 #[requires(!directives.is_empty())]
-#[requires(continuation_sentinel_index < TokenLocation::eof(tokens.len()))]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.recovery_directives == directives)]
 fn replay_winning_continuation_attempt<'tokens>(
     entry: SyntaxParseEntry,
@@ -5135,13 +5127,13 @@ fn replay_winning_continuation_attempt<'tokens>(
     source: Option<&str>,
     options: &ParseOptions,
     directives: &[RecoveryDirective],
-    continuation_sentinel_index: TokenLocation,
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> generated::generated_model::GeneratedRecoveredParsedTextAttempt {
     let mut recovery_session =
         generated::generated_model::GeneratedRecoveryParseSession::new_for_expected_continuations(
             entry,
-            continuation_sentinel_index,
+            continuation_cut,
             continuation_time_limit,
         );
     generated::generated_model::parse_recovered_text_attempt_with_session(
@@ -5218,7 +5210,7 @@ fn run_recovery_trial<'tokens>(
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
     current_error_count: usize,
     global_hard_cap: usize,
-    previous_error_start: usize,
+    previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
     let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
@@ -5230,24 +5222,22 @@ fn run_recovery_trial<'tokens>(
         recovery_session,
     );
     classify_recovery_trial(
-        tokens,
         directive,
         attempt,
         current_error_count,
         global_hard_cap,
-        previous_error_start,
+        previous_reported_location,
     )
 }
 
 #[requires(current_error_count > 0)]
 #[ensures(true)]
 fn classify_recovery_trial(
-    tokens: &[Token],
     directive: &RecoveryDirective,
     attempt: generated::generated_model::GeneratedRecoveredParsedTextAttempt,
     current_error_count: usize,
     global_hard_cap: usize,
-    previous_error_start: usize,
+    previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
     let data!(
         generated::generated_model::GeneratedRecoveredParsedTextAttempt {
@@ -5278,11 +5268,11 @@ fn classify_recovery_trial(
         },
         Ok(_) => RecoveryTrialClassification::Rejected { trace },
         Err(failure) => {
-            let next_error_start = syntax_error_start(&failure.public_error);
+            let next_location = failure.reported_location;
             if unconsumed_directives == 0
                 && current_error_count < global_hard_cap
-                && next_error_start > recovery_byte_at(tokens, directive.resume_token_index)
-                && next_error_start > previous_error_start
+                && next_location > directive.resume_token_index
+                && next_location > previous_reported_location
             {
                 RecoveryTrialClassification::AcceptedProgress {
                     trial: new!(RecoveryProgressTrial {
@@ -5320,7 +5310,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
     errors: &[SyntaxError],
     parser_tokens: &'tokens [SpannedToken],
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
-    continuation_sentinel_index: Option<TokenLocation>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<RecoveryParseOutcome> {
     for directive in select_final_recovery_directives(tokens, failure, errors.len() - 1) {
@@ -5342,7 +5332,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
             recovery_session,
             errors.len(),
             options.recovery_error_policy.global_hard_cap().get(),
-            errors.last().map_or(0, syntax_error_start),
+            failure.reported_location,
         );
         if !matches!(
             parse_stop(&options.cancellation, continuation_time_limit),
@@ -5361,31 +5351,30 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 directives: recovery_directives,
                 effective_fail_token_indices,
             }) = trial.into_data();
-            let continuation_expectations =
-                if let Some(sentinel_index) = continuation_sentinel_index {
-                    let expectations = replay_winning_continuation_success_expectations(
-                        entry,
-                        tokens,
-                        parser_tokens,
-                        source,
-                        options,
-                        &recovery_directives,
-                        0,
-                        &effective_fail_token_indices,
-                        sentinel_index,
-                        continuation_time_limit,
-                    )
-                    .unwrap_or_default();
-                    if !matches!(
-                        parse_stop(&options.cancellation, continuation_time_limit),
-                        ParseStop::Continue
-                    ) {
-                        return None;
-                    }
-                    expectations
-                } else {
-                    Vec::new()
-                };
+            let continuation_expectations = if let Some(cut) = continuation_cut {
+                let expectations = replay_winning_continuation_success_expectations(
+                    entry,
+                    tokens,
+                    parser_tokens,
+                    source,
+                    options,
+                    &recovery_directives,
+                    0,
+                    &effective_fail_token_indices,
+                    cut,
+                    continuation_time_limit,
+                )
+                .unwrap_or_default();
+                if !matches!(
+                    parse_stop(&options.cancellation, continuation_time_limit),
+                    ParseStop::Continue
+                ) {
+                    return None;
+                }
+                expectations
+            } else {
+                Vec::new()
+            };
             recovery_session.clear_memo();
             // This last pass supplies the selected report and tree together.
             return Some(recovered_success(
@@ -5393,7 +5382,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 errors,
                 trace,
                 continuation_expectations,
-                continuation_sentinel_index.is_some(),
+                continuation_cut.is_some(),
             ));
         }
     }
@@ -5589,13 +5578,7 @@ fn select_recovery_directives(
     options: &ParseOptions,
     error_index: usize,
 ) -> Vec<RecoveryDirective> {
-    let fail_token_index = token_index_for_byte_start(
-        tokens,
-        failure
-            .furthest_start
-            .unwrap_or_else(|| syntax_error_start(&failure.public_error)),
-    );
-    let fail_byte_start = recovery_byte_at(tokens, fail_token_index);
+    let fail_token_index = failure.recovery_location;
     let env = generated_runtime::SyntaxGrammarEnv::from_options(options);
     let mut claims = Vec::new();
 
@@ -5616,10 +5599,7 @@ fn select_recovery_directives(
                     {
                         continue;
                     }
-                    let frame_token_index = token_index_for_byte_start(
-                        tokens,
-                        recovery_byte_at(tokens, frame.instance.start),
-                    );
+                    let frame_token_index = frame.instance.start;
                     let frame_container_depth = scan.container_depth_before(frame_token_index);
                     let Some(resume_token_index) = scan_for_recovery_anchor(
                         scan,
@@ -5629,7 +5609,7 @@ fn select_recovery_directives(
                     ) else {
                         continue;
                     };
-                    if recovery_byte_at(tokens, frame.instance.start) >= fail_byte_start
+                    if frame.instance.start >= fail_token_index
                         && resume_token_index > fail_token_index
                     {
                         continue;
@@ -5691,14 +5671,12 @@ fn select_final_recovery_directives(
     failure: &generated::generated_model::GeneratedParseFailure,
     error_index: usize,
 ) -> Vec<RecoveryDirective> {
-    let fail_token_index =
-        token_index_for_byte_start(tokens, syntax_error_start(&failure.public_error));
-    let fail_byte_start = recovery_byte_at(tokens, fail_token_index);
+    let fail_token_index = failure.reported_location;
     let mut claims = Vec::new();
     for frame_rank in &failure.frame_ranks {
         let (frame, inner_rank) = (&frame_rank.frame, frame_rank.rank);
         {
-            if recovery_byte_at(tokens, frame.instance.start) >= fail_byte_start {
+            if frame.instance.start >= fail_token_index {
                 continue;
             }
             if generated::generated_model::syntax_grammar_anchor_metadata_by_rule_name(frame.rule())
@@ -5770,31 +5748,6 @@ fn recovery_claim_sort_key(
         claim.instance.rule,
         claim.resume_field,
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn syntax_error_start(error: &SyntaxError) -> usize {
-    match error {
-        SyntaxError::Parse { byte_start, .. } => *byte_start,
-        SyntaxError::InvalidPreparedTokenOrder(error) => error.byte_start,
-        SyntaxError::NotImplemented | SyntaxError::Interrupted => 0,
-    }
-}
-
-#[requires(true)]
-#[ensures(ret <= TokenLocation::eof(tokens.len()))]
-fn token_index_for_byte_start(tokens: &[Token], byte_start: usize) -> TokenLocation {
-    // `byte_start` is a full-token byte position (see
-    // `syntax_location_byte_offsets`), so token starts are the full span
-    // starts, including a leading `ba'e` (#1174).
-    let index = tokens
-        .iter()
-        .position(|token| {
-            tokens::word_byte_range(token).is_some_and(|range| range.start >= byte_start)
-        })
-        .unwrap_or(tokens.len());
-    TokenLocation::at_index(index, tokens.len())
 }
 
 #[requires(true)]
@@ -5930,6 +5883,7 @@ fn all_tokens_recovery_item(error_index: usize, tokens: &[Token]) -> Option<Synt
 }
 
 #[requires(error_index < usize::MAX)]
+#[requires(tokens.is_empty())]
 #[ensures(true)]
 fn fallback_recovery_item(
     tokens: &[Token],
@@ -5937,7 +5891,7 @@ fn fallback_recovery_item(
     error_index: usize,
     error: &SyntaxError,
 ) -> SyntaxRecoveryItem {
-    let fail_token_index = token_index_for_byte_start(tokens, syntax_error_start(error));
+    let fail_token_index = TokenLocation::eof(0);
     let directive = RecoveryDirective::new(
         RuleInstance::new("text", TokenLocation::eof(0)),
         fail_token_index,
@@ -5995,8 +5949,7 @@ fn missing_recovery_item(
 #[requires(true)]
 #[ensures(true)]
 fn recovery_byte_at(tokens: &[Token], index: TokenLocation) -> usize {
-    // A full-token byte position, matching the rule-instance starts it is
-    // compared with (#1174).
+    // Missing items use the full start of the failure token, or the EOF byte.
     tokens
         .get(index.as_index())
         .and_then(|token| tokens::word_byte_range(token).map(|range| range.start))
@@ -6959,7 +6912,7 @@ mod tests {
         let mut timed = ParserState::new_for_expected_continuations(
             &tokens,
             &ParseOptions::default(),
-            TokenLocation::at_index(tokens.len() - 1, tokens.len()),
+            CompletionCut::new(tokens.len()),
             Some(deadline),
         );
         timed.begin_syntax_memo_rule_frame();
@@ -6982,16 +6935,7 @@ mod tests {
             crate::TraceOptions::enabled(crate::TraceLevel::Top, None, TracePhase::Syntax, 100_000),
         );
         let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
-        let cut_byte = words
-            .last()
-            .and_then(WordLike::byte_range)
-            .map_or(0, |range| range.end);
-        let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
-        bare_tokens.push(expected_continuation_sentinel(cut_byte));
-        let mut tokens = prepare_syntax_tokens(bare_tokens);
-        let sentinel_index = TokenLocation::at_index(tokens.len() - 1, tokens.len());
-        tokens[sentinel_index.as_index()] =
-            Token::bare(tokens[sentinel_index.as_index()].core_word().clone());
+        let (tokens, cut) = prepare_continuation_tokens(&words);
         let deadline = ContinuationTimeLimit::new(Duration::from_nanos(1));
         while !deadline.exhausted() {
             std::hint::spin_loop();
@@ -7001,7 +6945,7 @@ mod tests {
             parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
                 &traced_options,
-                sentinel_index,
+                cut,
                 Some(deadline),
             );
         let stopped = take_rule_enter_stopped_returns();
@@ -7022,6 +6966,171 @@ mod tests {
             }),
             "a deadline stop is not an in-progress replay"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_cut_collects_both_locations_and_only_one_is_a_sentinel() {
+        use parser_core::{Input, Parser};
+
+        let words = segment_words_with_modifiers("mi klama ba'e").unwrap();
+        let (tokens, cut) = prepare_continuation_tokens(&words);
+        let spanned = tokens::spanned_tokens(&tokens);
+        let cut_byte = spanned.last().unwrap().span.start;
+        let mut state = ParserState::new_for_expected_continuations(
+            &tokens,
+            &ParseOptions::default(),
+            cut,
+            None,
+        );
+        parser_core::custom(|input| {
+            for index in 0..cut.sentinel().as_index() {
+                assert_eq!(
+                    input.position(),
+                    TokenLocation::at_index(index, tokens.len())
+                );
+                assert!(!cut.contains(input.position()));
+                assert!(!input.next_is_continuation_sentinel());
+                assert!(input.next().is_some());
+            }
+            assert_ne!(cut.sentinel(), cut.eof());
+            assert_eq!(input.position(), cut.sentinel());
+            assert!(cut.contains(input.position()));
+            assert!(input.next_is_continuation_sentinel());
+            assert!(input.next().is_some());
+            assert_eq!(input.position(), cut.eof());
+            assert!(cut.contains(input.position()));
+            assert!(!input.next_is_continuation_sentinel());
+            assert!(input.next().is_none());
+            Ok(())
+        })
+        .parse_with_state(
+            spanned
+                .as_slice()
+                .split_spanned(SimpleSpan::from(cut_byte..cut_byte)),
+            &mut state,
+        )
+        .into_result()
+        .unwrap();
+
+        // Equal source spans must not pull earlier tokens into the cut.
+        for index in 0..=tokens.len() {
+            let at = TokenLocation::at_index(index, tokens.len());
+            let error = SyntaxParseError::expected(
+                SimpleSpan::from(cut_byte..cut_byte),
+                vec![new!(crate::SyntaxExpectedToken::Named(format!(
+                    "token {index}"
+                )))],
+            )
+            .at_site(FailureSite::new(at, at));
+            state.record_diagnostic_candidate(error);
+        }
+        assert_eq!(
+            state
+                .continuation_diagnostic_candidates
+                .iter()
+                .map(SyntaxParseError::failure_location)
+                .collect::<Vec<_>>(),
+            [cut.sentinel(), cut.eof()],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn descriptor_completion_replay_returns_expectations_at_eof() {
+        use generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations;
+
+        let words = jbotci_morphology::segment_words_with_modifiers_recovered("mi klama le bar")
+            .into_data()
+            .words;
+        let (tokens, cut) = prepare_continuation_tokens(&words);
+        let options = ParseOptions::default();
+        let parser_tokens = tokens::spanned_tokens(&tokens);
+        let Err(failure) = parse_text_detailed_tracked_attempt_for_expected_continuations(
+            &tokens, &options, cut, None,
+        )
+        .into_data()
+        .result
+        else {
+            panic!("CMEVLA cannot fill the description tail");
+        };
+        let descriptor_start = TokenLocation::at_index(2, tokens.len());
+        let bar = TokenLocation::at_index(3, tokens.len());
+        assert_eq!(failure.reported_location, bar);
+        assert_eq!(cut.sentinel().as_index(), 4);
+        assert_eq!(cut.eof().as_index(), 5);
+
+        let directive = select_final_recovery_directives(&tokens, &failure, 0)
+            .into_iter()
+            .find(|directive| directive.instance.rule == "descriptor_with_gadri_sumti")
+            .expect("the strict attempt records the description checkpoint");
+        assert_eq!(directive.instance.start, descriptor_start);
+        assert_eq!(directive.fail_token_index, bar);
+        assert_eq!(directive.resume_field, usize::MAX);
+        assert_eq!(directive.resume_token_index, cut.eof());
+
+        let directives = [directive];
+        let replay = replay_winning_continuation_attempt(
+            SyntaxParseEntry::Text,
+            &tokens,
+            &parser_tokens,
+            None,
+            &options,
+            &directives,
+            cut,
+            None,
+        )
+        .into_data();
+        assert!(replay.result.is_ok());
+        assert_eq!(replay.unconsumed_directives, 0);
+        assert_eq!(replay.effective_fail_token_indices, [bar]);
+        assert_eq!(replay.recovery_directives, directives);
+        assert!(!replay.continuation_expectations.is_empty());
+        assert_eq!(
+            expected_continuations(&words, &options, None).unwrap(),
+            replay.continuation_expectations,
+        );
+        assert_eq!(
+            replay_winning_continuation_success_expectations(
+                SyntaxParseEntry::Text,
+                &tokens,
+                &parser_tokens,
+                None,
+                &options,
+                &directives,
+                0,
+                &[descriptor_start],
+                cut,
+                None,
+            ),
+            None,
+        );
+
+        // Replay compares each exact location even when both are at the cut.
+        let mut at_sentinel = failure;
+        at_sentinel.reported_location = cut.sentinel();
+        at_sentinel.recovery_location = cut.sentinel();
+        let mut at_eof = at_sentinel.clone();
+        assert!(continuation_replay_failure_matches(
+            &at_eof,
+            &at_sentinel,
+            cut
+        ));
+        at_eof.reported_location = cut.eof();
+        assert!(!continuation_replay_failure_matches(
+            &at_eof,
+            &at_sentinel,
+            cut
+        ));
+        at_eof.reported_location = cut.sentinel();
+        at_eof.recovery_location = cut.eof();
+        assert!(!continuation_replay_failure_matches(
+            &at_eof,
+            &at_sentinel,
+            cut
+        ));
     }
 
     #[requires(true)]
@@ -7305,7 +7414,7 @@ mod tests {
                             .map(|directive| format!("{directive:?}"))
                             .collect::<Vec<_>>();
                     (
-                        failure.furthest_start,
+                        failure.recovery_location,
                         order_ranked_frame_ranks(&failure.frame_ranks),
                         directives,
                     )
@@ -9315,13 +9424,13 @@ mod tests {
                 "the syntax cut must follow mukti immediately before the current lo seed",
             );
             tokens.push(expected_continuation_sentinel(cut_byte));
-            let sentinel_index = TokenLocation::at_index(tokens.len() - 1, tokens.len());
+            let cut = CompletionCut::new(tokens.len());
 
             let started = Instant::now();
             let tracked_attempt = generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
                 &options,
-                sentinel_index,
+                cut,
                 None,
             );
             let data!(
@@ -9342,7 +9451,7 @@ mod tests {
                 &options,
                 failure,
                 trace,
-                Some(sentinel_index),
+                Some(cut),
                 None,
             );
             let elapsed = started.elapsed();

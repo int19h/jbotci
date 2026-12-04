@@ -3614,13 +3614,26 @@ mod tests {
         // continuations over the recovered segmentation, which keeps the
         // Cmevla seed as a word. Recovery over the resulting failure must
         // see the strict parse's exact-site checkpoints.
-        for source in ["mi klama le bar", "mí klama le bar"] {
+        let [unaccented, accented] = ["mi klama le bar", "mí klama le bar"].map(|source| {
             let segmentation = jbotci_morphology::segment_words_with_modifiers_recovered(source);
             let words = segmentation.into_data().words;
             let expectations = expected_continuations(&words, &ParseOptions::default())
                 .expect("complete grammar query");
-            assert!(!expectations.is_empty(), "{source}");
-        }
+            for token in [
+                new!(SyntaxExpectedToken::WordCategory(
+                    SyntaxWordCategory::ProSumti
+                )),
+                new!(SyntaxExpectedToken::Cmavo(Cmavo::Vau)),
+                new!(SyntaxExpectedToken::Cmavo(Cmavo::I)),
+            ] {
+                assert!(
+                    contains_expected_token(&expectations, &token),
+                    "{source}: {token:?}"
+                );
+            }
+            expectations
+        });
+        assert_eq!(unaccented, accented);
     }
 
     #[requires(true)]

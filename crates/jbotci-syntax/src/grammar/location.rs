@@ -35,6 +35,49 @@ impl TokenLocation {
     }
 }
 
+/// The two parser locations associated with one completion request.
+#[invariant(sentinel.as_index().checked_add(1) == Some(eof.as_index()))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CompletionCut {
+    sentinel: TokenLocation,
+    eof: TokenLocation,
+}
+
+impl CompletionCut {
+    #[requires(token_count > 0)]
+    #[ensures(ret.eof() == TokenLocation::eof(token_count))]
+    pub(super) fn new(token_count: usize) -> Self {
+        bityzba::new!(CompletionCut {
+            sentinel: TokenLocation::at_index(token_count - 1, token_count),
+            eof: TokenLocation::eof(token_count),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.sentinel)]
+    pub(super) fn sentinel(self) -> TokenLocation {
+        self.sentinel
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.eof)]
+    pub(super) fn eof(self) -> TokenLocation {
+        self.eof
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (at == self.sentinel))]
+    pub(super) fn is_sentinel_token(self, at: TokenLocation) -> bool {
+        at == self.sentinel
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (at == self.sentinel || at == self.eof))]
+    pub(super) fn contains(self, at: TokenLocation) -> bool {
+        self.is_sentinel_token(at) || at == self.eof
+    }
+}
+
 #[invariant(!rule.is_empty())]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RuleInstance {
