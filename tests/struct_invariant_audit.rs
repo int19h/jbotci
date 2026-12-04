@@ -2076,6 +2076,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "heterogeneous node arena accepts every parser node admitted by its erased trait bound",
     ),
     (
+        "crates/jbotci-morphology/src/tree.rs:WordSource",
+        "The current span can move when the caller remaps offsets. The original dialect span stays fixed.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:Case",
         "The regression tests compare the expected spans and locations for each case with the parser output.",
     ),

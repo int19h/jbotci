@@ -1,46 +1,130 @@
 //! Morphology parse tree model.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, requires};
 use jbotci_source::SourceSpan;
+use jbotci_tree::pretty_debug::{PrettyDebug, PrettyDebugWriter};
 use jbotci_tree::tree_model;
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
 use crate::{Cmavo, Phonemes, Selmaho};
 
+/// A word span with the original source span of its dialect expansion, if any.
+#[invariant(true)]
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WordSource {
+    span: Arc<SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dialect_origin: Option<Arc<SourceSpan>>,
+}
+
+impl WordSource {
+    #[requires(true)]
+    #[ensures(ret.dialect_origin().is_none())]
+    pub(crate) fn original(span: SourceSpan) -> Self {
+        Self {
+            span: Arc::new(span),
+            dialect_origin: None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.span() == self.span() && ret.dialect_origin() == Some(self.span()))]
+    pub(crate) fn expanded(&self) -> Self {
+        Self {
+            span: Arc::clone(&self.span),
+            dialect_origin: Some(Arc::clone(&self.span)),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.dialect_origin() == old(self.dialect_origin.clone()).as_deref())]
+    pub(crate) fn with_span(self, span: SourceSpan) -> Self {
+        Self {
+            span: Arc::new(span),
+            dialect_origin: self.dialect_origin,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn span(&self) -> &SourceSpan {
+        &self.span
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn dialect_origin(&self) -> Option<&SourceSpan> {
+        self.dialect_origin.as_deref()
+    }
+}
+
+impl fmt::Debug for WordSource {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.span.fmt(formatter)
+    }
+}
+
+#[bityzba::contract_trait]
+impl PrettyDebug for WordSource {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
+        self.span.fmt_pretty(out)
+    }
+}
+
+// A remapped word compares with the same word read at its new location.
+impl PartialEq for WordSource {
+    #[requires(true)]
+    #[ensures(ret == (self.span() == other.span()))]
+    fn eq(&self, other: &Self) -> bool {
+        self.span == other.span
+    }
+}
+
+impl Eq for WordSource {}
+
 tree_model! {
     #![tree_pretty_debug]
 
-    #[invariant(::Cmavo => span.char_len() > 0)]
-    #[invariant(::Gismu => span.char_len() > 0)]
-    #[invariant(::Lujvo => span.char_len() > 0)]
-    #[invariant(::Fuhivla => span.char_len() > 0)]
-    #[invariant(::Cmevla => span.char_len() > 0)]
+    #[invariant(::Cmavo => span.span().char_len() > 0)]
+    #[invariant(::Gismu => span.span().char_len() > 0)]
+    #[invariant(::Lujvo => span.span().char_len() > 0)]
+    #[invariant(::Fuhivla => span.span().char_len() > 0)]
+    #[invariant(::Cmevla => span.span().char_len() > 0)]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Word {
         Cmavo {
             phonemes: Phonemes,
-            span: Arc<SourceSpan>,
+            #[serde(flatten)]
+            span: WordSource,
         },
         Gismu {
             phonemes: Phonemes,
-            span: Arc<SourceSpan>,
+            #[serde(flatten)]
+            span: WordSource,
         },
         Lujvo {
             #[tree_child(primary)]
             parts: Vec1<LujvoPart>,
-            span: Arc<SourceSpan>,
+            #[serde(flatten)]
+            span: WordSource,
         },
         Fuhivla {
             phonemes: Phonemes,
-            span: Arc<SourceSpan>,
+            #[serde(flatten)]
+            span: WordSource,
         },
         Cmevla {
             phonemes: Phonemes,
-            span: Arc<SourceSpan>,
+            #[serde(flatten)]
+            span: WordSource,
         },
     }
 
