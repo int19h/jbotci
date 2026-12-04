@@ -23,6 +23,7 @@ SCANNER_ASSETS = {
     "aarch64": ("arm64", "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"),
 }
 CARGO_LOCKFILE_PATHSPEC = ("Cargo.lock", ":(glob)**/Cargo.lock")
+EXCEPTION_FILE = Path("osv-scanner.toml")
 ISSUE_MARKER = "<!-- jbotci-cargo-advisories -->"
 ISSUE_TITLE = "Review Cargo advisories from the daily scan"
 
@@ -319,13 +320,12 @@ def main() -> int:
         if args.command == "publish":
             publish(args.directory, incomplete=args.incomplete, failed=args.failed)
             return 0
-        exception_file = Path("osv-scanner.toml")
         lockfiles = cargo_lockfiles()
         if args.command == "scan":
             args.directory.mkdir(parents=True, exist_ok=True)
-            scan(install_scanner(args.directory), args.directory, lockfiles, exception_file)
+            scan(install_scanner(args.directory), args.directory, lockfiles, EXCEPTION_FILE)
             return 0
-        return check(args.directory, lockfiles, exception_file, datetime.now(timezone.utc).date(), daily=args.daily)
+        return check(args.directory, lockfiles, EXCEPTION_FILE, datetime.now(timezone.utc).date(), daily=args.daily)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cargo advisory run failed: {error}", file=sys.stderr)
         return 2
