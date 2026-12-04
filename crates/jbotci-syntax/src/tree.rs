@@ -14,16 +14,14 @@ use std::{
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
 use jbotci_tree::FieldRef;
-use jbotci_tree::pretty_debug::{NamedField, PrettyDebug, PrettyDebugWriter};
+use jbotci_tree::pretty_debug::{PrettyDebug, PrettyDebugWriter};
 use serde::ser::{SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
-// Derive from the original variant fields before bityzba wraps the enum.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::MissingRequiredField => span.is_empty() && !expected.is_empty())]
 #[expensive_invariant(::SkippedTokens => syntax_recovery_tokens_have_ordered_source_attribution(tokens))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SyntaxRecoveryItem {
     /// Tokens skipped while recovering, in parser-stream order.
@@ -238,6 +236,28 @@ mod source_attribution_tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn with_indicators_derive_matches_debug() {
+        use jbotci_tree::pretty_debug::RawDebug;
+
+        let bare = WithIndicators::bare(25usize);
+        let emphasized = WithIndicators::emphasized(word_with_span("ba'e", None, 0, 4), 25usize);
+        let indicated = WithIndicators::with_indicator(
+            emphasized.clone(),
+            word_with_span("ui", None, 5, 7),
+            Some(word_with_span("nai", None, 8, 11)),
+        );
+        for value in [bare, emphasized, indicated] {
+            let mut actual = String::new();
+            RawDebug(&value)
+                .write(&mut actual)
+                .expect("write to string");
+            assert_eq!(actual, format!("{value:#?}"));
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn empty_stream_is_vacuously_ordered() {
         assert!(TokenSourceAttributionOrder::new().is_ordered());
     }
@@ -379,7 +399,7 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
         && crate::is_indicator_word(indicator)
         && nai_bahe.iter().all(is_bahe_modifier_word)
         && nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(jbotci_tree::PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WithIndicators<T> {
     Plain(T),
     Emphasized {
@@ -453,6 +473,8 @@ impl<T> WithIndicators<T> {
     }
 }
 
+// Match derived Debug with a bound on T. A bound on the recursive field
+// type would require WithIndicators<T> to implement Debug first.
 impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
     #[requires(true)]
     #[ensures(true)]
@@ -486,70 +508,6 @@ impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
                 .field("nai", nai)
                 .finish(),
         }
-    }
-}
-
-// Match the custom Debug layout for this recursive wrapper.
-#[::bityzba::contract_trait]
-impl<T: PrettyDebug> PrettyDebug for WithIndicators<T> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        jbotci_tree::with_tree_stack(|| match self.as_data() {
-            data!(WithIndicators::Plain(value)) => out.tuple("Plain", &[value]),
-            data!(WithIndicators::Emphasized {
-                bahe,
-                extra_bahe,
-                word_like
-            }) => out.record(
-                "Emphasized",
-                &[
-                    new!(NamedField {
-                        name: "bahe",
-                        value: bahe,
-                    }),
-                    new!(NamedField {
-                        name: "extra_bahe",
-                        value: extra_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "word_like",
-                        value: word_like,
-                    }),
-                ],
-            ),
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai
-            }) => out.record(
-                "WithIndicator",
-                &[
-                    new!(NamedField {
-                        name: "base",
-                        value: base,
-                    }),
-                    new!(NamedField {
-                        name: "indicator_bahe",
-                        value: indicator_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "indicator",
-                        value: indicator,
-                    }),
-                    new!(NamedField {
-                        name: "nai_bahe",
-                        value: nai_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "nai",
-                        value: nai,
-                    }),
-                ],
-            ),
-        })
     }
 }
 

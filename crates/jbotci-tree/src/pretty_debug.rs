@@ -4,6 +4,7 @@
 //! The writer sends indentation straight to the destination at each line.
 
 use std::fmt::{self, Write};
+use std::io;
 use std::sync::Arc;
 
 #[allow(unused_imports)]
@@ -17,22 +18,39 @@ pub trait PrettyDebug: fmt::Debug {
     fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result;
 }
 
-/// Use the generated writer for alternate Debug. Keep compact Debug delegated.
+/// Write the same text as `{:#?}` without a formatting string.
+///
+/// For compact output or format flags, use the value's native `Debug`.
 #[invariant(true)]
+#[allow(missing_debug_implementations)]
 pub struct RawDebug<'a, T: ?Sized>(pub &'a T);
 
-impl<T: PrettyDebug + ?Sized> fmt::Debug for RawDebug<'_, T> {
+impl<T: PrettyDebug + ?Sized> RawDebug<'_, T> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write(&self, output: &mut dyn fmt::Write) -> fmt::Result {
+        self.0.fmt_pretty(&mut PrettyDebugWriter {
+            output,
+            indent: String::new(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write_io(&self, output: &mut dyn io::Write) -> io::Result<()> {
+        // write_fmt keeps the original I/O error if a write fails.
+        write!(output, "{}", IoDebug(self))
+    }
+}
+
+#[invariant(true)]
+struct IoDebug<'a, T: ?Sized>(&'a RawDebug<'a, T>);
+
+impl<T: PrettyDebug + ?Sized> fmt::Display for IoDebug<'_, T> {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if formatter.alternate() {
-            self.0.fmt_pretty(&mut PrettyDebugWriter {
-                output: formatter,
-                indent: String::new(),
-            })
-        } else {
-            fmt::Debug::fmt(self.0, formatter)
-        }
+        self.0.write(formatter)
     }
 }
 

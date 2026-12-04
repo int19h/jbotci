@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::{
     Attribute, Expr, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Generics, Ident, ItemEnum,
     ItemStruct, Path, Type, TypePath, Variant, Visibility, parse::Parser, spanned::Spanned, visit,
@@ -84,7 +85,7 @@ fn generate_struct(
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
     let generics = &item.generics;
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
     let error_ident = shape.error_ident.clone();
@@ -114,7 +115,12 @@ fn generate_struct(
     let data_fields = fields.named.iter().collect::<Vec<_>>();
     let state_idents = field_idents
         .iter()
-        .map(|ident| format_ident!("Bityzba{}State", snake_to_upper_camel(&ident.to_string())))
+        .map(|ident| {
+            format_ident!(
+                "Bityzba{}State",
+                snake_to_upper_camel(&ident.unraw().to_string())
+            )
+        })
         .collect::<Vec<_>>();
     let type_args = generic_arguments(generics);
     let all_unset_states = field_idents
@@ -411,7 +417,7 @@ fn generate_tuple_newtype_struct(
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
     let generics = &item.generics;
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
     let error_ident = shape.error_ident.clone();
@@ -549,7 +555,7 @@ fn generate_enum(
     item: ItemEnum,
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
     let error_ident = shape.error_ident.clone();
@@ -689,7 +695,12 @@ fn collect_type_option_errors(attrs: &mut Vec<Attribute>) -> Vec<TokenStream> {
 fn generated_builder_field_name_errors(field_idents: &[Ident]) -> Vec<TokenStream> {
     field_idents
         .iter()
-        .filter(|ident| matches!(ident.to_string().as_str(), "build" | "from_data" | "new"))
+        .filter(|ident| {
+            matches!(
+                ident.unraw().to_string().as_str(),
+                "build" | "from_data" | "new"
+            )
+        })
         .map(|ident| {
             syn::Error::new_spanned(
                 ident,
@@ -1195,9 +1206,24 @@ impl TypeShape {
         let mut attrs = self.docs.clone();
         if !self.derive_traits.is_empty() {
             let traits = &self.derive_traits;
+            attrs.push(syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]));
+            attrs.push(syn::parse_quote!(#[bityzba_wrapper]));
             attrs.push(syn::parse_quote!(#[derive(#(#traits),*)]));
         }
         attrs
+    }
+
+    fn data_attrs(&self, mut attrs: Vec<Attribute>) -> Vec<Attribute> {
+        if self.derive_traits.is_empty() {
+            return attrs;
+        }
+        let wrapper = &self.wrapper_ident;
+        let mut with_metadata = vec![
+            syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]),
+            syn::parse_quote!(#[bityzba_data_for(#wrapper)]),
+        ];
+        with_metadata.append(&mut attrs);
+        with_metadata
     }
 
     fn struct_debug_impl(&self, field_idents: &[Ident], field_types: &[syn::Type]) -> TokenStream {
@@ -1205,6 +1231,8 @@ impl TypeShape {
             return TokenStream::new();
         }
         let wrapper_ident = &self.wrapper_ident;
+        let name = wrapper_ident.unraw().to_string();
+        let field_names = field_idents.iter().map(|ident| ident.unraw().to_string());
         let mut generics = self.generics.clone();
         let (_, ty_generics, _) = self.generics.split_for_impl();
         let where_clause = generics.make_where_clause();
@@ -1218,9 +1246,9 @@ impl TypeShape {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
                 fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     let data = self.as_data();
-                    let mut debug = formatter.debug_struct(::std::stringify!(#wrapper_ident));
+                    let mut debug = formatter.debug_struct(#name);
                     #(
-                        debug.field(::std::stringify!(#field_idents), &data.#field_idents);
+                        debug.field(#field_names, &data.#field_idents);
                     )*
                     debug.finish()
                 }
@@ -1233,6 +1261,7 @@ impl TypeShape {
             return TokenStream::new();
         }
         let wrapper_ident = &self.wrapper_ident;
+        let name = wrapper_ident.unraw().to_string();
         let mut generics = self.generics.clone();
         let (_, ty_generics, _) = self.generics.split_for_impl();
         let where_clause = generics.make_where_clause();
@@ -1246,7 +1275,7 @@ impl TypeShape {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
                 fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     formatter
-                        .debug_tuple(::std::stringify!(#wrapper_ident))
+                        .debug_tuple(#name)
                         .field(&self.as_data().0)
                         .finish()
                 }
@@ -1271,10 +1300,11 @@ impl TypeShape {
         let mut field_types = Vec::new();
         for variant in variants {
             let variant_ident = &variant.ident;
+            let variant_name = variant_ident.unraw().to_string();
             match &variant.fields {
                 Fields::Unit => {
                     arms.push(quote! {
-                        #data_ident::#variant_ident => #formatter.write_str(::std::stringify!(#variant_ident))
+                        #data_ident::#variant_ident => #formatter.write_str(#variant_name)
                     });
                 }
                 Fields::Unnamed(fields) => {
@@ -1284,7 +1314,7 @@ impl TypeShape {
                     field_types.extend(fields.unnamed.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
                         #data_ident::#variant_ident(#(#binding_idents,)*) => {
-                            let mut #debug = #formatter.debug_tuple(::std::stringify!(#variant_ident));
+                            let mut #debug = #formatter.debug_tuple(#variant_name);
                             #(
                                 #debug.field(#binding_idents);
                             )*
@@ -1298,12 +1328,13 @@ impl TypeShape {
                         .iter()
                         .map(|field| field.ident.clone().expect("named field"))
                         .collect::<Vec<_>>();
+                    let field_names = field_idents.iter().map(|ident| ident.unraw().to_string());
                     field_types.extend(fields.named.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
                         #data_ident::#variant_ident { #(#field_idents,)* } => {
-                            let mut #debug = #formatter.debug_struct(::std::stringify!(#variant_ident));
+                            let mut #debug = #formatter.debug_struct(#variant_name);
                             #(
-                                #debug.field(::std::stringify!(#field_idents), #field_idents);
+                                #debug.field(#field_names, #field_idents);
                             )*
                             #debug.finish()
                         }

@@ -28,6 +28,9 @@ pub fn tree_model(input: TokenStream) -> TokenStream {
 }
 
 /// Generate pretty Debug from the declaration's original fields.
+///
+/// Put type invariant attributes before the derive. For a validated type, the
+/// derive implements `PrettyDebug` for that type using its original fields.
 #[requires(true)]
 #[ensures(true)]
 #[proc_macro_derive(PrettyDebug)]

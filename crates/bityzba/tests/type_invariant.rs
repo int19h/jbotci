@@ -150,6 +150,61 @@ fn invariant_wrapper_debug_matches_original_shape() {
 }
 
 #[test]
+fn invariant_wrapper_debug_normalizes_raw_identifiers() {
+    #[allow(dead_code, non_camel_case_types)]
+    mod native {
+        #[derive(Debug)]
+        pub(super) struct r#struct {
+            pub(super) r#type: usize,
+        }
+
+        #[derive(Debug)]
+        pub(super) enum Variants {
+            r#loop { r#type: usize },
+            r#const(usize),
+            r#move,
+        }
+    }
+
+    #[allow(non_camel_case_types)]
+    mod checked {
+        use super::invariant;
+
+        #[invariant(*r#type > 0)]
+        #[derive(Debug)]
+        pub(super) struct r#struct {
+            pub(super) r#type: usize,
+        }
+
+        #[invariant(::r#loop => *r#type > 0)]
+        #[invariant(::r#const(value) => *value > 0)]
+        #[derive(Debug)]
+        pub(super) enum Variants {
+            r#loop { r#type: usize },
+            r#const(usize),
+            r#move,
+        }
+    }
+
+    assert_eq!(
+        format!("{:#?}", new!(checked::r#struct { r#type: 15 })),
+        format!("{:#?}", native::r#struct { r#type: 15 }),
+    );
+    assert_eq!(
+        format!("{:#?}", new!(checked::Variants::r#loop { r#type: 15 })),
+        format!("{:#?}", native::Variants::r#loop { r#type: 15 }),
+    );
+    assert_eq!(
+        format!("{:#?}", new!(checked::Variants::r#const(15))),
+        format!("{:#?}", native::Variants::r#const(15)),
+    );
+    assert_eq!(
+        format!("{:#?}", new!(checked::Variants::r#move)),
+        format!("{:#?}", native::Variants::r#move),
+    );
+}
+
+#[test]
 fn rejects_invalid_struct_data() {
     let error = try_new!(Span {
         start: 3,

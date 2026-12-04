@@ -2192,6 +2192,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "A leaf borrows the writer prefix. Its line position can change independently.",
     ),
     (
+        "crates/jbotci-tree/src/pretty_debug.rs:IoDebug",
+        "The adapter borrows one raw debug value. It has no other state.",
+    ),
+    (
         "crates/jbotci-tree/src/pretty_debug.rs:PrettyDebugWriter",
         "The writer mutates its fields in place. The impl contracts enforce the indentation rule.",
     ),
@@ -2218,6 +2222,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree/src/view.rs:WithFreeModifiersView",
         "the generic value and modifier types constrain their values. The view adds no constraint between them",
+    ),
+    (
+        "crates/jbotci-tree/tests/pretty_debug.rs:struct",
+        "The fixture exercises raw identifiers on an ordinary struct. Any field value is valid.",
     ),
     (
         "crates/jbotci-tree/tests/syntax_view.rs:Child",
@@ -3031,6 +3039,7 @@ fn struct_name(line: &str) -> Option<&str> {
     while let Some(word) = words.next() {
         if word == "struct" {
             let name = words.next()?;
+            let name = name.strip_prefix("r#").unwrap_or(name);
             let end = name
                 .char_indices()
                 .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric()))

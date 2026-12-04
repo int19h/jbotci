@@ -11,6 +11,13 @@ mod implementation;
 use implementation::ContractMode;
 use proc_macro::TokenStream;
 
+/// Register the attributes that describe the two parts of an invariant type.
+#[doc(hidden)]
+#[proc_macro_derive(__TypeInvariant, attributes(bityzba_wrapper, bityzba_data_for))]
+pub fn type_invariant_metadata(_input: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Pre-conditions are checked before the function body is run.
 ///
 /// ## Example

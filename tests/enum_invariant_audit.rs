@@ -2856,6 +2856,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the slot marks a valid selection. The payload type constrains its value",
     ),
     (
+        "crates/jbotci-tree/tests/pretty_debug.rs:RawVariants::const",
+        "The fixture exercises a raw identifier on a tuple variant. Any field value is valid.",
+    ),
+    (
+        "crates/jbotci-tree/tests/pretty_debug.rs:RawVariants::loop",
+        "The fixture exercises a raw identifier on a named variant. Any field value is valid.",
+    ),
+    (
         "crates/jbotci-tree/tests/syntax_view.rs:Choice::Child",
         "the test child accepts every string. The enum adds no constraint",
     ),
@@ -3537,6 +3545,7 @@ fn placeholder_variant(attribute: &str) -> Option<&str> {
     let rest = invariant_attribute_arguments(attribute)?
         .trim_start()
         .strip_prefix("::")?;
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
     if !rest.trim_end().ends_with("=> true)]") {
         return None;
     }
