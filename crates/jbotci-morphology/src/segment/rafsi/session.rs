@@ -66,6 +66,12 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         })
     }
 
+    #[requires(true)]
+    #[ensures(ret.len() == self.phonemes.len())]
+    pub(super) fn nucleus_index(&self) -> Rc<NucleusIndex> {
+        self.cache.borrow().indexed_nuclei(self.phonemes)
+    }
+
     #[requires(std::ptr::eq(self.phonemes, context.phonemes))]
     #[ensures(true)]
     pub fn recognize(

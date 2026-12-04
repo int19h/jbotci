@@ -59,11 +59,13 @@ impl<'a> RafsiPlan<'a> {
             (RafsiDomain::DirectName, false) => RafsiUse::NameNonFinal,
             (RafsiDomain::Brivla, true) => RafsiUse::FinalCore,
             (RafsiDomain::Brivla, false) => {
+                let final_suffix = &self.phonemes[piece.hyphen_end..];
                 if index + 2 == self.pieces.len()
+                    && let [_, _, _] = final_suffix
                     && is_unaccented_short_final_rafsi_slice(
-                        self.phonemes,
-                        piece.hyphen_end,
-                        self.phonemes.len(),
+                        NucleusIndex::new(final_suffix).read(final_suffix),
+                        0,
+                        final_suffix.len(),
                     )
                 {
                     RafsiUse::StressedBeforeShortFinal

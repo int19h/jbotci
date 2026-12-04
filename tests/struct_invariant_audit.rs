@@ -1337,7 +1337,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-morphology/src/grammar.rs:SourceChar",
-        "source character pairs one char with its byte position",
+        "the segmenter constructor sets each byte position and comma run end",
     ),
     (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
@@ -1358,6 +1358,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment.rs:SyllableFlags",
         "one index stores two independent syllable flags, and every pair of bools is a valid result",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPath",
+        "any stress position can occur with or without the last diphthong consuming the next letter",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPaths",
+        "the array type fixes one path for each pair of lookahead decisions",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:CacheSlotAccount",
