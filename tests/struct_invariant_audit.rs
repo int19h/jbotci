@@ -668,6 +668,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test process owner reaps its child and joins its readers in Drop, so both states are valid",
     ),
     (
+        "apps/jbotci/tests/support/lsp_stdin.rs:StdinWriter",
+        "The writer is open, with its job sender and thread, or closed after the join. The process handle stays independent of that state.",
+    ),
+    (
         "apps/jbotci/tests/support/trace_registry.rs:TraceSample",
         "The sample can contain empty source text. The dialect parser reads any supplied dialect string.",
     ),

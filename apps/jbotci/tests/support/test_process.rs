@@ -11,7 +11,8 @@ use std::io;
 use std::process::{Child, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
@@ -26,7 +27,7 @@ pub(crate) struct TestProcess {
     readers: Vec<JoinHandle<()>>,
     /// Set only after `join` returns for the readers owned at cleanup.
     joined: Arc<AtomicBool>,
-    /// Set only after `wait` reaps the child.
+    /// Set only after a poll sees that the child has exited.
     reaped: Arc<AtomicBool>,
 }
 
@@ -76,12 +77,24 @@ impl TestProcess {
         Ok(status)
     }
 
+    /// Poll until the child exits or `deadline` passes.
+    ///
+    /// `Ok(None)` means the deadline passed and the child was still running.
+    /// The caller reports that miss.
+    /// Each sleep is the time left, and at most 20 ms.
     #[requires(true)]
-    #[ensures(true)]
-    pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.child.wait()?;
-        self.reaped.store(true, Ordering::SeqCst);
-        Ok(status)
+    #[ensures(!matches!(ret, Ok(Some(_))) || self.reaped.load(Ordering::SeqCst))]
+    pub(crate) fn wait_until(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(Some(status));
+            }
+            let Some(remaining) = jbotci_interrupt::remaining_before(Instant::now(), deadline)
+            else {
+                return Ok(None);
+            };
+            thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
     }
 
     /// Stop the child once and report a stop error.
