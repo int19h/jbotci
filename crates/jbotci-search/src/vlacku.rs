@@ -2622,7 +2622,6 @@ fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_m
 }
 
 #[derive(Debug, Clone)]
-#[invariant(true)]
 #[invariant(::Glob(_) => true)]
 #[invariant(::Regex(_) => true)]
 enum ExactPattern {
@@ -2656,7 +2655,6 @@ impl GlobPattern {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Literal(_) => true)]
 #[invariant(::Consonant => true)]
 #[invariant(::Vowel => true)]

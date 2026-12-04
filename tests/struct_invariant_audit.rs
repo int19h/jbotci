@@ -684,6 +684,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture intentionally contains accepted no-op markers",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:CheapTrueBesideExpensiveInvariant",
+        "contract scanner fixture keeps a cheap true invariant beside a real expensive invariant",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:ParserStatePattern",
+        "contract scanner fixture keeps a sole true invariant so a struct with no stronger contract stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainMarker",
         "bityzba fixture covers explicit no-op type markers",
     ),

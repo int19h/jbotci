@@ -19,7 +19,6 @@ use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Morphology { .. } => true)]
 #[invariant(::Interrupted => true)]
 #[invariant(::NoPronounceableWords { .. } => true)]
@@ -1521,7 +1520,6 @@ struct AlineFeatures {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Word { .. } => true)]
 #[invariant(::Text(_) => true)]
 enum IpaSurfaceChunk<'word> {

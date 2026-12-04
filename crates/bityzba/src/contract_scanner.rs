@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Span, TokenStream, TokenTree};
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
@@ -384,6 +385,15 @@ impl FileScanner {
     }
 
     fn scan_impl(&mut self, item: &ItemImpl) {
+        // Impl-block attributes are copied onto the type's methods. A
+        // whole-item true marker beside another marker of the same kind is
+        // redundant here, the same as on the type itself.
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "impl",
+            &impl_subject_name(&item.self_ty),
+            item.self_ty.span(),
+        );
         for impl_item in &item.items {
             if let ImplItem::Fn(method) = impl_item {
                 if item.trait_.is_none() {
@@ -504,12 +514,14 @@ impl FileScanner {
         }
     }
 
-    /// Reject a `true` marker that sits beside a real marker of the same
-    /// attribute. `requires` and `expensive_requires` are different kinds, and
-    /// the same split applies to `ensures`. A cheap `true` marker may sit
-    /// beside an expensive check. Variant arms are not part of this check:
-    /// `#[invariant(::Other => true)]` beside another variant's predicate is a
-    /// real per-variant decision.
+    /// Reject a whole-item `true` marker that sits beside another marker of the
+    /// same attribute. `requires` and `expensive_requires` are different kinds.
+    /// The same split applies to `ensures` and to `invariant`.
+    ///
+    /// A variant arm is not a whole-item marker. `#[invariant(::Other => true)]`
+    /// stays even when another arm has a real predicate. A whole-item
+    /// `#[invariant(true)]` does not stay beside those arms, or beside a real
+    /// whole-item predicate of the same kind.
     fn reject_redundant_true_markers(
         &mut self,
         attrs: &[Attribute],
@@ -531,11 +543,7 @@ impl FileScanner {
                     continue;
                 }
                 if attribute_is_true_marker(attr) {
-                    let line = attr.path().segments.last().map_or_else(
-                        || span.start().line,
-                        |segment| segment.ident.span().start().line,
-                    );
-                    true_lines.push(line);
+                    true_lines.push(attribute_line(attr, span));
                 } else {
                     real_markers += 1;
                 }
@@ -544,14 +552,46 @@ impl FileScanner {
                 continue;
             }
             for line in true_lines {
-                self.diagnostics.push(Diagnostic::new(
-                    self.path.clone(),
-                    line,
-                    format!("redundant bityzba `{kind}(true)` marker on {item_kind} `{item_name}`"),
-                    "remove this `true` marker because a real marker of the same kind already states the contract",
-                ));
+                self.push_redundant_true(kind, item_kind, item_name, line);
             }
         }
+
+        // Invariant names stay out of `KINDS`. `attribute_is_true_marker` also
+        // accepts `::Variant => true`, and that arm is a required per-variant
+        // decision. Only a whole-item `true` is redundant.
+        const INVARIANT_KINDS: &[&str] = &["invariant", "expensive_invariant"];
+        for kind in INVARIANT_KINDS {
+            let classes = attrs
+                .iter()
+                .filter(|attr| contract_attr_name(attr) == Some(*kind))
+                .map(|attr| (attr, classify_invariant_attribute(attr)))
+                .collect::<Vec<_>>();
+            let covered = classes
+                .iter()
+                .any(|(_, class)| class.whole_item_real || class.variant_arm);
+            if !covered {
+                continue;
+            }
+            for (attr, class) in classes {
+                if class.whole_item_true && !class.whole_item_real {
+                    self.push_redundant_true(
+                        kind,
+                        item_kind,
+                        item_name,
+                        attribute_line(attr, span),
+                    );
+                }
+            }
+        }
+    }
+
+    fn push_redundant_true(&mut self, kind: &str, item_kind: &str, item_name: &str, line: usize) {
+        self.diagnostics.push(Diagnostic::new(
+            self.path.clone(),
+            line,
+            format!("redundant bityzba `{kind}(true)` marker on {item_kind} `{item_name}`"),
+            "remove this `true` marker because another marker of the same kind already states the contract",
+        ));
     }
 }
 
@@ -605,6 +645,59 @@ fn attribute_is_true_marker(attr: &Attribute) -> bool {
         return false;
     };
     bityzba_contract_syntax::contract_attribute_is_true_marker(list.tokens.clone())
+}
+
+fn attribute_line(attr: &Attribute, fallback: Span) -> usize {
+    attr.path().segments.last().map_or_else(
+        || fallback.start().line,
+        |segment| segment.ident.span().start().line,
+    )
+}
+
+/// Whole-item and variant-arm parts of one invariant attribute.
+///
+/// A whole-item `true` is the literal predicate `true`, after the optional
+/// description is dropped. `::Variant => true` is a variant arm, never a
+/// whole-item marker.
+struct InvariantAttributeClass {
+    whole_item_true: bool,
+    whole_item_real: bool,
+    variant_arm: bool,
+}
+
+fn classify_invariant_attribute(attr: &Attribute) -> InvariantAttributeClass {
+    let mut class = InvariantAttributeClass {
+        whole_item_true: false,
+        whole_item_real: false,
+        variant_arm: false,
+    };
+    let syn::Meta::List(list) = &attr.meta else {
+        return class;
+    };
+    for segment in bityzba_contract_syntax::predicate_segments(list.tokens.clone()) {
+        if bityzba_contract_syntax::parse_variant_invariant_segment(segment.clone()).is_some() {
+            class.variant_arm = true;
+        } else if bityzba_contract_syntax::segment_is_true_marker(segment) {
+            class.whole_item_true = true;
+        } else {
+            class.whole_item_real = true;
+        }
+    }
+    class
+}
+
+fn impl_subject_name(ty: &Type) -> String {
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .unwrap_or_else(|| "impl".to_owned()),
+        Type::Group(group) => impl_subject_name(&group.elem),
+        Type::Paren(paren) => impl_subject_name(&paren.elem),
+        _ => "impl".to_owned(),
+    }
 }
 
 fn contract_attr_name(attr: &Attribute) -> Option<&'static str> {

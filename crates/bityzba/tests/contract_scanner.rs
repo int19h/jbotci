@@ -178,11 +178,42 @@ fn redundant_true_markers_are_rejected() {
         "src/lib.rs:119: redundant bityzba `requires(true)` marker on enum `RedundantEnum`"
     ));
     assert!(output.contains(
-        "remove this `true` marker because a real marker of the same kind already states the contract"
+        "src/lib.rs:131: redundant bityzba `expensive_invariant(true)` marker on impl `ParserStatePattern`"
     ));
+    assert!(output.contains(
+        "src/lib.rs:136: redundant bityzba `invariant(true)` marker on enum `RedundantGlobalEnum`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:144: redundant bityzba `invariant(true)` marker on enum `RedundantAllTrueGlobal`"
+    ));
+    assert!(output.contains(
+        "src/lib.rs:152: redundant bityzba `invariant(true)` marker on enum `QualifiedGlobalEnum`"
+    ));
+    assert_eq!(
+        output.matches("on enum `RedundantGlobalEnum`").count(),
+        1,
+        "a true variant arm is not a redundant whole-item marker: {output}"
+    );
+    assert_eq!(
+        output.matches("on enum `RedundantAllTrueGlobal`").count(),
+        1,
+        "all-true arms stay when the global marker is the redundant one: {output}"
+    );
+    assert!(output.contains(
+        "remove this `true` marker because another marker of the same kind already states the contract"
+    ));
+    assert!(!output.contains("src/lib.rs:125:"));
+    assert!(!output.contains("src/lib.rs:138:"));
+    assert!(!output.contains("src/lib.rs:145:"));
+    assert!(!output.contains("src/lib.rs:146:"));
     assert!(!output.contains("cheap_true_beside_expensive_requires"));
     assert!(!output.contains("cheap_true_beside_expensive_ensures"));
     assert!(!output.contains("sole_true_markers"));
     assert!(!output.contains("two_real_markers"));
     assert!(!output.contains("outer_with_nested"));
+    assert!(!output.contains("MixedArms"));
+    assert!(!output.contains("AllTrueArms"));
+    assert!(!output.contains("CheapTrueBesideExpensiveInvariant"));
+    assert!(!output.contains("ExpensiveTrueBesideCheapInvariant"));
+    assert!(!output.contains("CheapTrueImpl"));
 }

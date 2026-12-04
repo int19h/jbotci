@@ -15,7 +15,6 @@ pub enum LujvoFragmentKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::LojbanWord { .. } => true)]
 #[invariant(::VerbatimText { .. } => true)]
 enum DisplaySpan {

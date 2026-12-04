@@ -422,7 +422,6 @@ fn collect_atom_type(
     Ok(())
 }
 
-#[invariant(true)]
 #[invariant(::Atom(_) => true)]
 #[invariant(::Children(_) => true)]
 enum UnwrappedTreeType<'a> {

@@ -623,7 +623,6 @@ struct LcsScratch {
     current: Vec<usize>,
 }
 
-#[invariant(true)]
 #[invariant(::UnknownPreset { .. } => true)]
 #[invariant(::UnknownShape { .. } => true)]
 #[invariant(::UnknownCollisionScope { .. } => true)]

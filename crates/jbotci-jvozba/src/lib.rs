@@ -17,7 +17,6 @@ use jbotci_morphology::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +37,6 @@ impl From<JvozbaMode> for LujvoBuildMode {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Word(_) => true)]
 #[invariant(::DictionaryWord { .. } => true)]
 #[invariant(::FixedRafsi(_) => true)]
@@ -68,7 +66,6 @@ pub struct JvozbaSegment {
     pub text: String,
 }
 
-#[invariant(true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::Hyphen => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +75,6 @@ pub enum JvozbaSegmentKind {
     Hyphen,
 }
 
-#[invariant(true)]
 #[invariant(::RequiresAtLeastTwoInputs => true)]
 #[invariant(::FixedRafsiEmpty => true)]
 #[invariant(::InvalidCharacter { .. } => true)]
@@ -556,7 +552,6 @@ pub struct LujvoSegmentInfo<'a> {
 }
 
 /// The source chosen before the builder generates any candidate spellings.
-#[invariant(true)]
 #[invariant(::FixedRafsi(_) => true)]
 #[invariant(::UnlistedWord(_) => true)]
 #[invariant(::DictionaryWord(_) => true)]
@@ -599,7 +594,6 @@ fn typed_input_error(text: &str, error: &LookupPatternError) -> Option<JvozbaErr
 
 /// A borrowed input, or the source words of its decomposition, before
 /// expanded strings are allocated.
-#[invariant(true)]
 #[invariant(::Plain { .. } => true)]
 #[invariant(::Decomposed { sources } => sources.len() >= 2, "a decomposed input has a source for each of its two or more rafsi")]
 #[derive(Debug)]

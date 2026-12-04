@@ -174,7 +174,6 @@ pub struct ShortRafsiForm {
     pub shape: ShortRafsiShape,
 }
 
-#[invariant(true)]
 #[invariant(::Rafsi(text) => !text.is_empty())]
 #[invariant(::BrivlaCore(text) => !text.is_empty())]
 // `hyphen_for_build_part_pair` adds the hyphen after a stem with no test:

@@ -1000,7 +1000,6 @@ struct SyntaxRuleObservationNode {
     children: Vec<usize>,
 }
 
-#[invariant(true)]
 #[invariant(::Strict { .. } => true)]
 #[invariant(::Recovered { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1548,10 +1547,7 @@ pub(super) struct ParserState<'tokens> {
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
 #[invariant(self.recovery_trial.is_none() || self.recovery_checkpoint_collection.is_some())]
 #[invariant(self.continuation_sentinel_index.is_some() || self.continuation_diagnostic_candidates.is_empty())]
-#[expensive_invariant(
-    true,
-    "syntax memo keys are protected by ParserState's private mutation APIs"
-)]
+// syntax memo keys are protected by ParserState's private mutation APIs
 #[expensive_invariant(
     self.recovery_trial.as_ref().is_none_or(|trial| trial
         .abandoned_ranges

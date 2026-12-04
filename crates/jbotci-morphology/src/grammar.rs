@@ -169,7 +169,6 @@ struct RecoveryFailure {
     region: SourceSpan,
 }
 
-#[invariant(true)]
 #[invariant(::Word(_) => true)]
 #[invariant(::Fault(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,7 +382,6 @@ enum RegionFrame {
     PushedDrop,
 }
 
-#[invariant(true)]
 #[invariant(::Done(candidate) => candidate.as_ref().is_none_or(|word| word.end > 0 && !word.phonemes.is_empty()))]
 #[derive(Debug, Clone)]
 enum WordStartMemo {
@@ -3795,7 +3793,6 @@ mod candidate {
 pub(crate) use candidate::normalized_prefix_letter_counts;
 use candidate::{NormalizedCandidate, UnitBoundary};
 
-#[invariant(true)]
 #[invariant(::Cmavo(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SAMatchTag {

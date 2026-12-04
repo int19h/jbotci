@@ -18,7 +18,6 @@ use unicode_normalization::UnicodeNormalization;
 use crate::GimfihiError;
 
 /// What a base IPA segment snaps to in Lojban.
-#[invariant(true)]
 #[invariant(::Letters(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Snap {

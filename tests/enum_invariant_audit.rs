@@ -892,6 +892,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture must contain an accepted no-op marker",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:AllTrueArms::Left",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:AllTrueArms::Right",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MixedArms::Empty",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantAllTrueGlobal::Error",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantAllTrueGlobal::Valid",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantGlobalEnum::Empty",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainChoice::Named",
         "bityzba fixture covers plain enum arm marker behavior",
     ),

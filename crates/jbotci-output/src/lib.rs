@@ -99,7 +99,6 @@ pub struct BracketSourceRange {
     pub byte_end: usize,
 }
 
-#[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Span { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +149,6 @@ impl BracketSourceFragmentRole {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Diagnostic(..) => true)]
 #[invariant(::Json(..) => true)]
 #[invariant(::Ipa(..) => true)]

@@ -332,7 +332,6 @@ pub struct ImportedDictionaryUser {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-#[invariant(true)]
 #[invariant(::Text(..) => true)]
 #[invariant(::List(..) => true)]
 enum RafsiField {
@@ -350,7 +349,6 @@ enum RafsiField {
 /// any *other* unknown type still fails the import, as a new word class must
 /// be classified consciously in [`WordType`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Word(..) => true)]
 #[invariant(::Wiki => true)]
 enum LensiskuRowKind {
@@ -416,7 +414,6 @@ fn discard_universal_short_rafsi(word: &str, word_type: WordType, forms: &mut Ve
 
 /// Lensisku import error.
 #[derive(Debug, Error)]
-#[invariant(true)]
 #[invariant(::Json(..) => true)]
 #[invariant(::NonWordRowWithWordData { .. } => true)]
 #[invariant(::RafsiStandingMismatch { .. } => true)]

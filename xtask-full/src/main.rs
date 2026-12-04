@@ -211,7 +211,6 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-#[invariant(true)]
 #[invariant(::FixtureCheck => true)]
 #[invariant(::FixtureImport(..) => true)]
 #[invariant(::FixtureList(..) => true)]
@@ -458,7 +457,6 @@ struct SyntaxParserBenchmarkArgs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[invariant(true)]
 #[invariant(::Generated => true)]
 enum SyntaxParserBenchmarkParser {
     Generated,
@@ -1099,7 +1097,6 @@ struct RenderDockerRunArgs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[invariant(true)]
 #[invariant(::Auto => true)]
 #[invariant(::Docker => true)]
 #[invariant(::Podman => true)]
@@ -1110,7 +1107,6 @@ enum ContainerEngineArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Docker => true)]
 #[invariant(::Podman => true)]
 enum ContainerEngine {
@@ -1426,7 +1422,6 @@ struct WikiSnapshotPlan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::RecentChanges => true)]
 #[invariant(::FullReconcile => true)]
 enum WikiSnapshotPlanSource {

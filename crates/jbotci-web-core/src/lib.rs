@@ -281,7 +281,6 @@ pub struct GentufaWebExportRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Blank => true)]
 #[invariant(::Success(_) => true)]
 #[invariant(::Error(_) => true)]
@@ -347,7 +346,6 @@ impl Default for WebFeatureAvailability {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
-#[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Span { .. } => true)]
 pub enum GentufaBracketFragment {
@@ -444,7 +442,6 @@ pub struct ReferenceTooltipRow {
     pub target_text: String,
 }
 
-#[invariant(true)]
 #[invariant(::Text(text) => !text.is_empty())]
 #[invariant(::WordRef { label, href, .. } => !label.is_empty() && !href.is_empty())]
 #[invariant(::Math(math) => !math.source.is_empty())]
@@ -507,7 +504,6 @@ pub struct GentufaCell {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Dialect(_) => true)]
 #[invariant(::Interrupted => true)]
 pub enum GentufaWebError {
@@ -751,7 +747,6 @@ pub fn parse_gentufa_for_web_with_limits(
     Ok(result)
 }
 /// Why web syntax preparation stopped before a renderable analysis.
-#[invariant(true)]
 #[invariant(::Interrupted => true)]
 #[invariant(::Failed(_) => true)]
 #[derive(Debug)]
@@ -1940,7 +1935,6 @@ pub fn run_web_compute_request(
     }
 }
 
-#[invariant(true)]
 #[invariant(::Meaning => true)]
 #[invariant(::Word => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1990,7 +1984,6 @@ impl CuktaSearchTarget {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Section { .. } => true)]
 #[invariant(::Index => true)]
 #[invariant(::Search(_) => true)]
@@ -2136,7 +2129,6 @@ pub struct CuktaSemanticSearchHit {
     pub score: f32,
 }
 
-#[invariant(true)]
 #[invariant(::Section { .. } => true)]
 #[invariant(::Index { .. } => true)]
 #[invariant(::Search { .. } => true)]
@@ -2179,7 +2171,6 @@ pub struct CuktaPageData {
     pub page_kind: CuktaPageKind,
 }
 
-#[invariant(true)]
 #[invariant(::Word => true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::Sound => true)]
@@ -2398,7 +2389,6 @@ pub struct GimfihiWebResult {
     pub errors: Vec<String>,
 }
 
-#[invariant(true)]
 #[invariant(::Gentufa(_) => true)]
 #[invariant(::Cukta(_) => true)]
 #[invariant(::Vlacku(_) => true)]
@@ -2535,7 +2525,6 @@ pub struct VlackuSemanticSearchHit {
     pub score: f32,
 }
 
-#[invariant(true)]
 #[invariant(::GentufaPage { .. } => true)]
 #[invariant(::CuktaPage { .. } => true)]
 #[invariant(::CuktaSemanticPage { .. } => true)]
@@ -2592,7 +2581,6 @@ pub enum WebComputeRequest {
     },
 }
 
-#[invariant(true)]
 #[invariant(::GentufaPage { .. } => true)]
 #[invariant(::CuktaPage { .. } => true)]
 #[invariant(::VlackuPage { .. } => true)]
@@ -2782,7 +2770,6 @@ pub struct VlackuWebCard {
     pub can_add_to_jvozba: bool,
 }
 
-#[invariant(true)]
 #[invariant(::Hidden => true)]
 #[invariant(::Known(_) => true)]
 #[invariant(::Unknown => true)]
@@ -2794,7 +2781,6 @@ pub enum VlackuVoteDisplay {
     Unknown,
 }
 
-#[invariant(true)]
 #[invariant(::Text(text) => !text.is_empty())]
 #[invariant(::WordRef { label, href, .. } => !label.is_empty() && !href.is_empty())]
 #[invariant(::Math(math) => !math.source.is_empty())]
@@ -2890,7 +2876,6 @@ struct VlackuWordTypeOptionTemplate {
     count: usize,
 }
 
-#[invariant(true)]
 #[invariant(::Cmavo => true)]
 #[invariant(::Cmevla => true)]
 #[invariant(::Brivla => true)]
@@ -2926,7 +2911,6 @@ pub struct VlackuDictionaryCountNode {
     pub children: Vec<VlackuDictionaryCountNode>,
 }
 
-#[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2948,7 +2932,6 @@ pub struct VlackuJvozbaItem {
     pub indent_level: usize,
 }
 
-#[invariant(true)]
 #[invariant(::Word => true)]
 #[invariant(::FixedRafsi => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2958,7 +2941,6 @@ pub enum VlackuJvozbaItemKind {
     FixedRafsi,
 }
 
-#[invariant(true)]
 #[invariant(::Empty => true)]
 #[invariant(::NeedsMore => true)]
 #[invariant(::Success { .. } => true)]
@@ -2986,7 +2968,6 @@ pub struct VlackuJvozbaSegment {
     pub tone: VlackuJvozbaSegmentTone,
 }
 
-#[invariant(true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::Hyphen => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2996,7 +2977,6 @@ pub enum VlackuJvozbaSegmentKind {
     Hyphen,
 }
 
-#[invariant(true)]
 #[invariant(::RafsiA => true)]
 #[invariant(::RafsiB => true)]
 #[invariant(::Hyphen => true)]

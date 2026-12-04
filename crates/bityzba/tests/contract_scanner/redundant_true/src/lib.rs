@@ -121,3 +121,66 @@ impl RedundantTrait for Holder {
 enum RedundantEnum {
     Empty,
 }
+
+#[invariant(true)]
+struct ParserStatePattern {
+    value: u32,
+    flag: bool,
+}
+
+#[expensive_invariant(true, "memo keys stay private")]
+#[expensive_invariant(self.value > 0)]
+#[expensive_invariant(self.flag || self.value > 0)]
+impl ParserStatePattern {}
+
+#[invariant(true)]
+#[invariant(::Real(value) => value > 0)]
+#[invariant(::Empty => true)]
+enum RedundantGlobalEnum {
+    Real(u32),
+    Empty,
+}
+
+#[invariant(true)]
+#[invariant(::Valid(_) => true)]
+#[invariant(::Error(_) => true)]
+enum RedundantAllTrueGlobal {
+    Valid(u32),
+    Error(u32),
+}
+
+#[bityzba::invariant(true)]
+#[invariant(::Item(value) => value > 0)]
+enum QualifiedGlobalEnum {
+    Item(u32),
+}
+
+#[invariant(::Real(value) => value > 0)]
+#[invariant(::Empty => true)]
+enum MixedArms {
+    Real(u32),
+    Empty,
+}
+
+#[invariant(::Left(_) => true)]
+#[invariant(::Right(_) => true)]
+enum AllTrueArms {
+    Left(u32),
+    Right(u32),
+}
+
+#[invariant(true)]
+#[expensive_invariant(value > 0)]
+struct CheapTrueBesideExpensiveInvariant {
+    value: u32,
+}
+
+#[expensive_invariant(true)]
+#[invariant(value > 0)]
+struct ExpensiveTrueBesideCheapInvariant {
+    value: u32,
+}
+
+#[invariant(true)]
+#[expensive_invariant(self.value > 0)]
+impl CheapTrueImpl {}

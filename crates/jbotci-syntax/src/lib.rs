@@ -789,7 +789,6 @@ impl ParseOptions {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Parse => true)]
 #[invariant(::Interrupted => true)]
 pub enum SyntaxError {
