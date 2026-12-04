@@ -2092,11 +2092,12 @@ fn validate_raw_indent(indent: Option<Indentation>) -> Result<()> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
-fn write_debug_output<W: Write, T: std::fmt::Debug>(
+fn write_debug_output<W: Write, T: jbotci_tree::pretty_debug::PrettyDebug + ?Sized>(
     stdout: &mut W,
     value: &T,
     indent: Option<Indentation>,
 ) -> Result<()> {
+    let value = jbotci_tree::pretty_debug::RawDebug(value);
     if indent == Some(Indentation::compact()) {
         writeln!(stdout, "{value:?}")?;
     } else {
