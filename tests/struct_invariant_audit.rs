@@ -1408,6 +1408,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "render options are independent flags with no cross-field invariant",
     ),
     (
+        "crates/jbotci-output/src/recovered.rs:DebugWriteCount",
+        "The test counts writes and bytes as they arrive. A write can contain any number of bytes.",
+    ),
+    (
         "crates/jbotci-output/src/recovered.rs:RecoveredBracketBuilder",
         "mutable visitor state is governed by enter and exit method contracts during traversal",
     ),
@@ -2170,6 +2174,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-tree-macros/src/view.rs:FieldView",
         "syntax fragments hold the projected type and both source expressions. The compiler constrains the generated code",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:DebugField",
+        "A field can wrap any printable value, with or without a label.",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:IndentLeaf",
+        "A leaf borrows the writer prefix. Its line position can change independently.",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:PrettyDebugWriter",
+        "The writer starts with an empty prefix. Each group appends four spaces and restores the prefix when it exits.",
+    ),
+    (
+        "crates/jbotci-tree/src/pretty_debug.rs:RawDebug",
+        "The wrapper borrows a value. The value type defines all constraints.",
     ),
     (
         "crates/jbotci-tree/src/view.rs:ChainView",
