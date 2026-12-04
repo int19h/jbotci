@@ -17,8 +17,10 @@ raw = '{"frames":[{"index":0,"node":{"offset":8,"length":5},"kind":"tanru-unit",
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥28) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥28) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   ParagraphStatementSequence @[3‥28) {
     SelbriSimpleBridiTail @[3‥24) {
       selbri: TaggedSelbri @[3‥13) {

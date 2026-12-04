@@ -36,17 +36,17 @@ Text @[0‥22) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  ParagraphStatement @[6‥22) {
-    i: WithIndicator @[6‥10) {
+  leading_i_statements: [
+    WithIndicator @[6‥10) {
       Cmavo @[6‥7) "i",
       indicator: Cmavo @[8‥10) "xu",
     },
-    TanruSelbri @[11‥22) {
-      first_selbri: Gismu @[11‥16) "dráta",
-      additional_selbri: [
-        Gismu @[17‥22) "kágni",
-      ],
-    },
+  ],
+  TanruSelbri @[11‥22) {
+    first_selbri: Gismu @[11‥16) "dráta",
+    additional_selbri: [
+      Gismu @[17‥22) "kágni",
+    ],
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je'e\",\"span\":[0,4]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[6,7]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"xu\",\"span\":[8,10]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"dráta\",\"span\":[11,16]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kágni\",\"span\":[17,22]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}"

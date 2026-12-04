@@ -47,12 +47,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥81) {
-  i: Cmavo @[1‥2) "i",
-  free_modifiers: [
-    VocativeFreeModifier @[3‥12) {
-      vocative_markers: Cmavo @[3‥6) "doĭ",
-      sumti: Gismu @[7‥12) "játna",
+Text @[1‥81) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥12) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        VocativeFreeModifier @[3‥12) {
+          vocative_markers: Cmavo @[3‥6) "doĭ",
+          sumti: Gismu @[7‥12) "játna",
+        },
+      ],
     },
   ],
   ParagraphStatementSequence @[13‥81) {

@@ -42,42 +42,42 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥65) {
-  ParagraphStatement @[1‥7) {
-    i: Cmavo @[1‥2) "i",
-    free_modifiers: [
-      Cmavo @[3‥7) "co'o",
-    ],
-  },
-  ParagraphStatement @[9‥65) {
-    i: Cmavo @[9‥10) "i",
-    BridiWithLeadingTerms @[11‥65) {
-      leading_terms: [
-        Cmavo @[11‥13) "mi",
+Text @[1‥65) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥7) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        Cmavo @[3‥7) "co'o",
       ],
-      bridi_tail: SelbriSimpleBridiTail @[14‥65) {
-        selbri: TaggedSelbri @[14‥22) {
-          tense_modal: [
-            Cmavo @[14‥16) "ca",
-          ],
-          inner_selbri: Gismu @[17‥22) "víska",
-        },
-        terms: [
-          WithIndicator @[23‥65) {
-            WithIndicator @[23‥61) {
-              DelimitedNonLojbanQuote @[23‥53) {
-                zoi: Cmavo @[23‥27) "la'o",
-                opening_delimiter: Cmavo @[28‥30) "gy",
-                quoted_text: Verbatim @[32‥50) "Mothman Prophecies",
-                closing_delimiter: Cmavo @[51‥53) "gy",
-              },
-              indicator: Cmavo @[56‥58) "ŭu",
-              nai: Cmavo @[58‥61) "naĭ",
-            },
-            indicator: Cmavo @[61‥65) "se'i",
-          },
+    },
+    Cmavo @[9‥10) "i",
+  ],
+  BridiWithLeadingTerms @[11‥65) {
+    leading_terms: [
+      Cmavo @[11‥13) "mi",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[14‥65) {
+      selbri: TaggedSelbri @[14‥22) {
+        tense_modal: [
+          Cmavo @[14‥16) "ca",
         ],
+        inner_selbri: Gismu @[17‥22) "víska",
       },
+      terms: [
+        WithIndicator @[23‥65) {
+          WithIndicator @[23‥61) {
+            DelimitedNonLojbanQuote @[23‥53) {
+              zoi: Cmavo @[23‥27) "la'o",
+              opening_delimiter: Cmavo @[28‥30) "gy",
+              quoted_text: Verbatim @[32‥50) "Mothman Prophecies",
+              closing_delimiter: Cmavo @[51‥53) "gy",
+            },
+            indicator: Cmavo @[56‥58) "ŭu",
+            nai: Cmavo @[58‥61) "naĭ",
+          },
+          indicator: Cmavo @[61‥65) "se'i",
+        },
+      ],
     },
   },
 }"""

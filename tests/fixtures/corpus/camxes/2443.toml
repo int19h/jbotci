@@ -75,8 +75,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥223) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥223) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   ParagraphStatementSequence @[3‥223) {
     TextQuote @[3‥70) {
       lu: Cmavo @[3‥5) "lu",
@@ -182,9 +184,11 @@ ParagraphStatement @[1‥223) {
               },
             },
           ],
-          text: TextParagraphWithAdditionalNiho @[141‥218) {
-            ParagraphStatement @[141‥170) {
-              i: Cmavo @[141‥142) "i",
+          text: Text @[141‥218) {
+            leading_i_statements: [
+              Cmavo @[141‥142) "i",
+            ],
+            TextParagraphWithAdditionalNiho @[143‥218) {
               ParagraphStatementSequence @[143‥170) {
                 BridiWithLeadingTerms @[143‥168) {
                   leading_terms: [
@@ -208,50 +212,50 @@ ParagraphStatement @[1‥223) {
                   Cmavo @[169‥170) "i",
                 ],
               },
-            },
-            additional_niho: [
-              Paragraph @[171‥218) {
-                niho: [
-                  Cmavo @[171‥175) "no'i",
-                ],
-                ParagraphStatementSequence @[176‥218) {
-                  BridiWithLeadingTerms @[176‥193) {
-                    leading_terms: [
-                      Cmavo @[176‥178) "ny",
-                    ],
-                    bridi_tail: TaggedSelbri @[179‥193) {
-                      tense_modal: [
-                        Cmavo @[179‥181) "pu",
-                      ],
-                      inner_selbri: TanruSelbri @[182‥193) {
-                        first_selbri: Gismu @[182‥187) "lérci",
-                        additional_selbri: [
-                          Gismu @[188‥193) "kláma",
-                        ],
-                      },
-                    },
-                  },
-                  following: [
-                    ParagraphStatement @[194‥218) {
-                      i: Cmavo @[194‥195) "i",
-                      BridiWithLeadingTerms @[196‥218) {
-                        leading_terms: [
-                          DescriptorWithGadriSumti @[196‥209) {
-                            description: Cmavo @[196‥198) "la",
-                            tail: DescriptionTail @[199‥209) {
-                              leading_tail_elements: LeadingDescriptionTailElements {},
-                              tail: Lujvo @[199‥209) "noltruní'u",
-                            },
-                          },
-                        ],
-                        cu: Cmavo @[210‥212) "cu",
-                        bridi_tail: Gismu @[213‥218) "cúsku",
-                      },
-                    },
+              additional_niho: [
+                Paragraph @[171‥218) {
+                  niho: [
+                    Cmavo @[171‥175) "no'i",
                   ],
+                  ParagraphStatementSequence @[176‥218) {
+                    BridiWithLeadingTerms @[176‥193) {
+                      leading_terms: [
+                        Cmavo @[176‥178) "ny",
+                      ],
+                      bridi_tail: TaggedSelbri @[179‥193) {
+                        tense_modal: [
+                          Cmavo @[179‥181) "pu",
+                        ],
+                        inner_selbri: TanruSelbri @[182‥193) {
+                          first_selbri: Gismu @[182‥187) "lérci",
+                          additional_selbri: [
+                            Gismu @[188‥193) "kláma",
+                          ],
+                        },
+                      },
+                    },
+                    following: [
+                      ParagraphStatement @[194‥218) {
+                        i: Cmavo @[194‥195) "i",
+                        BridiWithLeadingTerms @[196‥218) {
+                          leading_terms: [
+                            DescriptorWithGadriSumti @[196‥209) {
+                              description: Cmavo @[196‥198) "la",
+                              tail: DescriptionTail @[199‥209) {
+                                leading_tail_elements: LeadingDescriptionTailElements {},
+                                tail: Lujvo @[199‥209) "noltruní'u",
+                              },
+                            },
+                          ],
+                          cu: Cmavo @[210‥212) "cu",
+                          bridi_tail: Gismu @[213‥218) "cúsku",
+                        },
+                      },
+                    ],
+                  },
                 },
-              },
-            ],
+              ],
+            },
           },
           lihu: Cmavo @[219‥223) "li'u",
         },

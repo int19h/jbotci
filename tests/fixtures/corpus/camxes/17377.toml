@@ -35,8 +35,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"DelimitedNonL
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[0‥20) {
-  i: Cmavo @[0‥1) "i",
+Text @[0‥20) {
+  leading_i_statements: [
+    Cmavo @[0‥1) "i",
+  ],
   WithIndicator @[2‥20) {
     DelimitedNonLojbanQuote @[2‥15) {
       zoi: Cmavo @[2‥5) "zoĭ",

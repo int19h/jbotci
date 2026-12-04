@@ -45,54 +45,54 @@ Text @[0‥63) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  ParagraphStatement @[6‥63) {
-    i: WithIndicator @[6‥12) {
+  leading_i_statements: [
+    WithIndicator @[6‥12) {
       Cmavo @[6‥7) "i",
       indicator: Cmavo @[8‥12) "pe'i",
     },
-    BridiWithLeadingTerms @[13‥63) {
-      leading_terms: [
-        Cmavo @[13‥15) "ko",
-      ],
-      bridi_tail: SelbriSimpleBridiTail @[16‥63) {
-        selbri: Gismu @[16‥21) "cílre",
-        terms: [
-          DescriptorWithGadriSumti @[22‥31) {
-            description: Cmavo @[22‥24) "le",
-            tail: DescriptionTail @[25‥31) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: Lujvo @[25‥31) "térbri",
-            },
+  ],
+  BridiWithLeadingTerms @[13‥63) {
+    leading_terms: [
+      Cmavo @[13‥15) "ko",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[16‥63) {
+      selbri: Gismu @[16‥21) "cílre",
+      terms: [
+        DescriptorWithGadriSumti @[22‥31) {
+          description: Cmavo @[22‥24) "le",
+          tail: DescriptionTail @[25‥31) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: Lujvo @[25‥31) "térbri",
           },
-          PlaceTaggedSumtiTerm @[32‥63) {
-            fa: Cmavo @[32‥34) "fu",
-            sumti: SumtiAfterthought @[35‥63) {
-              leading_sumti: DescriptorWithGadriSumti @[35‥45) {
-                description: Cmavo @[35‥37) "le",
-                tail: DescriptionTail @[38‥45) {
-                  leading_tail_elements: LeadingDescriptionTailElements {},
-                  tail: Lujvo @[38‥45) "púvypli",
+        },
+        PlaceTaggedSumtiTerm @[32‥63) {
+          fa: Cmavo @[32‥34) "fu",
+          sumti: SumtiAfterthought @[35‥63) {
+            leading_sumti: DescriptorWithGadriSumti @[35‥45) {
+              description: Cmavo @[35‥37) "le",
+              tail: DescriptionTail @[38‥45) {
+                leading_tail_elements: LeadingDescriptionTailElements {},
+                tail: Lujvo @[38‥45) "púvypli",
+              },
+            },
+            continuations: [
+              SumtiAfterthoughtTail @[47‥63) {
+                connective: Afterthought @[47‥51) {
+                  Cmavo @[47‥48) "e",
+                  nai: Cmavo @[48‥51) "naĭ",
+                },
+                sumti: DescriptorWithGadriSumti @[52‥63) {
+                  description: Cmavo @[52‥54) "le",
+                  tail: DescriptionTail @[55‥63) {
+                    leading_tail_elements: LeadingDescriptionTailElements {},
+                    tail: Lujvo @[55‥63) "puvbápli",
+                  },
                 },
               },
-              continuations: [
-                SumtiAfterthoughtTail @[47‥63) {
-                  connective: Afterthought @[47‥51) {
-                    Cmavo @[47‥48) "e",
-                    nai: Cmavo @[48‥51) "naĭ",
-                  },
-                  sumti: DescriptorWithGadriSumti @[52‥63) {
-                    description: Cmavo @[52‥54) "le",
-                    tail: DescriptionTail @[55‥63) {
-                      leading_tail_elements: LeadingDescriptionTailElements {},
-                      tail: Lujvo @[55‥63) "puvbápli",
-                    },
-                  },
-                },
-              ],
-            },
+            ],
           },
-        ],
-      },
+        },
+      ],
     },
   },
 }"""

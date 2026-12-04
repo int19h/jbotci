@@ -41,37 +41,37 @@ Text @[1‥44) {
   leading_indicators: [
     Cmavo @[1‥3) "ŭu",
   ],
-  ParagraphStatement @[5‥44) {
-    i: WithIndicator @[5‥11) {
+  leading_i_statements: [
+    WithIndicator @[5‥11) {
       Cmavo @[5‥6) "i",
       indicator: Cmavo @[7‥11) "pe'i",
     },
-    BridiWithLeadingTerms @[12‥44) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[12‥35) {
-          description: Cmavo @[12‥14) "lo",
-          tail: DescriptionTail @[15‥35) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: TanruSelbri @[15‥35) {
-              first_selbri: Gismu @[15‥20) "mílxe",
-              additional_selbri: [
-                ConnectedSelbri @[21‥35) {
-                  leading_selbri: Gismu @[21‥26) "cárvi",
-                  continuations: [
-                    SimpleConnectedSelbriContinuation @[27‥35) {
-                      connective: Cmavo @[27‥29) "ju",
-                      trailing_selbri: Gismu @[30‥35) "dílnu",
-                    },
-                  ],
-                },
-              ],
-            },
+  ],
+  BridiWithLeadingTerms @[12‥44) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[12‥35) {
+        description: Cmavo @[12‥14) "lo",
+        tail: DescriptionTail @[15‥35) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: TanruSelbri @[15‥35) {
+            first_selbri: Gismu @[15‥20) "mílxe",
+            additional_selbri: [
+              ConnectedSelbri @[21‥35) {
+                leading_selbri: Gismu @[21‥26) "cárvi",
+                continuations: [
+                  SimpleConnectedSelbriContinuation @[27‥35) {
+                    connective: Cmavo @[27‥29) "ju",
+                    trailing_selbri: Gismu @[30‥35) "dílnu",
+                  },
+                ],
+              },
+            ],
           },
         },
-      ],
-      cu: Cmavo @[36‥38) "cu",
-      bridi_tail: Gismu @[39‥44) "plúka",
-    },
+      },
+    ],
+    cu: Cmavo @[36‥38) "cu",
+    bridi_tail: Gismu @[39‥44) "plúka",
   },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo\",\"span\":[12,14]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"mílxe\",\"span\":[15,20]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cárvi\",\"span\":[21,26]}}}}}}}}}}},\"continuations\":[{\"SimpleConnectedSelbriContinuation\":{\"connective\":{\"JekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ju\",\"span\":[27,29]}}}}}},\"trailing_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"dílnu\",\"span\":[30,35]}}}}}}}}}}}}}]}]}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[36,38]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"plúka\",\"span\":[39,44]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[5,6]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"pe'i\",\"span\":[7,11]}}}}}],\"leading_indicators\":[{\"indicator\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ŭu\",\"span\":[1,3]}}}}}]}"

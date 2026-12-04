@@ -44,8 +44,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"to","span":[0,2]}}},{"PlainWord":{
 tree = """
 ParentheticalText @[0‥63) {
   to: Cmavo @[0‥2) "to",
-  text: ParagraphStatement @[4‥59) {
-    i: Cmavo @[4‥5) "i",
+  text: Text @[4‥59) {
+    leading_i_statements: [
+      Cmavo @[4‥5) "i",
+    ],
     BridiWithLeadingTerms @[6‥59) {
       leading_terms: [
         SimpleSumti @[6‥35) {

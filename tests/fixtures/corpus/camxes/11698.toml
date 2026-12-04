@@ -31,8 +31,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[0‥12) {
-  i: Cmavo @[0‥1) "i",
+Text @[0‥12) {
+  leading_i_statements: [
+    Cmavo @[0‥1) "i",
+  ],
   TaggedSelbri @[2‥12) {
     tense_modal: [
       PuTimeOffsetTense @[2‥7) {

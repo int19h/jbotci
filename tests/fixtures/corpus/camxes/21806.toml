@@ -42,17 +42,17 @@ Text @[0‥32) {
       ],
     },
   ],
-  ParagraphStatement @[15‥32) {
-    i: WithIndicator @[15‥20) {
+  leading_i_statements: [
+    WithIndicator @[15‥20) {
       Cmavo @[15‥16) "i",
       indicator: Cmavo @[18‥20) "ŭu",
     },
-    TanruSelbri @[21‥32) {
-      first_selbri: Gismu @[21‥26) "skámi",
-      additional_selbri: [
-        Gismu @[27‥32) "zékri",
-      ],
-    },
+  ],
+  TanruSelbri @[21‥32) {
+    first_selbri: Gismu @[21‥26) "skámi",
+    additional_selbri: [
+      Gismu @[27‥32) "zékri",
+    ],
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"coĭ\",\"span\":[0,3]}}}}}},\"sumti\":{\"CmevlaVocativeSumti\":{\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"camgusmis\",\"span\":[4,13]}}}}]}}}}],\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[15,16]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"ŭu\",\"span\":[18,20]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"skámi\",\"span\":[21,26]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"zékri\",\"span\":[27,32]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}"

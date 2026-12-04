@@ -91,8 +91,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥258) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥258) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   ParagraphStatementSequence @[3‥258) {
     BridiWithLeadingTerms @[3‥112) {
       leading_terms: [

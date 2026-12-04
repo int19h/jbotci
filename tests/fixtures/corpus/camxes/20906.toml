@@ -33,5 +33,28 @@ tree = """
 json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[3,5]}}},{"PlainWord":{"Gismu":{"phonemes":"gúnka","span":[6,11]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[13,14]}}},{"PlainWord":{"Cmavo":{"phonemes":"je","span":[14,16]}}},{"PlainWord":{"Cmavo":{"phonemes":"na","span":[17,19]}}},{"PlainWord":{"Gismu":{"phonemes":"nélci","span":[20,25]}}}]'
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥25) {\n  i: Cmavo @[1‥2) \"i\",\n  IStatementConnection @[3‥25) {\n    leading_statement: BridiWithLeadingTerms @[3‥11) {\n      leading_terms: [\n        Cmavo @[3‥5) \"mi\",\n      ],\n      bridi_tail: Gismu @[6‥11) \"gúnka\",\n    },\n    continuations: [\n      StatementJoin @[13‥25) {\n        i: Cmavo @[13‥14) \"i\",\n        connective: Cmavo @[14‥16) \"je\",\n        trailing_statement: NegatedSelbri @[17‥25) {\n          na: Cmavo @[17‥19) \"na\",\n          inner_selbri: Gismu @[20‥25) \"nélci\",\n        },\n      },\n    ],\n  },\n}"
+tree = """
+Text @[1‥25) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
+  IStatementConnection @[3‥25) {
+    leading_statement: BridiWithLeadingTerms @[3‥11) {
+      leading_terms: [
+        Cmavo @[3‥5) "mi",
+      ],
+      bridi_tail: Gismu @[6‥11) "gúnka",
+    },
+    continuations: [
+      StatementJoin @[13‥25) {
+        i: Cmavo @[13‥14) "i",
+        connective: Cmavo @[14‥16) "je",
+        trailing_statement: NegatedSelbri @[17‥25) {
+          na: Cmavo @[17‥19) "na",
+          inner_selbri: Gismu @[20‥25) "nélci",
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"IStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[3,5]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"gúnka\",\"span\":[6,11]}}}}}}}}}}}}}}}}}}}}}}}}},\"continuations\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[13,14]}}}},\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[14,16]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"NegatedSelbri\":{\"na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[17,19]}}}},\"inner_selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"nélci\",\"span\":[20,25]}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

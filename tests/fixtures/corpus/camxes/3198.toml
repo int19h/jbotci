@@ -45,8 +45,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"lu","span":[0,2]}}},{"PlainWord":{
 tree = """
 TextQuote @[0‥64) {
   lu: Cmavo @[0‥2) "lu",
-  text: ParagraphStatement @[3‥64) {
-    i: Cmavo @[3‥4) "i",
+  text: Text @[3‥64) {
+    leading_i_statements: [
+      Cmavo @[3‥4) "i",
+    ],
     BridiWithLeadingTerms @[5‥64) {
       leading_terms: [
         DescriptorWithGadriSumti @[5‥55) {
