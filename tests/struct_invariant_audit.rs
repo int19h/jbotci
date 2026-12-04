@@ -8,6 +8,26 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Tail",
+        "The cache key and the evaluator keep each nucleus and its continuation inside the word.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Trial",
+        "The caller checks the endpoint against the active tail bounds before using the trial.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Unfinished",
+        "The evaluator associates this continuation with the child key it must read.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Witness",
+        "The private form constructor supplies the bounds and a completed form from this cache.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_shape.rs:ShapeIndex",
+        "Each entry holds a shape query and its completed event inside the cache owner.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
         "The test guard saves any prior boundary budget and restores it on drop.",
     ),

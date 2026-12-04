@@ -1,14 +1,14 @@
 use super::{Operation, RecognizerKind, RequestWorkGuard};
 use crate::segment::{
-    MorphologyRecognitionCache, coda_ends, consonantal_chain_then_final,
+    MorphologyRecognitionCache, cmavo_tail, coda_ends, consonantal_chain_then_final,
     consonantal_chain_then_onset, consonantal_syllable_ends, fresh_brivla_head_ends,
-    fresh_fuhivla_head_ends, greedy_y_less_rafsi_end, parse_cmavo_form_with_lookahead,
+    fresh_cmavo_form, fresh_fuhivla_head_ends, greedy_y_less_rafsi_end,
     rafsi_string_from_with_cache, rafsi_string_starts_slice_with_cache, stress_tail_through_hyphen,
     stressed_syllable_ends_for_fuhivla, syllable_ends, syllable_flags_at,
     unstressed_syllable_ends_for_fuhivla,
 };
 use crate::segment::{
-    NucleusIndex, fresh_greedy_landing_cursor, fresh_lujvo_part_ranges, fresh_rafsi_string_from,
+    fresh_greedy_landing_cursor, fresh_lujvo_part_ranges, fresh_rafsi_string_from,
     fresh_rafsi_string_starts, has_parse_onset_end, heads, lujvo_paths,
     nucleus_has_implicit_stress_uncached, rafsi_prefix, syllable_after_consonantal_chain,
     syllables,
@@ -672,6 +672,30 @@ struct RecognitionResults {
     cmavo: Option<String>,
 }
 
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn assert_shape_and_selected_nuclei(cache: &MorphologyRecognitionCache, start: usize, end: usize) {
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
+    let selected_nuclei = cache.selected_nuclei();
+    assert_eq!(
+        selected_nuclei.has_two(start, end),
+        crate::segment::fresh_has_two_vocalic_nuclei(nuclei, start, end),
+        "{chars:?} {start}..{end}",
+    );
+    assert!(
+        selected_nuclei.stressable_ends(start, end).eq(
+            crate::segment::fresh_cvcy_stressable_nucleus_ends(nuclei, start, end)
+        ),
+        "{chars:?} {start}..{end}",
+    );
+    assert_eq!(
+        super::super::word_shape::blocks(cache, start, end),
+        super::super::blocks_word_shape(nuclei.slice(start, end)),
+        "{chars:?} {start}..{end}",
+    );
+}
+
 #[requires(bounds.lookahead <= chars.len() && chars.len() == cache.char_count())]
 #[ensures(true)]
 fn recognition_results(
@@ -683,6 +707,7 @@ fn recognition_results(
     let end = bounds.end;
     let lookahead = bounds.lookahead;
     let nuclei = cache.nuclei();
+    assert_shape_and_selected_nuclei(cache, start, end);
     let flags = syllable_flags_at(nuclei, start, lookahead);
     let actual = syllables::flags(cache, start, lookahead);
     assert_eq!(flags, actual, "{chars:?} {bounds:?}");
@@ -715,6 +740,7 @@ fn recognition_results(
         ranges.first_hyphen(start, end),
         (start..end).find(|&at| crate::segment::is_rafsi_hyphen_start(chars, at))
     );
+    assert_cmavo_witness(cache, start, end, lookahead);
     let result = RecognitionResults {
         starts_syllable: flags.starts_any,
         coda_before_syllable: flags.coda_before_syllable,
@@ -731,7 +757,7 @@ fn recognition_results(
         fuhivla_head: fresh_fuhivla_head_ends(start, end, lookahead, cache),
         rafsi_prefix: rafsi_string_starts_slice_with_cache(start, lookahead, cache),
         rafsi_exact: rafsi_string_from_with_cache(start, end, lookahead, cache),
-        cmavo: parse_cmavo_form_with_lookahead(nuclei, start, end, lookahead),
+        cmavo: fresh_cmavo_form(nuclei, start, end, lookahead),
     };
     for (kind, reference) in [
         (syllables::SyllableKind::Vowel, &result.syllable),
@@ -987,7 +1013,18 @@ fn assert_clipping_and_greedy_bounds(
 #[requires(true)]
 #[ensures(true)]
 fn recognition_results_agree_across_query_orders() {
-    for text in ["rmk", "amk", "armk", "rma", "rmkla"] {
+    // The cmavo form reads stripped letters. Shape and nucleus queries also
+    // accept a raw view with commas.
+    for text in ["an,d,j", "ba,0,a", "ba,ii", "ba,da,ĭ", "ba'i,iá"] {
+        let chars = text.chars().collect::<Vec<_>>();
+        let cache = MorphologyRecognitionCache::new(&chars);
+        for end in 0..=chars.len() {
+            for start in 0..=end {
+                assert_shape_and_selected_nuclei(&cache, start, end);
+            }
+        }
+    }
+    for text in ["rmk", "amk", "armk", "rma", "rmkla", "bazse"] {
         assert_bound_orders(&text.chars().collect::<Vec<_>>());
     }
 
@@ -1020,4 +1057,77 @@ fn recognition_results_agree_across_query_orders() {
     ] {
         assert_bound_orders(&extra.chars().collect::<Vec<_>>());
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cmavo_tails_share_scalar_states_across_starts() {
+    for k in [8, 16, 32, 64, 128] {
+        for suffix in ["bt", "ba"] {
+            let chars = format!("a{}{suffix}", "'a".repeat(k))
+                .chars()
+                .collect::<Vec<_>>();
+            let limit = chars.len();
+            let cache = MorphologyRecognitionCache::new(&chars);
+            let work = RequestWorkGuard::begin(512 * (limit as u64 + 1));
+            for start in 0..=limit {
+                let _ = cmavo_tail::form(&cache, start, limit, limit);
+            }
+            let states = work.count(RecognizerKind::CmavoTail, Operation::Evaluate);
+            let edges = work.count(RecognizerKind::CmavoTail, Operation::Follow);
+            assert!(
+                states > 0 && states <= limit as u64 + 1,
+                "{k}, {suffix}: {states}"
+            );
+            assert!(edges <= 2 * states, "{k}, {suffix}: {edges}");
+            assert_eq!(work.count(RecognizerKind::Emission, Operation::Emit), 0);
+            let total = work.total();
+            for start in (0..=limit).rev().chain(0..=limit) {
+                let _ = cmavo_tail::form(&cache, start, limit, limit);
+            }
+            assert_eq!(work.total(), total);
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn whole_and_prefix_post_word_keep_separate_pause_rules() {
+    use crate::segment::word_continuations::{Query, WordMode, recognize};
+
+    let chars = ['a', ' ', 'b', 'a'];
+    let end = chars.len();
+    for modes in [
+        [WordMode::Prefix, WordMode::Whole],
+        [WordMode::Whole, WordMode::Prefix],
+    ] {
+        let cache = MorphologyRecognitionCache::new(&chars);
+        for mode in modes.into_iter().cycle().take(4) {
+            assert_eq!(
+                recognize(&cache, Query::post_word(1, end, mode)),
+                mode == WordMode::Prefix
+            );
+        }
+    }
+}
+
+#[requires(start <= end && end <= limit && limit <= cache.char_count())]
+#[ensures(true)]
+fn assert_cmavo_witness(
+    cache: &MorphologyRecognitionCache,
+    start: usize,
+    end: usize,
+    limit: usize,
+) {
+    let fresh = fresh_cmavo_form(cache.nuclei(), start, end, limit);
+    let witness = cmavo_tail::form(cache, start, end, limit);
+    assert_eq!(
+        witness.as_ref().map(|witness| witness.canonical_len()),
+        fresh
+            .as_deref()
+            .map(|text| crate::canonical_text_chars(text).count()),
+    );
+    assert_eq!(witness.map(|witness| witness.render()), fresh);
 }

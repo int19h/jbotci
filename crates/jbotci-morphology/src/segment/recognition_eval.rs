@@ -56,6 +56,15 @@ where
 
     #[requires(true)]
     #[ensures(true)]
+    pub(super) fn completed(&self, key: Key) -> Option<Value> {
+        match self.entries.borrow().get(&key).copied() {
+            Some(Entry::Complete(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     pub(super) fn evaluate<Continuation>(
         &self,
         root: Key,

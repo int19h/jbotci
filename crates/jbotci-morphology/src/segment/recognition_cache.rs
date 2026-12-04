@@ -29,6 +29,7 @@ struct RecognitionText {
     chars: Box<[char]>,
     nuclei: OnceCell<super::NucleusIndex>,
     ranges: OnceCell<RangeFacts>,
+    selected_nuclei: OnceCell<super::nucleus::SelectedNuclei>,
 }
 
 impl RecognitionText {
@@ -40,6 +41,7 @@ impl RecognitionText {
             chars: Box::from(chars),
             nuclei: OnceCell::new(),
             ranges: OnceCell::new(),
+            selected_nuclei: OnceCell::new(),
         })
     }
 
@@ -327,13 +329,6 @@ struct FuhivlaHeadQuery {
     head_policy: FuhivlaHeadPolicy,
 }
 
-#[invariant(prefix.end <= *lookahead_end)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct PrefixEndKey {
-    prefix: RecognitionSpan,
-    lookahead_end: RecognitionPos,
-}
-
 #[invariant(span.end <= *lookahead_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct BoundedRecognition {
@@ -423,11 +418,16 @@ pub(crate) struct MorphologyRecognitionCache {
     pub(super) heads: super::heads::HeadMemo,
     pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
     pub(super) rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo,
+    explicit_stress: RefCell<HashMap<RecognitionSpan, Rc<super::ExplicitStressPrefixes>>>,
+    pub(super) shape_index: super::word_shape::ShapeIndex,
+    pub(super) cmavo_form: RefCell<HashMap<BoundedRecognition, Option<super::cmavo_tail::Form>>>,
+    pub(super) word_continuations:
+        super::recognition_eval::ForwardMemo<super::word_continuations::Query, bool>,
+    pub(super) cmavo_tail:
+        super::recognition_eval::ForwardMemo<BoundedRecognition, Option<super::cmavo_tail::Tail>>,
     #[cfg(test)]
     accounted: CacheSlotAccount,
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
-    cmavo_word: RefCell<HashMap<RecognitionSpan, bool>>,
-    lojban_word: RefCell<HashMap<RecognitionSpan, bool>>,
     brivla_word: RefCell<HashMap<RecognitionSpan, bool>>,
     lujvo_slice: RefCell<HashMap<RecognitionSpan, bool>>,
     fuhivla_shape_y: RefCell<HashMap<FuhivlaShapeQuery, bool>>,
@@ -437,8 +437,6 @@ pub(crate) struct MorphologyRecognitionCache {
     slinkuhi: RefCell<HashMap<RecognitionSpan, bool>>,
     rafsi_string_from: RefCell<HashMap<BoundedRecognition, bool>>,
     rafsi_string_ending: RefCell<HashMap<BoundedRecognition, bool>>,
-    post_word: RefCell<HashMap<RecognitionSpan, bool>>,
-    cmavo_post_word: RefCell<HashMap<PrefixEndKey, bool>>,
     initial_rafsi_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     extended_rafsi_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     any_extended_rafsi_starts: RefCell<HashMap<RecognitionSpan, bool>>,
@@ -449,16 +447,8 @@ pub(crate) struct MorphologyRecognitionCache {
     nucleus_is_stressed: RefCell<HashMap<StressQuery, bool>>,
     y_less_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
     cvv_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
-    /// Prefix `post_word`: `pause / !nucleus lojban_word`.
-    /// A brivla in that word can end before the slice. This is not `post_word`.
-    /// A true result here must not satisfy a caller that needs the next word
-    /// to consume the whole slice.
-    prefix_post_word: RefCell<HashMap<RecognitionSpan, bool>>,
-    /// Prefix `lojban_word`: `cmevla / cmavo / brivla`.
-    /// The cmavo arm continues with `prefix_post_word`. This is not `lojban_word`.
-    prefix_lojban_word: RefCell<HashMap<RecognitionSpan, bool>>,
     /// `initial_rafsi* brivla_core` ending strictly before this span.
-    cvcy_core_before: RefCell<HashMap<RecognitionSpan, bool>>,
+    pub(super) cvcy_core_before: super::recognition_eval::ForwardMemo<LookaheadPoint, bool>,
     /// Shared with the admission that owns this segmentation.
     ///
     /// A recognizer loads this flag once at the start of each memoized body.
@@ -486,6 +476,14 @@ impl MorphologyRecognitionCache {
         self.text.read()
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn selected_nuclei(&self) -> &super::nucleus::SelectedNuclei {
+        self.text
+            .selected_nuclei
+            .get_or_init(|| super::nucleus::SelectedNuclei::new(self.nuclei()))
+    }
+
     #[cfg(test)]
     #[requires(start <= end && end <= limit && limit <= self.char_count())]
     #[ensures(true)]
@@ -499,6 +497,28 @@ impl MorphologyRecognitionCache {
         self.text
             .ranges
             .get_or_init(|| RangeFacts::new(self.chars()))
+    }
+
+    #[requires(start <= end && end <= self.char_count())]
+    #[ensures(true)]
+    pub(crate) fn explicit_stress_prefixes(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Rc<super::ExplicitStressPrefixes> {
+        let key = RecognitionSpan::new(start, end);
+        if let Some(prefixes) = self.explicit_stress.borrow().get(&key) {
+            return Rc::clone(prefixes);
+        }
+        super::count_recognition_work!(ExplicitStress, Evaluate);
+        let prefixes = Rc::new(super::ExplicitStressPrefixes::new(
+            &self.chars()[start..end],
+        ));
+        self.explicit_stress
+            .borrow_mut()
+            .insert(key, Rc::clone(&prefixes));
+        self.sync_accounted();
+        prefixes
     }
 
     #[requires(true)]
@@ -521,12 +541,15 @@ impl MorphologyRecognitionCache {
             heads: super::heads::HeadMemo::new(),
             lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
             rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo::new(),
+            explicit_stress: RefCell::new(HashMap::new()),
+            shape_index: super::word_shape::ShapeIndex::new(),
+            cmavo_form: RefCell::new(HashMap::new()),
+            word_continuations: super::recognition_eval::ForwardMemo::new(),
+            cmavo_tail: super::recognition_eval::ForwardMemo::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
             cancellation: cancellation,
             lujvo_from: RefCell::new(HashMap::new()),
-            cmavo_word: RefCell::new(HashMap::new()),
-            lojban_word: RefCell::new(HashMap::new()),
             brivla_word: RefCell::new(HashMap::new()),
             lujvo_slice: RefCell::new(HashMap::new()),
             fuhivla_shape_y: RefCell::new(HashMap::new()),
@@ -536,8 +559,6 @@ impl MorphologyRecognitionCache {
             slinkuhi: RefCell::new(HashMap::new()),
             rafsi_string_from: RefCell::new(HashMap::new()),
             rafsi_string_ending: RefCell::new(HashMap::new()),
-            post_word: RefCell::new(HashMap::new()),
-            cmavo_post_word: RefCell::new(HashMap::new()),
             initial_rafsi_ends: RefCell::new(HashMap::new()),
             extended_rafsi_ends: RefCell::new(HashMap::new()),
             any_extended_rafsi_starts: RefCell::new(HashMap::new()),
@@ -548,9 +569,7 @@ impl MorphologyRecognitionCache {
             nucleus_is_stressed: RefCell::new(HashMap::new()),
             y_less_rafsi_unstressed: RefCell::new(HashMap::new()),
             cvv_rafsi_unstressed: RefCell::new(HashMap::new()),
-            prefix_post_word: RefCell::new(HashMap::new()),
-            prefix_lojban_word: RefCell::new(HashMap::new()),
-            cvcy_core_before: RefCell::new(HashMap::new()),
+            cvcy_core_before: super::recognition_eval::ForwardMemo::new(),
         };
         cache.sync_accounted();
         cache
@@ -598,8 +617,6 @@ impl MorphologyRecognitionCache {
         syllable_slots
             .saturating_add(self.heads.capacity())
             .saturating_add(slots(&self.lujvo_from))
-            .saturating_add(slots(&self.cmavo_word))
-            .saturating_add(slots(&self.lojban_word))
             .saturating_add(slots(&self.brivla_word))
             .saturating_add(slots(&self.lujvo_slice))
             .saturating_add(slots(&self.fuhivla_shape_y))
@@ -609,8 +626,6 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.slinkuhi))
             .saturating_add(slots(&self.rafsi_string_from))
             .saturating_add(slots(&self.rafsi_string_ending))
-            .saturating_add(slots(&self.post_word))
-            .saturating_add(slots(&self.cmavo_post_word))
             .saturating_add(slots(&self.initial_rafsi_ends))
             .saturating_add(slots(&self.extended_rafsi_ends))
             .saturating_add(slots(&self.any_extended_rafsi_starts))
@@ -619,13 +634,16 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.stressed_extended_rafsi))
             .saturating_add(slots(&self.stress_tail_reaches_boundary))
             .saturating_add(self.rafsi_prefix.capacity())
+            .saturating_add(slots(&self.explicit_stress))
+            .saturating_add(self.shape_index.capacity() as u64)
+            .saturating_add(slots(&self.cmavo_form))
+            .saturating_add(self.word_continuations.capacity() as u64)
+            .saturating_add(self.cmavo_tail.capacity() as u64)
             .saturating_add(self.lujvo_paths.capacity())
             .saturating_add(slots(&self.nucleus_is_stressed))
             .saturating_add(slots(&self.y_less_rafsi_unstressed))
             .saturating_add(slots(&self.cvv_rafsi_unstressed))
-            .saturating_add(slots(&self.prefix_post_word))
-            .saturating_add(slots(&self.prefix_lojban_word))
-            .saturating_add(slots(&self.cvcy_core_before))
+            .saturating_add(self.cvcy_core_before.capacity() as u64)
     }
 
     /// Empty maps have capacity 0. The ensures on `new` evaluates this in
@@ -678,44 +696,6 @@ impl MorphologyRecognitionCache {
             initial_state: InitialRafsiState::from_presence(has_initial_rafsi),
         };
         self.lujvo_from.borrow_mut().insert(key, result);
-        self.sync_accounted();
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn cmavo_word(&self, start: usize, end: usize) -> Option<bool> {
-        span_get(&self.cmavo_word, start, end)
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.cmavo_word(start, end) == Some(value))]
-    pub(crate) fn record_cmavo_word(&self, start: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
-        span_set(&self.cmavo_word, start, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn lojban_word(&self, start: usize, end: usize) -> Option<bool> {
-        span_get(&self.lojban_word, start, end)
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.lojban_word(start, end) == Some(value))]
-    pub(crate) fn record_lojban_word(&self, start: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
-        span_set(&self.lojban_word, start, end, value);
         self.sync_accounted();
     }
 
@@ -958,120 +938,6 @@ impl MorphologyRecognitionCache {
             lookahead_end: RecognitionPos(lookahead_end),
         });
         self.rafsi_string_ending.borrow_mut().insert(key, value);
-        self.sync_accounted();
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn post_word(&self, index: usize, end: usize) -> Option<bool> {
-        span_get(&self.post_word, index, end)
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.post_word(index, end) == Some(value))]
-    pub(crate) fn record_post_word(&self, index: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
-        span_set(&self.post_word, index, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn prefix_post_word(&self, index: usize, end: usize) -> Option<bool> {
-        span_get(&self.prefix_post_word, index, end)
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.prefix_post_word(index, end) == Some(value))]
-    pub(crate) fn record_prefix_post_word(&self, index: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
-        span_set(&self.prefix_post_word, index, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn prefix_lojban_word(&self, start: usize, end: usize) -> Option<bool> {
-        span_get(&self.prefix_lojban_word, start, end)
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.prefix_lojban_word(start, end) == Some(value))]
-    pub(crate) fn record_prefix_lojban_word(&self, start: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
-        span_set(&self.prefix_lojban_word, start, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn cvcy_core_before(&self, index: usize, end: usize) -> Option<bool> {
-        span_get(&self.cvcy_core_before, index, end)
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.cvcy_core_before(index, end) == Some(value))]
-    pub(crate) fn record_cvcy_core_before(&self, index: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
-        span_set(&self.cvcy_core_before, index, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(prefix_start <= prefix_end && prefix_end <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn cmavo_post_word(
-        &self,
-        prefix_start: usize,
-        prefix_end: usize,
-        end: usize,
-    ) -> Option<bool> {
-        let key = new!(PrefixEndKey {
-            prefix: RecognitionSpan::new(prefix_start, prefix_end),
-            lookahead_end: RecognitionPos(end),
-        });
-        self.cmavo_post_word.borrow().get(&key).copied()
-    }
-
-    #[requires(prefix_start <= prefix_end && prefix_end <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.cmavo_post_word(prefix_start, prefix_end, end) == Some(value))]
-    pub(crate) fn record_cmavo_post_word(
-        &self,
-        prefix_start: usize,
-        prefix_end: usize,
-        end: usize,
-        value: bool,
-    ) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, prefix_start, prefix_end, end);
-        let key = new!(PrefixEndKey {
-            prefix: RecognitionSpan::new(prefix_start, prefix_end),
-            lookahead_end: RecognitionPos(end),
-        });
-        self.cmavo_post_word.borrow_mut().insert(key, value);
         self.sync_accounted();
     }
 
