@@ -31,6 +31,7 @@ thread_local! {
 #[requires(true)]
 #[ensures(true)]
 fn note_recognition_body() {
+    super::count_recognition_work!(MemoizedBody, Evaluate);
     // The counter exists so a test can prove the recognizer stays polynomial.
     // Production builds do not read it. The cap is a test assertion checked at
     // the moment a body finishes: an exponential run fails there instead of
@@ -425,7 +426,7 @@ impl MorphologyRecognitionCache {
         let cache = new!(MorphologyRecognitionCache {
             char_count: char_count,
             nucleus_index: OnceCell::new(),
-            accounted: CacheSlotAccount::new(),
+            accounted: CacheSlotAccount::new(char_count),
             cancellation: cancellation,
             lujvo_from: RefCell::new(HashMap::new()),
             cmavo_word: RefCell::new(HashMap::new()),
@@ -580,6 +581,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         let key = new!(InitialRafsiKey {
             start: index,
             end: end,
@@ -602,6 +605,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.cmavo_word, start, end, value);
         self.sync_accounted();
     }
@@ -619,6 +624,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.lojban_word, start, end, value);
         self.sync_accounted();
     }
@@ -636,6 +643,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.brivla_word, start, end, value);
         self.sync_accounted();
     }
@@ -653,6 +662,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.lujvo_slice, start, end, value);
         self.sync_accounted();
     }
@@ -681,6 +692,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         let key = new!(YPolicyKey {
             start: start,
             end: end,
@@ -703,6 +716,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.fuhivla_shape, start, end, value);
         self.sync_accounted();
     }
@@ -736,6 +751,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         let key = new!(FuhivlaHeadKey {
             start: start,
             end: end,
@@ -758,6 +775,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.experimental_cgv, start, end, value);
         self.sync_accounted();
     }
@@ -787,6 +806,8 @@ impl MorphologyRecognitionCache {
             return Rc::from(value);
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
         let stored = lookahead_head_set(&self.fuhivla_head_ends, index, end, lookahead_end, value);
         self.sync_accounted();
         stored
@@ -809,6 +830,8 @@ impl MorphologyRecognitionCache {
             return Rc::clone(&ends);
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
         let key = new!(LookaheadKey {
             start: index,
             end: end,
@@ -845,6 +868,8 @@ impl MorphologyRecognitionCache {
             return Rc::from(value);
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
         let stored = lookahead_head_set(&self.brivla_head_ends, index, end, lookahead_end, value);
         self.sync_accounted();
         stored
@@ -863,6 +888,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.slinkuhi, start, end, value);
         self.sync_accounted();
     }
@@ -880,6 +907,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.rafsi_string_starts, start, end, value);
         self.sync_accounted();
     }
@@ -913,6 +942,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, lookahead_end);
         let key = new!(LookaheadKey {
             start: start,
             end: end,
@@ -951,6 +982,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, lookahead_end);
         let key = new!(LookaheadKey {
             start: start,
             end: end,
@@ -973,6 +1006,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.post_word, index, end, value);
         self.sync_accounted();
     }
@@ -990,6 +1025,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.prefix_post_word, index, end, value);
         self.sync_accounted();
     }
@@ -1007,6 +1044,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.prefix_lojban_word, start, end, value);
         self.sync_accounted();
     }
@@ -1024,6 +1063,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.cvcy_core_before, index, end, value);
         self.sync_accounted();
     }
@@ -1057,6 +1098,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, prefix_start, prefix_end, end);
         let key = new!(PrefixEndKey {
             prefix_start: prefix_start,
             prefix_end: prefix_end,
@@ -1079,6 +1122,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         head_set(&self.initial_rafsi_ends, index, end, value);
         self.sync_accounted();
     }
@@ -1096,6 +1141,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         head_set(&self.extended_rafsi_ends, index, end, value);
         self.sync_accounted();
     }
@@ -1113,6 +1160,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.any_extended_rafsi_starts, index, end, value);
         self.sync_accounted();
     }
@@ -1130,6 +1179,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         head_set(&self.fuhivla_rafsi_base_ends, index, end, value);
         self.sync_accounted();
     }
@@ -1161,6 +1212,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         head_set(&self.stressed_extended_rafsi_ends, index, end, value);
         self.sync_accounted();
     }
@@ -1178,6 +1231,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.nucleus_has_implicit_stress, index, end, value);
         self.sync_accounted();
     }
@@ -1200,6 +1255,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         span_set(&self.stress_tail_reaches_boundary, index, end, value);
         self.sync_accounted();
     }
@@ -1232,6 +1289,8 @@ impl MorphologyRecognitionCache {
             return Rc::from(value);
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, lookahead_end, lookahead_end);
         let stored = head_set(&self.greedy_rafsi_chain, start, lookahead_end, value);
         self.sync_accounted();
         stored
@@ -1268,6 +1327,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, index, end, end);
         let key = new!(InitialRafsiKey {
             start: index,
             end: end,
@@ -1305,6 +1366,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
         stress_set(&self.nucleus_is_stressed, start, end, context_end, value);
         self.sync_accounted();
     }
@@ -1333,6 +1396,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
         stress_set(
             &self.y_less_rafsi_unstressed,
             start,
@@ -1367,6 +1432,8 @@ impl MorphologyRecognitionCache {
             return;
         }
         note_recognition_body();
+        #[cfg(test)]
+        super::recognition_work::reach(self.accounted.owner, start, end, context_end);
         stress_set(&self.cvv_rafsi_unstressed, start, end, context_end, value);
         self.sync_accounted();
     }
@@ -1379,14 +1446,18 @@ impl MorphologyRecognitionCache {
 #[invariant(true)]
 #[derive(Debug)]
 struct CacheSlotAccount {
+    #[cfg(test)]
+    owner: super::recognition_work::OwnerId,
     slots: Cell<u64>,
 }
 
 impl CacheSlotAccount {
     #[requires(true)]
     #[ensures(ret.slots.get() == 0)]
-    fn new() -> Self {
+    fn new(_char_count: usize) -> Self {
         Self {
+            #[cfg(test)]
+            owner: super::recognition_work::owner(_char_count),
             slots: Cell::new(0),
         }
     }

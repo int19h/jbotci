@@ -13,6 +13,8 @@ mod nucleus;
 mod phonotactics;
 pub mod rafsi;
 mod recognition_cache;
+#[cfg(test)]
+pub(crate) mod recognition_work;
 
 pub(crate) use nucleus::{ExplicitStress, ExplicitStressPrefixes, NucleusIndex, NucleusLookahead};
 pub use phonotactics::ConsonantPairClass;
@@ -21,6 +23,22 @@ pub(crate) use phonotactics::{
     permissible_consonant_pair,
 };
 pub(crate) use recognition_cache::MorphologyRecognitionCache;
+
+macro_rules! count_recognition_work {
+    ($recognizer:ident, $operation:ident) => {
+        $crate::segment::count_recognition_work!($recognizer, $operation, 1)
+    };
+    ($recognizer:ident, $operation:ident, $units:expr) => {
+        #[cfg(test)]
+        $crate::segment::recognition_work::record(
+            $crate::segment::recognition_work::RecognizerKind::$recognizer,
+            $crate::segment::recognition_work::Operation::$operation,
+            $units,
+        )
+    };
+}
+
+pub(crate) use count_recognition_work;
 
 #[requires(true)]
 #[ensures(true)]
@@ -2313,7 +2331,10 @@ fn parse_cmavo_form_span_into(
     // `y+` and a single digit stay whole-span matches. The cluster rule
     // belongs to the nucleus alternative only.
     // `y+` consumes every following y. The caller already removed commas.
-    if span.iter().all(|value| is_y(*value)) {
+    if span.iter().all(|value| {
+        count_recognition_work!(CmavoTail, Read);
+        is_y(*value)
+    }) {
         if end < lookahead_end && is_y(chars[end]) {
             return None;
         }
@@ -2331,6 +2352,7 @@ fn parse_cmavo_form_span_into(
 #[ensures(true)]
 fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit, chars.len() as u64);
         text.extend(chars.iter().copied());
     }
 }
@@ -2339,6 +2361,7 @@ fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
 #[ensures(true)]
 fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit, value.len() as u64);
         text.push_str(value);
     }
 }
@@ -2347,6 +2370,7 @@ fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
 #[ensures(true)]
 fn append_cmavo_char(output: &mut Option<&mut String>, value: char) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit);
         text.push(value);
     }
 }
@@ -2394,6 +2418,7 @@ fn parse_cmavo_form_tail_span_into(
     lookahead_end: usize,
     output: &mut Option<&mut String>,
 ) -> Option<()> {
+    count_recognition_work!(CmavoTail, Evaluate);
     let chars = nuclei.chars;
     // The nucleus productions read through `lookahead_end`. Cutting the buffer
     // at `cmavo_end` would hide a following vowel, and `!nucleus` would succeed
@@ -2788,6 +2813,7 @@ pub(crate) fn is_cmevla_chars(chars: &[char]) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn blocks_word_shape(nuclei: NucleusLookahead<'_>) -> bool {
+    count_recognition_work!(WordShape, Evaluate);
     let chars = nuclei.chars;
     invalid_apostrophe_range(nuclei).is_some()
         || digit_followed_by_nucleus_range(nuclei).is_some()
@@ -2810,6 +2836,7 @@ fn has_voicing_mismatch(chars: &[char]) -> bool {
 fn invalid_apostrophe_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if *value != '\'' {
             return None;
         }
@@ -2838,6 +2865,7 @@ fn has_geminated_consonant(chars: &[char]) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn geminated_consonant_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2858,6 +2886,7 @@ fn forbidden_consonant_triple_range(chars: &[char]) -> Option<Range<usize>> {
     let mut first: Option<(usize, char)> = None;
     let mut second: Option<(usize, char)> = None;
     for (index, value) in chars.iter().copied().enumerate() {
+        count_recognition_work!(WordShape, Read);
         // A comma is not a consonant. It does not split a forbidden triple.
         if value == ',' {
             continue;
@@ -2891,6 +2920,7 @@ fn has_forbidden_consonant_pair(chars: &[char]) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn forbidden_consonant_pair_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2906,6 +2936,7 @@ fn forbidden_consonant_pair_range(chars: &[char]) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn mz_pair_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2925,6 +2956,7 @@ fn mz_pair(first: char, second: char) -> bool {
 fn digit_followed_by_nucleus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !value.is_ascii_digit() {
             return None;
         }
@@ -2940,6 +2972,7 @@ fn digit_followed_by_nucleus_range(nuclei: NucleusLookahead<'_>) -> Option<Range
 fn y_hiatus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_y(*value) {
             return None;
         }
@@ -3049,6 +3082,7 @@ fn previous_non_comma(chars: &[char], index: usize) -> Option<(usize, char)> {
 fn cgv_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     for index in 0..chars.len() {
+        count_recognition_work!(WordShape, Read);
         if !nuclei.glide(index) {
             continue;
         }
@@ -3065,6 +3099,7 @@ fn cgv_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn digit_apostrophe_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !value.is_ascii_digit() {
             return None;
         }
@@ -3078,6 +3113,7 @@ fn digit_apostrophe_range(chars: &[char]) -> Option<Range<usize>> {
 fn breve_not_glide_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         let invalid = match *value {
             'ĭ' | 'ŭ' => nuclei.semivowel(index).is_none(),
             _ => false,
@@ -3120,6 +3156,7 @@ fn is_latin_breve_source(value: char) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn voicing_mismatch_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         let first_voicing = obstruent_voicing(*value)?;
         let next = next_non_comma_index(chars, index + 1)?;
         let second_voicing = obstruent_voicing(chars[next])?;
@@ -3229,6 +3266,7 @@ fn lujvo_part_ranges_from_with_cache(
     failure: &mut Option<LujvoParseFailure>,
     cache: &mut MorphologyRecognitionCache,
 ) -> Option<Vec<LujvoPartRange>> {
+    count_recognition_work!(LujvoDecomposition, Evaluate);
     if cache.is_cancelled() {
         return None;
     }
@@ -3517,6 +3555,7 @@ fn cvcy_brivla_core_before_end(
     context_end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
+    count_recognition_work!(CvcyCore, Evaluate);
     // brivla_core <- fuhivla / gismu / CVV_final_rafsi
     //              / stressed_initial_rafsi short_final_rafsi
     cvcy_gismu_core_before_end(chars, index, context_end, cache)
@@ -3750,6 +3789,7 @@ fn prefix_cmavo_word_before_end(
     end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
+    count_recognition_work!(PrefixWord, Evaluate);
     // cmavo <- !cmevla !CVCy_lujvo cmavo_form &post_word
     // Both exclusions use this candidate. The continuation is the prefix post_word.
     if start >= end
@@ -4264,6 +4304,7 @@ fn extended_rafsi_ends_until_with_cache(
     end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> Vec<usize> {
+    count_recognition_work!(ExtendedRafsi, Evaluate);
     if cache.is_cancelled() {
         return Vec::new();
     }
@@ -4343,6 +4384,7 @@ fn syllable_after_consonantal_chain(
     index: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     if syllable_ends(nuclei, index, lookahead_end, lookahead_end)
         .iter()
         .any(|syllable_end| *syllable_end > index)
@@ -4363,6 +4405,7 @@ fn stressed_initial_rafsi_short_final_split_with_cache(
     end: usize,
     cache: &mut MorphologyRecognitionCache,
 ) -> Option<usize> {
+    count_recognition_work!(StressedInitialRafsi, Evaluate);
     if cache.is_cancelled() {
         return None;
     }
@@ -4511,6 +4554,7 @@ fn consonantal_chain_then_onset(
     span_end: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     let chars = nuclei.chars;
     if chars.get(index) != Some(&'\'') && has_parse_onset_end(nuclei, index, span_end) {
         return true;
@@ -4542,6 +4586,7 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
     }
     let mut ends = Vec::new();
     for base_end in (index + 1)..lookahead_end {
+        count_recognition_work!(ExtendedRafsi, VisitCandidate);
         if rafsi_hyphen_end(nuclei, base_end).is_some()
             && fuhivla_rafsi_base_slice_with_cache(chars, index, base_end, lookahead_end, cache)
         {
@@ -4727,10 +4772,18 @@ fn brivla_head_ends_without_lookahead(
     let mut ends = vec![index];
     let mut stack = vec![index];
     while let Some(start) = stack.pop() {
+        count_recognition_work!(HeadEndpoints, Evaluate);
         for syllable_end in
             unstressed_syllable_ends_for_fuhivla(nuclei, start, span_end, lookahead_end)
         {
-            if syllable_end > start && !ends.contains(&syllable_end) {
+            count_recognition_work!(HeadEndpoints, Follow);
+            if syllable_end > start
+                && !ends.iter().any(|&end| {
+                    count_recognition_work!(HeadEndpoints, CompareEndpoint);
+                    end == syllable_end
+                })
+            {
+                count_recognition_work!(HeadEndpoints, RetainEndpoint);
                 ends.push(syllable_end);
                 stack.push(syllable_end);
             }
@@ -4799,6 +4852,7 @@ fn rafsi_string_starts_slice_with_cache(
     }
     let result = start < end
         && ((start + 1)..=end).any(|word_end| {
+            count_recognition_work!(RafsiPrefix, VisitCandidate);
             rafsi_string_slice_for_lookahead_with_cache(chars, start, word_end, end, cache)
         });
     cache.record_rafsi_string_starts(start, end, result);
@@ -4904,6 +4958,7 @@ fn greedy_max_chain(
     let mut cursors = vec![start];
     let mut cursor = start;
     while cursor < lookahead_end {
+        count_recognition_work!(GreedyRafsi, Follow);
         let Some(next) =
             greedy_y_less_rafsi_end(chars, cursor, lookahead_end, lookahead_end, cache)
         else {
@@ -5998,6 +6053,7 @@ fn cmavo_word_slice_with_cache(
             false
         } else {
             ((start + 1)..=end).any(|word_end| {
+                count_recognition_work!(WholeWord, VisitCandidate);
                 is_indexed_cmavo_form_span(nuclei, start, word_end, end)
                     && cmavo_post_word_slice_with_cache(chars, start, word_end, end, cache)
             })
@@ -6358,6 +6414,7 @@ fn stressed_syllable_has_implicit_stress(
     syllable_end: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ImplicitStress, Evaluate);
     // Camxes: stressed_syllable <- &stressed syllable / syllable &stress.
     // stress <- (consonant / glide)* h? y? syllable pause.
     // `lookahead_end` is that pause. The coda stays in this syllable.
@@ -6390,6 +6447,7 @@ fn stress_tail_through_hyphen(
     let mut seen = vec![syllable_end];
     let mut read = 0;
     while read < cursors.len() {
+        count_recognition_work!(HyphenStressTail, Evaluate);
         let cursor = cursors[read];
         read += 1;
         if cursor < lookahead_end && is_consonant(chars[cursor]) {
@@ -6443,6 +6501,7 @@ fn hyphen_then_final_syllable(
 #[requires(index <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn consonantal_chain_then_final(nuclei: NucleusLookahead<'_>, index: usize, end: usize) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     if final_syllable_slice(nuclei, index, end) {
         return true;
     }
@@ -6467,6 +6526,7 @@ fn syllable_ends(
     span_end: usize,
     lookahead_end: usize,
 ) -> Vec<usize> {
+    count_recognition_work!(SyllableEnds, Evaluate);
     let chars = nuclei.chars;
     let mut ends = Vec::new();
     let mut onset_ends = Vec::with_capacity(6);
@@ -6533,6 +6593,7 @@ fn syllable_flags_at(
             };
         }
         recognition_cache::note_syllable_step();
+        count_recognition_work!(SyllableFlags, Evaluate);
         let onset = brivla_onset_has_nucleus_end_at_or_before(nuclei, cursor, end);
         let consonant = is_consonant(chars[cursor]);
         let next_inside = cursor + 1 < end;
@@ -6548,6 +6609,7 @@ fn syllable_flags_at(
     };
     let mut next_flags = terminal;
     for source in pending.into_iter().rev() {
+        count_recognition_work!(SyllableFlags, Follow);
         let next_is_syllabic = is_syllabic(chars[source + 1]);
         let consonantal = next_is_syllabic && next_flags.has_nonempty_coda;
         let starts_any = consonantal;

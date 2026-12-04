@@ -10,6 +10,7 @@ thread_local! {
 
 macro_rules! count_work {
     () => {
+        $crate::segment::count_recognition_work!(Nucleus, Evaluate);
         #[cfg(all(test, feature = "morphology_work_test_hook"))]
         $crate::segment::nucleus::NUCLEUS_WORK.with(|work| work.set(work.get() + 1));
     };
@@ -84,7 +85,10 @@ impl NucleusIndex {
     pub(crate) fn new(chars: &[char]) -> Self {
         let mut ranks = smallvec::SmallVec::new();
         let mut letters = smallvec::SmallVec::new();
-        if chars.contains(&',') {
+        if chars.iter().any(|&value| {
+            super::count_recognition_work!(Nucleus, Read);
+            value == ','
+        }) {
             ranks.reserve(chars.len() + 1);
             for (index, &value) in chars.iter().enumerate() {
                 count_work!();
