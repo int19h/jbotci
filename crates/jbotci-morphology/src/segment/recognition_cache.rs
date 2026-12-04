@@ -336,9 +336,9 @@ struct PrefixEndKey {
 
 #[invariant(span.end <= *lookahead_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct BoundedRecognition {
-    span: RecognitionSpan,
-    lookahead_end: RecognitionPos,
+pub(super) struct BoundedRecognition {
+    pub(super) span: RecognitionSpan,
+    pub(super) lookahead_end: RecognitionPos,
 }
 
 #[invariant(nucleus_or_rafsi.end <= *context_end)]
@@ -366,11 +366,11 @@ struct StressQuery {
 ///
 /// - Two-index keys are `O(m^2)`. The plain maps are `cmavo_word`,
 ///   `lojban_word`, `brivla_word`, `lujvo_slice`, `fuhivla_shape`,
-///   `experimental_cgv`, `slinkuhi`, `rafsi_string_starts`, `post_word`,
+///   `experimental_cgv`, `slinkuhi`, `post_word`,
 ///   `initial_rafsi_ends`, `extended_rafsi_ends`,
 ///   `any_extended_rafsi_starts`, `fuhivla_rafsi_base_ends`,
 ///   `stressed_extended_rafsi_ends`,
-///   `stress_tail_reaches_boundary`, `greedy_rafsi_chain`, `prefix_post_word`,
+///   `stress_tail_reaches_boundary`, `prefix_post_word`,
 ///   `prefix_lojban_word`, and `cvcy_core_before`.
 /// - `lujvo_from` and `lujvo_part_ranges` add `has_initial_rafsi`,
 ///   `fuhivla_shape_y` adds `allows_y`, and `fuhivla_head_policy` adds
@@ -396,10 +396,10 @@ struct StressQuery {
 /// and initial-rafsi state. A caller merges the stored failure by index.
 /// Each path node stores its own ranges and a reference to the tail path.
 ///
-/// `greedy_rafsi_chain` stores the greedy y-less cursors for
-/// `(start, lookahead)`. `rafsi_string_from_with_cache` reads the cursor that
-/// the same walk reaches for its own `end`. One chain is built per pair. A
-/// later word end with that lookahead does not repeat the greedy steps.
+/// The rafsi-prefix tables store one selected y-less successor per position
+/// and lookahead. Exact queries share the landing state for each consumed end
+/// and lookahead. Prefix queries test only the ends that precede their
+/// selected successor, or the bounded endings when no successor exists.
 ///
 /// `nucleus_is_stressed_in_context`, `y_less_rafsi_is_unstressed_in_context`,
 /// and `cvv_rafsi_is_unstressed_in_context` are three-index keys.
@@ -422,6 +422,7 @@ pub(crate) struct MorphologyRecognitionCache {
     pub(super) syllables: super::syllables::SyllableMemo,
     pub(super) heads: super::heads::HeadMemo,
     pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
+    pub(super) rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo,
     #[cfg(test)]
     accounted: CacheSlotAccount,
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
@@ -434,7 +435,6 @@ pub(crate) struct MorphologyRecognitionCache {
     fuhivla_head_policy: RefCell<HashMap<FuhivlaHeadQuery, bool>>,
     experimental_cgv: RefCell<HashMap<RecognitionSpan, bool>>,
     slinkuhi: RefCell<HashMap<RecognitionSpan, bool>>,
-    rafsi_string_starts: RefCell<HashMap<RecognitionSpan, bool>>,
     rafsi_string_from: RefCell<HashMap<BoundedRecognition, bool>>,
     rafsi_string_ending: RefCell<HashMap<BoundedRecognition, bool>>,
     post_word: RefCell<HashMap<RecognitionSpan, bool>>,
@@ -446,7 +446,6 @@ pub(crate) struct MorphologyRecognitionCache {
     stressed_extended_rafsi_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     stressed_extended_rafsi: RefCell<HashMap<BoundedRecognition, bool>>,
     stress_tail_reaches_boundary: RefCell<HashMap<LookaheadPoint, bool>>,
-    greedy_rafsi_chain: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     nucleus_is_stressed: RefCell<HashMap<StressQuery, bool>>,
     y_less_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
     cvv_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
@@ -521,6 +520,7 @@ impl MorphologyRecognitionCache {
             syllables: super::syllables::SyllableMemo::new(),
             heads: super::heads::HeadMemo::new(),
             lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
+            rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
             cancellation: cancellation,
@@ -534,7 +534,6 @@ impl MorphologyRecognitionCache {
             fuhivla_head_policy: RefCell::new(HashMap::new()),
             experimental_cgv: RefCell::new(HashMap::new()),
             slinkuhi: RefCell::new(HashMap::new()),
-            rafsi_string_starts: RefCell::new(HashMap::new()),
             rafsi_string_from: RefCell::new(HashMap::new()),
             rafsi_string_ending: RefCell::new(HashMap::new()),
             post_word: RefCell::new(HashMap::new()),
@@ -546,7 +545,6 @@ impl MorphologyRecognitionCache {
             stressed_extended_rafsi_ends: RefCell::new(HashMap::new()),
             stressed_extended_rafsi: RefCell::new(HashMap::new()),
             stress_tail_reaches_boundary: RefCell::new(HashMap::new()),
-            greedy_rafsi_chain: RefCell::new(HashMap::new()),
             nucleus_is_stressed: RefCell::new(HashMap::new()),
             y_less_rafsi_unstressed: RefCell::new(HashMap::new()),
             cvv_rafsi_unstressed: RefCell::new(HashMap::new()),
@@ -609,7 +607,6 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.fuhivla_head_policy))
             .saturating_add(slots(&self.experimental_cgv))
             .saturating_add(slots(&self.slinkuhi))
-            .saturating_add(slots(&self.rafsi_string_starts))
             .saturating_add(slots(&self.rafsi_string_from))
             .saturating_add(slots(&self.rafsi_string_ending))
             .saturating_add(slots(&self.post_word))
@@ -621,7 +618,7 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.stressed_extended_rafsi_ends))
             .saturating_add(slots(&self.stressed_extended_rafsi))
             .saturating_add(slots(&self.stress_tail_reaches_boundary))
-            .saturating_add(slots(&self.greedy_rafsi_chain))
+            .saturating_add(self.rafsi_prefix.capacity())
             .saturating_add(self.lujvo_paths.capacity())
             .saturating_add(slots(&self.nucleus_is_stressed))
             .saturating_add(slots(&self.y_less_rafsi_unstressed))
@@ -885,25 +882,6 @@ impl MorphologyRecognitionCache {
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, start, end, end);
         span_set(&self.slinkuhi, start, end, value);
-        self.sync_accounted();
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn rafsi_string_starts(&self, start: usize, end: usize) -> Option<bool> {
-        span_get(&self.rafsi_string_starts, start, end)
-    }
-
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.rafsi_string_starts(start, end) == Some(value))]
-    pub(crate) fn record_rafsi_string_starts(&self, start: usize, end: usize, value: bool) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, end, end);
-        span_set(&self.rafsi_string_starts, start, end, value);
         self.sync_accounted();
     }
 
@@ -1289,41 +1267,6 @@ impl MorphologyRecognitionCache {
         self.sync_accounted();
     }
 
-    #[requires(start <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn greedy_rafsi_chain(
-        &self,
-        start: usize,
-        lookahead_end: usize,
-    ) -> Option<Rc<[usize]>> {
-        head_get(&self.greedy_rafsi_chain, start, lookahead_end)
-    }
-
-    #[requires(start <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(
-        self.is_cancelled()
-            || self
-                .greedy_rafsi_chain(start, lookahead_end)
-                .is_some_and(|chain| chain.len() == value.len())
-    )]
-    #[ensures(ret.len() == value.len())]
-    pub(crate) fn record_greedy_rafsi_chain(
-        &self,
-        start: usize,
-        lookahead_end: usize,
-        value: &[usize],
-    ) -> Rc<[usize]> {
-        if self.is_cancelled() {
-            return Rc::from(value);
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, start, lookahead_end, lookahead_end);
-        let stored = head_set(&self.greedy_rafsi_chain, start, lookahead_end, value);
-        self.sync_accounted();
-        stored
-    }
-
     #[requires(start <= end && end <= context_end && context_end <= self.char_count())]
     #[ensures(true)]
     pub(crate) fn nucleus_is_stressed(
@@ -1517,18 +1460,4 @@ fn head_get(
 ) -> Option<Rc<[usize]>> {
     let key = RecognitionSpan::new(start, end);
     table.borrow().get(&key).cloned()
-}
-
-#[requires(start <= end)]
-#[ensures(head_get(table, start, end).is_some_and(|ends| ends.len() == value.len()))]
-fn head_set(
-    table: &RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
-    start: usize,
-    end: usize,
-    value: &[usize],
-) -> Rc<[usize]> {
-    let stored = Rc::<[usize]>::from(value);
-    let key = RecognitionSpan::new(start, end);
-    table.borrow_mut().insert(key, Rc::clone(&stored));
-    stored
 }

@@ -85,12 +85,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         }
         #[cfg(test)]
         RAFSI_RECOGNITION_WORK.with(|work| work.set(work.get() + 1));
-        let result = recognize_piece(
-            context,
-            kind,
-            self.cancellation,
-            &self.cache,
-        )?;
+        let result = recognize_piece(context, kind, self.cancellation, &self.cache)?;
         self.pieces.borrow_mut().insert(key, result.clone());
         Ok(result)
     }

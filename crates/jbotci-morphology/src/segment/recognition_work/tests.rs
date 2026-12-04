@@ -8,8 +8,10 @@ use crate::segment::{
     unstressed_syllable_ends_for_fuhivla,
 };
 use crate::segment::{
-    NucleusIndex, fresh_lujvo_part_ranges, has_parse_onset_end, heads,
-    lujvo_paths, nucleus_has_implicit_stress_uncached, syllable_after_consonantal_chain, syllables,
+    NucleusIndex, fresh_greedy_landing_cursor, fresh_lujvo_part_ranges, fresh_rafsi_string_from,
+    fresh_rafsi_string_starts, has_parse_onset_end, heads, lujvo_paths,
+    nucleus_has_implicit_stress_uncached, rafsi_prefix, syllable_after_consonantal_chain,
+    syllables,
 };
 use bityzba::{invariant, requires};
 
@@ -367,7 +369,8 @@ fn bacy_name_reader_visits_each_complete_partition_once() {
             assert!(!std::mem::replace(&mut finals[prefix.len()], true));
             complete += 1;
             None::<()>
-        }).unwrap();
+        })
+        .unwrap();
         let visits = work.count(RecognizerKind::NameDecomposition, Operation::Evaluate);
         let proposals = work.count(RecognizerKind::NameDecomposition, Operation::VisitCandidate);
         assert_eq!(accepted, None);
@@ -436,6 +439,58 @@ fn extended_rafsi_requests_share_head_continuations() {
         eprintln!(
             "extended lujvo k={k} length={length} head states={head_states} candidate ends={candidate_ends}"
         );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn rafsi_prefix_probes_stay_bounded_per_reached_start() {
+    for case in [LO_LM, LO_BA] {
+        for k in [8, 16, 32, 64, 128] {
+            let input = case.input(k);
+            let char_count = input.encode_utf16().count() as u64;
+            let work = RequestWorkGuard::begin(1024 * (char_count + 1).pow(2));
+            segment(&input);
+            let states = work.count(RecognizerKind::RafsiPrefix, Operation::Evaluate);
+            let probes = work.count(RecognizerKind::RafsiPrefix, Operation::VisitCandidate);
+            let edges = work.count(RecognizerKind::RafsiPrefix, Operation::Follow);
+            assert!(states > 0 && probes > 0);
+            assert!(probes <= 8 * states && edges <= states);
+            work.assert_contexts(1);
+            eprintln!(
+                "k={k} length={char_count} rafsi prefix states={states} probes={probes} edges={edges}"
+            );
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn greedy_landings_share_each_successor_at_a_fixed_end() {
+    for k in [8, 16, 32, 64, 128] {
+        let chars = format!("{}bra", "ba'ir".repeat(k))
+            .chars()
+            .collect::<Vec<_>>();
+        let cache = MorphologyRecognitionCache::new(&chars);
+        let end = chars.len();
+        let positions = (end + 1) as u64;
+        let work = RequestWorkGuard::begin(2048 * positions);
+        for start in 0..=end {
+            let _ = rafsi_prefix::landing(&cache, start, end, end);
+        }
+        assert_eq!(
+            work.count(RecognizerKind::GreedyRafsiLanding, Operation::Evaluate),
+            positions
+        );
+        assert!(work.count(RecognizerKind::GreedyRafsiLanding, Operation::Follow) < positions);
+        assert!(work.count(RecognizerKind::GreedyRafsi, Operation::Evaluate) < positions);
+        let cold = work.total();
+        for start in (0..=end).rev().chain(0..=end) {
+            let _ = rafsi_prefix::landing(&cache, start, end, end);
+        }
+        assert_eq!(work.total(), cold);
     }
 }
 
@@ -562,9 +617,11 @@ fn baseline_exercises_the_repeated_recognition_scans() {
     }
     let work = RequestWorkGuard::begin(1 << 16);
     let token = jbotci_interrupt::CancellationToken::never();
-    assert!(crate::find_name_rafsi_plan(&EXTENDED_CMEVLA.input(8), &token, |_, _| Some(()))
-        .unwrap()
-        .is_some());
+    assert!(
+        crate::find_name_rafsi_plan(&EXTENDED_CMEVLA.input(8), &token, |_, _| Some(()))
+            .unwrap()
+            .is_some()
+    );
     assert!(work.count(RecognizerKind::NameDecomposition, Operation::Evaluate) > 0);
 }
 
@@ -740,6 +797,21 @@ fn recognition_results(
         nucleus_has_implicit_stress_uncached(start, lookahead, cache)
     );
     assert_head_folds(cache, bounds, &result);
+    assert_eq!(
+        result.rafsi_prefix,
+        fresh_rafsi_string_starts(start, lookahead, cache),
+        "{chars:?} {bounds:?}"
+    );
+    assert_eq!(
+        result.rafsi_exact,
+        fresh_rafsi_string_from(start, end, lookahead, cache),
+        "{chars:?} {bounds:?}"
+    );
+    assert_eq!(
+        rafsi_prefix::landing(cache, start, end, lookahead),
+        fresh_greedy_landing_cursor(start, end, lookahead, cache),
+        "{chars:?} {bounds:?}"
+    );
     result
 }
 
@@ -915,6 +987,10 @@ fn assert_clipping_and_greedy_bounds(
 #[requires(true)]
 #[ensures(true)]
 fn recognition_results_agree_across_query_orders() {
+    for text in ["rmk", "amk", "armk", "rma", "rmkla"] {
+        assert_bound_orders(&text.chars().collect::<Vec<_>>());
+    }
+
     let alphabet = ['a', 'i', 'b', 'l', 'm', '\'', 'y', ','];
     for len in 0..=4 {
         for mut ordinal in 0..alphabet.len().pow(len) {
@@ -938,6 +1014,9 @@ fn recognition_results_agree_across_query_orders() {
         "bairba",
         "ku'arkyklama",
         "ba'lmy'i",
+        "baktalboi",
+        "ba'irba'irbla",
+        "ba'irklama'y",
     ] {
         assert_bound_orders(&extra.chars().collect::<Vec<_>>());
     }

@@ -322,11 +322,7 @@ pub(super) fn recognize_brivla_rafsi_at(
         }
         RafsiStressEvidence::StressedRule => {
             hyphen_end == body_end + 2
-                && stressed_brivla_rafsi_slice_with_cache(start,
-                    hyphen_end,
-                    lookahead_end,
-                    cache,
-                )
+                && stressed_brivla_rafsi_slice_with_cache(start, hyphen_end, lookahead_end, cache)
         }
     }
 }
@@ -353,11 +349,7 @@ pub(super) fn recognize_fuhivla_rafsi_at(
         }
         RafsiStressEvidence::StressedRule => {
             hyphen_end == body_end + 1
-                && stressed_fuhivla_rafsi_slice_with_cache(start,
-                    hyphen_end,
-                    lookahead_end,
-                    cache,
-                )
+                && stressed_fuhivla_rafsi_slice_with_cache(start, hyphen_end, lookahead_end, cache)
         }
     }
 }
@@ -524,9 +516,7 @@ fn recognize_piece<'a>(
         }
         RafsiFormKind::Long => long_rafsi_ends(nuclei, start).contains(&body_end),
         RafsiFormKind::FinalGismu => is_gismu_slice(chars, start, body_end),
-        RafsiFormKind::FinalFuhivla => {
-            is_fuhivla_shape_slice_with_cache(start, body_end, cache)
-        }
+        RafsiFormKind::FinalFuhivla => is_fuhivla_shape_slice_with_cache(start, body_end, cache),
         // The supported name-final form is offered by the source-form
         // predicate. It is not a BPFK final borrowing production.
         RafsiFormKind::NameFuhivlaStem => {

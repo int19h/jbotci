@@ -192,7 +192,11 @@ pub(super) fn flags(
 
 #[requires(at <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| at < next && next - at <= 2 && next <= lookahead_end))]
-fn coda_successor(cache: &MorphologyRecognitionCache, at: usize, lookahead_end: usize) -> Option<usize> {
+fn coda_successor(
+    cache: &MorphologyRecognitionCache,
+    at: usize,
+    lookahead_end: usize,
+) -> Option<usize> {
     if at == lookahead_end {
         return None;
     }
