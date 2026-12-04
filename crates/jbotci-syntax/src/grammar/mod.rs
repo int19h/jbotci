@@ -74,6 +74,13 @@ type BoxedParser<'tokens, O> = Boxed<'tokens, O>;
 const LEGACY_RECOVERY_DIRECTIVE_TRIALS_PER_ERROR: usize = 8;
 const MAX_NATURAL_STOP_DIRECTIVE_TRIALS_PER_ERROR: usize = 64;
 
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn issue_1180_test_options() -> ParseOptions {
+    ParseOptions::default().with_cancellation(&CancellationToken::trip_after_checks(1_000_000))
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecoveryReachabilityKindTelemetry {
@@ -2765,6 +2772,8 @@ impl<'tokens> ParserState<'tokens> {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
         }
+        let end_location =
+            start_location.max(error.site().expect("memo failures have a site").extent_end);
         let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let observations = self
             .recovery_trial
@@ -2778,7 +2787,6 @@ impl<'tokens> ParserState<'tokens> {
         if let Some(trial) = &self.recovery_trial {
             let (rule_observation_node, diagnostic_observations) =
                 observations.expect("recovery memo observations were finalized");
-            let end_location = self.memo_failure_end_location(start_location, &error);
             let failure = new!(SyntaxMemoFailure {
                 start_location,
                 end_location,
@@ -2814,7 +2822,6 @@ impl<'tokens> ParserState<'tokens> {
             return true;
         }
         let diagnostic_observations = self.current_strict_diagnostic_observations();
-        let end_location = self.memo_failure_end_location(start_location, &error);
         note_syntax_memo_store();
         self.syntax_failure_memo.insert(
             RuleInstance::new(rule_name, start_location),
@@ -3311,22 +3318,6 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(true)]
-    #[ensures(ret >= start_location)]
-    fn memo_failure_end_location(
-        &self,
-        start_location: TokenLocation,
-        error: &SyntaxParseError<'_>,
-    ) -> TokenLocation {
-        let token_count = self.syntax_location_byte_offsets.len().saturating_sub(1);
-        let span_end = error.span().start.max(error.span().end);
-        let end = self
-            .syntax_location_byte_offsets
-            .partition_point(|offset| *offset < span_end)
-            .min(token_count);
-        TokenLocation::at_index(end, token_count).max(start_location)
-    }
-
-    #[requires(true)]
     #[ensures(true)]
     pub(super) fn active_syntax_rules(&self) -> &[SyntaxRuleFrame] {
         &self.active_syntax_rules
@@ -3490,8 +3481,7 @@ impl<'tokens> ParserState<'tokens> {
                     directive.fail_token_index != input_location
                 }
                 || if allow_earlier_natural_stop {
-                    self.byte_offset_for_location(input_location)
-                        <= self.byte_offset_for_location(directive.instance.start)
+                    input_location <= directive.instance.start
                         || (directive.resume_field != usize::MAX
                             && field_index != directive.resume_field)
                 } else {
@@ -4724,6 +4714,11 @@ fn recover_after_strict_failure(
                                     continuation_expectations
                                 };
                                 recovery_session.clear_memo();
+                                #[cfg(test)]
+                                dialect_recovery_tests::record_selected_recovery(
+                                    &applied_directives,
+                                    &applied_effective_fail_token_indices,
+                                );
                                 // This selected success supplies the report for the returned tree.
                                 return recovered_success(
                                     parsed,
@@ -4850,6 +4845,11 @@ fn recover_after_strict_failure(
                 continuation_expectations
             };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            dialect_recovery_tests::record_selected_recovery(
+                &success_directives,
+                &effective_fail_token_indices,
+            );
             // The saved success wins, so its report replaces later rejected reports.
             return recovered_success(
                 parsed,
@@ -5376,6 +5376,11 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 Vec::new()
             };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            dialect_recovery_tests::record_selected_recovery(
+                &recovery_directives,
+                &effective_fail_token_indices,
+            );
             // This last pass supplies the selected report and tree together.
             return Some(recovered_success(
                 parsed,
@@ -6974,16 +6979,12 @@ mod tests {
     fn completion_cut_collects_both_locations_and_only_one_is_a_sentinel() {
         use parser_core::{Input, Parser};
 
+        let options = issue_1180_test_options();
         let words = segment_words_with_modifiers("mi klama ba'e").unwrap();
         let (tokens, cut) = prepare_continuation_tokens(&words);
         let spanned = tokens::spanned_tokens(&tokens);
         let cut_byte = spanned.last().unwrap().span.start;
-        let mut state = ParserState::new_for_expected_continuations(
-            &tokens,
-            &ParseOptions::default(),
-            cut,
-            None,
-        );
+        let mut state = ParserState::new_for_expected_continuations(&tokens, &options, cut, None);
         parser_core::custom(|input| {
             for index in 0..cut.sentinel().as_index() {
                 assert_eq!(
@@ -7046,7 +7047,7 @@ mod tests {
             .into_data()
             .words;
         let (tokens, cut) = prepare_continuation_tokens(&words);
-        let options = ParseOptions::default();
+        let options = issue_1180_test_options();
         let parser_tokens = tokens::spanned_tokens(&tokens);
         let Err(failure) = parse_text_detailed_tracked_attempt_for_expected_continuations(
             &tokens, &options, cut, None,

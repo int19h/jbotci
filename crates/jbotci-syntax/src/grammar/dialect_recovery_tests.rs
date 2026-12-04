@@ -158,16 +158,16 @@ fn prepare(case: &Case) -> (Vec<Token>, ParseOptions) {
         .map_or_else(DialectDefinition::baseline, |source| {
             parse_dialect_definition(source).expect("valid test dialect")
         });
+    let options = issue_1180_test_options().with_dialect_definition(&dialect);
     let words = segment_words_with_modifiers_with_options_and_source_id(
         case.source,
-        &MorphologyOptions::default().with_dialect_definition(&dialect),
+        &MorphologyOptions::default()
+            .with_dialect_definition(&dialect)
+            .with_cancellation(&options.cancellation),
         None,
     )
     .expect("valid test morphology");
-    (
-        syntax_tokens(&words),
-        ParseOptions::default().with_dialect_definition(&dialect),
-    )
+    (syntax_tokens(&words), options)
 }
 
 #[requires(true)]
@@ -574,13 +574,13 @@ fn issue_1180_complete_before_boundary_relocates_a_failure_on_the_later_sibling(
 #[ensures(true)]
 fn issue_1180_completion_reaches_the_same_cut_with_expansion() {
     let dialect = parse_dialect_definition(D).expect("valid test dialect");
-    let options = ParseOptions::default().with_dialect_definition(&dialect);
     let morphology = MorphologyOptions::default().with_dialect_definition(&dialect);
     for (expanded, explicit) in [
         ("mi viska ko'oi", "mi viska lo ku"),
         ("mi viska ba'e ko'oi", "mi viska ba'e lo ku"),
         ("mi viska ko'oi ba'e", "mi viska lo ku ba'e"),
     ] {
+        let options = issue_1180_test_options().with_dialect_definition(&dialect);
         let words =
             segment_words_with_modifiers_with_options_and_source_id(expanded, &morphology, None)
                 .expect("valid expanded prefix morphology");
@@ -588,9 +588,364 @@ fn issue_1180_completion_reaches_the_same_cut_with_expansion() {
             .expect("completion reaches the expanded cut");
         let words = jbotci_morphology::segment_words_with_modifiers(explicit)
             .expect("valid prefix morphology");
-        let explicit = crate::expected_continuations(&words, &ParseOptions::default())
+        let explicit = crate::expected_continuations(&words, &issue_1180_test_options())
             .expect("completion reaches the explicit cut");
         assert!(!explicit.is_empty());
         assert_eq!(expanded, explicit);
     }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_memo_ranges_follow_failed_reads_instead_of_full_span_bytes() {
+    use super::generated_runtime::{not, word_category};
+    use super::parser_core::{Input, Parser, custom};
+
+    let (tokens, options) = prepare(&CASES[0]);
+    let spanned = tokens::spanned_tokens(&tokens);
+    let lo = TokenLocation::at_index(2, tokens.len());
+    let ku = lo.next(tokens.len());
+    let mut state = ParserState::new(&tokens, &options);
+    let parser = custom(|input| {
+        input.next();
+        input.next();
+        input.parse(tokens::cmavo(Cmavo::Ku))
+    });
+    let errors = parser
+        .parse_with_state(
+            spanned.as_slice().split_spanned(SimpleSpan::from(14..14)),
+            &mut state,
+        )
+        .into_result()
+        .expect_err("lo does not match ku");
+    let [error] = errors.as_slice() else {
+        panic!("expected one terminal failure")
+    };
+    let site = error
+        .site()
+        .expect("the terminal failure recorded its read");
+    assert_eq!((site.at, site.extent_end), (lo, ku));
+    state.begin_syntax_memo_rule_frame();
+    let context = state.syntax_memo_context();
+    assert!(state.store_syntax_memo_failure("terminal", lo, context, error.clone(), lo));
+    let memo = &state.syntax_failure_memo[&location::RuleInstance::new("terminal", lo)];
+    assert_eq!(
+        (memo.start_location, memo.end_location, memo.exit_location),
+        (lo, ku, lo)
+    );
+    let abandoned = BoundaryAbandonedRange::new(lo, ku);
+    assert!(abandoned.intersects(memo.start_location, memo.end_location));
+    assert!(!abandoned.intersects(ku, ku));
+    assert!(!abandoned.intersects(ku, ku.next(tokens.len())));
+    state.finish_syntax_memo_rule_frame();
+
+    let words = jbotci_morphology::segment_words_with_modifiers("mi viska do .e pu bo klama")
+        .expect("valid guard input");
+    let tokens = syntax_tokens(&words);
+    let spanned = tokens::spanned_tokens(&tokens);
+    let guard_start = TokenLocation::at_index(3, tokens.len());
+    let guard_end = TokenLocation::at_index(7, tokens.len());
+    assert!(tokens[guard_start.as_index()].is_cmavo(Cmavo::E));
+    assert!(tokens[guard_end.as_index() - 1].core_word().is_brivla());
+    let eof = spanned.last().unwrap().span.end;
+    let mut state = ParserState::new(&tokens, &issue_1180_test_options());
+
+    // This input takes the connective, tense, BO, and selbri branch of
+    // term_loose_connection_guard. Inspect the refusal before report selection.
+    let guard = not(tokens::cmavo(Cmavo::E)
+        .then(tokens::cmavo(Cmavo::Pu))
+        .then(tokens::cmavo(Cmavo::Bo))
+        .then(word_category(crate::SyntaxWordCategory::SelbriWord)));
+    let parser = custom(move |input| {
+        input.next();
+        input.next();
+        input.next();
+        input.parse(&guard)
+    });
+    let errors = parser
+        .parse_with_state(
+            spanned.as_slice().split_spanned(SimpleSpan::from(eof..eof)),
+            &mut state,
+        )
+        .into_result()
+        .expect_err("a matching negative guard refuses the continuation");
+    let [error] = errors.as_slice() else {
+        panic!("expected one guard refusal")
+    };
+    let site = error
+        .site()
+        .expect("the refusal recorded the matched input");
+    assert_eq!((site.at, site.extent_end), (guard_start, guard_end));
+    state.begin_syntax_memo_rule_frame();
+    let context = state.syntax_memo_context();
+    assert!(state.store_syntax_memo_failure(
+        "guard",
+        guard_start,
+        context,
+        error.clone(),
+        guard_start
+    ));
+    let memo = &state.syntax_failure_memo[&location::RuleInstance::new("guard", guard_start)];
+    assert_eq!(
+        (memo.start_location, memo.end_location, memo.exit_location),
+        (guard_start, guard_end, guard_start)
+    );
+    state.finish_syntax_memo_rule_frame();
+}
+
+#[invariant(true)]
+#[derive(Debug, PartialEq, Eq)]
+struct SelectedRecovery {
+    directives: Vec<RecoveryDirective>,
+    effective_failures: Vec<TokenLocation>,
+}
+
+thread_local! {
+    static CAPTURE_SELECTION: Cell<bool> = const { Cell::new(false) };
+    static RECOVERY_SELECTION: RefCell<Option<SelectedRecovery>> = const { RefCell::new(None) };
+}
+
+#[requires(directives.len() == effective_failures.len())]
+#[ensures(true)]
+pub(super) fn record_selected_recovery(
+    directives: &[RecoveryDirective],
+    effective_failures: &[TokenLocation],
+) {
+    if CAPTURE_SELECTION.get() {
+        RECOVERY_SELECTION.with_borrow_mut(|selection| {
+            assert!(selection.is_none());
+            *selection = Some(SelectedRecovery {
+                directives: directives.to_vec(),
+                effective_failures: effective_failures.to_vec(),
+            });
+        });
+    }
+}
+
+#[invariant(true)]
+#[derive(Debug, PartialEq)]
+struct ParserOutcome {
+    strict_error: Option<SyntaxError>,
+    tree: serde_json::Value,
+    errors: Vec<SyntaxError>,
+    warnings: Vec<SyntaxWarning>,
+    recovery: Option<SelectedRecovery>,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parser_outcome(
+    source: &str,
+    tokens: Vec<Token>,
+    mut options: ParseOptions,
+    trace: bool,
+    memo_reuse: bool,
+) -> ParserOutcome {
+    if trace {
+        options = options.with_trace_options(crate::TraceOptions::enabled(
+            crate::TraceLevel::Top,
+            None,
+            crate::TracePhase::Syntax,
+            100_000,
+        ));
+    }
+    let entry = SyntaxParseEntry::Text;
+    let tracked =
+        generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, &options).into_data();
+    let failure = match tracked.result {
+        Ok(parsed) => {
+            let result =
+                valid_syntax_recovery_attempt(parsed, &tokens, &options, tracked.trace).result;
+            let data!(SyntaxRecoveryParse::Valid { parse }) = result.into_data() else {
+                panic!("strict success remains valid in the recovery path");
+            };
+            return ParserOutcome {
+                strict_error: None,
+                tree: serde_json::to_value(&parse.parse_tree).unwrap(),
+                errors: Vec::new(),
+                warnings: parse.warnings.clone(),
+                recovery: None,
+            };
+        }
+        Err(failure) => failure,
+    };
+    let strict_error = failure.public_error.clone();
+    let recover = || {
+        recover_after_strict_failure(
+            entry,
+            tokens,
+            Some(source),
+            &options,
+            failure,
+            tracked.trace,
+            None,
+            None,
+        )
+    };
+    assert!(!CAPTURE_SELECTION.replace(true));
+    let result = if memo_reuse {
+        recover()
+    } else {
+        without_syntax_memo_lookups(recover)
+    };
+    CAPTURE_SELECTION.set(false);
+    let recovery = RECOVERY_SELECTION.with_borrow_mut(Option::take);
+    let data!(RecoveryParseOutcome::Recovered { parse, .. }) = result.into_data() else {
+        panic!("recovery was interrupted");
+    };
+    ParserOutcome {
+        strict_error: Some(strict_error),
+        tree: serde_json::to_value(&parse.parse_tree).unwrap(),
+        errors: parse.errors.clone(),
+        warnings: parse.warnings.clone(),
+        recovery,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn dialect_parser_outcome(case: &Case, trace: bool) -> ParserOutcome {
+    let (tokens, options) = prepare(case);
+    let token_count = tokens.len();
+    let outcome = parser_outcome(case.source, tokens, options, trace, true);
+    if case.ku_locations.is_empty() {
+        assert!(outcome.strict_error.is_none());
+        assert!(outcome.recovery.is_none());
+    } else {
+        let recovery = outcome
+            .recovery
+            .as_ref()
+            .expect("the driver selected directives");
+        let expected_locations: Vec<_> = case
+            .ku_locations
+            .iter()
+            .map(|&index| TokenLocation::at_index(index, token_count))
+            .collect();
+        assert_eq!(recovery.effective_failures, expected_locations);
+        assert_eq!(recovery.directives.len(), case.ku_locations.len());
+        for (directive, &ku_index) in recovery.directives.iter().zip(case.ku_locations) {
+            assert_eq!(
+                directive.instance,
+                RuleInstance::new(
+                    DESCRIPTION,
+                    TokenLocation::at_index(ku_index - 1, token_count)
+                ),
+            );
+            assert_eq!(
+                directive.fail_token_index,
+                TokenLocation::at_index(ku_index, token_count)
+            );
+        }
+    }
+    outcome
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_tracing_and_reachability_keep_the_same_recovery() {
+    for case in CASES {
+        let expected = dialect_parser_outcome(case, false);
+        for trace in [false, true] {
+            let measured = dialect_parser_outcome(case, trace);
+            assert_eq!(measured, expected, "{} with trace {trace}", case.source);
+            #[cfg(feature = "expensive_contracts")]
+            for filter_enabled in [false, true] {
+                let (measured, _) =
+                    with_recovery_reachability_instrumentation(filter_enabled, || {
+                        dialect_parser_outcome(case, trace)
+                    });
+                assert_eq!(
+                    measured, expected,
+                    "{} with filter {filter_enabled}",
+                    case.source
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_short_recovery_agrees_with_memo_lookups_disabled() {
+    // All section 6 recovery cases hit the baseline time limit without memo lookups.
+    // These controls reach the recovery driver and finish quickly on the baseline.
+    for source in ["ku", "mi ku"] {
+        let words = jbotci_morphology::segment_words_with_modifiers(source).unwrap();
+        let tokens = syntax_tokens(&words);
+        let parse = |trace, memo_reuse| {
+            parser_outcome(
+                source,
+                tokens.clone(),
+                issue_1180_test_options(),
+                trace,
+                memo_reuse,
+            )
+        };
+        let expected = parse(false, true);
+        assert!(expected.strict_error.is_some());
+        assert!(!expected.errors.is_empty());
+        for trace in [false, true] {
+            assert_eq!(parse(trace, false), expected, "{source}, trace {trace}");
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn issue_1180_natural_stop_can_follow_a_rule_start_at_the_same_byte() {
+    let case = &CASES[8];
+    let (tokens, options) = prepare(case);
+    let [first_ku, second_ku] = case.ku_locations else {
+        panic!("this expansion produces two descriptions");
+    };
+    let start = TokenLocation::at_index(*first_ku - 1, tokens.len());
+    let stop = TokenLocation::at_index(*first_ku, tokens.len());
+    let declared = TokenLocation::at_index(*second_ku - 1, tokens.len());
+    let resume = TokenLocation::at_index(*second_ku, tokens.len());
+    let instance = RuleInstance::new(DESCRIPTION, start);
+    let directives = [RecoveryDirective::new(
+        instance,
+        declared,
+        resume,
+        usize::MAX,
+        0,
+        SyntaxError::NotImplemented,
+    )
+    .with_natural_stop_enabled()];
+    let mut session = SyntaxRecoveryMemoSession::new();
+    let mut state = ParserState::new_with_recovery(
+        &tokens,
+        Some(case.source),
+        &options,
+        &directives,
+        session.begin_trial(),
+        None,
+        None,
+    );
+    assert_eq!(
+        state.byte_offset_for_location(start),
+        state.byte_offset_for_location(stop)
+    );
+    assert!(
+        state
+            .recovery_field_action_at_natural_stop(instance, 2, start, false)
+            .is_none()
+    );
+    let (_, _, resumed_at) = state
+        .recovery_field_action_at_natural_stop(instance, 2, stop, false)
+        .expect("the cursor advanced to the first KU")
+        .into_parts();
+    assert_eq!(resumed_at, Some(resume));
+    assert_eq!(
+        state
+            .recovery_trial
+            .as_ref()
+            .unwrap()
+            .effective_fail_token_indices,
+        [stop]
+    );
 }

@@ -3617,7 +3617,7 @@ mod tests {
         let [unaccented, accented] = ["mi klama le bar", "mí klama le bar"].map(|source| {
             let segmentation = jbotci_morphology::segment_words_with_modifiers_recovered(source);
             let words = segmentation.into_data().words;
-            let expectations = expected_continuations(&words, &ParseOptions::default())
+            let expectations = expected_continuations(&words, &grammar::issue_1180_test_options())
                 .expect("complete grammar query");
             for token in [
                 new!(SyntaxExpectedToken::WordCategory(
