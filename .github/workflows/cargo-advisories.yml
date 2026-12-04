@@ -47,7 +47,7 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         run: python3 -m tools.cargo_advisories check "$RUNNER_TEMP/cargo-advisory-scan"
       - name: Save scan evidence
-        if: always() && steps.diff.outputs.changed == 'true'
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-advisory-pr
@@ -86,7 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m tools.cargo_advisories publish "$RUNNER_TEMP/cargo-advisory-scan"
       - name: Save scan evidence
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

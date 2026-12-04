@@ -339,7 +339,7 @@ class CiWorkflowSplitTests(unittest.TestCase):
         for name in ("cli-release-tool", "cargo-test"):
             with self.subTest(job=name):
                 job = jobs[name]
-                self.assertEqual(job["if"], "always()")
+                self.assertEqual(job["if"], "${{ !cancelled() }}")
                 guard = job["steps"][0]
                 self.assertEqual(
                     guard["if"], "needs.build-image.result != 'success' || needs.build-image.outputs.image == ''"

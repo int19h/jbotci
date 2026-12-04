@@ -18,7 +18,7 @@ jobs:
   cli-release-tool:
     name: CLI release tooling
     needs: build-image
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
@@ -81,7 +81,7 @@ jobs:
   cargo-test:
     name: Cargo tests
     needs: build-image
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}

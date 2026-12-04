@@ -323,7 +323,7 @@ class AdvisoryWorkflowTests(unittest.TestCase):
             [
                 ("Query OSV", "steps.diff.outputs.changed == 'true'"),
                 ("Apply the exception policy", "steps.diff.outputs.changed == 'true'"),
-                ("Save scan evidence", "always() && steps.diff.outputs.changed == 'true'"),
+                ("Save scan evidence", "${{ !cancelled() && steps.diff.outputs.changed == 'true' }}"),
             ],
         )
 
@@ -336,6 +336,8 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         job = self.jobs["daily-advisories"]
         self.assertEqual(job["if"], "github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.repository == 'int19h/jbotci'")
         self.assertEqual(job["steps"][-1]["if"], "failure()")
+        evidence = next(step for step in job["steps"] if step["name"] == "Save scan evidence")
+        self.assertEqual(evidence["if"], "${{ !cancelled() }}")
         self.assertIn("publish", job["steps"][-1]["run"])
         self.assertIn("--failed", job["steps"][-1]["run"])
         self.assertIn("--incomplete", job["steps"][-1]["run"])
