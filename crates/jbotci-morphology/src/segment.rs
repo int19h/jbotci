@@ -9,8 +9,12 @@ use crate::{
     MorphologyErrorKind, MorphologyOptions, Phonemes, WordKind,
 };
 
+mod nucleus;
 mod phonotactics;
 mod recognition_cache;
+
+pub(crate) use nucleus::{ExplicitStress, ExplicitStressPrefixes};
+use nucleus::{Nucleus, nucleus_choices};
 pub use phonotactics::ConsonantPairClass;
 pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
@@ -2581,24 +2585,11 @@ pub(crate) fn matches_diphthong_semivowel(value: char, semivowel: char) -> bool 
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|end| end == start + 1))]
 pub(crate) fn parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
-    let value = *chars.get(start)?;
-    if value == 'y' || value == 'ý' {
-        let end = start + 1;
-        if starts_with_nucleus(chars, end) {
-            return None;
-        }
-        return Some(end);
-    }
-    if !is_vowel(value) && !matches!(value, 'ĭ' | 'ŭ') {
-        return None;
-    }
     let end = start + 1;
-    if starts_with_nucleus(chars, end) {
-        return None;
-    }
-    Some(end)
+    (single_vowel(*chars.get(start)?) && !starts_with_nucleus(chars, end)).then_some(end)
 }
 
+#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_explicit_stress_nucleus_end(
@@ -2621,11 +2612,31 @@ fn parse_glide_end(chars: &[char], start: usize) -> Option<usize> {
 #[requires(start <= chars.len())]
 #[ensures(true)]
 pub(crate) fn starts_with_nucleus(chars: &[char], start: usize) -> bool {
-    // Camxes starts every vowel with `comma*`, so `!nucleus` reads past a comma.
-    let Some(start) = next_non_comma_index(chars, start) else {
+    // The second letter of a diphthong can only form a single vowel.
+    // If the pair passes the repeated-semivowel test, either the diphthong
+    // or the first single vowel succeeds, regardless of the nucleus after it.
+    let mut letters = chars[start..].iter().copied().filter(|&value| value != ',');
+    let Some(first) = letters.next().filter(|&value| single_vowel(value)) else {
         return false;
     };
-    parse_diphthong_end(chars, start).is_some() || parse_single_vowel_end(chars, start).is_some()
+    let mut current = Some(first);
+    let mut next = letters.next();
+    let mut after_next = letters.next();
+    let mut invert = false;
+    while let Some(value) = current {
+        nucleus::count_work!();
+        if !single_vowel(value) {
+            break;
+        }
+        if accepted_diphthong_pair(value, next, after_next) {
+            return !invert;
+        }
+        invert = !invert;
+        current = next;
+        next = after_next;
+        after_next = letters.next();
+    }
+    invert
 }
 
 #[requires(limit <= chars.len())]
@@ -2686,14 +2697,19 @@ fn consonant_index_within(chars: &[char], index: usize, lookahead_end: usize) ->
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn is_cmevla_text(normalized: &str) -> bool {
-    let chars = text_chars(normalized);
+    is_cmevla_chars(&text_chars(normalized))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn is_cmevla_chars(chars: &[char]) -> bool {
     chars.last().is_some_and(|last| is_consonant(*last))
         && chars.first().is_some_and(|first| *first != '\'')
-        && !blocks_word_shape(&chars)
-        && !has_forbidden_consonant_triple(&chars)
-        && !has_forbidden_consonant_pair(&chars)
-        && !has_digit_followed_by_nucleus(&chars)
-        && !has_vowel_hiatus(&chars)
+        && !blocks_word_shape(chars)
+        && !has_forbidden_consonant_triple(chars)
+        && !has_forbidden_consonant_pair(chars)
+        && !has_digit_followed_by_nucleus(chars)
+        && !has_vowel_hiatus(chars)
         && chars.iter().all(|value| {
             is_consonant(*value)
                 || is_vowel(*value)
@@ -3683,13 +3699,16 @@ fn cvcy_fuhivla_core_before_end(
     // The shape checker reads stress to its own end. An early core therefore
     // needs an explicit mark on the penultimate nucleus. Implicit stress from
     // that shorter end does not count. `context_end` still bounds post_word.
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[index..context_end]);
+    if !prefix_stress.has_marks() {
+        return false;
+    }
     cvcy_stressable_nucleus_ends(chars, index, context_end)
         .into_iter()
         .skip(1)
         .any(|core_end| {
             let prefix = &chars[index..core_end];
-            crate::grammar::has_explicit_brivla_stress_chars(prefix)
-                && crate::grammar::explicit_brivla_stress_is_valid_chars(prefix)
+            prefix_stress.at(prefix.len()) == ExplicitStress::Penultimate
                 && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
                     prefix,
                     &chars[core_end..context_end],
@@ -3702,21 +3721,18 @@ fn cvcy_fuhivla_core_before_end(
 #[requires(start < end && end <= chars.len())]
 #[ensures(ret.iter().all(|nucleus_end| *nucleus_end > start && *nucleus_end < end))]
 fn cvcy_stressable_nucleus_ends(chars: &[char], start: usize, end: usize) -> Vec<usize> {
+    let choices = nucleus_choices(chars, start, end);
     let mut nucleus_ends = Vec::new();
     let mut index = start;
     while index < end {
-        if chars[index] == ',' {
-            index += 1;
-            continue;
-        }
-        let Some((stressable, nucleus_end)) = parse_explicit_stress_nucleus_end(chars, index)
-        else {
-            index += 1;
-            continue;
+        let (stressable, nucleus_end) = match choices[index - start] {
+            Nucleus::None => (false, index + 1),
+            Nucleus::Single => (!is_y(chars[index]), index + 1),
+            Nucleus::Diphthong => (
+                true,
+                next_non_comma_index(chars, index + 1).expect("diphthong has a second vowel") + 1,
+            ),
         };
-        if nucleus_end <= index {
-            break;
-        }
         if stressable && nucleus_end < end {
             nucleus_ends.push(nucleus_end);
         }
@@ -3928,13 +3944,16 @@ fn prefix_brivla_word_before_end(
     if brivla_word_slice_with_cache(chars, start, end, cache) {
         return true;
     }
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[start..end]);
+    if !prefix_stress.has_marks() {
+        return false;
+    }
     cvcy_stressable_nucleus_ends(chars, start, end)
         .into_iter()
         .skip(1)
         .any(|brivla_end| {
             let prefix = &chars[start..brivla_end];
-            crate::grammar::has_explicit_brivla_stress_chars(prefix)
-                && crate::grammar::explicit_brivla_stress_is_valid_chars(prefix)
+            prefix_stress.at(prefix.len()) == ExplicitStress::Penultimate
                 && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
                     prefix,
                     &chars[brivla_end..end],
@@ -5839,7 +5858,7 @@ fn is_fuhivla_shape_slice_with_y_policy_with_cache(
     let result = if end <= start
         || end - start < 4
         || !ends_with_vocalic_nucleus(chars, start, end)
-        || count_vocalic_nuclei(chars, start, end) < 2
+        || !has_two_vocalic_nuclei(chars, start, end)
         || (!allows_y && chars[start..end].iter().any(|value| is_y(*value)))
         || has_vowel_hiatus(&chars[start..end])
         || !parse_fuhivla_shape_with_cache(chars, start, end, cache)
@@ -6112,25 +6131,25 @@ fn ends_with_vocalic_nucleus(chars: &[char], start: usize, end: usize) -> bool {
 
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
-fn count_vocalic_nuclei(chars: &[char], start: usize, end: usize) -> usize {
-    let mut count = 0;
+fn has_two_vocalic_nuclei(chars: &[char], start: usize, end: usize) -> bool {
+    let mut found_one = false;
     let mut index = start;
     while index < end {
-        if let Some((_, nucleus_end)) = parse_diphthong_end(chars, index)
-            && nucleus_end <= end
-        {
-            count += 1;
-            index = nucleus_end;
-        } else if let Some(nucleus_end) = parse_single_vowel_end(chars, index)
-            && nucleus_end <= end
-        {
-            count += 1;
+        let nucleus_end = parse_diphthong_end(chars, index)
+            .map(|(_, end)| end)
+            .filter(|&nucleus_end| nucleus_end <= end)
+            .or_else(|| parse_single_vowel_end(chars, index));
+        if let Some(nucleus_end) = nucleus_end {
+            if found_one {
+                return true;
+            }
+            found_one = true;
             index = nucleus_end;
         } else {
             index += 1;
         }
     }
-    count
+    false
 }
 
 #[requires(start <= end && end <= chars.len())]
@@ -6744,19 +6763,41 @@ fn vowel_hiatus_range(chars: &[char]) -> Option<Range<usize>> {
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
-    let first = base_vowel(*chars.get(start)?)?;
+    let first = *chars.get(start)?;
+    base_vowel(first)?;
     // The PEG spells each vowel as `comma* [aA]` and so on, so a comma between
     // the two halves of a falling diphthong does not break it - it only marks
     // where the writer wants the syllable read. Glide detection already skips
     // commas; the two have to agree, or `zo,is.` would be rejected as hiatus
     // while `zoi,s.` is accepted.
     let second_index = next_non_comma_index(chars, start + 1)?;
-    let semivowel = match (first, chars[second_index]) {
-        ('a', 'i' | 'í' | 'ĭ') | ('e', 'i' | 'í' | 'ĭ') | ('o', 'i' | 'í' | 'ĭ') => 'ĭ',
-        ('a', 'u' | 'ú' | 'ŭ') => 'ŭ',
-        _ => return None,
-    };
-    Some((semivowel, second_index + 1))
+    diphthong_semivowel(first, chars[second_index]).map(|semivowel| (semivowel, second_index + 1))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn diphthong_semivowel(first: char, second: char) -> Option<char> {
+    match (base_vowel(first), second) {
+        (Some('a' | 'e' | 'o'), 'i' | 'í' | 'ĭ') => Some('ĭ'),
+        (Some('a'), 'u' | 'ú' | 'ŭ') => Some('ŭ'),
+        _ => None,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn accepted_diphthong_pair(first: char, second: Option<char>, third: Option<char>) -> bool {
+    second
+        .and_then(|second| diphthong_semivowel(first, second))
+        .is_some_and(|semivowel| {
+            third.is_none_or(|third| !matches_diphthong_semivowel(third, semivowel))
+        })
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn single_vowel(value: char) -> bool {
+    is_vowel(value) || is_y(value) || matches!(value, 'ĭ' | 'ŭ')
 }
 
 #[requires(index <= chars.len())]

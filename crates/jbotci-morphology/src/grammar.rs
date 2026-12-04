@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+#[cfg(test)]
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -10,10 +11,11 @@ use jbotci_source::{SourceId, SourceSpan};
 
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
-    MorphologyRecognitionCache, NormalizedSourceChar, base_vowel, matches_diphthong_semivowel,
-    next_non_comma_index, parse_explicit_stress_nucleus_end, starts_with_nucleus,
-    syllable_has_explicit_stress, text_chars,
+    ExplicitStress, ExplicitStressPrefixes, MorphologyRecognitionCache, NormalizedSourceChar,
+    base_vowel, matches_diphthong_semivowel, next_non_comma_index, starts_with_nucleus, text_chars,
 };
+#[cfg(test)]
+use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
     Cmavo, ExpectedWordDetailKind, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
@@ -239,6 +241,8 @@ fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyErro
 struct SourceChar {
     byte_offset: usize,
     value: char,
+    /// First source position at or after this one that is not a comma.
+    after_commas: usize,
 }
 
 #[invariant(true)]
@@ -462,11 +466,30 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(ret.index == 0)]
     #[ensures(ret.chars.len() == input.chars().count())]
+    #[bityzba::expensive_ensures(ret.chars.iter().enumerate().all(|(index, source)| {
+        if source.value == ',' {
+            source.after_commas == ret.chars.get(index + 1)
+                .map_or(ret.chars.len(), |next| next.after_commas)
+        } else {
+            source.after_commas == index
+        }
+    }))]
     fn new(input: &'a str, options: &'a MorphologyOptions, source_id: Option<SourceId>) -> Self {
-        let chars = input
+        let mut chars = input
             .char_indices()
-            .map(|(byte_offset, value)| SourceChar { byte_offset, value })
+            .map(|(byte_offset, value)| SourceChar {
+                byte_offset,
+                value,
+                after_commas: 0,
+            })
             .collect::<Vec<_>>();
+        let mut after_commas = chars.len();
+        for (index, source) in chars.iter_mut().enumerate().rev() {
+            if source.value != ',' {
+                after_commas = index;
+            }
+            source.after_commas = after_commas;
+        }
         let ignored_character_flags = vec![false; chars.len()];
         Self {
             input,
@@ -1425,7 +1448,7 @@ impl<'a> Segmenter<'a> {
             if !self.pause_at(end) {
                 continue;
             }
-            if crate::segment::is_cmevla_text(normalized.prefix_text(boundary)) {
+            if crate::segment::is_cmevla_chars(normalized.prefix_chars(boundary)) {
                 return Some(end);
             }
         }
@@ -1503,12 +1526,18 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
+        let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
             let end = start + boundary.relative_end();
-            if !self.relaxed_brivla_boundary_ok(end, boundary, normalized) {
+            if !self.relaxed_brivla_boundary_ok(
+                end,
+                boundary,
+                normalized,
+                stress.at(boundary.stripped_end()),
+            ) {
                 continue;
             }
             let classified =
@@ -1538,14 +1567,14 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        stress: ExplicitStress,
     ) -> bool {
+        match stress {
+            ExplicitStress::Unmarked => return self.pause_at(end),
+            ExplicitStress::Misplaced => return false,
+            ExplicitStress::Penultimate => {}
+        }
         let prefix = normalized.prefix_text(boundary);
-        if !has_explicit_brivla_stress(prefix) {
-            return self.pause_at(end);
-        }
-        if !explicit_brivla_stress_is_valid(prefix) {
-            return false;
-        }
         if self.pause_at(end) {
             return true;
         }
@@ -1762,12 +1791,18 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
+        let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
             let end = start + boundary.relative_end();
-            if !self.post_word_ok_for_brivla(end, boundary, normalized) {
+            if !self.post_word_ok_for_brivla(
+                end,
+                boundary,
+                normalized,
+                stress.at(boundary.stripped_end()),
+            ) {
                 continue;
             }
             let Some((kind, phonemes)) =
@@ -1803,13 +1838,12 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        stress: ExplicitStress,
     ) -> bool {
-        let prefix = normalized.prefix_text(boundary);
-        if has_explicit_brivla_stress(prefix) {
-            explicit_brivla_stress_is_valid(prefix)
-                && self.brivla_boundary_ok(end, boundary, normalized)
-        } else {
-            self.pause_at(end)
+        match stress {
+            ExplicitStress::Unmarked => self.pause_at(end),
+            ExplicitStress::Misplaced => false,
+            ExplicitStress::Penultimate => self.brivla_boundary_ok(end, boundary, normalized),
         }
     }
 
@@ -1848,14 +1882,15 @@ impl<'a> Segmenter<'a> {
             if !self.pause_at(end) {
                 continue;
             }
-            let normalized_prefix = normalized.prefix_text(boundary);
-            if !crate::segment::is_cmevla_text(normalized_prefix) {
+            if !crate::segment::is_cmevla_chars(normalized.prefix_chars(boundary)) {
                 continue;
             }
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: WordKind::Cmevla,
-                phonemes: crate::segment::canonicalize_word_phonemes(normalized_prefix),
+                phonemes: crate::segment::canonicalize_word_phonemes(
+                    normalized.prefix_text(boundary)
+                ),
             }));
         }
         None
@@ -3046,16 +3081,9 @@ impl<'a> Segmenter<'a> {
     #[requires(index <= self.chars.len())]
     #[ensures(ret >= index && ret <= self.chars.len())]
     fn skip_commas_index(&self, index: usize) -> usize {
-        let mut cursor = index;
-        while cursor < self.chars.len()
-            && self
-                .chars
-                .get(cursor)
-                .is_some_and(|source_char| source_char.value == ',')
-        {
-            cursor += 1;
-        }
-        cursor
+        self.chars
+            .get(index)
+            .map_or(self.chars.len(), |source| source.after_commas)
     }
 
     #[requires(start <= end && end <= self.chars.len())]
@@ -4331,30 +4359,7 @@ pub(crate) fn boundary_repeats_diphthong_semivowel_chars(
     })
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn has_explicit_brivla_stress(normalized_word: &str) -> bool {
-    normalized_word.chars().any(is_explicit_brivla_stress_mark)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_explicit_brivla_stress_mark(value: char) -> bool {
-    matches!(value, 'á' | 'é' | 'í' | 'ó' | 'ú')
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn has_explicit_brivla_stress_chars(chars: &[char]) -> bool {
-    chars.iter().copied().any(is_explicit_brivla_stress_mark)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn explicit_brivla_stress_is_valid(normalized_word: &str) -> bool {
-    explicit_brivla_stress_is_valid_chars(&text_chars(normalized_word))
-}
-
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
@@ -4373,6 +4378,7 @@ pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
         .is_some_and(|penultimate| stressed.as_slice() == [penultimate])
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
 fn stressable_nucleus_spans(chars: &[char]) -> Vec<Range<usize>> {
