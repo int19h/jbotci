@@ -2947,6 +2947,25 @@ fn cll_link_kinds_identify_lojban_link_text() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn dictionary_prose_blocks_keep_the_text_cursor() {
+    let css = include_str!("../assets/main.css");
+    let note = css_rule(css, ".dictionary-page .dictionary-note-copy {");
+    let etymology = css_rule(css, ".dictionary-page .dictionary-etymology-copy {");
+    let gloss = css_rule(css, ".dictionary-page .dictionary-gloss-pill {");
+    let meta = css_rule(css, ".dictionary-page .dictionary-meta-tooltip {");
+
+    assert!(!note.contains("cursor:"), "{note}");
+    assert!(!etymology.contains("cursor:"), "{etymology}");
+    assert!(!css.contains("data-note-tooltip"));
+    assert!(!css.contains(".dictionary-note-copy:hover::after"));
+    assert_eq!(css.matches("cursor: help").count(), 2);
+    assert!(gloss.contains("cursor: help;"));
+    assert!(meta.contains("cursor: help;"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn diagnostic_input_tooltip_card_uses_opaque_background_variable() {
     let css = include_str!("../assets/main.css");
     let selector = ".parse-page .gentufa-diagnostic-input-tooltip .gentufa-diagnostic-card";

@@ -4641,40 +4641,12 @@ body::-webkit-scrollbar-thumb:hover,
 }
 
 .dictionary-page .dictionary-note-copy {
-  position: relative;
   margin: 0.68rem 0 0;
   white-space: normal;
   word-break: break-word;
   line-height: 1.45;
   font-size: 0.78rem;
   color: var(--app-muted);
-  cursor: help;
-}
-
-.dictionary-page .dictionary-note-copy:hover::after,
-.dictionary-page .dictionary-note-copy:focus-within::after {
-  content: attr(data-note-tooltip);
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-end: calc(100% + 0.32rem);
-  z-index: 100;
-  width: max-content;
-  max-width: min(18rem, calc(100vw - 2rem));
-  padding: 0.28rem 0.44rem;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 4px;
-  background: var(--dictionary-tooltip-bg);
-  color: var(--app-text);
-  box-shadow: 0 0.42rem 1.1rem rgb(0 0 0 / 0.18);
-  font-size: 0.72rem;
-  line-height: 1.2;
-  white-space: normal;
-  pointer-events: none;
-}
-
-.dictionary-page .dictionary-note-copy:has(.dictionary-tooltip-host:hover)::after,
-.dictionary-page .dictionary-note-copy:has(.dictionary-tooltip-host:focus-within)::after {
-  content: none;
 }
 
 .dictionary-page .dictionary-etymology-copy {

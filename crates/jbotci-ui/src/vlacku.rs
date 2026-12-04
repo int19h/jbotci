@@ -985,7 +985,7 @@ pub(super) fn render_vlacku_card(
                 }
             }
             if card.invalid_lojban_word {
-                p { class: "dictionary-note-copy", title: "Morphology",
+                p { class: "dictionary-note-copy",
                     { render_page_find_text(page_find, jbotci_search::vlacku::INVALID_LOJBAN_WORD_CARD_MESSAGE) }
                 }
             }
@@ -1017,12 +1017,12 @@ pub(super) fn render_vlacku_card(
                 }
             }
             if !card.notes.is_empty() {
-                p { class: "dictionary-note-copy", "data-note-tooltip": "Dictionary notes",
+                p { class: "dictionary-note-copy",
                     { render_inline_spans(&card.notes, jvozba_pane, jvozba_available, base_path, script, page_find) }
                 }
             }
             if !card.etymology.is_empty() {
-                p { class: "dictionary-etymology-copy", title: "Etymology",
+                p { class: "dictionary-etymology-copy",
                     span { class: "dictionary-detail-label",
                         { render_page_find_text(page_find, "etymology: ") }
                     }
@@ -1108,7 +1108,7 @@ pub(super) fn render_dictionary_tooltip_card(
             }
             if !card.definition.is_empty() {
                 span { class: "tooltip-copy",
-                    { render_tooltip_inline_spans(&card.definition, base_path, show_link, script) }
+                    { render_tooltip_inline_spans(&card.definition, base_path, script) }
                 }
             }
             if !card.glosses.is_empty() {
@@ -1120,7 +1120,7 @@ pub(super) fn render_dictionary_tooltip_card(
             }
             if !card.notes.is_empty() {
                 span { class: "tooltip-notes",
-                    { render_tooltip_inline_spans(&card.notes, base_path, show_link, script) }
+                    { render_tooltip_inline_spans(&card.notes, base_path, script) }
                 }
             }
         }
@@ -1231,6 +1231,8 @@ pub(super) fn render_reference_dictionary_card(
     }
 }
 
+/// A word inside reference-card text is a real link.
+/// A span that only stores `data-href` has no click handler, so the word cannot be opened.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_reference_tooltip_inline_spans(
@@ -1248,7 +1250,7 @@ pub(super) fn render_reference_tooltip_inline_spans(
                         let resolved_href = resolved_href_with_base_path(base_path, href);
                         let display_label = display_lojban_text(script, label);
                         rsx! {
-                            span { class: "tooltip-inline-link", "data-href": "{resolved_href}", "{display_label}" }
+                            { render_text_route_link("tooltip-inline-link", &resolved_href, base_path, &display_label) }
                         }
                     }
                     data!(ReferenceTooltipInline::IndexedPlace { text, highlighted, .. }) => {
@@ -1325,12 +1327,14 @@ pub(super) fn render_reference_base_label(label: &ReferenceLabel) -> Element {
     }
 }
 
+/// A word inside tooltip text is always a link.
+/// The card flag `show_link` covers only the headword and the decomposition.
+/// Those two repeat the word that opened the card.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_tooltip_inline_spans(
     spans: &[VlackuInline],
     base_path: &str,
-    interactive_links: bool,
     script: GentufaScript,
 ) -> Element {
     rsx! {
@@ -1342,14 +1346,8 @@ pub(super) fn render_tooltip_inline_spans(
                     data!(VlackuInline::WordRef { label, href, .. }) => {
                         let resolved_href = resolved_href_with_base_path(base_path, href);
                         let display_label = display_lojban_text(script, label);
-                        if interactive_links {
-                            rsx! {
-                                { render_text_route_link("tooltip-inline-link", &resolved_href, base_path, &display_label) }
-                            }
-                        } else {
-                            rsx! {
-                                span { class: "tooltip-inline-link", "{display_label}" }
-                            }
+                        rsx! {
+                            { render_text_route_link("tooltip-inline-link", &resolved_href, base_path, &display_label) }
                         }
                     }
                 }
