@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires};
+use bityzba_contract_syntax::unraw;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
@@ -40,7 +41,7 @@ impl Parse for WarningCatalog {
         let visibility = content.parse()?;
         content.parse::<Token![enum]>()?;
         let name: Ident = content.parse()?;
-        if name != "ExperimentalConstruct" {
+        if unraw(&name) != "ExperimentalConstruct" {
             return Err(syn::Error::new_spanned(
                 &name,
                 "expected `ExperimentalConstruct` as the warning enum name",
@@ -72,7 +73,7 @@ impl Parse for WarningCatalog {
                     "warning code and message must not be empty",
                 ));
             }
-            if !names.insert(name.to_string()) {
+            if !names.insert(unraw(&name).to_string()) {
                 return Err(syn::Error::new_spanned(&name, "duplicate warning category"));
             }
             if !codes.insert(code.value()) {
@@ -121,12 +122,12 @@ impl WarningCatalog {
             return Err(error);
         }
         for (name, site) in &uses.names {
-            if !self.entries.iter().any(|entry| entry.name == name) {
+            if !self.entries.iter().any(|entry| unraw(&entry.name) == name) {
                 return Err(syn::Error::new(*site, "unknown warning category"));
             }
         }
         for entry in &self.entries {
-            if !entry.runtime && !uses.names.contains_key(&entry.name.to_string()) {
+            if !entry.runtime && !uses.names.contains_key(&unraw(&entry.name).to_string()) {
                 return Err(syn::Error::new_spanned(
                     &entry.name,
                     "warning category has no grammar emission site. Use `runtime` for a runtime-emitted category",
@@ -187,6 +188,7 @@ impl WarningUses {
     #[requires(true)]
     #[ensures(true)]
     fn record(&mut self, method: &Ident, category: Option<&Expr>) {
+        let method = unraw(method);
         if method != "warn" && method != "warn_if" {
             return;
         }

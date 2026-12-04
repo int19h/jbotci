@@ -2,8 +2,46 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use proc_macro2::{Spacing, TokenStream, TokenTree};
+use proc_macro2::{Group, Spacing, Span, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::{Expr, ExprLit, Ident, Lit};
+
+/// Get the name for comparison, display, or use as part of a generated name.
+pub fn unraw(ident: &Ident) -> Ident {
+    ident.unraw()
+}
+
+/// Compare a single-segment path with an identifier name.
+pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| unraw(ident) == name)
+}
+
+/// Turn an identifier's name back into a Rust token. Escape keywords when Rust permits it.
+pub fn ident_from_name(name: &str, span: Span) -> Ident {
+    if syn::parse_str::<Ident>(name).is_err()
+        && !matches!(name, "_" | "self" | "Self" | "super" | "crate")
+    {
+        Ident::new_raw(name, span)
+    } else {
+        Ident::new(name, span)
+    }
+}
+
+/// Remove raw prefixes from identifiers in a token stream used as a key.
+pub fn unraw_tokens(tokens: TokenStream) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(ident) => TokenTree::Ident(unraw(&ident)),
+            TokenTree::Group(group) => {
+                let mut normalized = Group::new(group.delimiter(), unraw_tokens(group.stream()));
+                normalized.set_span(group.span());
+                TokenTree::Group(normalized)
+            }
+            other => other,
+        })
+        .collect()
+}
 
 /// Parsed token shape for `::Variant => expr` invariant arms.
 #[derive(Debug, Clone)]

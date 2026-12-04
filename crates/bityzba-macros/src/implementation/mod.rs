@@ -12,6 +12,7 @@ pub(crate) mod requires;
 pub(crate) mod traits;
 pub(crate) mod type_invariant;
 
+use bityzba_contract_syntax::unraw;
 pub(crate) use data::{data, new_value, try_new_value};
 pub(crate) use ensures::ensures;
 pub(crate) use invariant::invariant;
@@ -150,7 +151,7 @@ impl FuncWithContracts {
             .attrs
             .iter()
             .filter_map(|a| {
-                let name = a.path().segments.last().unwrap().ident.to_string();
+                let name = unraw(&a.path().segments.last().unwrap().ident).to_string();
                 let (ty, mode) = ContractType::contract_type_and_mode(&name)?;
                 Some((ty, mode, a))
             })
@@ -183,7 +184,7 @@ impl FuncWithContracts {
                 .into_iter()
                 .filter(|attr| {
                     ContractType::contract_type_and_mode(
-                        &attr.path().segments.last().unwrap().ident.to_string(),
+                        &unraw(&attr.path().segments.last().unwrap().ident).to_string(),
                     )
                     .is_none()
                 })

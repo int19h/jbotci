@@ -2,15 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use proc_macro2::{Span, TokenStream};
-use quote::ToTokens;
+use bityzba_contract_syntax::unraw;
+use proc_macro2::{Ident, Span, TokenStream};
+use quote::{ToTokens, format_ident};
 use syn::{FnArg, ImplItem, ItemImpl, ItemTrait, Pat, TraitItem, TraitItemFn, spanned::Spanned};
 
 use crate::implementation::ContractType;
 
 /// Name used for the "re-routed" method.
-fn contract_method_impl_name(name: &str) -> String {
-    format!("__contracts_impl_{}", name)
+fn contract_method_impl_ident(name: &Ident) -> Ident {
+    format_ident!("__contracts_impl_{}", unraw(name))
 }
 
 /// Modifies a trait item in a way that it includes contracts.
@@ -22,10 +23,6 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
         // rename method and modify attributes
         {
             // remove any contracts attributes and rename
-            let name = m.sig.ident.to_string();
-
-            let new_name = contract_method_impl_name(&name);
-
             let mut new_attrs = vec![];
             new_attrs.push(syn::parse_quote!(#[doc(hidden)]));
             new_attrs.push(syn::parse_quote!(#[doc = "This is an internal function that is not meant to be used directly!"]));
@@ -36,7 +33,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
                 m.attrs
                     .iter()
                     .filter(|attr| {
-                        let name = attr.path().segments.last().unwrap().ident.to_string();
+                        let name = unraw(&attr.path().segments.last().unwrap().ident).to_string();
 
                         ContractType::contract_type_and_mode(&name).is_none()
                     })
@@ -45,7 +42,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
 
             m.attrs = new_attrs;
 
-            m.sig.ident = syn::Ident::new(&new_name, m.sig.ident.span());
+            m.sig.ident = contract_method_impl_ident(&m.sig.ident);
         }
 
         m
@@ -146,8 +143,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
         };
 
         let body: TokenStream = {
-            let name = contract_method_impl_name(&m.sig.ident.to_string());
-            let name = syn::Ident::new(&name, m.sig.ident.span());
+            let name = contract_method_impl_ident(&m.sig.ident);
 
             let mut block = proc_macro2::Group::new(
                 proc_macro2::Delimiter::Brace,
@@ -169,7 +165,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
             m.attrs
                 .iter()
                 .filter(|a| {
-                    let name = a.path().segments.last().unwrap().ident.to_string();
+                    let name = unraw(&a.path().segments.last().unwrap().ident).to_string();
                     // is doc?
                     if name == "doc" {
                         return true;
@@ -235,10 +231,7 @@ pub(crate) fn contract_trait_item_impl(_attrs: TokenStream, impl_: ItemImpl) -> 
 
         impl_.items.iter_mut().for_each(|it| {
             if let ImplItem::Fn(method) = it {
-                let new_name = contract_method_impl_name(&method.sig.ident.to_string());
-                let new_ident = syn::Ident::new(&new_name, method.sig.ident.span());
-
-                method.sig.ident = new_ident;
+                method.sig.ident = contract_method_impl_ident(&method.sig.ident);
             }
         });
 

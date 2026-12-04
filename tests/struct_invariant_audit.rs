@@ -2228,6 +2228,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The fixture exercises raw identifiers on an ordinary struct. Any field value is valid.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Leaf",
+        "The leaf can hold any instance of the test atom.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:LeafValue",
+        "Every usize is a valid value for this test atom.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Names",
+        "The visitor records any sequence of names that the tree emits.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:type",
+        "The root can hold any instance of the test enum.",
+    ),
+    (
         "crates/jbotci-tree/tests/syntax_view.rs:Child",
         "the test child accepts every string",
     ),
@@ -3014,21 +3030,17 @@ fn normalized_source_path(relative_path: &Path) -> String {
 #[ensures(true)]
 fn invariant_attribute(lines: &[&str], index: usize) -> Option<(bool, usize)> {
     let line = lines[index].trim();
-    if !line.starts_with("#[invariant(") {
-        return None;
-    }
-
-    let mut attribute = String::from(line);
+    let inner = line
+        .strip_prefix("#[invariant(")
+        .or_else(|| line.strip_prefix("#[r#invariant("))?;
+    let mut attribute = String::from(inner);
     let mut end = index;
     while !attribute.contains(")]") && end + 1 < lines.len() {
         end += 1;
         attribute.push_str(lines[end].trim());
     }
 
-    let Some(inner) = attribute.strip_prefix("#[invariant(") else {
-        return Some((false, end));
-    };
-    let inner = inner.strip_suffix(")]").unwrap_or(inner).trim();
+    let inner = attribute.strip_suffix(")]").unwrap_or(&attribute).trim();
     Some((inner == "true" || inner.starts_with("true,"), end))
 }
 
@@ -3048,4 +3060,14 @@ fn struct_name(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn raw_struct_name_and_attribute_are_audited() {
+    let source = "#[r#invariant(true)]\nstruct r#struct { r#type: usize }";
+    let mut placeholders = BTreeSet::new();
+    scan_rust_source(Path::new("raw.rs"), source, &mut placeholders);
+    assert_eq!(placeholders, BTreeSet::from(["raw.rs:struct".to_owned()]));
 }

@@ -186,9 +186,18 @@ fn invariant_wrapper_debug_normalizes_raw_identifiers() {
         }
     }
 
+    let checked = new!(checked::r#struct { r#type: 15 });
+    let data!(checked::r#struct { r#type }) = checked.as_data();
+    assert_eq!(*r#type, 15);
     assert_eq!(
-        format!("{:#?}", new!(checked::r#struct { r#type: 15 })),
-        format!("{:#?}", native::r#struct { r#type: 15 }),
+        format!("{checked:#?}"),
+        format!("{:#?}", native::r#struct { r#type: 15 })
+    );
+    let error = try_new!(checked::r#struct { r#type: 0 }).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("type invariant violated for `struct`")
     );
     assert_eq!(
         format!("{:#?}", new!(checked::Variants::r#loop { r#type: 15 })),

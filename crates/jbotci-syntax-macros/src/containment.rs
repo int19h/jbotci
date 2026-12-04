@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, requires};
+use bityzba_contract_syntax::unraw;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Expr, GenericArgument, PathArguments, Type, parse_quote};
@@ -99,7 +100,7 @@ impl Action {
                 let PathArguments::AngleBracketed(args) = &segment.arguments else {
                     return false;
                 };
-                segment.ident == expected
+                unraw(&segment.ident) == expected
                     && args.args.len() == 1
                     && matches!(&args.args[0], GenericArgument::Type(ty) if inner.source == *ungroup_type(ty))
             }
@@ -121,7 +122,7 @@ impl Action {
                 let PathArguments::AngleBracketed(args) = &segment.arguments else {
                     return false;
                 };
-                if segment.ident != expected || !(1..=2).contains(&args.args.len()) {
+                if unraw(&segment.ident) != expected || !(1..=2).contains(&args.args.len()) {
                     return false;
                 }
                 let first_matches = matches!(&args.args[0], GenericArgument::Type(ty) if first.source == *ungroup_type(ty));
@@ -148,7 +149,7 @@ impl Action {
                 let PathArguments::AngleBracketed(args) = &segment.arguments else {
                     return false;
                 };
-                segment.ident == if *nonempty { "SmallVec1" } else { "SmallVec" }
+                unraw(&segment.ident) == if *nonempty { "SmallVec1" } else { "SmallVec" }
                     && args.args.len() == 1
                     && matches!(&args.args[0], GenericArgument::Type(Type::Array(array)) if element.source == *ungroup_type(&array.elem) && **capacity == array.len)
             }
@@ -181,7 +182,7 @@ impl Containment {
             _ => {}
         }
         let action = if super::simple_type_ident(source)
-            .is_some_and(|name| nodes.contains(&name.to_string()))
+            .is_some_and(|name| nodes.contains(&unraw(&name).to_string()))
         {
             Action::Share
         } else {
@@ -201,7 +202,7 @@ impl Containment {
                         let GenericArgument::Type(first) = args.next()? else {
                             return None;
                         };
-                        let name = segment.ident.to_string();
+                        let name = unraw(&segment.ident).to_string();
                         let kind = match name.as_str() {
                             "Arc" => Some(UnaryWrapper::Arc),
                             "Box" => Some(UnaryWrapper::Box),

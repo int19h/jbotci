@@ -2,12 +2,12 @@
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
+use bityzba_contract_syntax::{path_is_ident, unraw};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Fields, Generics, Ident, Index, Item, Variant, parse_quote};
 
-use super::{enum_uses_data_patterns, enum_variant_payload_bindings, enum_variant_payload_pattern};
+use super::{enum_variant_payload_bindings, enum_variant_payload_pattern, uses_data_wrapper};
 
 #[requires(true)]
 #[ensures(true)]
@@ -19,13 +19,13 @@ pub(super) fn implementations(items: &[Item]) -> syn::Result<TokenStream> {
                 &item.ident,
                 &item.generics,
                 &item.fields,
-                enum_uses_data_patterns(&item.attrs),
+                uses_data_wrapper(&item.attrs),
             ))),
             Item::Enum(item) => Some(enum_impl(
                 &item.ident,
                 &item.generics,
                 item.variants.iter(),
-                enum_uses_data_patterns(&item.attrs),
+                uses_data_wrapper(&item.attrs),
             )),
             _ => None,
         })
@@ -40,18 +40,18 @@ pub(super) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     if input
         .attrs
         .iter()
-        .any(|attr| attr.path().is_ident("bityzba_wrapper"))
+        .any(|attr| path_is_ident(attr.path(), "bityzba_wrapper"))
     {
         return Ok(TokenStream::new());
     }
     let original = input
         .attrs
         .iter()
-        .find(|attr| attr.path().is_ident("bityzba_data_for"))
+        .find(|attr| path_is_ident(attr.path(), "bityzba_data_for"))
         .map(|attr| attr.parse_args::<Ident>())
         .transpose()?;
     let ident = original.as_ref().unwrap_or(&input.ident);
-    let uses_data = original.is_some() || enum_uses_data_patterns(&input.attrs);
+    let uses_data = original.is_some() || uses_data_wrapper(&input.attrs);
     match input.data {
         Data::Struct(item) => Ok(struct_impl(ident, &input.generics, &item.fields, uses_data)),
         Data::Enum(item) => enum_impl(ident, &input.generics, item.variants.iter(), uses_data),
@@ -132,16 +132,12 @@ fn enum_impl<'a>(
 #[requires(values.len() == fields.len())]
 #[ensures(true)]
 fn format_fields(name: &Ident, fields: &Fields, values: &[TokenStream]) -> TokenStream {
-    let name = name.unraw().to_string();
+    let name = unraw(name).to_string();
     if let Fields::Named(fields) = fields {
-        let names = fields.named.iter().map(|field| {
-            field
-                .ident
-                .as_ref()
-                .expect("named field")
-                .unraw()
-                .to_string()
-        });
+        let names = fields
+            .named
+            .iter()
+            .map(|field| unraw(field.ident.as_ref().expect("named field")).to_string());
         quote! {
             __pretty_debug_out.record(#name, &[
                 #(::bityzba::new!(::jbotci_tree::pretty_debug::NamedField {

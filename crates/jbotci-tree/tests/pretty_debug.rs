@@ -1,5 +1,5 @@
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{data, ensures, invariant, new, requires, try_new};
 use jbotci_tree::PrettyDebug as StreamDebug;
 use jbotci_tree::pretty_debug::{PrettyDebug, RawDebug};
 
@@ -72,4 +72,32 @@ fn derive_after_invariant_matches_rust_debug() {
     assert_native(&new!(OptionValue::Named { value: 15 }));
     assert_native(&new!(OptionValue::Tuple(15)));
     assert_native(&new!(OptionValue::Unit));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn raw_checked_enum_uses_original_fields_and_constructor() {
+    #[invariant(::r#loop => *r#type > 0)]
+    #[invariant(::Plain(value) => *value > 0)]
+    #[derive(Debug, StreamDebug)]
+    #[allow(non_camel_case_types)]
+    enum r#Match {
+        r#loop { r#type: usize },
+        r#Plain(usize),
+        Unit,
+    }
+
+    let named = new!(r#Match::r#loop { r#type: 15 });
+    let tuple = try_new!(r#Match::Plain(15)).unwrap();
+    let unit = new!(r#Match::Unit);
+    assert_native(&named);
+    assert_native(&tuple);
+    assert_native(&unit);
+    assert!(matches!(
+        named.as_data(),
+        data!(r#Match::r#loop { r#type: 15 })
+    ));
+    assert!(matches!(tuple.as_data(), data!(r#Match::Plain(15))));
+    assert!(try_new!(r#Match::r#loop { r#type: 0 }).is_err());
 }

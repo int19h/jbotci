@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bityzba_contract_syntax::unraw;
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{
@@ -258,14 +259,14 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &item.attrs,
             "function",
-            &item.sig.ident.to_string(),
+            &unraw(&item.sig.ident).to_string(),
             item.sig.ident.span(),
         );
         self.require_function_contracts(
             &item.attrs,
             &item.sig.output,
             "function",
-            &item.sig.ident.to_string(),
+            &unraw(&item.sig.ident).to_string(),
             item.sig.ident.span(),
         );
         self.scan_block(&item.block);
@@ -275,14 +276,14 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &item.attrs,
             "struct",
-            &item.ident.to_string(),
+            &unraw(&item.ident).to_string(),
             item.ident.span(),
         );
         if matches!(item.fields, Fields::Named(_)) && !has_type_invariant(&item.attrs) {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba type invariant on struct `{}`", item.ident),
+                format!("missing bityzba type invariant on struct `{}`", unraw(&item.ident)),
                 "add `#[invariant(...)]`; reason carefully about what the type invariant must be, and only use `#[invariant(true)]` when the field types already express the invariant",
             ));
         }
@@ -292,7 +293,7 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &item.attrs,
             "enum",
-            &item.ident.to_string(),
+            &unraw(&item.ident).to_string(),
             item.ident.span(),
         );
         let has_data_variants = item
@@ -304,7 +305,7 @@ impl FileScanner {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba type invariant on enum `{}`", item.ident),
+                format!("missing bityzba type invariant on enum `{}`", unraw(&item.ident)),
                 "add `#[invariant(...)]`; reason carefully about what the type invariant must be, and only use `#[invariant(true)]` when the variant data already expresses the invariant",
             ));
         }
@@ -314,14 +315,14 @@ impl FileScanner {
             if matches!(variant.fields, Fields::Unit) {
                 continue;
             }
-            let variant_name = variant.ident.to_string();
+            let variant_name = unraw(&variant.ident).to_string();
             if !variant_invariants.contains(&variant_name) {
                 self.diagnostics.push(Diagnostic::new(
                     self.path.clone(),
                     variant.ident.span().start().line,
                     format!(
                         "missing bityzba invariant on data-carrying enum variant `{}::{variant_name}`",
-                        item.ident
+                        unraw(&item.ident)
                     ),
                     "add `#[invariant(::Variant => ...)]`; use `#[invariant(::Variant => true)]` only when the variant data already expresses the invariant",
                 ));
@@ -334,14 +335,17 @@ impl FileScanner {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba contract_trait on trait `{}`", item.ident),
+                format!(
+                    "missing bityzba contract_trait on trait `{}`",
+                    unraw(&item.ident)
+                ),
                 "add `#[contract_trait]` and explicit contracts to each trait method",
             ));
         }
 
         for trait_item in &item.items {
             if let TraitItem::Fn(method) = trait_item {
-                self.scan_trait_method(&item.ident.to_string(), method);
+                self.scan_trait_method(&unraw(&item.ident).to_string(), method);
             }
         }
     }
@@ -350,14 +354,14 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &method.attrs,
             "trait method",
-            &format!("{trait_name}::{}", method.sig.ident),
+            &format!("{trait_name}::{}", unraw(&method.sig.ident)),
             method.sig.ident.span(),
         );
         self.require_function_contracts(
             &method.attrs,
             &method.sig.output,
             "trait method",
-            &format!("{trait_name}::{}", method.sig.ident),
+            &format!("{trait_name}::{}", unraw(&method.sig.ident)),
             method.sig.ident.span(),
         );
         if let Some(block) = &method.default {
@@ -372,14 +376,14 @@ impl FileScanner {
                     self.require_contract_attribute_order(
                         &method.attrs,
                         "method",
-                        &method.sig.ident.to_string(),
+                        &unraw(&method.sig.ident).to_string(),
                         method.sig.ident.span(),
                     );
                     self.require_function_contracts(
                         &method.attrs,
                         &method.sig.output,
                         "method",
-                        &method.sig.ident.to_string(),
+                        &unraw(&method.sig.ident).to_string(),
                         method.sig.ident.span(),
                     );
                 }
@@ -543,10 +547,14 @@ fn bityzba_attr_name(path: &SynPath, names: &[&'static str]) -> Option<&'static 
     }
 
     match second {
-        None => names.iter().copied().find(|name| first.ident == *name),
-        Some(second) if first.ident == "bityzba" => {
-            names.iter().copied().find(|name| second.ident == *name)
-        }
+        None => names
+            .iter()
+            .copied()
+            .find(|name| unraw(&first.ident) == *name),
+        Some(second) if unraw(&first.ident) == "bityzba" => names
+            .iter()
+            .copied()
+            .find(|name| unraw(&second.ident) == *name),
         Some(_) => None,
     }
 }
@@ -566,7 +574,7 @@ fn type_ends_with_result(ty: &Type) -> bool {
             .path
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "Result"),
+            .is_some_and(|segment| unraw(&segment.ident) == "Result"),
         _ => false,
     }
 }
@@ -598,7 +606,7 @@ fn token_stream_has_ret_method(tokens: TokenStream, name: &str) -> bool {
     let tokens = tokens.into_iter().collect::<Vec<_>>();
     tokens.iter().enumerate().any(|(index, token)| match token {
         TokenTree::Ident(ident)
-            if ident == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
+            if unraw(ident) == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
         {
             true
         }
@@ -615,7 +623,7 @@ fn token_stream_has_ret_method_outside_method_args(
     let tokens = tokens.into_iter().collect::<Vec<_>>();
     tokens.iter().enumerate().any(|(index, token)| match token {
         TokenTree::Ident(ident)
-            if ident == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
+            if unraw(ident) == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
         {
             true
         }
@@ -635,7 +643,7 @@ fn group_is_method_args(tokens: &[TokenTree], index: usize, method_names: &[&str
     else {
         return false;
     };
-    if !method_names.iter().any(|name| method == *name) {
+    if !method_names.iter().any(|name| unraw(method) == *name) {
         return false;
     }
     matches!(
@@ -656,7 +664,7 @@ fn ret_chain_has_method(tokens: &[TokenTree], name: &str) -> bool {
         let Some(TokenTree::Ident(method)) = tokens.get(index) else {
             return false;
         };
-        if method == name {
+        if unraw(method) == name {
             return true;
         }
         index += 1;
@@ -691,7 +699,7 @@ fn enum_variant_invariants(attrs: &[Attribute]) -> BTreeSet<String> {
 fn variant_invariant_name(segment: TokenStream) -> Option<String> {
     bityzba_contract_syntax::parse_variant_invariant_segment(segment)
         .and_then(Result::ok)
-        .map(|parsed| parsed.variant_ident.to_string())
+        .map(|parsed| unraw(&parsed.variant_ident).to_string())
 }
 
 fn display_path(manifest_dir: &Path, path: &Path) -> String {
@@ -705,7 +713,24 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::ContractScanner;
+    use super::{ContractScanner, FileScanner};
+
+    #[test]
+    fn raw_and_plain_variant_spellings_satisfy_the_same_contract() {
+        let mut scanner = FileScanner::new("raw.rs".to_owned());
+        scanner.scan_file(&syn::parse_quote! {
+            #[bityzba::r#invariant(::Present => *value > 0)]
+            enum r#Choice {
+                r#Present { value: usize },
+            }
+        });
+        let messages = scanner
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>();
+        assert!(messages.is_empty(), "{messages:?}");
+    }
 
     #[test]
     fn rerun_paths_track_existing_source_roots_and_build_script() {

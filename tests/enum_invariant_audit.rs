@@ -2864,6 +2864,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The fixture exercises a raw identifier on a named variant. Any field value is valid.",
     ),
     (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Item::loop",
+        "The variant can hold any instance of the test leaf.",
+    ),
+    (
         "crates/jbotci-tree/tests/syntax_view.rs:Choice::Child",
         "the test child accepts every string. The enum adds no constraint",
     ),
@@ -3531,7 +3535,10 @@ fn invariant_attribute_arguments(attribute: &str) -> Option<&str> {
     let open = attribute.find('(')?;
     let path = attribute[..open].trim();
     if !matches!(
-        path.rsplit("::").next()?.trim(),
+        {
+            let name = path.rsplit("::").next()?.trim();
+            name.strip_prefix("r#").unwrap_or(name)
+        },
         "invariant" | "expensive_invariant"
     ) {
         return None;
@@ -3563,6 +3570,7 @@ fn enum_name(line: &str) -> Option<&str> {
     while let Some(word) = words.next() {
         if word == "enum" {
             let name = words.next()?;
+            let name = name.strip_prefix("r#").unwrap_or(name);
             let end = name
                 .char_indices()
                 .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric()))
@@ -3571,4 +3579,17 @@ fn enum_name(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn raw_enum_and_variant_names_are_audited() {
+    let source = "#[bityzba::r#invariant(::r#loop => true)]\nenum r#enum { r#loop }";
+    let mut placeholders = BTreeSet::new();
+    scan_rust_source(Path::new("raw.rs"), source, &mut placeholders);
+    assert_eq!(
+        placeholders,
+        BTreeSet::from(["raw.rs:enum::loop".to_owned()])
+    );
 }
