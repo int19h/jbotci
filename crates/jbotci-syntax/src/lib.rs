@@ -4621,20 +4621,25 @@ mod tests {
         // token spans ([0..2, 3..8, 0..2] here). A replay span computed
         // from token-start offsets could invert and panic on the trace
         // contract; spans read from the tokens are ordered by construction.
-        let traced_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
-            TraceLevel::Top,
-            None,
-            TracePhase::Syntax,
-            100_000,
-        ));
+        let cancellation = CancellationToken::trip_after_checks(1_000_000);
+        let traced_options = ParseOptions::default()
+            .with_cancellation(&cancellation)
+            .with_trace_options(TraceOptions::enabled(
+                TraceLevel::Top,
+                None,
+                TracePhase::Syntax,
+                100_000,
+            ));
         let mut words =
             jbotci_morphology::segment_words_with_modifiers("mi klama").expect("valid words");
         words.extend(jbotci_morphology::segment_words_with_modifiers("do").expect("valid words"));
-        // Drive the generated attempt directly: the public `SyntaxParse`
-        // wrapper's expensive invariant requires ordered source
-        // attribution, which an unordered slice cannot satisfy, while the
-        // trace itself is well-defined for it.
-        let tokens = grammar::syntax_tokens(&words);
+        assert!(matches!(
+            parse_syntax_tree_with_options(&words, &traced_options),
+            Err(SyntaxError::InvalidPreparedTokenOrder(_)),
+        ));
+        // Build bare tokens so the replay test can pass the unordered stream
+        // directly to the internal parser.
+        let tokens = words.into_iter().map(Token::bare).collect::<Vec<_>>();
         let attempt =
             generated_model::parse_entry_attempt(SyntaxParseEntry::Text, &tokens, &traced_options);
         let trace = attempt

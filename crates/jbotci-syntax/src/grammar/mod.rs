@@ -10864,19 +10864,14 @@ mod tests {
     #[ensures(true)]
     fn core_word_strips_syntax_wrappers_but_preserves_word_like_unit() {
         run_on_normal_stack(|| {
-            let mut words = segment_words_with_modifiers("zo coi").expect("valid morphology");
-            let quote = words.remove(0);
+            let words = segment_words_with_modifiers("ba'e zo coi ui").expect("valid morphology");
+            let quote = &words[1];
+            let mut tokens = syntax_tokens(&words);
+            assert_eq!(tokens.len(), 1);
             let wrapped: WithFreeModifiers<Token, generated::generated_model::FreeModifierSyntax> =
-                WithFreeModifiers::new(
-                    Token::with_indicator(
-                        Token::emphasized(single_bare_word("ba'e"), quote.clone()),
-                        single_bare_word("ui"),
-                        None,
-                    ),
-                    Vec::new(),
-                );
+                WithFreeModifiers::new(tokens.pop().unwrap(), Vec::new());
 
-            assert_eq!(wrapped.core_word(), &quote);
+            assert_eq!(wrapped.core_word(), quote);
             assert_eq!(wrapped.quote_marker_cmavo(), Some(Cmavo::Zo));
             assert!(!wrapped.is_cmavo(Cmavo::Zo));
             assert!(!wrapped.is_selmaho(Selmaho::Zo));
@@ -11799,18 +11794,6 @@ mod tests {
                 &ParseOptions::default(),
             );
         });
-    }
-
-    #[requires(!text.is_empty())]
-    #[ensures(true)]
-    fn single_bare_word(text: &str) -> Word {
-        let mut words = segment_words_with_modifiers(text).expect("valid morphology");
-        assert_eq!(words.len(), 1, "test helper expects one word");
-        words
-            .remove(0)
-            .bare_word()
-            .expect("test helper expects a bare word")
-            .clone()
     }
 
     #[requires(true)]
