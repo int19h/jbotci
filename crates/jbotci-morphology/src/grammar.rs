@@ -1724,7 +1724,7 @@ impl<'a> Segmenter<'a> {
 
     /// `Some` means this source index already finished inside the open region.
     /// The inner value is the word, or `None` when the index is not a word.
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn finished_word_start(&self, start: usize) -> Option<Option<StreamingWordCandidate>> {
         let regions = self.word_regions.borrow();
@@ -1738,7 +1738,7 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn mark_word_start_running(&self, start: usize) {
         let regions = self.word_regions.borrow();
@@ -1749,7 +1749,7 @@ impl<'a> Segmenter<'a> {
             .insert(start, new!(WordStartMemo::Running));
     }
 
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn store_word_start(&self, start: usize, result: Option<StreamingWordCandidate>) {
         let regions = self.word_regions.borrow();
@@ -1761,7 +1761,7 @@ impl<'a> Segmenter<'a> {
     }
 
     /// Drop a Running mark that must not become a stored negative answer.
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn clear_word_start(&self, start: usize) {
         let regions = self.word_regions.borrow();
@@ -1771,7 +1771,7 @@ impl<'a> Segmenter<'a> {
         region.memo.borrow_mut().remove(&start);
     }
 
-    #[requires(!self.word_regions.borrow().is_empty())]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn with_shared_cache<R>(
         &self,
@@ -4457,6 +4457,22 @@ mod tests {
             assert_eq!(offset, 0);
         });
         segmenter.close_word_region(parent);
+    }
+
+    #[test]
+    #[should_panic(expected = "Pre-condition of with_shared_cache violated")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_cache_rejects_closed_retained_region() {
+        let options = MorphologyOptions::default();
+        let segmenter = Segmenter::new("mi", &options, None);
+        let normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
+        let frame = segmenter.open_word_region(0, 2, &normalized);
+        assert_eq!(frame, RegionFrame::PushedKeep);
+        segmenter.close_word_region(frame);
+        assert!(!segmenter.word_regions.borrow().is_empty());
+
+        segmenter.with_shared_cache(0, &normalized, |_, _, _| ());
     }
 
     #[requires(true)]
