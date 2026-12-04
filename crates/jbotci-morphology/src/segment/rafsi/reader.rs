@@ -325,9 +325,10 @@ fn collect_name_plans<'a, T>(
         return Err(crate::MorphologyError::Interrupted);
     }
     count_recognition_work!(NameDecomposition, Evaluate);
-    let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
-        name_proposals(session.nuclei(), start, next_y[start])
-    }));
+    let at_start = Rc::clone(
+        proposals[start]
+            .get_or_insert_with(|| name_proposals(session.nuclei(), start, next_y[start])),
+    );
     for proposal in &*at_start {
         count_recognition_work!(NameDecomposition, VisitCandidate);
         #[cfg(test)]

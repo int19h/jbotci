@@ -294,18 +294,16 @@ pub(super) fn recognize_name_boundary<'a>(
                         shape_allows_y
                             && match stress {
                                 RafsiStressEvidence::UnstressedRule => {
-                                    y_rafsi_vowel_is_unstressed_in_context(start,
+                                    y_rafsi_vowel_is_unstressed_in_context(
+                                        start,
                                         core_end,
                                         chars.len(),
                                         cache,
                                     )
                                 }
                                 RafsiStressEvidence::StressedRule => {
-                                    stressed_y_rafsi_ends_in_context(start,
-                                        chars.len(),
-                                        cache,
-                                    )
-                                    .contains(&core_end)
+                                    stressed_y_rafsi_ends_in_context(start, chars.len(), cache)
+                                        .contains(&core_end)
                                 }
                             }
                     } else {
@@ -315,18 +313,16 @@ pub(super) fn recognize_name_boundary<'a>(
                         ) && match stress {
                             RafsiStressEvidence::UnstressedRule => {
                                 y_less_rafsi_ends(nuclei, start).contains(&core_end)
-                                    && y_less_rafsi_is_unstressed_in_context(start,
+                                    && y_less_rafsi_is_unstressed_in_context(
+                                        start,
                                         core_end,
                                         chars.len(),
                                         cache,
                                     )
                             }
                             RafsiStressEvidence::StressedRule => {
-                                stressed_y_less_rafsi_ends_in_context(start,
-                                    chars.len(),
-                                    cache,
-                                )
-                                .contains(&core_end)
+                                stressed_y_less_rafsi_ends_in_context(start, chars.len(), cache)
+                                    .contains(&core_end)
                             }
                         }
                     }

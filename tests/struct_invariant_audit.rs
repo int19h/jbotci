@@ -1368,6 +1368,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the ID belongs to the arena that creates it",
     ),
     (
+        "crates/jbotci-morphology/src/segment/rafsi_prefix.rs:RafsiPrefixMemo",
+        "the tables store independent results for the selected edge, landing, and prefix",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
         "compiled dialect entry validity is enforced by CompiledDialectDefinition and other fields are independent parser options",
     ),

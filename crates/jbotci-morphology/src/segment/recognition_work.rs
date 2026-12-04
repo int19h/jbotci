@@ -24,6 +24,7 @@ pub(crate) enum RecognizerKind {
     StressedInitialRafsi,
     RafsiPrefix,
     GreedyRafsi,
+    GreedyRafsiLanding,
     LujvoDecomposition,
     NameDecomposition,
     CmavoTail,

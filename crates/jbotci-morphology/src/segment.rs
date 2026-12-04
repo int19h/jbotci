@@ -14,6 +14,7 @@ mod lujvo_paths;
 mod nucleus;
 mod phonotactics;
 pub mod rafsi;
+mod rafsi_prefix;
 mod recognition_cache;
 mod recognition_eval;
 mod recognition_ranges;
@@ -4672,20 +4673,7 @@ fn rafsi_string_starts_slice_with_cache(
     end: usize,
     cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    if let Some(result) = cache.rafsi_string_starts(start, end) {
-        return result;
-    }
-    let result = start < end
-        && ((start + 1)..=end).any(|word_end| {
-            count_recognition_work!(RafsiPrefix, VisitCandidate);
-            rafsi_string_slice_for_lookahead_with_cache(start, word_end, end, cache)
-        });
-    cache.record_rafsi_string_starts(start, end, result);
-    result
+    rafsi_prefix::starts(cache, start, end)
 }
 
 #[requires(start <= end && end <= chars.len())]
@@ -4730,7 +4718,7 @@ fn rafsi_string_from_with_cache(
     let result = if start >= end {
         false
     } else {
-        let cursor = greedy_landing_cursor(start, end, lookahead_end, cache);
+        let cursor = rafsi_prefix::landing(cache, start, end, lookahead_end);
         rafsi_string_ending_with_cache(cursor, end, lookahead_end, cache)
     };
     cache.record_rafsi_string_from(start, end, lookahead_end, result);
@@ -4743,39 +4731,38 @@ fn rafsi_string_from_with_cache(
 /// the cap grows. The walk capped at the lookahead is therefore a chain. A
 /// shorter cap follows that chain until the next jump would pass the cap. The
 /// only departure is a lower-priority end that still fits under the shorter cap.
+#[cfg(test)]
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
-fn greedy_landing_cursor(
+fn fresh_greedy_landing_cursor(
     start: usize,
     end: usize,
     lookahead_end: usize,
     cache: &MorphologyRecognitionCache,
 ) -> usize {
-    let chain = greedy_max_chain(start, lookahead_end, cache);
+    let chain = fresh_greedy_max_chain(start, lookahead_end, cache);
     let index = chain
         .partition_point(|cursor| *cursor <= end)
         .saturating_sub(1);
     let cursor = chain[index];
     if let Some(&jump) = chain.get(index + 1)
         && jump > end
-        && let Some(shorter) = greedy_shorter_rafsi_end(cursor, end, lookahead_end, cache)
+        && let Some(shorter) = fresh_greedy_shorter_rafsi_end(cursor, end, lookahead_end, cache)
     {
-        return greedy_landing_cursor(shorter, end, lookahead_end, cache);
+        return fresh_greedy_landing_cursor(shorter, end, lookahead_end, cache);
     }
     cursor
 }
 
+#[cfg(test)]
 #[requires(start <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.first().copied() == Some(start))]
 #[ensures(ret.windows(2).all(|pair| pair[0] < pair[1] && pair[1] <= lookahead_end))]
-fn greedy_max_chain(
+fn fresh_greedy_max_chain(
     start: usize,
     lookahead_end: usize,
     cache: &MorphologyRecognitionCache,
-) -> Rc<[usize]> {
-    if let Some(chain) = cache.greedy_rafsi_chain(start, lookahead_end) {
-        return chain;
-    }
+) -> Vec<usize> {
     let mut cursors = vec![start];
     let mut cursor = start;
     while cursor < lookahead_end {
@@ -4787,12 +4774,13 @@ fn greedy_max_chain(
         cursor = next;
         cursors.push(cursor);
     }
-    cache.record_greedy_rafsi_chain(start, lookahead_end, &cursors)
+    cursors
 }
 
+#[cfg(test)]
 #[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
-fn greedy_shorter_rafsi_end(
+fn fresh_greedy_shorter_rafsi_end(
     index: usize,
     end: usize,
     lookahead_end: usize,
@@ -4815,6 +4803,31 @@ fn greedy_shorter_rafsi_end(
         }
     }
     None
+}
+
+#[cfg(test)]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_rafsi_string_from(
+    start: usize,
+    end: usize,
+    lookahead_end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    start < end
+        && rafsi_string_ending_with_cache(
+            fresh_greedy_landing_cursor(start, end, lookahead_end, cache),
+            end,
+            lookahead_end,
+            cache,
+        )
+}
+
+#[cfg(test)]
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_rafsi_string_starts(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
+    ((start + 1)..=end).any(|word_end| fresh_rafsi_string_from(start, word_end, end, cache))
 }
 
 #[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
