@@ -3429,6 +3429,10 @@ impl<'a> Segmenter<'a> {
             self.options,
         );
         if let Some(violation) = crate::segment::first_morphology_violation(&normalized) {
+            let (source_start, source_end) = match violation.source {
+                Ok(range) => (range.start, range.end),
+                Err(insertion) => (insertion.position, insertion.position),
+            };
             let detail = if violation.kind == MorphologyErrorKind::Slinkuhi {
                 Some(new!(MorphologyErrorDetail::Slinkuhi))
             } else {
@@ -3436,8 +3440,8 @@ impl<'a> Segmenter<'a> {
             };
             return self.invalid_span_with_detail(
                 violation.kind,
-                violation.start,
-                violation.end,
+                source_start,
+                source_end,
                 self.context(context_kind_for_violation(violation.kind), start, end),
                 detail,
             );

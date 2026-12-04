@@ -531,26 +531,18 @@ pub(crate) struct NormalizationError {
     pub source_value: char,
 }
 
-#[invariant(self.start < self.end, "morphology violations must cover a non-empty source range")]
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MorphologyViolation {
     pub kind: MorphologyErrorKind,
-    pub start: usize,
-    pub end: usize,
+    pub source: Result<SourceRange, SourceInsertion>,
 }
 
-impl MorphologyViolation {
-    #[requires(start < end)]
-    #[ensures(ret.kind == kind)]
-    #[ensures(ret.start == start)]
-    #[ensures(ret.end == end)]
-    fn new(kind: MorphologyErrorKind, start: usize, end: usize) -> Self {
-        new!(MorphologyViolation {
-            kind: kind,
-            start: start,
-            end: end,
-        })
-    }
+/// The source boundary of a normalized character with no written text.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceInsertion {
+    pub position: usize,
 }
 
 #[invariant(self.start < self.end, "source ranges must cover a non-empty span")]
@@ -655,7 +647,12 @@ fn normalize_source_chars_with_mode(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|violation| violation.start < violation.end))]
+#[ensures(ret.as_ref().is_none_or(|violation| match &violation.source {
+    Ok(range) => range.start < range.end,
+    Err(insertion) => chars.iter().any(|value| {
+        value.source_start == insertion.position && value.source_end == insertion.position
+    }),
+}))]
 pub(crate) fn first_morphology_violation(
     chars: &[NormalizedSourceChar],
 ) -> Option<MorphologyViolation> {
@@ -711,7 +708,12 @@ pub(crate) fn first_morphology_violation(
             };
             matched.then_some((MorphologyErrorKind::Slinkuhi, 0..values.len()))
         });
-    range.and_then(|(kind, range)| violation_from_normalized_range(chars, kind, range))
+    range.map(|(kind, range)| {
+        new!(MorphologyViolation {
+            kind: kind,
+            source: source_range_from_normalized_range(chars, range),
+        })
+    })
 }
 
 #[requires(true)]
@@ -719,14 +721,14 @@ pub(crate) fn first_morphology_violation(
 pub(crate) fn cgv_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
     cgv_range(NucleusIndex::new(&values).read(&values))
-        .and_then(|range| source_range_from_normalized_range(chars, range))
+        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
 pub(crate) fn experimental_mz_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
-    mz_pair_range(&values).and_then(|range| source_range_from_normalized_range(chars, range))
+    mz_pair_range(&values).and_then(|range| source_range_from_normalized_range(chars, range).ok())
 }
 
 #[requires(true)]
@@ -735,7 +737,7 @@ pub(crate) fn latin_breve_not_glide_source_range(
     chars: &[NormalizedSourceChar],
 ) -> Option<SourceRange> {
     latin_breve_not_glide_range(chars)
-        .and_then(|range| source_range_from_normalized_range(chars, range))
+        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
 }
 
 #[requires(true)]
@@ -746,7 +748,7 @@ pub(crate) fn required_breve_not_glide_source_range(
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
     hard_breve_not_glide_range(chars, index.read(&values))
-        .and_then(|range| source_range_from_normalized_range(chars, range))
+        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
 }
 
 #[requires(true)]
@@ -757,27 +759,26 @@ fn normalized_values(chars: &[NormalizedSourceChar]) -> Vec<char> {
 
 #[requires(range.start < range.end)]
 #[requires(range.end <= chars.len())]
-#[ensures(ret.as_ref().is_some_and(|violation| violation.start < violation.end))]
-fn violation_from_normalized_range(
-    chars: &[NormalizedSourceChar],
-    kind: MorphologyErrorKind,
-    range: Range<usize>,
-) -> Option<MorphologyViolation> {
-    let range = source_range_from_normalized_range(chars, range)?;
-    Some(MorphologyViolation::new(kind, range.start, range.end))
-}
-
-#[requires(range.start < range.end)]
-#[requires(range.end <= chars.len())]
-#[ensures(ret.as_ref().is_some_and(|range| range.start < range.end))]
+#[ensures(ret.is_ok() == chars[range.start..range.end].iter().any(|value| value.source_start < value.source_end))]
+#[ensures(ret.as_ref().err().is_none_or(|insertion| insertion.position == chars[range.start].source_start))]
 fn source_range_from_normalized_range(
     chars: &[NormalizedSourceChar],
     range: Range<usize>,
-) -> Option<SourceRange> {
-    let slice = chars.get(range)?;
-    let start = slice.iter().map(|value| value.source_start).min()?;
-    let end = slice.iter().map(|value| value.source_end).max()?;
-    (start < end).then(|| SourceRange::new(start, end))
+) -> Result<SourceRange, SourceInsertion> {
+    let slice = &chars[range.start..range.end];
+    let mut written = slice
+        .iter()
+        .filter(|value| value.source_start < value.source_end);
+    let Some(first) = written.next() else {
+        return Err(new!(SourceInsertion {
+            position: slice[0].source_start,
+        }));
+    };
+    let (start, end) = written.fold(
+        (first.source_start, first.source_end),
+        |(start, end), value| (start.min(value.source_start), end.max(value.source_end)),
+    );
+    Ok(SourceRange::new(start, end))
 }
 
 #[requires(true)]
@@ -6957,6 +6958,108 @@ pub(crate) fn digit_to_cmavo(value: char) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn normalized_ranges_distinguish_insertions_from_written_text() {
+        let options = MorphologyOptions::default();
+        let chars = normalize_source_chars("аа,аа".chars().enumerate(), &options);
+        assert_eq!(
+            normalized_values(&chars).iter().collect::<String>(),
+            "a'a,a'a"
+        );
+        assert_eq!(
+            source_range_from_normalized_range(&chars, 1..2),
+            Err(new!(SourceInsertion { position: 1 }))
+        );
+        assert_eq!(
+            source_range_from_normalized_range(&chars, 1..3),
+            Ok(SourceRange::new(1, 2))
+        );
+        assert_eq!(
+            crate::grammar::normalized_prefix_letter_counts(5, chars),
+            [Some(0), Some(1), Some(3), Some(4), Some(5), Some(7)]
+        );
+
+        for text in ["a'a", "аһа", "а’а", "\u{eda0}\u{ed8a}\u{eda0}"] {
+            let chars = normalize_source_chars(text.chars().enumerate(), &options);
+            assert_eq!(
+                source_range_from_normalized_range(&chars, 1..2),
+                Ok(SourceRange::new(1, 2)),
+                "{text:?}"
+            );
+        }
+
+        let chars =
+            normalize_source_chars("\u{ed8b}\u{eda2}\u{ed98}".chars().enumerate(), &options);
+        assert_eq!(
+            source_range_from_normalized_range(&chars, 1..2),
+            Ok(SourceRange::new(0, 3))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_implicit_apostrophes_point_to_a_source_boundary() {
+        let cases = [
+            (",аа,аа,", 2),
+            ("аа,,аа", 1),
+            ("аа,a'a", 1),
+            ("аа,а", 1),
+            ("аа,а\u{0301}а", 1),
+            ("аа,аа", 1),
+            ("аа,аи", 1),
+            ("аа,аһа", 1),
+            ("аа,а’а", 1),
+            ("аа,ъа", 1),
+            ("аа,\u{eda0}", 1),
+            ("аа\u{0301},аа", 1),
+            ("аа\u{ed99},аа", 1),
+            ("аа\u{ed9a}аа", 1),
+            ("ми . аа,аа", 6),
+            ("ми ӏ аа,аа", 6),
+            ("уа,аи", 1),
+            ("ъа,аа", 1),
+            ("аа,а💚а", 1),
+        ];
+        for permissive_lexer in [false, true] {
+            let options = MorphologyOptions {
+                permissive_lexer,
+                ..MorphologyOptions::default()
+            };
+            for (text, position) in cases {
+                let (code, start, end) = if text == "аа,а💚а" && !permissive_lexer {
+                    ("morphology.invalid-character", 4, 5)
+                } else {
+                    ("morphology.invalid-apostrophe", position, position)
+                };
+                let error = crate::segment_words_with_modifiers_with_options_and_source_id(
+                    text, &options, None,
+                )
+                .expect_err(text);
+                let diagnostic = error.to_diagnostic(None, text).expect(text);
+                assert_eq!(diagnostic.code, code, "{text:?}");
+                let span = &diagnostic
+                    .labels
+                    .iter()
+                    .find(|label| label.primary)
+                    .unwrap()
+                    .span;
+                assert_eq!((span.char_start, span.char_end), (start, end), "{text:?}");
+                let offsets = text
+                    .char_indices()
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    (span.byte_start, span.byte_end),
+                    (offsets[start], offsets[end]),
+                    "{text:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     #[requires(true)]
