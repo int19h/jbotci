@@ -330,6 +330,25 @@ class CiWorkflowSplitTests(unittest.TestCase):
         self.assertIn("g++", job)
         self.assertIn("jq", job)
 
+    def test_test_jobs_fail_if_the_build_image_is_unavailable(self) -> None:
+        jobs = yaml.load(self.test_workflow, Loader=yaml.BaseLoader)["jobs"]
+        self.assertEqual(
+            {name: job["needs"] for name, job in jobs.items() if "needs" in job},
+            {"cli-release-tool": "build-image", "cargo-test": "build-image"},
+        )
+        for name in ("cli-release-tool", "cargo-test"):
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertEqual(job["if"], "always()")
+                guard = job["steps"][0]
+                self.assertEqual(
+                    guard["if"], "needs.build-image.result != 'success' || needs.build-image.outputs.image == ''"
+                )
+                self.assertNotIn("continue-on-error", guard)
+                result = subprocess.run(["bash", "-c", guard["run"]], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("The build image could not be resolved.", result.stdout)
+
     def test_cache_regression_target_is_set_in_the_runner_step(self) -> None:
         self.assertIn(
             "      - name: Run release tooling tests\n"

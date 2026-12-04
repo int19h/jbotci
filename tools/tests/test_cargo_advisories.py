@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -24,6 +25,8 @@ WORKFLOW = REPOSITORY_ROOT / ".github/workflows/cargo-advisories.yml"
 RUSTSEC = "RUSTSEC-2024-0429"
 GHSA = "GHSA-wrw7-89jp-8q8g"
 CVE = "CVE-2024-0000"
+POLICY_FAILURE = "The exception policy failed."
+SCAN_FAILURE = "The OSV scan did not complete."
 
 
 class AdvisoryPolicyTests(unittest.TestCase):
@@ -84,14 +87,14 @@ class AdvisoryPolicyTests(unittest.TestCase):
             code = gate.check(self.root, self.lockfiles, self.config, today, daily=daily)
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def run_publish(self, *, incomplete=False):
+    def run_publish(self, **status):
         with patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()):
-            gate.publish(self.root, incomplete=incomplete)
+            gate.publish(self.root, **status)
 
-    def create_issue(self, *, incomplete=False):
+    def create_issue(self, **status):
         issue = {"number": 42, "html_url": "https://example.com/issues/42"}
         with patch.object(gate, "gh_api", side_effect=[[[]], issue]) as api:
-            self.run_publish(incomplete=incomplete)
+            self.run_publish(**status)
         args, payload = api.call_args_list[1].args
         self.assertEqual(args, ["--method", "POST", "repos/example/jbotci/issues", "--input", "-"])
         self.assertIn("https://github.com/example/jbotci/actions/runs/953", payload["body"])
@@ -100,12 +103,24 @@ class AdvisoryPolicyTests(unittest.TestCase):
     def test_checked_in_exceptions_use_the_policy_schema(self):
         gate.read_exceptions(REPOSITORY_ROOT / "osv-scanner.toml")
 
-    def test_clean_scan_leaves_tracker_alone(self):
-        with patch.object(gate, "gh_api") as api:
+    def test_clean_scan_does_not_create_an_issue(self):
+        with patch.object(gate, "gh_api", return_value=[[]]) as api:
             self.assertEqual(self.run_check()[0], 0)
+            api.assert_not_called()
             self.assertEqual(self.run_check(daily=True)[0], 0)
             self.run_publish()
-        api.assert_not_called()
+        api.assert_called_once()
+
+    def test_clean_scan_updates_an_existing_issue(self):
+        issue = self.create_issue(incomplete=SCAN_FAILURE)
+        self.assertEqual(self.run_check(daily=True)[0], 0)
+        with patch.object(gate, "gh_api", side_effect=[[[issue]], issue]) as api:
+            self.run_publish()
+        args, payload = api.call_args_list[1].args
+        self.assertEqual(args, ["--method", "PATCH", "repos/example/jbotci/issues/42", "--input", "-"])
+        self.assertIn("The latest daily scan was clean.", payload["body"])
+        self.assertNotIn("Incomplete daily scan", payload["body"])
+        self.assertNotIn("state", payload)
 
     def test_unexcepted_vendored_finding_blocks_pr_and_creates_then_updates_one_issue(self):
         vendored = self.add_vendor_lock()
@@ -150,7 +165,7 @@ class AdvisoryPolicyTests(unittest.TestCase):
         code, stdout, _ = self.run_check(daily=True)
         self.assertEqual(code, 1)
         self.assertIn(f"Use `{RUSTSEC}`", stdout)
-        issue = self.create_issue(incomplete=True)
+        issue = self.create_issue(failed=POLICY_FAILURE)
         self.assertIn("Exception policy errors", issue["body"])
         self.assertIn(CVE, issue["body"])
 
@@ -171,8 +186,10 @@ class AdvisoryPolicyTests(unittest.TestCase):
                 code, stdout, _ = self.run_check(daily=daily, today=date(2027, 3, 1))
                 self.assertEqual(code, 1)
                 self.assertIn("0 have no exception", stdout)
-        issue = self.create_issue(incomplete=True)
-        self.assertIn("Incomplete daily scan", issue["body"])
+        issue = self.create_issue(failed=POLICY_FAILURE)
+        self.assertIn("Failed daily scan", issue["body"])
+        self.assertIn(POLICY_FAILURE, issue["body"])
+        self.assertNotIn("Incomplete daily scan", issue["body"])
         self.assertIn("Findings with expired exceptions", issue["body"])
         self.assertIn(str(self.lockfile), issue["body"])
         self.assertIn("expired on 2027-03-01", issue["body"])
@@ -186,7 +203,7 @@ class AdvisoryPolicyTests(unittest.TestCase):
                 code, _, stderr = self.run_check()
                 self.assertEqual(code, 2)
                 self.assertIn("Could not read exception policy", stderr)
-        issue = self.create_issue(incomplete=True)
+        issue = self.create_issue(failed=POLICY_FAILURE)
         self.assertIn("Exception policy errors", issue["body"])
         self.assertIn("nonempty reason and an expiry date", issue["body"])
 
@@ -210,31 +227,32 @@ class AdvisoryPolicyTests(unittest.TestCase):
     def test_expired_obsolete_exception_fails_and_is_reported_in_daily_issue(self):
         self.exception()
         self.assertEqual(self.run_check(daily=True, today=date(2027, 3, 1))[0], 1)
-        issue = self.create_issue(incomplete=True)
+        issue = self.create_issue(failed=POLICY_FAILURE)
         self.assertIn("Expired exceptions", issue["body"])
         self.assertIn("Obsolete exceptions", issue["body"])
 
     def test_api_or_scanner_failure_updates_the_same_tracker_and_stays_incomplete(self):
-        issue = self.create_issue(incomplete=True)
+        issue = self.create_issue(incomplete=SCAN_FAILURE)
         for code, error in ((129, "API query failed"), (1, "Error during extraction")):
             with self.subTest(code=code), patch.object(gate, "gh_api", side_effect=[[[issue]], issue]) as api:
                 self.set_scan((RUSTSEC,), code=code, stderr=error)
                 with self.assertRaisesRegex(ValueError, "OSV scan incomplete"):
                     self.run_check(daily=True)
                 api.assert_not_called()
-                self.run_publish(incomplete=True)
+                self.run_publish(incomplete=SCAN_FAILURE)
                 args, payload = api.call_args_list[1].args
                 self.assertEqual(args, ["--method", "PATCH", "repos/example/jbotci/issues/42", "--input", "-"])
                 self.assertIn("Incomplete daily scan", payload["body"])
+                self.assertIn(SCAN_FAILURE, payload["body"])
                 self.assertIn("https://github.com/example/jbotci/actions/runs/953", payload["body"])
                 self.assertNotIn("Advisories without an exception", payload["body"])
 
     def test_multiple_open_tracking_issues_fail_without_an_issue_write(self):
-        issue = self.create_issue(incomplete=True)
+        issue = self.create_issue(incomplete=SCAN_FAILURE)
         duplicate = {**issue, "number": 43}
         with patch.object(gate, "gh_api", return_value=[[issue, duplicate]]) as api:
             with self.assertRaisesRegex(ValueError, "More than one open"):
-                self.run_publish(incomplete=True)
+                self.run_publish(incomplete=SCAN_FAILURE)
         api.assert_called_once()
 
     def test_mismatched_or_incomplete_scanner_results_fail(self):
@@ -273,40 +291,57 @@ class AdvisoryWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         self.jobs = self.workflow["jobs"]
+        self.gate = self.jobs["advisory-gate"]
+        self.diff = next(step for step in self.gate["steps"] if step.get("id") == "diff")
 
     def test_workflow_permissions_and_triggers(self):
         self.assertEqual(set(self.workflow["on"]), {"pull_request", "schedule"})
         self.assertEqual(self.workflow["on"]["pull_request"], {"types": ["opened", "synchronize", "reopened", "edited"]})
         self.assertEqual(self.workflow["permissions"], {})
-        detector = self.jobs["lockfile-changes"]
         self.assertEqual(self.jobs["daily-advisories"]["permissions"], {"issues": "write"})
-        self.assertEqual(self.jobs["advisory-gate"]["permissions"], {"contents": "read"})
-        self.assertEqual(detector["permissions"], {"contents": "read"})
+        self.assertEqual(self.gate["permissions"], {"contents": "read"})
         for job in self.jobs.values():
             for step in job["steps"]:
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
 
     def test_every_pr_event_can_run_the_gate_when_lockfiles_change(self):
-        detector = self.jobs["lockfile-changes"]
-        self.assertEqual(detector["if"], "github.event_name == 'pull_request'")
-        self.assertNotIn("needs", detector)
-        self.assertTrue(all("if" not in step for step in detector["steps"]))
-
-        advisory = self.jobs["advisory-gate"]
-        self.assertEqual(advisory["needs"], "lockfile-changes")
-        self.assertEqual(advisory["if"], "needs.lockfile-changes.outputs.changed == 'true'")
+        self.assertEqual(set(self.jobs), {"advisory-gate", "daily-advisories"})
+        self.assertEqual(self.gate["name"], "Cargo advisory gate")
+        self.assertEqual(self.gate["if"], "github.event_name == 'pull_request'")
+        for job in self.jobs.values():
+            self.assertNotIn("needs", job)
+            self.assertNotIn("continue-on-error", job)
+        checkout, comparison, *scan_steps = self.gate["steps"]
+        self.assertEqual(checkout["with"]["fetch-depth"], "2")
+        self.assertIs(comparison, self.diff)
+        self.assertNotIn("if", checkout)
+        self.assertNotIn("if", comparison)
+        self.assertNotIn("continue-on-error", comparison)
         self.assertEqual(
-            [(step["name"], step["if"]) for step in advisory["steps"] if "if" in step],
-            [("Save scan evidence", "always()")],
+            [(step["name"], step["if"]) for step in scan_steps],
+            [
+                ("Query OSV", "steps.diff.outputs.changed == 'true'"),
+                ("Apply the exception policy", "steps.diff.outputs.changed == 'true'"),
+                ("Save scan evidence", "always() && steps.diff.outputs.changed == 'true'"),
+            ],
         )
+
+    def test_detector_and_scanner_use_the_same_lockfile_pathspec(self):
+        diff_line = next(line for line in self.diff["run"].splitlines() if line.startswith("if git diff "))
+        arguments = shlex.split(diff_line.removeprefix("if ").removesuffix("; then"))
+        self.assertEqual(tuple(arguments[arguments.index("--") + 1:]), gate.CARGO_LOCKFILE_PATHSPEC)
 
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
         self.assertEqual(job["if"], "github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.repository == 'int19h/jbotci'")
         self.assertEqual(job["steps"][-1]["if"], "failure()")
         self.assertIn("publish", job["steps"][-1]["run"])
+        self.assertIn("--failed", job["steps"][-1]["run"])
         self.assertIn("--incomplete", job["steps"][-1]["run"])
+        self.assertEqual(job["steps"][-1]["env"]["SCAN_OUTCOME"], "${{ steps.scan.outcome }}")
+        self.assertIn(f"steps.policy.outcome == 'failure' && '{POLICY_FAILURE}'", job["steps"][-1]["env"]["FAILURE_REASON"])
+        self.assertLess(sum(int(step["timeout-minutes"]) for step in job["steps"]), int(job["timeout-minutes"]))
         for step in job["steps"]:
             self.assertNotIn("continue-on-error", step)
 
@@ -325,17 +360,30 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         self.git(root, "add", ".")
         self.git(root, "commit", "-m", "Base")
 
-    def changed(self, root):
-        command = next(step["run"] for step in self.jobs["lockfile-changes"]["steps"] if step.get("id") == "diff")
+    def compare(self, root):
         output = root / "output"
         output.unlink(missing_ok=True)
-        subprocess.run(
-            ["bash", "-e", "-o", "pipefail", "-c", command],
+        return subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", self.diff["run"]],
             env={**os.environ, "GITHUB_OUTPUT": str(output)},
             cwd=root,
-            check=True,
+            capture_output=True,
+            text=True,
         )
-        return output.read_text(encoding="utf-8")
+
+    def changed(self, root):
+        result = self.compare(root)
+        result.check_returncode()
+        self.assertEqual(result.stdout.strip(), self.git(root, "rev-parse", "HEAD^1", "HEAD"))
+        return (root / "output").read_text(encoding="utf-8")
+
+    def test_detector_with_missing_base_fails_without_a_gate_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_base(root)
+            result = self.compare(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "output").exists())
 
     def test_lockfile_diff_uses_the_pr_merge_base_side(self):
         for relative in ("README.md", "Cargo.lock", "vendor/wrapped/Cargo.lock"):

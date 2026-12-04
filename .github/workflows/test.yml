@@ -18,10 +18,16 @@ jobs:
   cli-release-tool:
     name: CLI release tooling
     needs: build-image
+    if: always()
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
     steps:
+      - name: Require the resolved build image
+        if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
+        run: |
+          echo "::error::The build image could not be resolved."
+          exit 1
       - name: Install workflow tools
         run: |
           apt-get update
@@ -75,6 +81,7 @@ jobs:
   cargo-test:
     name: Cargo tests
     needs: build-image
+    if: always()
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.build-image.outputs.image }}
@@ -88,6 +95,11 @@ jobs:
       CARGO_BUILD_JOBS: 1
       RUSTUP_HOME: /usr/local/rustup
     steps:
+      - name: Require the resolved build image
+        if: needs.build-image.result != 'success' || needs.build-image.outputs.image == ''
+        run: |
+          echo "::error::The build image could not be resolved."
+          exit 1
       - name: Set the input session path
         shell: bash
         run: printf 'JBOTCI_INPUT_SESSION=%s/cargo-inputs\n' "${RUNNER_TEMP}" >> "${GITHUB_ENV}"

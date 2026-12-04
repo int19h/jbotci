@@ -22,6 +22,7 @@ SCANNER_ASSETS = {
     "x86_64": ("amd64", "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"),
     "aarch64": ("arm64", "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"),
 }
+CARGO_LOCKFILE_PATHSPEC = ("Cargo.lock", ":(glob)**/Cargo.lock")
 ISSUE_MARKER = "<!-- jbotci-cargo-advisories -->"
 ISSUE_TITLE = "Review Cargo advisories from the daily scan"
 
@@ -40,7 +41,7 @@ class Finding:
 
 
 def cargo_lockfiles() -> list[Path]:
-    output = subprocess.check_output(["git", "ls-files", "-z", "--", "Cargo.lock", ":(glob)**/Cargo.lock"])
+    output = subprocess.check_output(["git", "ls-files", "-z", "--", *CARGO_LOCKFILE_PATHSPEC])
     lockfiles = [Path(os.fsdecode(path)) for path in output.split(b"\0") if path]
     if not lockfiles:
         raise ValueError("There are no tracked Cargo lockfiles to scan.")
@@ -233,7 +234,7 @@ def gh_api(args: list[str], body: dict[str, str] | None = None):
     return json.loads(result.stdout)
 
 
-def update_issue(report: str, repository: str, sha: str, run_id: str, *, incomplete: bool) -> None:
+def update_issue(report: str, repository: str, sha: str, run_id: str, *, label: str, reason: str) -> None:
     issues_path = f"repos/{repository}/issues"
     pages = gh_api([
         "--paginate", "--slurp",
@@ -247,12 +248,15 @@ def update_issue(report: str, repository: str, sha: str, run_id: str, *, incompl
     ]
     if len(matches) > 1:
         raise ValueError("More than one open Cargo advisory tracking issue exists.")
+    if not matches and not (report or reason):
+        return
 
     run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
-    status = (
-        f"[Incomplete daily scan]({run_url}) for main commit `{sha}`."
-        if incomplete else f"[Daily scan]({run_url}) of main commit `{sha}`."
-    )
+    status = f"[{label}]({run_url}) for main commit `{sha}`."
+    if reason:
+        status += f" {reason}"
+    elif not report:
+        status += " The latest daily scan was clean."
     payload = {"title": ISSUE_TITLE, "body": "\n\n".join(part for part in (ISSUE_MARKER, status, report) if part)}
     if matches:
         issue = gh_api(["--method", "PATCH", f"{issues_path}/{matches[0]['number']}", "--input", "-"], payload)
@@ -285,14 +289,19 @@ def check(directory: Path, lockfiles: list[Path], exception_file: Path, today: d
     return int(bool(policy.expired or policy.errors or (policy.unapproved and not daily)))
 
 
-def publish(directory: Path, *, incomplete: bool) -> None:
+def publish(directory: Path, *, incomplete: str | None = None, failed: str | None = None) -> None:
     policy = directory / "logs" / "policy.md"
-    report = policy.read_text(encoding="utf-8") if policy.exists() else ""
-    if report or incomplete:
-        update_issue(
-            report, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
-            incomplete=incomplete,
-        )
+    label = "Daily scan"
+    if incomplete is not None:
+        label = "Incomplete daily scan"
+    elif failed is not None:
+        label = "Failed daily scan"
+    reason = incomplete or failed or ""
+    report = "" if reason and not policy.exists() else policy.read_text(encoding="utf-8")
+    update_issue(
+        report, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+        label=label, reason=reason,
+    )
 
 
 def main() -> int:
@@ -302,11 +311,13 @@ def main() -> int:
         command = commands.add_parser(name)
         command.add_argument("directory", type=Path)
     commands.choices["check"].add_argument("--daily", action="store_true")
-    commands.choices["publish"].add_argument("--incomplete", action="store_true")
+    status = commands.choices["publish"].add_mutually_exclusive_group()
+    status.add_argument("--incomplete", metavar="REASON")
+    status.add_argument("--failed", metavar="REASON")
     args = parser.parse_args()
     try:
         if args.command == "publish":
-            publish(args.directory, incomplete=args.incomplete)
+            publish(args.directory, incomplete=args.incomplete, failed=args.failed)
             return 0
         exception_file = Path("osv-scanner.toml")
         lockfiles = cargo_lockfiles()
