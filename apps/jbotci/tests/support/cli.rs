@@ -194,9 +194,141 @@ fn vlatai_reports_lexical_words_before_magic_operations() {
             "valsi: sakli zei bridi\nstatus: not-single-word\n",
             "parsed word count: 3",
             "valsi: lo'ai y bu le'ai\nstatus: not-single-word\n",
-            "parsed word count: 4",
+            "parsed word count: 3",
         ],
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_reports_hesitation_in_text_and_json() {
+    for (input, phonemes, span) in [
+        ("y", "y", [0, 1]),
+        ("yyy", "yyy", [0, 3]),
+        (".y.", "y", [1, 2]),
+        ("y,y", "yy", [0, 3]),
+    ] {
+        let text = run_cli_capture(&["jbotci", "vlatai", input], false);
+        assert_eq!(text.status, CliStatus::Success, "{input}");
+        assert_eq!(
+            text.stdout,
+            format!("valsi: {input}\nstatus: valid\ncategory: hesitation\nphonemes: {phonemes}\n")
+        );
+        let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
+        assert_eq!(json.status, CliStatus::Success, "{input}");
+        let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+        assert_eq!(
+            value[0]["classification"],
+            serde_json::json!({
+                "category": "hesitation", "phonemes": phonemes,
+            }),
+            "{input}"
+        );
+        assert_eq!(
+            value[0]["word"],
+            serde_json::json!([
+                {"Hesitation": {"phonemes": phonemes, "span": span}},
+            ]),
+            "{input}"
+        );
+    }
+
+    let input = "mi y klama";
+    let text = run_cli_capture(&["jbotci", "vlatai", input], false);
+    assert_eq!(text.status, CliStatus::Failure);
+    assert!(text.stdout.contains("words: (mi [hesitation y] kláma)\n"));
+    let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
+    assert_eq!(json.status, CliStatus::Failure);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(value[0]["status"], "not-single-word");
+    let words = value[0]["words"].as_array().expect("lexical units");
+    assert_eq!(words.len(), 3);
+    assert_eq!(
+        words[1],
+        serde_json::json!({
+            "Hesitation": {"phonemes": "y", "span": [3, 4]},
+        })
+    );
+
+    let by = "y'y";
+    let text = run_cli_capture(&["jbotci", "vlatai", by], false);
+    assert_eq!(text.status, CliStatus::Success);
+    assert!(
+        text.stdout
+            .contains("category: cmavo\nphonemes: y'y\nselma'o: BY\n")
+    );
+    let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", by], false);
+    assert_eq!(json.status, CliStatus::Success);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(value[0]["classification"]["category"], "cmavo");
+    assert_eq!(value[0]["classification"]["selmaho"], "BY");
+    assert_eq!(value[0]["word"][0]["PlainWord"]["Cmavo"]["phonemes"], by);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlatai_joins_only_y_followed_by_bu_in_the_raw_reader() {
+    for (input, y, y_span, bu_span) in [
+        ("ybu", "y", [0, 1], [1, 3]),
+        ("y bu", "y", [0, 1], [2, 4]),
+        ("y,bu", "y", [0, 1], [2, 4]),
+        ("yyybu", "yyy", [0, 3], [3, 5]),
+    ] {
+        let text = run_cli_capture(&["jbotci", "vlatai", input], false);
+        assert_eq!(text.status, CliStatus::Success, "{input}");
+        assert!(
+            text.stdout.contains("category: lerfu-word\nselma'o: BY\n"),
+            "{input}"
+        );
+        let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
+        assert_eq!(json.status, CliStatus::Success, "{input}");
+        let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+        assert_eq!(
+            value[0]["classification"],
+            serde_json::json!({
+                "category": "lerfu-word", "selmaho": "BY",
+            }),
+            "{input}"
+        );
+        assert_eq!(
+            value[0]["word"],
+            serde_json::json!([{
+                "LerfuWord": {
+                    "base": {"PlainWord": {"Cmavo": {"phonemes": y, "span": y_span}}},
+                    "bu": {"Cmavo": {"phonemes": "bu", "span": bu_span}},
+                },
+            }]),
+            "{input}"
+        );
+    }
+
+    for (input, bracket_words, count) in [
+        (".abu", "(.a bu)", 2),
+        ("lo'ai y bu le'ai", "(lo'aĭ [.y bu] le'aĭ)", 3),
+    ] {
+        let text = run_cli_capture(&["jbotci", "vlatai", input], false);
+        assert_eq!(text.status, CliStatus::Failure, "{input}");
+        assert!(
+            text.stdout.contains(&format!("words: {bracket_words}\n")),
+            "{}",
+            text.stdout
+        );
+        let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
+        assert_eq!(json.status, CliStatus::Failure, "{input}");
+        let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+        let words = value[0]["words"].as_array().expect("lexical units");
+        assert_eq!(words.len(), count, "{input}");
+        if count == 2 {
+            assert_eq!(words[0]["PlainWord"]["Cmavo"]["phonemes"], "a");
+            assert_eq!(words[1]["PlainWord"]["Cmavo"]["phonemes"], "bu");
+        } else {
+            assert_eq!(words[0]["PlainWord"]["Cmavo"]["phonemes"], "lo'aĭ");
+            assert_eq!(words[1]["LerfuWord"]["bu"]["Cmavo"]["phonemes"], "bu");
+            assert_eq!(words[2]["PlainWord"]["Cmavo"]["phonemes"], "le'aĭ");
+        }
+    }
 }
 
 #[test]

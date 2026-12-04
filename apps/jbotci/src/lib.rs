@@ -227,7 +227,7 @@ use jbotci_jvozba::{
 use jbotci_morphology::{
     MORPHOLOGY_TRACE_FILTERS, MorphologyOptions, MorphologyWarning, Phonemes,
     PlainWordClassification, ValsiAnalysis, ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPart,
-    ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind, WordLike,
+    ValsiLujvoPartKind, ValsiLujvoRafsiKind, ValsiUnitData, WordKind, WordLike,
     analyze_valsi_with_options_and_source_id,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };
@@ -235,7 +235,6 @@ use jbotci_output::{
     BracketRenderOptions, DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH, DefinitionPlaceMap,
     DiagnosticDetailMode, DiagnosticRenderOptions, GlideMark, GlyphStyle, JsonRenderOptions,
     LojbanScript, PhonemeRenderOptions, StressMark, TraceRenderOptions, TreeRenderOptions,
-    compact_morphology_json_value, pretty_morphology_brackets_with_options,
     render_json_value_with_options, render_trace_report,
 };
 use jbotci_phonetic::{AlineFeature, AlineNormalizer, AlineParameters, AlineSaliences};

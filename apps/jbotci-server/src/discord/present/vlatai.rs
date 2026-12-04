@@ -5,11 +5,11 @@
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{
     GlideMark, PhonemeRenderOptions, Phonemes, PlainWordClassification, StressMark,
-    ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
-    WordLike,
+    ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, ValsiUnitData,
+    WordKind,
 };
 use jbotci_output::{
-    BracketRenderOptions, GlyphStyle, LojbanScript, pretty_morphology_brackets_with_limit,
+    BracketRenderOptions, GlyphStyle, LojbanScript, pretty_valsi_brackets_with_limit,
 };
 use jbotci_web_core::VlataiReport;
 
@@ -64,23 +64,41 @@ pub(crate) fn render_in_scope(
     let mut lines = Vec::new();
     match report.analysis.result.status {
         ValsiAnalysisStatus::Valid => {
-            let classification = report
+            let unit = report
                 .analysis
                 .result
-                .classification
+                .word
                 .as_ref()
-                .expect("valid vlatai result carries classification");
+                .expect("valid vlatai result carries a unit");
             lines.push(text_scope.format(format_args!(
                 "**{}** — valid",
                 escape_in_scope(input, text_scope)
             )));
-            lines.extend(plain_word_lines_in_scope(
-                classification,
-                &report.possible_rafsi,
-                phonemes,
-                options.show_details,
-                text_scope,
-            ));
+            match unit.as_data() {
+                data!(ValsiUnit::PlainWord(_)) => lines.extend(plain_word_lines_in_scope(
+                    report
+                        .analysis
+                        .result
+                        .classification
+                        .as_ref()
+                        .expect("plain word carries classification"),
+                    &report.possible_rafsi,
+                    phonemes,
+                    options.show_details,
+                    text_scope,
+                )),
+                data!(ValsiUnit::YLetterWord { .. }) => {
+                    lines.push(text_scope.format(format_args!("lerfu word · selma'o BY")));
+                }
+                data!(ValsiUnit::Hesitation { phonemes: run, .. }) => {
+                    let mut rendered = text_scope.buffer();
+                    let _ = Phonemes::render_canonical_to(run.as_str(), phonemes, &mut rendered);
+                    lines.push(text_scope.format(format_args!(
+                        "hesitation · phonemes {}",
+                        inline_code_in_scope(&rendered.into_piece(), text_scope),
+                    )));
+                }
+            }
         }
         ValsiAnalysisStatus::Invalid => {
             lines.push(text_scope.format(format_args!(
@@ -104,14 +122,8 @@ pub(crate) fn render_in_scope(
                 words.len(),
             )));
             if !words.is_empty() {
-                let words = words
-                    .iter()
-                    .cloned()
-                    .map(WordLike::bare)
-                    .collect::<Vec<_>>();
-                let brackets = pretty_morphology_brackets_with_limit(
-                    &words,
-                    input,
+                let brackets = pretty_valsi_brackets_with_limit(
+                    words,
                     BracketRenderOptions {
                         color: false,
                         phonemes,
@@ -350,5 +362,21 @@ mod tests {
         let body = lujvo.body.join("\n");
         assert!(body.contains("lujvo"), "{body}");
         assert!(body.contains("parts\\:"), "{body}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn hesitation_uses_its_own_label_in_discord() {
+        let options = MorphologyOptions::default();
+        for (input, label) in [
+            ("y,y", "hesitation · phonemes `yy`"),
+            ("mi y klama", "(mi [hesitation y] kláma)"),
+            ("ybu", "lerfu word · selma'o BY"),
+        ] {
+            let report = analyze_vlatai(input, &options, None).expect("report");
+            let rendered = render(&report, &request(input, VlataiOptions::default()));
+            assert!(rendered.body.join("\n").contains(label), "{rendered:?}");
+        }
     }
 }

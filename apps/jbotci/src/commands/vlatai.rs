@@ -1,5 +1,7 @@
 use super::super::*;
-use jbotci_output::Indentation;
+use jbotci_output::{
+    Indentation, compact_valsi_words_json_value, pretty_valsi_brackets_with_limit,
+};
 
 #[requires(diagnostic_terminal_width > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
@@ -96,24 +98,38 @@ pub(crate) fn render_vlatai_text(
         )?);
         match analysis.result.status {
             ValsiAnalysisStatus::Valid => {
-                let classification = analysis
+                let unit = analysis
                     .result
-                    .classification
+                    .word
                     .as_ref()
-                    .expect("valid vlatai result carries classification");
-                render_plain_word_classification_text(&mut out, classification, phoneme_options);
+                    .expect("valid vlatai result carries a unit");
+                match unit.as_data() {
+                    data!(ValsiUnit::PlainWord(_)) => {
+                        let classification = analysis
+                            .result
+                            .classification
+                            .as_ref()
+                            .expect("plain word carries classification");
+                        render_plain_word_classification_text(
+                            &mut out,
+                            classification,
+                            phoneme_options,
+                        );
+                    }
+                    data!(ValsiUnit::YLetterWord { .. }) => {
+                        out.push_str("category: lerfu-word\nselma'o: BY\n");
+                    }
+                    data!(ValsiUnit::Hesitation { phonemes, .. }) => {
+                        out.push_str(&format!(
+                            "category: hesitation\nphonemes: {}\n",
+                            phonemes.render(phoneme_options)
+                        ));
+                    }
+                }
             }
             ValsiAnalysisStatus::NotSingleWord => {
-                let words = analysis
-                    .result
-                    .words
-                    .iter()
-                    .cloned()
-                    .map(WordLike::bare)
-                    .collect::<Vec<_>>();
-                let rendered = pretty_morphology_brackets_with_options(
-                    &words,
-                    &analysis.input,
+                let rendered = pretty_valsi_brackets_with_limit(
+                    &analysis.result.words,
                     BracketRenderOptions {
                         color: color_enabled,
                         phonemes: phoneme_options,
@@ -123,6 +139,8 @@ pub(crate) fn render_vlatai_text(
                         insert_hair_space: false,
                         show_elided: false,
                     },
+                    jbotci_output::budget::ByteLimit::new(usize::MAX).expect("positive limit"),
+                    &jbotci_interrupt::CancellationToken::never(),
                 )?;
                 out.push_str(&format!("words: {rendered}\n"));
             }
@@ -176,30 +194,34 @@ fn vlatai_json_value(
     });
     match analysis.result.status {
         ValsiAnalysisStatus::Valid => {
-            let word = analysis
+            let unit = analysis
                 .result
                 .word
                 .as_ref()
-                .expect("valid vlatai result carries word");
-            let classification = analysis
-                .result
-                .classification
-                .as_ref()
-                .expect("valid vlatai result carries classification");
-            value["classification"] =
-                plain_word_classification_json(classification, phoneme_options);
-            value["word"] = compact_morphology_json_value(&[WordLike::bare(word.clone())])?;
+                .expect("valid vlatai result carries a unit");
+            value["classification"] = match unit.as_data() {
+                data!(ValsiUnit::PlainWord(_)) => plain_word_classification_json(
+                    analysis
+                        .result
+                        .classification
+                        .as_ref()
+                        .expect("plain word carries classification"),
+                    phoneme_options,
+                ),
+                data!(ValsiUnit::YLetterWord { .. }) => serde_json::json!({
+                    "category": "lerfu-word",
+                    "selmaho": "BY",
+                }),
+                data!(ValsiUnit::Hesitation { phonemes, .. }) => serde_json::json!({
+                    "category": "hesitation",
+                    "phonemes": phonemes.render(phoneme_options),
+                }),
+            };
+            value["word"] = compact_valsi_words_json_value(std::slice::from_ref(unit));
         }
         ValsiAnalysisStatus::Invalid => {}
         ValsiAnalysisStatus::NotSingleWord => {
-            let words = analysis
-                .result
-                .words
-                .iter()
-                .cloned()
-                .map(WordLike::bare)
-                .collect::<Vec<_>>();
-            value["words"] = compact_morphology_json_value(&words)?;
+            value["words"] = compact_valsi_words_json_value(&analysis.result.words);
         }
         ValsiAnalysisStatus::Interrupted => {
             return Err(jbotci_interrupt::Interrupted.into());
@@ -348,6 +370,8 @@ fn plain_word_classification_json(
         &classification.phonemes,
         phoneme_options,
     ));
+    // Derive these forms here so consumers that only need the word class
+    // do not pay to compute possible rafsi.
     if classification.category == WordKind::Gismu {
         value["possible-rafsi"] = serde_json::Value::Array(
             vlatai_possible_rafsi(classification)

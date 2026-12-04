@@ -10,6 +10,7 @@ pub use brackets::{
     pretty_generated_model_brackets_with_limit,
     pretty_generated_model_source_fragment_pair_with_options,
     pretty_generated_model_text_with_limit, pretty_morphology_brackets_with_limit,
+    pretty_valsi_brackets_with_limit,
 };
 pub mod budget;
 mod diagnostics;
@@ -40,6 +41,7 @@ use jbotci_morphology::WordLike;
 pub use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark};
 pub use jbotci_orthography::LojbanScript;
 use jbotci_syntax::TextSyntax;
+pub use json::compact_valsi_words_json_value;
 pub use markdown::{
     DEFAULT_MARKDOWN_LINK_BASE, render_diagnostic_text_segments_markdown,
     render_diagnostic_text_segments_markdown_with_link_base, render_vlacku_card_markdown,
@@ -467,15 +469,6 @@ pub fn compact_json_string_with_options<T: Serialize>(
         &compact_json_value(value)?,
         0,
         options,
-    ))
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|value| !matches!(value, Value::Null)) || ret.is_err())]
-pub fn compact_morphology_json_value(words: &[WordLike]) -> Result<Value, OutputError> {
-    Ok(json::morphology_json_value(
-        words,
-        PhonemeRenderOptions::default(),
     ))
 }
 

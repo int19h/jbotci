@@ -460,7 +460,9 @@ pub struct ValsiAnalysis {
 }
 
 #[invariant(matches!(status, ValsiAnalysisStatus::Valid) == word.is_some())]
-#[invariant(matches!(status, ValsiAnalysisStatus::Valid) == classification.is_some())]
+#[invariant(word.as_ref().and_then(ValsiUnit::plain_word).is_some() == classification.is_some())]
+#[invariant(word.as_ref().and_then(ValsiUnit::plain_word).zip(classification.as_ref()).is_none_or(|(word, class)| word.kind() == class.category))]
+#[bityzba::expensive_invariant(word.as_ref().and_then(ValsiUnit::plain_word).zip(classification.as_ref()).is_none_or(|(word, class)| plain_word_classification(word) == *class))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Invalid) == error.as_ref().is_some_and(|error| !error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Interrupted) == error.as_ref().is_some_and(|error| error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::NotSingleWord) == (word.is_none() && classification.is_none() && error.is_none()))]
@@ -469,10 +471,11 @@ pub struct ValsiAnalysis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValsiAnalysisResult {
     pub status: ValsiAnalysisStatus,
-    pub word: Option<Word>,
+    pub word: Option<ValsiUnit>,
+    /// The classification of a plain word. Other units carry their own class.
     pub classification: Option<PlainWordClassification>,
     pub error: Option<MorphologyError>,
-    pub words: Vec<Word>,
+    pub words: Vec<ValsiUnit>,
 }
 
 impl ValsiAnalysisResult {
@@ -491,6 +494,65 @@ define_string_enum_metadata! {
         Invalid => ("INVALID", "invalid"),
         Interrupted => ("INTERRUPTED", "interrupted"),
         NotSingleWord => ("NOT_SINGLE_WORD", "not-single-word"),
+    }
+}
+
+/// A unit reported by `vlatai` before word operations.
+#[invariant(::PlainWord(word) => word.span().byte_len() > 0)]
+#[invariant(::Hesitation => span.byte_len() > 0 && span.char_len() > 0)]
+#[invariant(::YLetterWord => matches!(word.as_data(), data!(WordLike::LerfuWord { base, bu })
+    if base.bare_word().is_some_and(|y| y.span().byte_start == span.byte_start
+        && y.span().char_start == span.char_start && y.span().source_id == span.source_id
+        && y.span().char_end <= bu.span().char_start
+        && y.span().byte_end <= bu.span().byte_start)
+        && bu.span().source_id == span.source_id
+        && bu.span().byte_end == span.byte_end && bu.span().char_end == span.char_end))]
+#[bityzba::expensive_invariant(match self.as_data() {
+    data!(ValsiUnit::PlainWord(word)) => !word.is_hesitation(),
+    data!(ValsiUnit::Hesitation { phonemes, .. }) => canonical_text_is_all(phonemes.as_str(), 'y'),
+    data!(ValsiUnit::YLetterWord { word, .. }) => matches!(word.as_data(), data!(WordLike::LerfuWord { base, .. })
+        if base.bare_word().is_some_and(Word::is_hesitation)),
+})]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValsiUnit {
+    PlainWord(Word),
+    Hesitation {
+        phonemes: Phonemes,
+        span: Arc<SourceSpan>,
+    },
+    YLetterWord {
+        word: WordLike,
+        span: SourceSpan,
+    },
+}
+
+impl ValsiUnit {
+    #[requires(word.is_hesitation() && word.span().byte_len() > 0)]
+    #[ensures(ret.span().byte_start == old(word.span().byte_start) && ret.span().byte_end == old(word.span().byte_end))]
+    pub(crate) fn from_hesitation(word: Word) -> Self {
+        let data!(Word::Cmavo { phonemes, span }) = word.into_data() else {
+            unreachable!("raw hesitation uses the cmavo representation");
+        };
+        new!(ValsiUnit::Hesitation { phonemes, span })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self.as_data(), data!(ValsiUnit::PlainWord(_))))]
+    pub fn plain_word(&self) -> Option<&Word> {
+        match self.as_data() {
+            data!(ValsiUnit::PlainWord(word)) => Some(word),
+            data!(ValsiUnit::Hesitation { .. }) | data!(ValsiUnit::YLetterWord { .. }) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.byte_start < ret.byte_end && ret.char_start < ret.char_end)]
+    pub fn span(&self) -> &SourceSpan {
+        match self.as_data() {
+            data!(ValsiUnit::PlainWord(word)) => word.span(),
+            data!(ValsiUnit::Hesitation { span, .. }) => span.as_ref(),
+            data!(ValsiUnit::YLetterWord { span, .. }) => span,
+        }
     }
 }
 
@@ -2459,6 +2521,7 @@ fn morphology_diagnostic(
 /// Recognize exactly one lexical word without executing quotation, erasure,
 /// attachment, or end-of-text operations. Surrounding separators are allowed.
 ///
+/// Use [`lex_words`] for the Y+BU exception and typed hesitation units.
 /// The only error is cancellation. Any other recognition failure is
 /// `Ok(None)`. The call rechecks the flag after recognition, so a flag set
 /// during the final candidate is not a normal answer. Callers that have no
@@ -2473,23 +2536,35 @@ pub fn lex_single_word(
 }
 
 /// The lexical words and warnings from one pass over the input.
-#[bityzba::expensive_invariant(result.as_ref().is_err() || result.as_ref().is_ok_and(|words|
-    words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start)))]
+#[bityzba::expensive_invariant(result.as_ref().is_ok_and(|words|
+    words.iter().all(|word| word.span().byte_len() > 0)
+        && words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start
+            && pair[0].span().char_end <= pair[1].span().char_start)) || result.is_err())]
 #[derive(Debug)]
 pub struct LexicalSegmentationAttempt {
-    pub result: Result<Vec<Word>, MorphologyError>,
+    pub result: Result<Vec<ValsiUnit>, MorphologyError>,
     pub warnings: Vec<MorphologyWarning>,
 }
 
-/// Split the input into lexical words before word operations and dialect expansion.
+/// Split the input in source order before word operations and dialect expansion.
+/// Retains hesitation and reads the Y letter word from Y followed by BU.
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::expensive_ensures(ret.result.as_ref().is_ok_and(|words| {
+    let chars = input.chars().count();
+    words.iter().all(|word| {
+        let span = word.span();
+        span.source_id == source_id
+            && span.char_end <= chars
+            && input.is_char_boundary(span.byte_start)
+            && input.is_char_boundary(span.byte_end)
+    })
+}) || ret.result.is_err())]
 pub fn lex_words(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> LexicalSegmentationAttempt {
-    grammar::lex_words_attempt(input, options, source_id)
+    grammar::lex_words_attempt(input, options, source_id.clone())
 }
 
 #[requires(true)]
@@ -2524,12 +2599,12 @@ pub fn analyze_valsi_with_options_and_source_id(
     let lexical = lex_words(input, options, source_id).into_data();
     let result = match lexical.result {
         Ok(mut words) if words.len() == 1 => {
-            let word = words.pop().expect("one lexical word");
-            let classification = plain_word_classification(&word);
+            let word = words.pop().expect("one lexical unit");
+            let classification = word.plain_word().map(plain_word_classification);
             new!(ValsiAnalysisResult {
                 status: ValsiAnalysisStatus::Valid,
                 word: Some(word),
-                classification: Some(classification),
+                classification,
                 error: None,
                 words: Vec::new(),
             })
@@ -3382,7 +3457,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn lexical_list_and_single_word_lookups_agree() {
+    fn lexical_list_and_plain_word_lookups_agree() {
         let options = MorphologyOptions::default();
         for (input, expect_single) in [
             ("me'oi", true),
@@ -3399,6 +3474,8 @@ mod tests {
             ("bu", true),
             ("fa'o", true),
             ("lojbangirzu", true),
+            ("3,", true),
+            ("3.5", false),
             (" .la'u. ", true),
             ("", false),
             (" . ", false),
@@ -3421,9 +3498,98 @@ mod tests {
                 .as_ref()
                 .ok()
                 .filter(|words| words.len() == 1)
-                .and_then(|words| words.first());
+                .and_then(|words| words.first())
+                .and_then(ValsiUnit::plain_word);
             assert_eq!(single.is_some(), expect_single, "{input}");
             assert_eq!(only_word, single.as_ref(), "{input}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lexical_words_match_full_segmentation_before_word_operations() {
+        let options = MorphologyOptions::default();
+        let source_id = Some(SourceId("lexical parity".to_owned()));
+        for input in [
+            "",
+            " . ",
+            " .djan.klama ",
+            "miklama",
+            "sa,kli",
+            ".latfrótri. klama",
+            "3",
+            "3.5",
+            "pa 3.5",
+            "3.5.7",
+            "1,5",
+            "3 .5",
+            "3. 5",
+            "3klama",
+            "mi y klama",
+            ".yyy. 3.5",
+            "y,y",
+            "ybu",
+            "y bu",
+            "y,bu",
+            "yyybu",
+            ".y.bu",
+            "mi ybu klama",
+        ] {
+            let lexical = lex_words(input, &options, source_id.clone())
+                .into_data()
+                .result
+                .expect("lexical words");
+            let full = segment_words_with_modifiers_with_options_and_source_id(
+                input,
+                &options,
+                source_id.clone(),
+            )
+            .expect("modifier-aware segmentation");
+            // Full segmentation drops bare hesitation. Both readers form the
+            // same Y letter word. There are no other word operations here.
+            let lexical = lexical
+                .iter()
+                .filter(|unit| !matches!(unit.as_data(), data!(ValsiUnit::Hesitation { .. })))
+                .collect::<Vec<_>>();
+            assert_eq!(lexical.len(), full.len(), "{input}");
+            for (unit, word) in lexical.into_iter().zip(full.iter()) {
+                match unit.as_data() {
+                    data!(ValsiUnit::PlainWord(plain)) => {
+                        assert_eq!(Some(plain), word.bare_word(), "{input}");
+                    }
+                    data!(ValsiUnit::YLetterWord { word: joined, .. }) => {
+                        assert_eq!(joined, word, "{input}");
+                    }
+                    data!(ValsiUnit::Hesitation { .. }) => unreachable!("filtered hesitation"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valsi_reads_decimal_points_as_pi() {
+        for (input, expected) in [
+            ("3.5", &["ci", "pi", "mu"][..]),
+            ("pa 3.5", &["pa", "ci", "pi", "mu"]),
+            ("3.5.7", &["ci", "pi", "mu", "pi", "ze"]),
+        ] {
+            let analysis = analyze_valsi(input);
+            assert_eq!(analysis.result.status, ValsiAnalysisStatus::NotSingleWord);
+            let actual = analysis
+                .result
+                .words
+                .iter()
+                .map(|unit| {
+                    unit.plain_word()
+                        .expect("digit or separator cmavo")
+                        .phonemes()
+                        .into_string()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{input}");
         }
     }
 
@@ -3449,7 +3615,11 @@ mod tests {
             let input = cmavo.canonical_text();
             let analysis = analyze_valsi(input);
             assert!(analysis.result.is_valid(), "{input}");
-            let word = analysis.result.word.as_ref();
+            let word = analysis
+                .result
+                .word
+                .as_ref()
+                .and_then(ValsiUnit::plain_word);
             assert_eq!(word.and_then(Word::cmavo), Some(cmavo), "{input}");
             let options = MorphologyOptions::default();
             let single = lex_single_word(input, &options).expect("lexical word");
@@ -3457,7 +3627,8 @@ mod tests {
                 .into_data()
                 .result
                 .expect("lexical list");
-            assert_eq!(words.as_slice(), single.as_slice(), "{input}");
+            assert_eq!(words.len(), 1, "{input}");
+            assert_eq!(words[0].plain_word(), single.as_ref(), "{input}");
             assert_eq!(word, single.as_ref(), "{input}");
         }
     }
@@ -3470,6 +3641,7 @@ mod tests {
             ("latfrOtrikusi", &["latfrOtri", "ku", "si"][..]),
             ("latfrótrikusi", &["latfrótri", "ku", "si"]),
             ("abu", &["a", "bu"]),
+            (".abu", &["a", "bu"]),
             ("blabi zei ckafi", &["blabi", "zei", "ckafi"]),
             ("broda ku si", &["broda", "ku", "si"]),
             ("broda sa brode", &["broda", "sa", "brode"]),
@@ -3477,13 +3649,12 @@ mod tests {
             ("broda fa'o mi", &["broda", "fa'o", "mi"]),
             ("zo si", &["zo", "si"]),
             ("lo'u mi bu le'u", &["lo'u", "mi", "bu", "le'u"]),
-            ("y bu", &["y", "bu"]),
-            ("lo'ai y bu le'ai", &["lo'ai", "y", "bu", "le'ai"]),
+            ("lo'ai y bu le'ai", &["lo'ai", "y bu", "le'ai"]),
             ("lo'ai a bu le'ai", &["lo'ai", "a", "bu", "le'ai"]),
-            ("sa'ai y bu le'ai", &["sa'ai", "y", "bu", "le'ai"]),
+            ("sa'ai y bu le'ai", &["sa'ai", "y bu", "le'ai"]),
             (
                 "lo'ai y bu sa'ai a bu le'ai",
-                &["lo'ai", "y", "bu", "sa'ai", "a", "bu", "le'ai"],
+                &["lo'ai", "y bu", "sa'ai", "a", "bu", "le'ai"],
             ),
         ] {
             let analysis = analyze_valsi(input);
@@ -3505,7 +3676,12 @@ mod tests {
         }
         let unmarked = analyze_valsi("latfrotrikusi");
         assert_eq!(
-            unmarked.result.word.as_ref().map(Word::kind),
+            unmarked
+                .result
+                .word
+                .as_ref()
+                .and_then(ValsiUnit::plain_word)
+                .map(Word::kind),
             Some(WordKind::Fuhivla)
         );
     }
@@ -3537,7 +3713,12 @@ mod tests {
         let single =
             analyze_valsi_with_options_and_source_id(" .la'u. ", &options, Some(source_id.clone()));
         assert!(single.result.is_valid());
-        let word = single.result.word.as_ref().expect("one word");
+        let word = single
+            .result
+            .word
+            .as_ref()
+            .and_then(ValsiUnit::plain_word)
+            .expect("one word");
         assert_eq!(word.phonemes().as_str(), "la'u");
         assert_eq!(word.span().source_id.as_ref(), Some(&source_id));
         assert_eq!((word.span().byte_start, word.span().byte_end), (2, 6));
@@ -3549,7 +3730,11 @@ mod tests {
                 .result
                 .words
                 .iter()
-                .map(|word| word.phonemes().into_string())
+                .map(|unit| unit
+                    .plain_word()
+                    .expect("written word")
+                    .phonemes()
+                    .into_string())
                 .collect::<Vec<_>>(),
             ["la'u", "do"]
         );
