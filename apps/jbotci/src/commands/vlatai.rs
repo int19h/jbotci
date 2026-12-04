@@ -101,11 +101,18 @@ pub(crate) fn render_vlatai_text(
                     .classification
                     .as_ref()
                     .expect("valid vlatai result carries classification");
-                render_vlatai_classification_text(&mut out, classification, phoneme_options);
+                render_plain_word_classification_text(&mut out, classification, phoneme_options);
             }
             ValsiAnalysisStatus::NotSingleWord => {
+                let words = analysis
+                    .result
+                    .words
+                    .iter()
+                    .cloned()
+                    .map(WordLike::bare)
+                    .collect::<Vec<_>>();
                 let rendered = pretty_morphology_brackets_with_options(
-                    &analysis.result.words,
+                    &words,
                     &analysis.input,
                     BracketRenderOptions {
                         color: color_enabled,
@@ -179,12 +186,20 @@ fn vlatai_json_value(
                 .classification
                 .as_ref()
                 .expect("valid vlatai result carries classification");
-            value["classification"] = vlatai_classification_json(classification, phoneme_options);
-            value["word"] = compact_morphology_json_value(std::slice::from_ref(word))?;
+            value["classification"] =
+                plain_word_classification_json(classification, phoneme_options);
+            value["word"] = compact_morphology_json_value(&[WordLike::bare(word.clone())])?;
         }
         ValsiAnalysisStatus::Invalid => {}
         ValsiAnalysisStatus::NotSingleWord => {
-            value["words"] = compact_morphology_json_value(&analysis.result.words)?;
+            let words = analysis
+                .result
+                .words
+                .iter()
+                .cloned()
+                .map(WordLike::bare)
+                .collect::<Vec<_>>();
+            value["words"] = compact_morphology_json_value(&words)?;
         }
         ValsiAnalysisStatus::Interrupted => {
             return Err(jbotci_interrupt::Interrupted.into());
@@ -215,190 +230,64 @@ fn vlatai_diagnostics(
 
 #[requires(true)]
 #[ensures(true)]
-fn render_vlatai_classification_text(
-    out: &mut String,
-    classification: &ValsiClassification,
-    phoneme_options: PhonemeRenderOptions,
-) {
-    render_vlatai_classification_text_with_prefix(out, classification, phoneme_options, "");
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn render_vlatai_classification_text_with_prefix(
-    out: &mut String,
-    classification: &ValsiClassification,
-    phoneme_options: PhonemeRenderOptions,
-    prefix: &str,
-) {
-    match classification.kind() {
-        ValsiClassificationKind::PlainWord => {
-            render_plain_word_classification_text(
-                out,
-                classification
-                    .word()
-                    .expect("plain-word classification carries word"),
-                phoneme_options,
-                prefix,
-            );
-        }
-        ValsiClassificationKind::QuotedWord => {
-            out.push_str(&format!("{prefix}category: quoted-word\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quoted word marker"),
-                phoneme_options,
-                "marker ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.quoted_word().expect("quoted word payload"),
-                phoneme_options,
-                "quoted ",
-            );
-        }
-        ValsiClassificationKind::DelimitedNonLojbanQuote => {
-            out.push_str(&format!("{prefix}category: delimited-non-lojban-quote\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quote marker"),
-                phoneme_options,
-                "marker ",
-            );
-            let delimiter = classification
-                .delimiter()
-                .expect("delimited quote carries delimiter");
-            out.push_str(&format!("{prefix}delimiter: {delimiter}\n"));
-        }
-        ValsiClassificationKind::QuotedWords => {
-            out.push_str(&format!("{prefix}category: quoted-words\n"));
-            render_plain_word_classification_text(
-                out,
-                classification.marker().expect("quoted words marker"),
-                phoneme_options,
-                "marker ",
-            );
-            out.push_str(&format!(
-                "{prefix}quoted word count: {}\n",
-                classification.quoted_words().len()
-            ));
-        }
-        ValsiClassificationKind::ReplacementQuote => {
-            out.push_str(&format!("{prefix}category: replacement-quote\n"));
-            out.push_str(&format!(
-                "{prefix}raw word count: {}\n",
-                classification.replacement_words().len()
-            ));
-        }
-        ValsiClassificationKind::DelimitedWordQuote => {
-            out.push_str(&format!("{prefix}category: delimited-word-quote\n"));
-            out.push_str(&format!(
-                "{prefix}marker: {}\n",
-                classification
-                    .marker_text()
-                    .expect("delimited word quote marker")
-            ));
-        }
-        ValsiClassificationKind::LerfuWord => {
-            out.push_str(&format!("{prefix}category: lerfu-word\n"));
-            render_vlatai_classification_text_with_prefix(
-                out,
-                classification.base().expect("lerfu base"),
-                phoneme_options,
-                "base ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.suffix().expect("lerfu suffix"),
-                phoneme_options,
-                "suffix ",
-            );
-        }
-        ValsiClassificationKind::ZeiCompound => {
-            out.push_str(&format!("{prefix}category: zei-compound\n"));
-            render_vlatai_classification_text_with_prefix(
-                out,
-                classification.left().expect("zei left"),
-                phoneme_options,
-                "left ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.link().expect("zei link"),
-                phoneme_options,
-                "link ",
-            );
-            render_plain_word_classification_text(
-                out,
-                classification.right().expect("zei right"),
-                phoneme_options,
-                "right ",
-            );
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn render_plain_word_classification_text(
     out: &mut String,
     classification: &PlainWordClassification,
     phoneme_options: PhonemeRenderOptions,
-    prefix: &str,
 ) {
     match classification.category {
         WordKind::Cmavo => {
-            out.push_str(&format!("{prefix}category: cmavo\n"));
+            out.push_str("category: cmavo\n");
             out.push_str(&format!(
-                "{prefix}phonemes: {}\n",
+                "phonemes: {}\n",
                 render_vlatai_phonemes(&classification.phonemes, phoneme_options)
             ));
             if let Some(selmaho) = &classification.selmaho {
-                out.push_str(&format!("{prefix}selma'o: {selmaho}\n"));
+                out.push_str(&format!("selma'o: {selmaho}\n"));
             }
         }
         WordKind::Gismu => {
-            out.push_str(&format!("{prefix}category: gismu\n"));
+            out.push_str("category: gismu\n");
             out.push_str(&format!(
-                "{prefix}phonemes: {}\n",
+                "phonemes: {}\n",
                 render_vlatai_phonemes(&classification.phonemes, phoneme_options)
             ));
             out.push_str(&format!(
-                "{prefix}possible rafsi: {}\n",
+                "possible rafsi: {}\n",
                 vlatai_possible_rafsi(classification).join(" ")
             ));
         }
         WordKind::Lujvo => {
-            out.push_str(&format!("{prefix}category: lujvo\n"));
+            out.push_str("category: lujvo\n");
             out.push_str(&format!(
-                "{prefix}phonemes: {}\n",
+                "phonemes: {}\n",
                 render_vlatai_phonemes(&classification.phonemes, phoneme_options)
             ));
             let split = classification
                 .split
                 .as_ref()
                 .expect("lujvo classification carries split");
-            out.push_str(&format!("{prefix}split: {split}\n"));
-            out.push_str(&format!("{prefix}parts:\n"));
+            out.push_str(&format!("split: {split}\n"));
+            out.push_str("parts:\n");
             for part in &classification.parts {
-                out.push_str(&format!("{prefix}  - {}\n", vlatai_lujvo_part_text(part)));
+                out.push_str(&format!("  - {}\n", vlatai_lujvo_part_text(part)));
             }
         }
         WordKind::Fuhivla => {
-            out.push_str(&format!("{prefix}category: fu'ivla\n"));
+            out.push_str("category: fu'ivla\n");
             out.push_str(&format!(
-                "{prefix}phonemes: {}\n",
+                "phonemes: {}\n",
                 render_vlatai_phonemes(&classification.phonemes, phoneme_options)
             ));
             let stage = classification
                 .stage
                 .expect("fu'ivla classification carries stage");
-            out.push_str(&format!("{prefix}stage: {}\n", vlatai_fuhivla_stage(stage)));
+            out.push_str(&format!("stage: {}\n", vlatai_fuhivla_stage(stage)));
         }
         WordKind::Cmevla => {
-            out.push_str(&format!("{prefix}category: cmevla\n"));
+            out.push_str("category: cmevla\n");
             out.push_str(&format!(
-                "{prefix}phonemes: {}\n",
+                "phonemes: {}\n",
                 render_vlatai_phonemes(&classification.phonemes, phoneme_options)
             ));
         }
@@ -449,23 +338,6 @@ fn vlatai_fuhivla_stage(stage: ValsiFuhivlaStage) -> &'static str {
 
 #[requires(true)]
 #[ensures(true)]
-fn vlatai_classification_json(
-    classification: &ValsiClassification,
-    phoneme_options: PhonemeRenderOptions,
-) -> serde_json::Value {
-    match classification.kind() {
-        ValsiClassificationKind::PlainWord => plain_word_classification_json(
-            classification
-                .word()
-                .expect("plain-word classification carries word"),
-            phoneme_options,
-        ),
-        _ => serde_json::to_value(classification).expect("vlatai classification serializes"),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn plain_word_classification_json(
     classification: &PlainWordClassification,
     phoneme_options: PhonemeRenderOptions,
@@ -476,8 +348,6 @@ fn plain_word_classification_json(
         &classification.phonemes,
         phoneme_options,
     ));
-    // Derivable from the word itself, so it is injected here instead of taxing
-    // every `PlainWordClassification` produced by vlasei and the IDE.
     if classification.category == WordKind::Gismu {
         value["possible-rafsi"] = serde_json::Value::Array(
             vlatai_possible_rafsi(classification)

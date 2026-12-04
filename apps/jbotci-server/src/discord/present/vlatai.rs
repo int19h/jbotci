@@ -1,12 +1,12 @@
 //! Vlatai presentation: validity, class, phonemes and formation facts of one
-//! word; parser-derived segmentation when the input is several words.
+//! word, or the lexical words in a multi-word input.
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{
     GlideMark, PhonemeRenderOptions, Phonemes, PlainWordClassification, StressMark,
-    ValsiAnalysisStatus, ValsiClassification, ValsiClassificationKind, ValsiFuhivlaStage,
-    ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
+    ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
+    WordLike,
 };
 use jbotci_output::{
     BracketRenderOptions, GlyphStyle, LojbanScript, pretty_morphology_brackets_with_limit,
@@ -74,12 +74,11 @@ pub(crate) fn render_in_scope(
                 "**{}** — valid",
                 escape_in_scope(input, text_scope)
             )));
-            lines.extend(classification_lines_in_scope(
+            lines.extend(plain_word_lines_in_scope(
                 classification,
                 &report.possible_rafsi,
                 phonemes,
                 options.show_details,
-                "",
                 text_scope,
             ));
         }
@@ -100,14 +99,18 @@ pub(crate) fn render_in_scope(
         ValsiAnalysisStatus::NotSingleWord => {
             let words = &report.analysis.result.words;
             lines.push(text_scope.format(format_args!(
-                "**{}** — {} word{}, not one",
+                "**{}** — {} words, not one",
                 escape_in_scope(input, text_scope),
                 words.len(),
-                if words.len() == 1 { "" } else { "s" }
             )));
             if !words.is_empty() {
+                let words = words
+                    .iter()
+                    .cloned()
+                    .map(WordLike::bare)
+                    .collect::<Vec<_>>();
                 let brackets = pretty_morphology_brackets_with_limit(
-                    words,
+                    &words,
                     input,
                     BracketRenderOptions {
                         color: false,
@@ -139,145 +142,6 @@ pub(crate) fn render_in_scope(
     rendered
 }
 
-/// Lines describing a classification; `prefix` labels nested parts.
-#[requires(true)]
-#[ensures(text_scope.is_exceeded() || (!ret.is_empty()))]
-fn classification_lines_in_scope(
-    classification: &ValsiClassification,
-    possible_rafsi: &[String],
-    phonemes: PhonemeRenderOptions,
-    show_details: bool,
-    prefix: &str,
-    text_scope: &jbotci_output::budget::TextScope,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    match classification.kind() {
-        ValsiClassificationKind::PlainWord => {
-            let word = classification
-                .word()
-                .expect("plain-word classification carries word");
-            lines.extend(plain_word_lines_in_scope(
-                word,
-                possible_rafsi,
-                phonemes,
-                show_details,
-                prefix,
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::QuotedWord => {
-            lines.push(text_scope.format(format_args!("{prefix}quoted word")));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.quoted_word().expect("quoted"),
-                &[],
-                phonemes,
-                show_details,
-                "quoted: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::DelimitedNonLojbanQuote => {
-            lines.push(text_scope.format(format_args!("{prefix}delimited non-Lojban quote")));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-            lines.push(text_scope.format(format_args!(
-                "delimiter: {}",
-                inline_code_in_scope(classification.delimiter().expect("delimiter"), text_scope)
-            )));
-        }
-        ValsiClassificationKind::QuotedWords => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}quoted words ({})",
-                classification.quoted_words().len()
-            )));
-            lines.extend(plain_word_lines_in_scope(
-                classification.marker().expect("marker"),
-                &[],
-                phonemes,
-                show_details,
-                "marker: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::ReplacementQuote => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}replacement quote ({} raw words)",
-                classification.replacement_words().len()
-            )));
-        }
-        ValsiClassificationKind::DelimitedWordQuote => {
-            lines.push(text_scope.format(format_args!(
-                "{prefix}delimited word quote, marker {}",
-                inline_code_in_scope(
-                    classification.marker_text().expect("marker text"),
-                    text_scope
-                )
-            )));
-        }
-        ValsiClassificationKind::LerfuWord => {
-            lines.push(text_scope.format(format_args!("{prefix}lerfu word")));
-            lines.extend(classification_lines_in_scope(
-                classification.base().expect("base"),
-                &[],
-                phonemes,
-                show_details,
-                "base: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.suffix().expect("suffix"),
-                &[],
-                phonemes,
-                show_details,
-                "suffix: ",
-                text_scope,
-            ));
-        }
-        ValsiClassificationKind::ZeiCompound => {
-            lines.push(text_scope.format(format_args!("{prefix}zei compound")));
-            lines.extend(classification_lines_in_scope(
-                classification.left().expect("left"),
-                &[],
-                phonemes,
-                show_details,
-                "left: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.link().expect("link"),
-                &[],
-                phonemes,
-                show_details,
-                "link: ",
-                text_scope,
-            ));
-            lines.extend(plain_word_lines_in_scope(
-                classification.right().expect("right"),
-                &[],
-                phonemes,
-                show_details,
-                "right: ",
-                text_scope,
-            ));
-        }
-    }
-    lines
-}
-
 #[requires(true)]
 #[ensures(text_scope.is_exceeded() || (!ret.is_empty()))]
 fn plain_word_lines_in_scope(
@@ -285,12 +149,10 @@ fn plain_word_lines_in_scope(
     possible_rafsi: &[String],
     phonemes: PhonemeRenderOptions,
     show_details: bool,
-    prefix: &str,
     text_scope: &jbotci_output::budget::TextScope,
 ) -> Vec<String> {
-    let mut head = text_scope.buffer_with(
-        &text_scope.format(format_args!("{prefix}{}", word_kind_label(word.category))),
-    );
+    let mut head = text_scope
+        .buffer_with(&text_scope.format(format_args!("{}", word_kind_label(word.category))));
     if let Some(selmaho) = &word.selmaho {
         head.push_str(&text_scope.format(format_args!(
             " · selma'o {}",

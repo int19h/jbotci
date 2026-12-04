@@ -1138,12 +1138,7 @@ pub fn completion_documentation_markdown(handle: &CompletionDocumentationHandle)
     }
 
     let analysis = analyze_valsi(handle.word());
-    let word_kind = analysis
-        .result
-        .word
-        .as_ref()
-        .and_then(WordLike::bare_word)
-        .map(|word| word.kind());
+    let word_kind = analysis.result.word.as_ref().map(Word::kind);
     match word_kind {
         Some(WordKind::Cmavo) => "**Word type:** cmavo".to_owned(),
         Some(WordKind::Gismu) => "**Word type:** gismu".to_owned(),

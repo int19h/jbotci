@@ -1,12 +1,8 @@
 //! Typed morphology reports shared by every delivery surface.
 //!
-//! `vlasei` (segmentation with recovery) and `vlatai` (single-word analysis)
-//! have no CLI-independent result type elsewhere in the workspace. This module
-//! owns the orchestration around the morphology crate: dialect resolution,
-//! recovered segmentation, the diagnostics list in the shared phase order, and
-//! for `vlatai` the status diagnostics and the phonotactically possible short
-//! rafsi of a gismu. The CLI renders from these reports and Discord presents
-//! them, so neither can drift from the other.
+//! These reports add diagnostics to recovered `vlasei` segmentation and
+//! lexical `vlatai` analysis. The `vlatai` report also lists the short rafsi
+//! that a gismu can form.
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
@@ -95,7 +91,7 @@ pub fn analyze_vlasei(
 
 /// One word's `vlatai` report.
 #[invariant(analysis.result.is_valid() || matches!(analysis.result.status, ValsiAnalysisStatus::Interrupted) || diagnostics.iter().any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error), "an invalid or multi-word input always carries an error diagnostic; a cancellation does not")]
-#[invariant(possible_rafsi.is_empty() || analysis.result.classification.as_ref().and_then(|classification| classification.word()).is_some_and(|word| word.category == WordKind::Gismu), "possible rafsi exist only for a gismu")]
+#[invariant(possible_rafsi.is_empty() || analysis.result.classification.as_ref().is_some_and(|word| word.category == WordKind::Gismu), "possible rafsi exist only for a gismu")]
 #[derive(Debug, Clone)]
 pub struct VlataiReport {
     pub analysis: ValsiAnalysis,
@@ -122,7 +118,6 @@ pub fn analyze_vlatai(
         .result
         .classification
         .as_ref()
-        .and_then(|classification| classification.word())
         .filter(|word| word.category == WordKind::Gismu)
         .map(possible_rafsi_for_gismu)
         .unwrap_or_default();
@@ -170,7 +165,7 @@ pub fn vlatai_diagnostics(
 }
 
 /// The error `vlatai` reports when its input is not exactly one word.
-#[requires(true)]
+#[requires(word_count != 1)]
 #[ensures(ret.as_ref().is_ok_and(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error) || ret.is_err())]
 pub fn vlatai_not_single_word_diagnostic(
     source_id: Option<SourceId>,
@@ -310,13 +305,12 @@ mod tests {
         let marker = analyze_vlatai("zoi", &options, None).expect("marker report");
         assert!(marker.analysis.result.is_valid());
         assert!(marker.diagnostics.is_empty());
-        let classification = marker
+        let word = marker
             .analysis
             .result
             .classification
             .as_ref()
             .expect("classification");
-        let word = classification.word().expect("lexical word");
         assert_eq!(word.category, WordKind::Cmavo);
         assert_eq!(word.selmaho.as_deref(), Some("ZOI"));
     }

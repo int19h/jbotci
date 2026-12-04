@@ -63,7 +63,7 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
 
 /// One plain word, or `Ok(None)` when the text is not one plain word.
 ///
-/// An interrupt is not "not a word". `next_plain_word` can return a normal
+/// An interrupt is not "not a word". `next_lexical_word` can return a normal
 /// answer after the flag was set during the final candidate, so this recheck
 /// is the last load before either `Ok` answer. Callers that have no deadline
 /// pass [`MorphologyOptions::default`], whose flag stays clear.
@@ -74,28 +74,6 @@ pub(crate) fn lex_single_word(
     options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
     Segmenter::new(input, options, None).lex_single_word()
-}
-
-#[invariant(result.as_ref().is_ok() || result.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
-pub(crate) struct LexicalWordAttempt {
-    pub result: Result<Option<Word>, MorphologyError>,
-    pub warnings: Vec<MorphologyWarning>,
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn lex_single_word_attempt(
-    input: &str,
-    options: &MorphologyOptions,
-    source_id: Option<SourceId>,
-) -> LexicalWordAttempt {
-    let mut segmenter = Segmenter::new(input, options, source_id);
-    let result = segmenter.lex_single_word();
-    segmenter.push_ignored_characters_advice();
-    new!(LexicalWordAttempt {
-        result,
-        warnings: segmenter.warnings,
-    })
 }
 
 #[requires(true)]
@@ -1315,11 +1293,14 @@ impl<'a> Segmenter<'a> {
     fn lex_words(&mut self) -> Result<Vec<Word>, MorphologyError> {
         let mut words = Vec::new();
         loop {
-            self.skip_separators();
             if self.options.cancellation.is_cancelled() {
                 return Err(MorphologyError::Interrupted);
             }
+            self.skip_separators();
             if self.index == self.chars.len() {
+                if self.options.cancellation.is_cancelled() {
+                    return Err(MorphologyError::Interrupted);
+                }
                 return Ok(words);
             }
             words.push(self.next_lexical_word()?);
