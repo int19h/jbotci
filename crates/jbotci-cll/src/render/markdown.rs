@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 
 use super::*;
+use crate::visitor::visit_inline_run_without_phrase_spans;
 
 /// Appends `text` as inert content in the dialect.
 #[requires(true)]
@@ -351,7 +352,7 @@ pub(crate) fn render_inlines_markdown(
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
-    for inline in inlines {
+    visit_inline_run_without_phrase_spans(inlines, |inline| {
         match inline {
             CllInline::Text(text) => push_text(&mut output, text, dialect),
             CllInline::Emphasis { inlines, .. } => {
@@ -363,13 +364,6 @@ pub(crate) fn render_inlines_markdown(
                 output.push('"');
                 output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
                 output.push('"');
-            }
-            CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase,
-                inlines,
-                ..
-            } => {
-                output.push_str(&render_inlines_markdown(inlines, dialect, &scope));
             }
             CllInline::LanguageSpan { inlines, .. } | CllInline::CiteTitle { inlines } => {
                 match dialect {
@@ -454,7 +448,7 @@ pub(crate) fn render_inlines_markdown(
             },
             CllInline::Anchor { .. } => {}
         }
-    }
+    });
     output.into_piece()
 }
 

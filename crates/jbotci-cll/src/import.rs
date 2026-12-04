@@ -4602,6 +4602,10 @@ mod tests {
                 );
             }
         }
+
+        let baseline = probe_inlines("<para>IPA [a].</para>");
+        let annotated = probe_inlines("<para>IPA <phrase role=\"IPA\">[a]</phrase>.</para>");
+        assert_eq!(inline_plain_text(&baseline), inline_plain_text(&annotated));
     }
 
     #[test]

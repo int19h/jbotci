@@ -890,6 +890,12 @@ struct InlinePlainTextVisitor {
 impl CllBlockVisitor for InlinePlainTextVisitor {
     #[requires(true)]
     #[ensures(true)]
+    fn visit_inline_run(&mut self, inlines: &[CllInline]) {
+        visitor::visit_inline_run_without_phrase_spans(inlines, |inline| self.visit_inline(inline));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn visit_inline(&mut self, inline: &CllInline) {
         match inline {
             CllInline::Text(text) | CllInline::Code(text) | CllInline::InlineMath { text, .. } => {

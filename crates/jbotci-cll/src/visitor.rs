@@ -164,6 +164,59 @@ pub(crate) fn walk_inline_run<V: CllBlockVisitor + ?Sized>(visitor: &mut V, inli
     }
 }
 
+/// In text output, an ordinary phrase keeps the surrounding text together.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn visit_inline_run_without_phrase_spans(
+    inlines: &[CllInline],
+    mut visit: impl FnMut(&CllInline),
+) {
+    if !inlines.iter().any(|inline| {
+        matches!(
+            inline,
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase,
+                ..
+            }
+        )
+    }) {
+        inlines.iter().for_each(visit);
+        return;
+    }
+
+    let mut text = String::new();
+    walk_through_phrase_spans(inlines, &mut |inline| {
+        if let CllInline::Text(piece) = inline {
+            text.push_str(piece);
+        } else {
+            if !text.is_empty() {
+                visit(&CllInline::Text(std::mem::take(&mut text)));
+            }
+            visit(inline);
+        }
+    });
+    if !text.is_empty() {
+        visit(&CllInline::Text(text));
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn walk_through_phrase_spans<'a>(inlines: &'a [CllInline], visit: &mut impl FnMut(&'a CllInline)) {
+    for inline in inlines {
+        if let CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase,
+            inlines,
+            ..
+        } = inline
+        {
+            walk_through_phrase_spans(inlines, visit);
+        } else {
+            visit(inline);
+        }
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn walk_inline<V: CllBlockVisitor + ?Sized>(visitor: &mut V, inline: &CllInline) {
