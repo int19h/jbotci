@@ -1,10 +1,10 @@
 use bityzba::requires;
-use jbotci_morphology::{MorphologyOptions, Word, lex_single_word};
+use jbotci_morphology::{MorphologyOptions, Word, lex_single_word_shape};
 
 #[requires(true)]
 #[ensures(true)]
 fn one_word(text: &str) -> Option<Word> {
-    lex_single_word(text, &MorphologyOptions::default()).expect("a default token stays clear")
+    lex_single_word_shape(text, &MorphologyOptions::default()).expect("a default token stays clear")
 }
 
 #[test]

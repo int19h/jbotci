@@ -12,7 +12,7 @@ use jbotci_diagnostics::{
 };
 use jbotci_morphology::{
     MorphologyOptions, PlainWordClassification, RecoveredMorphologySegmentation, ValsiAnalysis,
-    ValsiAnalysisStatus, WordKind, analyze_valsi_with_options_and_source_id,
+    ValsiAnalysisStatus, ValsiClassification, WordKind, analyze_valsi_with_options_and_source_id,
     fold_lojban_diacritics, possible_short_rafsi_forms,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };
@@ -91,7 +91,7 @@ pub fn analyze_vlasei(
 
 /// One word's `vlatai` report.
 #[invariant(analysis.result.is_valid() || matches!(analysis.result.status, ValsiAnalysisStatus::Interrupted) || diagnostics.iter().any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error), "an invalid or multi-word input always carries an error diagnostic; a cancellation does not")]
-#[invariant(possible_rafsi.is_empty() || analysis.result.classification.as_ref().is_some_and(|word| word.category == WordKind::Gismu), "possible rafsi exist only for a gismu")]
+#[invariant(possible_rafsi.is_empty() || analysis.result.classification.as_ref().and_then(ValsiClassification::plain_word).is_some_and(|word| word.category == WordKind::Gismu), "possible rafsi exist only for a gismu")]
 #[derive(Debug, Clone)]
 pub struct VlataiReport {
     pub analysis: ValsiAnalysis,
@@ -118,6 +118,7 @@ pub fn analyze_vlatai(
         .result
         .classification
         .as_ref()
+        .and_then(ValsiClassification::plain_word)
         .filter(|word| word.category == WordKind::Gismu)
         .map(possible_rafsi_for_gismu)
         .unwrap_or_default();
@@ -202,7 +203,7 @@ pub fn vlatai_not_single_word_diagnostic(
 #[requires(classification.category == WordKind::Gismu)]
 #[ensures(ret.windows(2).all(|pair| pair[0] < pair[1]))]
 pub fn possible_rafsi_for_gismu(classification: &PlainWordClassification) -> Vec<String> {
-    possible_short_rafsi_forms(&fold_lojban_diacritics(&classification.phonemes))
+    possible_short_rafsi_forms(&fold_lojban_diacritics(classification.phonemes.as_str()))
         .into_iter()
         .map(|form| form.into_data().form)
         .collect()
@@ -310,7 +311,8 @@ mod tests {
             .result
             .classification
             .as_ref()
-            .expect("classification");
+            .and_then(ValsiClassification::plain_word)
+            .expect("plain-word classification");
         assert_eq!(word.category, WordKind::Cmavo);
         assert_eq!(word.selmaho.as_deref(), Some("ZOI"));
     }

@@ -4,9 +4,8 @@
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_morphology::{
-    GlideMark, PhonemeRenderOptions, Phonemes, PlainWordClassification, StressMark,
-    ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, ValsiUnitData,
-    WordKind,
+    GlideMark, PhonemeRenderOptions, StressMark, ValsiAnalysisStatus, ValsiClassification,
+    ValsiFuhivlaStage, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind,
 };
 use jbotci_output::{
     BracketRenderOptions, GlyphStyle, LojbanScript, pretty_valsi_brackets_with_limit,
@@ -19,7 +18,6 @@ use super::markdown::{
     code_block_in_scope, escape_in_scope, inline_code_in_scope, join_lines_in_scope,
     subtext_in_scope,
 };
-use super::vlasei::word_kind_label;
 use crate::discord::request::{DiscordTool, VlataiOptions, VlataiRequest};
 
 #[requires(true)]
@@ -64,41 +62,23 @@ pub(crate) fn render_in_scope(
     let mut lines = Vec::new();
     match report.analysis.result.status {
         ValsiAnalysisStatus::Valid => {
-            let unit = report
+            let classification = report
                 .analysis
                 .result
-                .word
+                .classification
                 .as_ref()
-                .expect("valid vlatai result carries a unit");
+                .expect("valid vlatai result carries a classification");
             lines.push(text_scope.format(format_args!(
                 "**{}** — valid",
                 escape_in_scope(input, text_scope)
             )));
-            match unit.as_data() {
-                data!(ValsiUnit::PlainWord(_)) => lines.extend(plain_word_lines_in_scope(
-                    report
-                        .analysis
-                        .result
-                        .classification
-                        .as_ref()
-                        .expect("plain word carries classification"),
-                    &report.possible_rafsi,
-                    phonemes,
-                    options.show_details,
-                    text_scope,
-                )),
-                data!(ValsiUnit::YLetterWord { .. }) => {
-                    lines.push(text_scope.format(format_args!("lerfu word · selma'o BY")));
-                }
-                data!(ValsiUnit::Hesitation { phonemes: run, .. }) => {
-                    let mut rendered = text_scope.buffer();
-                    let _ = Phonemes::render_canonical_to(run.as_str(), phonemes, &mut rendered);
-                    lines.push(text_scope.format(format_args!(
-                        "hesitation · phonemes {}",
-                        inline_code_in_scope(&rendered.into_piece(), text_scope),
-                    )));
-                }
-            }
+            lines.extend(classification_lines_in_scope(
+                classification,
+                &report.possible_rafsi,
+                phonemes,
+                options.show_details,
+                text_scope,
+            ));
         }
         ValsiAnalysisStatus::Invalid => {
             lines.push(text_scope.format(format_args!(
@@ -156,22 +136,22 @@ pub(crate) fn render_in_scope(
 
 #[requires(true)]
 #[ensures(text_scope.is_exceeded() || (!ret.is_empty()))]
-fn plain_word_lines_in_scope(
-    word: &PlainWordClassification,
+fn classification_lines_in_scope(
+    classification: &ValsiClassification,
     possible_rafsi: &[String],
     phonemes: PhonemeRenderOptions,
     show_details: bool,
     text_scope: &jbotci_output::budget::TextScope,
 ) -> Vec<String> {
     let mut head = text_scope
-        .buffer_with(&text_scope.format(format_args!("{}", word_kind_label(word.category))));
-    if let Some(selmaho) = &word.selmaho {
+        .buffer_with(&text_scope.format(format_args!("{}", classification.category().label())));
+    if let Some(selmaho) = classification.selmaho() {
         head.push_str(&text_scope.format(format_args!(
             " · selma'o {}",
             escape_in_scope(selmaho, text_scope)
         )));
     }
-    if let Some(stage) = word.stage {
+    if let Some(stage) = classification.plain_word().and_then(|word| word.stage) {
         head.push_str(&text_scope.format(format_args!(
             " · {}",
             match stage {
@@ -182,10 +162,12 @@ fn plain_word_lines_in_scope(
         )));
     }
     let mut rendered_phonemes = text_scope.buffer();
-    if Phonemes::render_canonical_to(&word.phonemes, phonemes, &mut rendered_phonemes).is_err()
-        && !text_scope.is_exceeded()
+    if classification
+        .write_phonemes(phonemes, &mut rendered_phonemes)
+        .is_err()
     {
-        rendered_phonemes = text_scope.buffer_with(&word.phonemes);
+        // The phonemes are already valid. A failed write exhausts the text budget.
+        return Vec::new();
     }
     let rendered_phonemes = rendered_phonemes.into_piece();
     head.push_str(&text_scope.format(format_args!(
@@ -193,7 +175,7 @@ fn plain_word_lines_in_scope(
         inline_code_in_scope(&rendered_phonemes, text_scope)
     )));
     let mut lines = vec![head.into_piece()];
-    if show_details {
+    if show_details && let Some(word) = classification.plain_word() {
         if word.category == WordKind::Gismu && !possible_rafsi.is_empty() {
             lines.push(subtext_in_scope(
                 &text_scope.format(format_args!(
@@ -372,7 +354,7 @@ mod tests {
         for (input, label) in [
             ("y,y", "hesitation · phonemes `yy`"),
             ("mi y klama", "(mi [hesitation y] kláma)"),
-            ("ybu", "lerfu word · selma'o BY"),
+            ("ybu", "lerfu word · selma'o BY · phonemes `y bu`"),
         ] {
             let report = analyze_vlatai(input, &options, None).expect("report");
             let rendered = render(&report, &request(input, VlataiOptions::default()));

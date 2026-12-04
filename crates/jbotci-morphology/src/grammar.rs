@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bityzba::{data, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel, TracePhase, TraceRecorder};
@@ -62,19 +63,22 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
     (result, limit - remaining)
 }
 
-/// One plain word, or `Ok(None)` when the text is not one plain word.
-///
-/// An interrupt is not "not a word". `next_lexical_segment` can return a normal
-/// answer after the flag was set during the final candidate, so this recheck
-/// is the last load before either `Ok` answer. Callers that have no deadline
-/// pass [`MorphologyOptions::default`], whose flag stays clear.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub(crate) fn lex_single_word(
     input: &str,
     options: &MorphologyOptions,
+) -> Result<Option<ValsiUnit>, MorphologyError> {
+    Segmenter::new(input, options, None).lex_one(Segmenter::read_valsi_unit)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+pub(crate) fn lex_single_word_shape(
+    input: &str,
+    options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
-    Segmenter::new(input, options, None).lex_single_word()
+    Segmenter::new(input, options, None).lex_one(|_, word| Ok(word))
 }
 
 #[requires(true)]
@@ -998,7 +1002,7 @@ impl<'a> Segmenter<'a> {
         self.source_spans.as_ref().map_or(0, Vec::len)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment(&mut self, mode: SegmentMode) -> Result<Vec<WordLike>, MorphologyError> {
         let words = self.next_segment_untracked(mode)?;
@@ -1010,7 +1014,7 @@ impl<'a> Segmenter<'a> {
         Ok(words)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment_untracked(
         &mut self,
@@ -1057,6 +1061,7 @@ impl<'a> Segmenter<'a> {
     #[requires(self.index <= self.chars.len())]
     #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|words|
         if words.is_empty() { self.index == self.chars.len() } else { self.index > old(self.index) }))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
     fn next_lexical_segment(
         &mut self,
         trace_label: Option<MorphologyTraceLabel>,
@@ -1304,9 +1309,18 @@ impl<'a> Segmenter<'a> {
 
     #[requires(self.index == 0)]
     #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
-    fn lex_single_word(&mut self) -> Result<Option<Word>, MorphologyError> {
+    fn lex_one<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self, Word) -> Result<T, MorphologyError>,
+    ) -> Result<Option<T>, MorphologyError> {
         let word = match self.next_lexical_segment(None) {
-            Ok(mut words) if words.len() == 1 => words.pop(),
+            Ok(mut words) if words.len() == 1 => {
+                match read(self, words.pop().expect("one lexical word")) {
+                    Ok(unit) => Some(unit),
+                    Err(error) if error.is_interrupted() => return Err(error),
+                    Err(_) => None,
+                }
+            }
             Err(error) if error.is_interrupted() => return Err(error),
             _ => None,
         };
@@ -1330,23 +1344,29 @@ impl<'a> Segmenter<'a> {
                 return Ok(words);
             }
             for word in segment {
-                let unit = if word.is_hesitation() {
-                    self.read_y_or_letter(word)?
-                } else {
-                    new!(ValsiUnit::PlainWord(word))
-                };
-                words.push(unit);
+                words.push(self.read_valsi_unit(word)?);
             }
         }
     }
 
-    #[requires(true)]
+    #[requires(word.span().byte_len() > 0 && word.span().char_end <= self.index && self.index <= self.chars.len())]
+    #[requires(!word.is_hesitation() || word.span().char_end == self.index)]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn read_valsi_unit(&mut self, word: Word) -> Result<ValsiUnit, MorphologyError> {
+        if word.is_hesitation() {
+            self.read_y_or_letter(word)
+        } else {
+            Ok(new!(ValsiUnit::PlainWord(word)))
+        }
+    }
+
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.is_err() || self.index > old(self.index))]
     fn next_plain_word(&mut self) -> Result<WordLike, MorphologyError> {
         self.next_raw_word().map(WordLike::bare)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.is_err() || self.index > old(self.index))]
     fn next_raw_word(&mut self) -> Result<Word, MorphologyError> {
         if self.options.cancellation.is_cancelled() {
@@ -1358,6 +1378,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(self.index <= candidate_end && candidate_end <= self.chars.len())]
     #[ensures(ret.is_err() || self.index > old(self.index))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
     fn read_lexical_word(&mut self, candidate_end: usize) -> Result<Word, MorphologyError> {
         let start = self.index;
         if start == candidate_end {
@@ -2838,7 +2859,7 @@ impl<'a> Segmenter<'a> {
     }
 
     /// Read BU immediately after a Y run, with the normal word separators.
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.as_ref().is_ok_and(|bu| bu.as_ref().is_none_or(|word| word.is_cmavo(Cmavo::Bu))) || ret.is_err())]
     #[ensures(match ret.as_ref() {
         Ok(Some(_)) => self.index > old(self.index),
@@ -2858,18 +2879,18 @@ impl<'a> Segmenter<'a> {
     }
 
     /// Join Y and BU in the raw reader, before any word operation.
-    #[requires(y.is_hesitation() && y.span().char_end == self.index)]
+    #[requires(y.is_hesitation() && y.span().byte_len() > 0 && y.span().char_end == self.index && self.index <= self.chars.len())]
     #[ensures(ret.as_ref().is_ok_and(|unit| unit.span().char_end == self.index) || ret.is_err())]
     fn read_y_or_letter(&mut self, y: Word) -> Result<ValsiUnit, MorphologyError> {
         let Some(bu) = self.read_bu_after_y()? else {
             return Ok(ValsiUnit::from_hesitation(y));
         };
-        let span = self.source_span(y.span().char_start, bu.span().char_end)?;
+        let span = Arc::new(self.source_span(y.span().char_start, bu.span().char_end)?);
         let word = WordLike::letter(WordLike::bare(y), bu);
         Ok(new!(ValsiUnit::YLetterWord { word, span }))
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.is_err() || self.index <= self.chars.len())]
     fn skip_magic_noise(&mut self, keep_y_before_bu: bool) -> Result<bool, MorphologyError> {
         if self.pending.is_some() {

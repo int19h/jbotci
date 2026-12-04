@@ -251,6 +251,25 @@ fn vlatai_reports_hesitation_in_text_and_json() {
         })
     );
 
+    for input in ["y y", "y.y"] {
+        let text = run_cli_capture(&["jbotci", "vlatai", input], false);
+        assert_eq!(text.status, CliStatus::Failure, "{input}");
+        assert!(
+            text.stdout
+                .contains("words: ([hesitation y] [hesitation y])\n")
+        );
+        let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
+        let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+        assert_eq!(
+            value[0]["words"],
+            serde_json::json!([
+                {"Hesitation": {"phonemes": "y", "span": [0, 1]}},
+                {"Hesitation": {"phonemes": "y", "span": [2, 3]}},
+            ]),
+            "{input}"
+        );
+    }
+
     let by = "y'y";
     let text = run_cli_capture(&["jbotci", "vlatai", by], false);
     assert_eq!(text.status, CliStatus::Success);
@@ -279,7 +298,9 @@ fn vlatai_joins_only_y_followed_by_bu_in_the_raw_reader() {
         let text = run_cli_capture(&["jbotci", "vlatai", input], false);
         assert_eq!(text.status, CliStatus::Success, "{input}");
         assert!(
-            text.stdout.contains("category: lerfu-word\nselma'o: BY\n"),
+            text.stdout.contains(&format!(
+                "category: lerfu-word\nphonemes: {y} bu\nselma'o: BY\n"
+            )),
             "{input}"
         );
         let json = run_cli_capture(&["jbotci", "vlatai", "--format", "json", input], false);
@@ -288,7 +309,7 @@ fn vlatai_joins_only_y_followed_by_bu_in_the_raw_reader() {
         assert_eq!(
             value[0]["classification"],
             serde_json::json!({
-                "category": "lerfu-word", "selmaho": "BY",
+                "category": "lerfu-word", "phonemes": format!("{y} bu"), "selmaho": "BY",
             }),
             "{input}"
         );
@@ -328,6 +349,21 @@ fn vlatai_joins_only_y_followed_by_bu_in_the_raw_reader() {
             assert_eq!(words[1]["LerfuWord"]["bu"]["Cmavo"]["phonemes"], "bu");
             assert_eq!(words[2]["PlainWord"]["Cmavo"]["phonemes"], "le'aĭ");
         }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn vlacku_finds_y_letter_and_hesitation_entries() {
+    for (input, label) in [
+        ("ybu", "ybu | by: officialdata | bu-letteral"),
+        ("y'y", "y'y | by: officialdata | cmavo: BY2"),
+        ("y", "y | by: officialdata | cmavo: Y"),
+    ] {
+        let run = run_cli_capture(&["jbotci", "vlacku", "--valsi", input], false);
+        assert_eq!(run.status, CliStatus::Success, "{input}");
+        assert!(run.stdout.contains(label), "{}", run.stdout);
     }
 }
 

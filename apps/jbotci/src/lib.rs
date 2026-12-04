@@ -226,8 +226,8 @@ use jbotci_jvozba::{
 };
 use jbotci_morphology::{
     MORPHOLOGY_TRACE_FILTERS, MorphologyOptions, MorphologyWarning, Phonemes,
-    PlainWordClassification, ValsiAnalysis, ValsiAnalysisStatus, ValsiFuhivlaStage, ValsiLujvoPart,
-    ValsiLujvoPartKind, ValsiLujvoRafsiKind, ValsiUnitData, WordKind, WordLike,
+    PlainWordClassification, ValsiAnalysis, ValsiAnalysisStatus, ValsiClassification,
+    ValsiFuhivlaStage, ValsiLujvoPart, ValsiLujvoPartKind, ValsiLujvoRafsiKind, WordKind, WordLike,
     analyze_valsi_with_options_and_source_id,
     segment_words_with_modifiers_recovered_with_options_and_source_id_attempt,
 };

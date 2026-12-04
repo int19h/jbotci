@@ -460,9 +460,9 @@ pub struct ValsiAnalysis {
 }
 
 #[invariant(matches!(status, ValsiAnalysisStatus::Valid) == word.is_some())]
-#[invariant(word.as_ref().and_then(ValsiUnit::plain_word).is_some() == classification.is_some())]
-#[invariant(word.as_ref().and_then(ValsiUnit::plain_word).zip(classification.as_ref()).is_none_or(|(word, class)| word.kind() == class.category))]
-#[bityzba::expensive_invariant(word.as_ref().and_then(ValsiUnit::plain_word).zip(classification.as_ref()).is_none_or(|(word, class)| plain_word_classification(word) == *class))]
+#[invariant(word.is_some() == classification.is_some())]
+#[invariant(word.as_ref().zip(classification.as_ref()).is_none_or(|(unit, class)| unit.category() == class.category()))]
+#[bityzba::expensive_invariant(word.as_ref().zip(classification.as_ref()).is_none_or(|(unit, class)| unit.classification() == *class))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Invalid) == error.as_ref().is_some_and(|error| !error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Interrupted) == error.as_ref().is_some_and(|error| error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::NotSingleWord) == (word.is_none() && classification.is_none() && error.is_none()))]
@@ -472,8 +472,7 @@ pub struct ValsiAnalysis {
 pub struct ValsiAnalysisResult {
     pub status: ValsiAnalysisStatus,
     pub word: Option<ValsiUnit>,
-    /// The classification of a plain word. Other units carry their own class.
-    pub classification: Option<PlainWordClassification>,
+    pub classification: Option<ValsiClassification>,
     pub error: Option<MorphologyError>,
     pub words: Vec<ValsiUnit>,
 }
@@ -500,12 +499,12 @@ define_string_enum_metadata! {
 /// A unit reported by `vlatai` before word operations.
 #[invariant(::PlainWord(word) => word.span().byte_len() > 0)]
 #[invariant(::Hesitation => span.byte_len() > 0 && span.char_len() > 0)]
-#[invariant(::YLetterWord => matches!(word.as_data(), data!(WordLike::LerfuWord { base, bu })
-    if base.bare_word().is_some_and(|y| y.span().byte_start == span.byte_start
+#[invariant(::YLetterWord => span.byte_len() > 0 && matches!(word.as_data(), data!(WordLike::LerfuWord { base, bu })
+    if base.bare_word().is_some_and(|y| y.span().byte_len() > 0 && y.span().byte_start == span.byte_start
         && y.span().char_start == span.char_start && y.span().source_id == span.source_id
         && y.span().char_end <= bu.span().char_start
         && y.span().byte_end <= bu.span().byte_start)
-        && bu.span().source_id == span.source_id
+        && bu.span().byte_len() > 0 && bu.span().source_id == span.source_id
         && bu.span().byte_end == span.byte_end && bu.span().char_end == span.char_end))]
 #[bityzba::expensive_invariant(match self.as_data() {
     data!(ValsiUnit::PlainWord(word)) => !word.is_hesitation(),
@@ -522,7 +521,7 @@ pub enum ValsiUnit {
     },
     YLetterWord {
         word: WordLike,
-        span: SourceSpan,
+        span: Arc<SourceSpan>,
     },
 }
 
@@ -551,12 +550,149 @@ impl ValsiUnit {
         match self.as_data() {
             data!(ValsiUnit::PlainWord(word)) => word.span(),
             data!(ValsiUnit::Hesitation { span, .. }) => span.as_ref(),
-            data!(ValsiUnit::YLetterWord { span, .. }) => span,
+            data!(ValsiUnit::YLetterWord { span, .. }) => span.as_ref(),
+        }
+    }
+
+    /// The class of a unit, before word operations.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn category(&self) -> ValsiCategory {
+        match self.as_data() {
+            data!(ValsiUnit::PlainWord(word)) => ValsiCategory::PlainWord(word.kind()),
+            data!(ValsiUnit::YLetterWord { .. }) => ValsiCategory::LerfuWord,
+            data!(ValsiUnit::Hesitation { .. }) => ValsiCategory::Hesitation,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.category() == self.category())]
+    pub fn classification(&self) -> ValsiClassification {
+        match self.as_data() {
+            data!(ValsiUnit::PlainWord(word)) => {
+                new!(ValsiClassification::PlainWord(plain_word_classification(
+                    word
+                )))
+            }
+            data!(ValsiUnit::Hesitation { phonemes, .. }) => {
+                new!(ValsiClassification::Hesitation(phonemes.clone()))
+            }
+            data!(ValsiUnit::YLetterWord { word, .. }) => {
+                let data!(WordLike::LerfuWord { base, bu }) = word.as_data() else {
+                    unreachable!("a Y letter word carries a lerfu word");
+                };
+                let y = base.bare_word().expect("a Y letter word has a bare base");
+                new!(ValsiClassification::YLetterWord {
+                    y: y.phonemes(),
+                    bu: bu.phonemes(),
+                })
+            }
         }
     }
 }
 
-#[invariant(!phonemes.is_empty())]
+#[invariant(::PlainWord(_) => true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValsiCategory {
+    PlainWord(WordKind),
+    LerfuWord,
+    Hesitation,
+}
+
+impl ValsiCategory {
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PlainWord(kind) => kind.canonical_name(),
+            Self::LerfuWord => "lerfu-word",
+            Self::Hesitation => "hesitation",
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LerfuWord => "lerfu word",
+            _ => self.name(),
+        }
+    }
+}
+
+/// The fields that describe a lexical unit.
+#[invariant(::PlainWord(_) => true)]
+#[bityzba::expensive_invariant(::YLetterWord => canonical_text_is_all(y.as_str(), 'y') && canonical_text_eq(bu.as_str(), "bu"))]
+#[bityzba::expensive_invariant(::Hesitation(run) => canonical_text_is_all(run.as_str(), 'y'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValsiClassification {
+    PlainWord(PlainWordClassification),
+    YLetterWord { y: Phonemes, bu: Phonemes },
+    Hesitation(Phonemes),
+}
+
+impl ValsiClassification {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn category(&self) -> ValsiCategory {
+        match self.as_data() {
+            data!(ValsiClassification::PlainWord(word)) => ValsiCategory::PlainWord(word.category),
+            data!(ValsiClassification::YLetterWord { .. }) => ValsiCategory::LerfuWord,
+            data!(ValsiClassification::Hesitation(_)) => ValsiCategory::Hesitation,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self.as_data(), data!(ValsiClassification::PlainWord(_))))]
+    pub fn plain_word(&self) -> Option<&PlainWordClassification> {
+        match self.as_data() {
+            data!(ValsiClassification::PlainWord(word)) => Some(word),
+            _ => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!matches!(self.as_data(), data!(ValsiClassification::Hesitation(_))) || ret.is_none())]
+    pub fn selmaho(&self) -> Option<&str> {
+        match self.as_data() {
+            data!(ValsiClassification::PlainWord(word)) => word.selmaho.as_deref(),
+            data!(ValsiClassification::YLetterWord { .. }) => Some(Selmaho::By.name()),
+            data!(ValsiClassification::Hesitation(_)) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn render_phonemes(&self, options: PhonemeRenderOptions) -> String {
+        let mut text = String::new();
+        self.write_phonemes(options, &mut text)
+            .expect("String accepts phonemes");
+        text
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn write_phonemes(
+        &self,
+        options: PhonemeRenderOptions,
+        output: &mut impl fmt::Write,
+    ) -> fmt::Result {
+        match self.as_data() {
+            data!(ValsiClassification::PlainWord(word)) => {
+                write_rendered_phonemes(word.phonemes.as_str(), options, output)
+            }
+            data!(ValsiClassification::YLetterWord { y, bu }) => {
+                write_rendered_phonemes(y.as_str(), options, output)?;
+                output.write_char(' ')?;
+                write_rendered_phonemes(bu.as_str(), options, output)
+            }
+            data!(ValsiClassification::Hesitation(phonemes)) => {
+                write_rendered_phonemes(phonemes.as_str(), options, output)
+            }
+        }
+    }
+}
+
 #[invariant(*category == WordKind::Cmavo || selmaho.is_none())]
 #[invariant(*category == WordKind::Lujvo || (split.is_none() && parts.is_empty()))]
 #[invariant(*category == WordKind::Fuhivla || stage.is_none())]
@@ -564,7 +700,7 @@ impl ValsiUnit {
 #[serde(rename_all = "kebab-case")]
 pub struct PlainWordClassification {
     pub category: WordKind,
-    pub phonemes: String,
+    pub phonemes: Phonemes,
     pub selmaho: Option<String>,
     pub split: Option<String>,
     pub parts: Vec<ValsiLujvoPart>,
@@ -694,12 +830,8 @@ impl Phonemes {
         if !text.chars().any(|value| value != ',') {
             return Err("phoneme text must contain a character other than a comma".to_owned());
         }
-        for ch in text.chars() {
-            output
-                .write_char(render_phoneme_char(ch, options))
-                .map_err(|_| "phoneme output writer refused the text".to_owned())?;
-        }
-        Ok(())
+        write_rendered_phonemes(text, options, output)
+            .map_err(|_| "phoneme output writer refused the text".to_owned())
     }
 
     #[requires(true)]
@@ -722,6 +854,19 @@ impl Phonemes {
             .map(|ch| render_phoneme_char(ch, options))
             .collect()
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn write_rendered_phonemes(
+    text: &str,
+    options: PhonemeRenderOptions,
+    output: &mut impl fmt::Write,
+) -> fmt::Result {
+    for ch in text.chars() {
+        output.write_char(render_phoneme_char(ch, options))?;
+    }
+    Ok(())
 }
 
 #[invariant(!phonemes.as_str().is_empty(), "word key phonemes must not be empty")]
@@ -2518,21 +2663,28 @@ fn morphology_diagnostic(
     ))
 }
 
-/// Recognize exactly one lexical word without executing quotation, erasure,
-/// attachment, or end-of-text operations. Surrounding separators are allowed.
-///
-/// Use [`lex_words`] for the Y+BU exception and typed hesitation units.
-/// The only error is cancellation. Any other recognition failure is
-/// `Ok(None)`. The call rechecks the flag after recognition, so a flag set
-/// during the final candidate is not a normal answer. Callers that have no
-/// deadline pass [`MorphologyOptions::default`].
+/// Read one lexical unit with optional surrounding separators.
+/// Includes hesitation and the Y letter word. Returns `Ok(None)` for
+/// empty input, multiple units, or a lexical error other than cancellation.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub fn lex_single_word(
     input: &str,
     options: &MorphologyOptions,
-) -> Result<Option<Word>, MorphologyError> {
+) -> Result<Option<ValsiUnit>, MorphologyError> {
     grammar::lex_single_word(input, options)
+}
+
+/// Read one word shape for dictionary lookup or import.
+/// This reader accepts a bare Y run as its raw cmavo shape. It leaves Y and
+/// BU as separate shapes, so the Y letter word returns `Ok(None)`.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+pub fn lex_single_word_shape(
+    input: &str,
+    options: &MorphologyOptions,
+) -> Result<Option<Word>, MorphologyError> {
+    grammar::lex_single_word_shape(input, options)
 }
 
 /// The lexical words and warnings from one pass over the input.
@@ -2553,7 +2705,7 @@ pub struct LexicalSegmentationAttempt {
     let chars = input.chars().count();
     words.iter().all(|word| {
         let span = word.span();
-        span.source_id == source_id
+        span.source_id == old(source_id.clone())
             && span.char_end <= chars
             && input.is_char_boundary(span.byte_start)
             && input.is_char_boundary(span.byte_end)
@@ -2564,7 +2716,7 @@ pub fn lex_words(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> LexicalSegmentationAttempt {
-    grammar::lex_words_attempt(input, options, source_id.clone())
+    grammar::lex_words_attempt(input, options, source_id)
 }
 
 #[requires(true)]
@@ -2600,11 +2752,11 @@ pub fn analyze_valsi_with_options_and_source_id(
     let result = match lexical.result {
         Ok(mut words) if words.len() == 1 => {
             let word = words.pop().expect("one lexical unit");
-            let classification = word.plain_word().map(plain_word_classification);
+            let classification = word.classification();
             new!(ValsiAnalysisResult {
                 status: ValsiAnalysisStatus::Valid,
                 word: Some(word),
-                classification,
+                classification: Some(classification),
                 error: None,
                 words: Vec::new(),
             })
@@ -2657,7 +2809,7 @@ pub fn analyze_valsi(input: &str) -> ValsiAnalysis {
 #[requires(true)]
 #[ensures(true)]
 fn plain_word_classification(word: &Word) -> PlainWordClassification {
-    let phonemes = word.phonemes().into_string();
+    let phonemes = word.phonemes();
     match word.kind() {
         WordKind::Cmavo => new!(PlainWordClassification {
             category: WordKind::Cmavo,
@@ -2701,7 +2853,7 @@ fn plain_word_classification(word: &Word) -> PlainWordClassification {
         }
         WordKind::Fuhivla => new!(PlainWordClassification {
             category: WordKind::Fuhivla,
-            stage: Some(segment::classify_fuhivla_stage(&phonemes)),
+            stage: Some(segment::classify_fuhivla_stage(phonemes.as_str())),
             phonemes: phonemes,
             selmaho: None,
             split: None,
@@ -3457,7 +3609,28 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn lexical_list_and_plain_word_lookups_agree() {
+    fn y_letter_word_rejects_empty_byte_spans() {
+        for (middle, end) in [(0, 0), (0, 3), (1, 1)] {
+            let y = Word::from_kind(
+                WordKind::Cmavo,
+                Phonemes::from_canonical("y".to_owned()).expect("Y phonemes"),
+                SourceSpan::new(None, 0, middle, 0, 1).expect("Y span"),
+            );
+            let bu = Word::from_kind(
+                WordKind::Cmavo,
+                Phonemes::from_canonical("bu".to_owned()).expect("BU phonemes"),
+                SourceSpan::new(None, middle, end, 1, 3).expect("BU span"),
+            );
+            let word = WordLike::letter(WordLike::bare(y), bu);
+            let span = Arc::new(SourceSpan::new(None, 0, end, 0, 3).expect("letter span"));
+            assert!(try_new!(ValsiUnit::YLetterWord { word, span }).is_err());
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lexical_list_and_single_word_reads_agree() {
         let options = MorphologyOptions::default();
         for (input, expect_single) in [
             ("me'oi", true),
@@ -3476,6 +3649,15 @@ mod tests {
             ("lojbangirzu", true),
             ("3,", true),
             ("3.5", false),
+            ("ybu", true),
+            ("y bu", true),
+            ("y,bu", true),
+            ("yyybu", true),
+            ("y", true),
+            (".y.", true),
+            ("y y", false),
+            ("y.y", false),
+            ("y'y", true),
             (" .la'u. ", true),
             ("", false),
             (" . ", false),
@@ -3493,15 +3675,14 @@ mod tests {
         ] {
             let single = lex_single_word(input, &options).expect("a default token stays clear");
             let lexical = lex_words(input, &options, None).into_data();
-            let only_word = lexical
+            let only_unit = lexical
                 .result
                 .as_ref()
                 .ok()
                 .filter(|words| words.len() == 1)
-                .and_then(|words| words.first())
-                .and_then(ValsiUnit::plain_word);
+                .and_then(|words| words.first());
             assert_eq!(single.is_some(), expect_single, "{input}");
-            assert_eq!(only_word, single.as_ref(), "{input}");
+            assert_eq!(only_unit, single.as_ref(), "{input}");
         }
     }
 
@@ -3628,8 +3809,12 @@ mod tests {
                 .result
                 .expect("lexical list");
             assert_eq!(words.len(), 1, "{input}");
-            assert_eq!(words[0].plain_word(), single.as_ref(), "{input}");
-            assert_eq!(word, single.as_ref(), "{input}");
+            assert_eq!(Some(&words[0]), single.as_ref(), "{input}");
+            assert_eq!(
+                word,
+                single.as_ref().and_then(ValsiUnit::plain_word),
+                "{input}"
+            );
         }
     }
 
@@ -3868,9 +4053,10 @@ mod tests {
             .result
             .classification
             .as_ref()
+            .and_then(ValsiClassification::plain_word)
             .expect("valid analysis has classification");
         assert_eq!(word.category, WordKind::Lujvo);
-        assert_eq!(word.phonemes, "jetcybolxáda");
+        assert_eq!(word.phonemes.as_str(), "jetcybolxáda");
         assert_eq!(word.split.as_deref(), Some("jetc-y-bolxáda"));
         assert_eq!(
             word.parts
@@ -3909,6 +4095,7 @@ mod tests {
             .result
             .classification
             .as_ref()
+            .and_then(ValsiClassification::plain_word)
             .expect("valid plain word classification");
         assert_eq!(stage3_word.category, WordKind::Fuhivla);
         assert_eq!(stage3_word.stage, Some(ValsiFuhivlaStage::Stage3));
@@ -3918,6 +4105,7 @@ mod tests {
             .result
             .classification
             .as_ref()
+            .and_then(ValsiClassification::plain_word)
             .expect("valid plain word classification");
         assert_eq!(stage4_word.category, WordKind::Fuhivla);
         assert_eq!(stage4_word.stage, Some(ValsiFuhivlaStage::Stage4));
@@ -3981,6 +4169,7 @@ mod tests {
                 .result
                 .classification
                 .as_ref()
+                .and_then(ValsiClassification::plain_word)
                 .expect("plain word classification");
             assert_eq!(canonicalize_text(&word.parts[0].text), stem);
             assert_eq!(
@@ -4000,6 +4189,7 @@ mod tests {
                     .result
                     .classification
                     .as_ref()
+                    .and_then(ValsiClassification::plain_word)
                     .expect("plain word classification")
                     .parts[0]
                     .rafsi_kind
@@ -4020,6 +4210,7 @@ mod tests {
                 .result
                 .classification
                 .as_ref()
+                .and_then(ValsiClassification::plain_word)
                 .expect("plain word classification")
                 .parts[0]
                 .rafsi_kind;
@@ -4057,6 +4248,7 @@ mod tests {
                 .result
                 .classification
                 .as_ref()
+                .and_then(ValsiClassification::plain_word)
                 .expect("plain word classification");
             assert_eq!(word.parts[part].rafsi_kind, Some(kind), "{lujvo}");
         }

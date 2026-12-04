@@ -12,8 +12,8 @@ use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_dictionary::{Dictionary, LookupKey, LookupPrefix, WordType, normalize_lookup_query};
 use jbotci_morphology::{
     Cmavo, MorphologyContextKind, MorphologyError, NodeRef as MorphologyNodeRef, Selmaho,
-    TreeNode as MorphologyTreeNode, ValsiUnit, Word, WordKind, WordLike, WordLikeData,
-    analyze_valsi, is_word_forming_character, segment_words_with_modifiers,
+    TreeNode as MorphologyTreeNode, ValsiCategory, ValsiClassification, Word, WordKind, WordLike,
+    WordLikeData, analyze_valsi, is_word_forming_character, segment_words_with_modifiers,
     segment_words_with_modifiers_recovered,
 };
 use jbotci_output::render_vlacku_cards_markdown;
@@ -1138,18 +1138,16 @@ pub fn completion_documentation_markdown(handle: &CompletionDocumentationHandle)
     }
 
     let analysis = analyze_valsi(handle.word());
-    let word_kind = analysis
+    let category = analysis
         .result
-        .word
+        .classification
         .as_ref()
-        .and_then(ValsiUnit::plain_word)
-        .map(Word::kind);
-    match word_kind {
-        Some(WordKind::Cmavo) => "**Word type:** cmavo".to_owned(),
-        Some(WordKind::Gismu) => "**Word type:** gismu".to_owned(),
-        Some(WordKind::Lujvo) => "**Word type:** lujvo".to_owned(),
-        Some(WordKind::Fuhivla) => "**Word type:** fu'ivla".to_owned(),
-        Some(WordKind::Cmevla) => "**Word type:** name word (cmevla)".to_owned(),
+        .map(ValsiClassification::category);
+    match category {
+        Some(ValsiCategory::PlainWord(WordKind::Cmevla)) => {
+            "**Word type:** name word (cmevla)".to_owned()
+        }
+        Some(category) => format!("**Word type:** {}", category.label()),
         None => format!("**Lojban word:** `{}`", handle.word()),
     }
 }
