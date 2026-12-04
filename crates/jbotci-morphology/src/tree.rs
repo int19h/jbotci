@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use bityzba::{data, invariant};
+#[allow(unused_imports)]
+use bityzba::{data, ensures, invariant, requires};
 use jbotci_source::SourceSpan;
+use jbotci_tree::pretty_debug::{PrettyDebug, PrettyDebugWriter};
 use jbotci_tree::tree_model;
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
@@ -11,6 +13,8 @@ use vec1::Vec1;
 use crate::{Cmavo, Phonemes, Selmaho};
 
 tree_model! {
+    #![tree_pretty_debug]
+
     #[invariant(::Cmavo => span.char_len() > 0)]
     #[invariant(::Gismu => span.char_len() > 0)]
     #[invariant(::Lujvo => span.char_len() > 0)]
@@ -148,5 +152,14 @@ tree_model! {
             #[tree_child(primary)]
             right: Box<Word>,
         },
+    }
+}
+
+#[::bityzba::contract_trait]
+impl PrettyDebug for Phonemes {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
+        out.leaf(self)
     }
 }

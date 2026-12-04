@@ -5,6 +5,7 @@ use bityzba::{data, ensures, expensive_ensures, invariant, new, requires};
 use jbotci_morphology::{MorphologyError, RecoveredMorphologySegmentation};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{RecoveredSyntaxParse, SyntaxError};
+use jbotci_tree::pretty_debug::{DebugField, PrettyDebug, PrettyDebugWriter, RawDebug};
 use jbotci_tree::{FieldRef, RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -53,6 +54,39 @@ enum RecoveredMorphologySequenceItem<'tree> {
     Error {
         item: RecoveryRenderItem,
     },
+}
+
+#[::bityzba::contract_trait]
+impl PrettyDebug for RecoveredMorphologySequenceItem<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
+        match self.as_data() {
+            data!(RecoveredMorphologySequenceItem::Valid { word }) => out.record(
+                "Valid",
+                &[DebugField {
+                    name: Some("word"),
+                    value: word,
+                }],
+            ),
+            data!(RecoveredMorphologySequenceItem::Error { item }) => out.record(
+                "Error",
+                &[DebugField {
+                    name: Some("item"),
+                    value: item,
+                }],
+            ),
+        }
+    }
+}
+
+#[::bityzba::contract_trait]
+impl PrettyDebug for RecoveryRenderItem {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> std::fmt::Result {
+        out.leaf(self)
+    }
 }
 
 #[requires(true)]
@@ -639,7 +673,8 @@ fn recovery_error_json_value(item: &RecoveryRenderItem) -> Value {
 
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
 #[ensures(ret.ends_with('\n'))]
-fn debug_output(value: &impl std::fmt::Debug, indent: Option<Indentation>) -> String {
+fn debug_output(value: &impl PrettyDebug, indent: Option<Indentation>) -> String {
+    let value = RawDebug(value);
     if indent == Some(Indentation::compact()) {
         format!("{value:?}\n")
     } else {
@@ -1160,6 +1195,63 @@ pub fn pretty_recovered_syntax_raw(
 mod tests {
     use super::*;
     use jbotci_syntax::{ParseOptions, SyntaxErrorKind};
+
+    #[invariant(true)]
+    #[derive(Default)]
+    struct DebugWriteCount {
+        writes: usize,
+        bytes: usize,
+    }
+
+    impl std::fmt::Write for DebugWriteCount {
+        #[requires(true)]
+        #[ensures(self.writes == old(self.writes) + 1)]
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.writes += 1;
+            self.bytes += text.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pretty_raw_quotes_write_each_indent_once() {
+        use std::fmt::Write as _;
+
+        let measure = |levels| {
+            let source = format!("{}mi{}", "lu ".repeat(levels), " li'u".repeat(levels));
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(&source).expect("quote morphology");
+            let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("quote syntax");
+            let mut count = DebugWriteCount::default();
+            write!(count, "{:#?}", RawDebug(parsed.parse_tree.as_ref())).expect("count writes");
+            count
+        };
+        let small = measure(8);
+        let large = measure(16);
+        // The indent bytes grow with depth. The number of writes grows with
+        // the number of fields and lines.
+        assert!(large.bytes > 3 * small.bytes);
+        assert!(large.writes > small.writes);
+        assert!(
+            2 * large.writes <= 5 * small.writes,
+            "doubling quote depth grew {} writes to {}",
+            small.writes,
+            large.writes,
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn pretty_raw_quotes_match_native_debug() {
+        let source = "lu lu mi nelci zoi gy. (\\\"a,b\"), [{}] .gy li'u li'u";
+        let words = jbotci_morphology::segment_words_with_modifiers(source).expect("morphology");
+        let parsed = jbotci_syntax::parse_syntax_tree(&words).expect("syntax");
+        let model = parsed.parse_tree.as_ref();
+        assert_eq!(format!("{:#?}", RawDebug(model)), format!("{model:#?}"));
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -2873,8 +2965,8 @@ pub fn pretty_recovered_syntax_raw_with_limit(
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
     match recovered.parse_tree.as_ref().clone().try_into_valid() {
-        Ok(valid) => raw_with_limit(&valid, indent, limit),
-        Err(_) => raw_with_limit(recovered.parse_tree.as_ref(), indent, limit),
+        Ok(valid) => raw_with_limit(&RawDebug(&valid), indent, limit),
+        Err(_) => raw_with_limit(&RawDebug(recovered.parse_tree.as_ref()), indent, limit),
     }
 }
 
@@ -2891,18 +2983,15 @@ pub fn pretty_recovered_morphology_raw_with_limit(
     // The load after it is the one a late flag must turn into an interrupt.
     cancellation.check().map_err(|_| OutputError::Interrupted)?;
     let rendered = if recovered.errors.is_empty() {
-        raw_with_limit(&recovered.words, indent, limit)?
+        raw_with_limit(&RawDebug(&recovered.words), indent, limit)?
     } else {
-        raw_with_limit(
-            &recovered_morphology_sequence(
-                recovered,
-                source,
-                &crate::budget::OutputBudget::new(limit),
-                LeafEncoding::Debug,
-            )?,
-            indent,
-            limit,
-        )?
+        let items = recovered_morphology_sequence(
+            recovered,
+            source,
+            &crate::budget::OutputBudget::new(limit),
+            LeafEncoding::Debug,
+        )?;
+        raw_with_limit(&RawDebug(&items), indent, limit)?
     };
     cancellation.check().map_err(|_| OutputError::Interrupted)?;
     Ok(rendered)

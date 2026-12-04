@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
 pub use jbotci_tree_macros::tree_model;
+pub mod pretty_debug;
 pub mod view;
 
 /// Reserve for one recursive tree edge in debug builds (see [`with_tree_stack`]).

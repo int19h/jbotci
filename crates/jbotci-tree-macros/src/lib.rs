@@ -2,6 +2,7 @@
 
 extern crate proc_macro;
 
+mod pretty_debug;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,8 +48,13 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
     let wrapper_impls = wrapper_trait_impls(false, options.generate_with_free_modifiers);
     let valid_state_impls = valid_field_state_impls(&items)?;
     let valid_module = valid_module(&items);
+    let debug_impls = if options.generate_pretty_debug {
+        pretty_debug::implementations(&items)?
+    } else {
+        quote!()
+    };
     let recovered_module = if options.generate_recovered {
-        recovered_module(&items, &node_names, &aliases)?
+        recovered_module(&items, &node_names, &aliases, options.generate_pretty_debug)?
     } else {
         quote!()
     };
@@ -119,12 +125,14 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
         #atom_impls
         #trait_impls
         #valid_state_impls
+        #debug_impls
     })
 }
 
 #[invariant(true)]
 struct TreeModelOptions {
     generate_recovered: bool,
+    generate_pretty_debug: bool,
     generate_view: bool,
     generate_with_free_modifiers: bool,
 }
@@ -133,6 +141,7 @@ struct TreeModelOptions {
 #[ensures(true)]
 fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     let mut generate_recovered = false;
+    let mut generate_pretty_debug = false;
     let mut generate_view = false;
     let mut generate_with_free_modifiers = false;
     for attr in attrs {
@@ -144,6 +153,14 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_recovered = true;
+        } else if attr.path().is_ident("tree_pretty_debug") {
+            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "tree_pretty_debug does not take arguments",
+                ));
+            }
+            generate_pretty_debug = true;
         } else if attr.path().is_ident("tree_view") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
@@ -163,7 +180,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
         } else {
             return Err(syn::Error::new_spanned(
                 attr,
-                "tree_model! accepts only the inner attributes `#![tree_recovered]` and `#![tree_with_free_modifiers]`",
+                "unrecognized tree_model! inner attribute",
             ));
         }
     }
@@ -175,6 +192,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     }
     Ok(TreeModelOptions {
         generate_recovered,
+        generate_pretty_debug,
         generate_view,
         generate_with_free_modifiers,
     })
@@ -208,6 +226,7 @@ fn recovered_module(
     items: &[Item],
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    generate_pretty_debug: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let mut recovered_items = recovered_items(items, node_names, aliases)?;
     let recovered_aliases = collect_type_aliases(&recovered_items);
@@ -226,6 +245,13 @@ fn recovered_module(
     let atom_impls = atom_trait_impls(&recovered_atom_types);
     let wrapper_impls = wrapper_trait_impls(true, has_with_free_modifiers);
     let with_free_modifiers = recovered_with_free_modifiers(has_with_free_modifiers);
+    let debug_impls = if generate_pretty_debug {
+        let nodes = pretty_debug::implementations(&recovered_items)?;
+        let modifiers = has_with_free_modifiers.then(pretty_debug::recovered_free_modifiers);
+        quote!(#nodes #modifiers)
+    } else {
+        quote!()
+    };
     let conversion_impls =
         recovered_conversion_impls(&recovered_items, items, node_names, aliases)?;
     let state_impls = recovered_field_state_impls(
@@ -302,6 +328,7 @@ fn recovered_module(
             #trait_impls
             #state_impls
             #conversion_impls
+            #debug_impls
         }
     })
 }
