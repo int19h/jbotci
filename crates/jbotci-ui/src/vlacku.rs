@@ -1328,8 +1328,12 @@ pub(super) fn render_reference_base_label(label: &ReferenceLabel) -> Element {
 }
 
 /// A word inside tooltip text is always a link.
-/// The card flag `show_link` covers only the headword and the decomposition.
-/// Those two repeat the word that opened the card.
+/// The flag `show_link` controls only the headword and the decomposition chips.
+/// The headword is the title of this card.
+/// Each decomposition chip shows one rafsi and the source word of that rafsi.
+/// On `jbobau`, those source words are `lojbo` and `bangu`.
+/// When `show_link` is false, the title and the chips stay plain labels.
+/// They name the card and its parts.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_tooltip_inline_spans(
