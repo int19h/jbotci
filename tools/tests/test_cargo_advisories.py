@@ -103,14 +103,6 @@ class AdvisoryPolicyTests(unittest.TestCase):
     def test_checked_in_exceptions_use_the_policy_schema(self):
         gate.read_exceptions(REPOSITORY_ROOT / gate.EXCEPTION_FILE)
 
-    def test_only_lockfiles_are_package_inputs(self):
-        tracked = (
-            b".github/workflows/cargo-advisories.yml\0Cargo.lock\0"
-            b"osv-scanner.toml\0tools/cargo_advisories.py\0vendor/wrapped/Cargo.lock\0"
-        )
-        with patch.object(gate.subprocess, "check_output", return_value=tracked):
-            self.assertEqual(gate.cargo_lockfiles(), [Path("Cargo.lock"), Path("vendor/wrapped/Cargo.lock")])
-
     def test_clean_scan_does_not_create_an_issue(self):
         with patch.object(gate, "gh_api", return_value=[[]]) as api:
             self.assertEqual(self.run_check()[0], 0)
@@ -340,6 +332,10 @@ class AdvisoryWorkflowTests(unittest.TestCase):
         arguments = shlex.split(diff_line.removeprefix("if ").removesuffix("; then"))
         self.assertEqual(tuple(arguments[arguments.index("--") + 1:]), gate.SCAN_PATHSPEC)
 
+    def test_scan_pathspec_names_the_wrapper_and_workflow(self):
+        self.assertIn(Path(gate.__file__).resolve().relative_to(REPOSITORY_ROOT).as_posix(), gate.SCAN_PATHSPEC)
+        self.assertIn(WORKFLOW.relative_to(REPOSITORY_ROOT).as_posix(), gate.SCAN_PATHSPEC)
+
     def test_final_daily_step_reports_failures(self):
         job = self.jobs["daily-advisories"]
         self.assertEqual(job["if"], "github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.repository == 'int19h/jbotci'")
@@ -427,6 +423,26 @@ class AdvisoryWorkflowTests(unittest.TestCase):
                 self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", "pr")
 
                 self.assertEqual(self.changed(root), f"changed={expected}\n")
+
+    def test_detector_selects_renames_deletions_and_mode_changes(self):
+        for label, args in (
+            ("Rename wrapper", ("mv", "tools/cargo_advisories.py", "tools/osv_gate.py")),
+            ("Rename workflow", ("mv", ".github/workflows/cargo-advisories.yml", ".github/workflows/osv-gate.yml")),
+            ("Delete wrapper", ("rm", "tools/cargo_advisories.py")),
+            ("Change wrapper mode", ("update-index", "--chmod=+x", "tools/cargo_advisories.py")),
+        ):
+            with self.subTest(change=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.make_base(root)
+                # Use the staged mode even if the filesystem lacks executable bits.
+                self.git(root, "config", "core.filemode", "false")
+                self.git(root, "checkout", "-b", "pr")
+                self.git(root, *args)
+                self.git(root, "commit", "-m", label)
+                self.git(root, "checkout", "main")
+                self.git(root, "merge", "--no-ff", "-m", "Synthetic PR merge", "pr")
+
+                self.assertEqual(self.changed(root), "changed=true\n")
 
     def test_retargeting_same_pr_head_rechecks_the_new_base(self):
         for relative in ("Cargo.lock", "osv-scanner.toml"):
