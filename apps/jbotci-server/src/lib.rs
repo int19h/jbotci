@@ -4439,6 +4439,48 @@ mod tests {
     #[tokio::test]
     #[requires(true)]
     #[ensures(true)]
+    async fn mcp_gentufa_keeps_dialect_expansion_siblings_in_the_partial_parse() {
+        let app = router(test_config(test_static_dir()));
+        let request = post_json(
+            app,
+            "/mcp",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "gentufa",
+                    "arguments": {
+                        "text": "mi viska ko'oi",
+                        "dialect": "((ko'oi -> lo ku))",
+                        "format": "brackets",
+                        "show-defs": false
+                    }
+                }
+            }),
+        );
+        let response = tokio::time::timeout(std::time::Duration::from_secs(25), request)
+            .await
+            .expect("MCP request finished within its deadline");
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = response_json(response).await;
+        assert_eq!(response["id"], 1);
+        let result = &response["result"];
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("diagnostics and partial brackets");
+        assert_eq!(
+            text.matches("error[syntax.unexpected-cmavo]").count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("(mi [víska {lo ‼‼ ku}])"), "{text}");
+    }
+
+    #[tokio::test]
+    #[requires(true)]
+    #[ensures(true)]
     async fn mcp_exposes_lojban_grammar_resource() {
         let app = router(test_config(test_static_dir()));
 
