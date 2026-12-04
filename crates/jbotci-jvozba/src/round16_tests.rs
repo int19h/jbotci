@@ -203,7 +203,8 @@ fn name_heads_keep_their_b_role_and_added_s_keeps_its_exact_base() {
         .map(|part| part.text.as_str())
         .collect::<String>();
     assert_eq!(base, "selyvelski'y'esku");
-    let parsed = parse_brivla_rafsi_plan(&base, &token).unwrap().unwrap();
+    let word = single_bare_word(&base, &token).unwrap().unwrap();
+    let parsed = brivla_rafsi_plan_from_word(&word, &token).unwrap().unwrap();
     assert_eq!(parsed.pieces.len(), 3);
     let pinned = [
         JvozbaInput::FixedRafsi("spageti".to_owned()),

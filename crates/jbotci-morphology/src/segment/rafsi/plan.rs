@@ -154,16 +154,6 @@ pub fn recognize_rafsi_plan<'a>(
     recognize_plan_with_name_convention(plan, NameJointConvention::Construction, cancellation)
 }
 
-/// Read the canonical name plan, including its established r/n omission.
-#[requires(plan.domain == RafsiDomain::DirectName)]
-#[ensures(true)]
-pub fn recognize_name_plan<'a>(
-    plan: &RafsiPlan<'a>,
-    cancellation: &CancellationToken,
-) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-    recognize_plan_with_name_convention(plan, NameJointConvention::Reading, cancellation)
-}
-
 #[requires(true)]
 #[ensures(true)]
 fn recognize_plan_with_name_convention<'a>(
@@ -364,9 +354,13 @@ mod tests {
                 domain: RafsiDomain::DirectName
             });
             assert_eq!(
-                recognize_name_plan(&plan, &CancellationToken::never())
-                    .unwrap()
-                    .is_some(),
+                recognize_plan_with_name_convention(
+                    &plan,
+                    NameJointConvention::Reading,
+                    &CancellationToken::never(),
+                )
+                .unwrap()
+                .is_some(),
                 reading,
                 "read {spelling}"
             );

@@ -835,10 +835,12 @@ mod tests {
             assert_eq!(parsed_texts, expected_texts, "{word}");
             // The cmevla reader agrees: one of its candidate splits
             // has the same pieces.
-            let cmevla_texts = crate::parse_brivla_rafsi_plan(&word, &CancellationToken::never())
+            let token = CancellationToken::never();
+            let parsed_word = single_bare_word(&word, &token).unwrap().unwrap();
+            let cmevla_texts = crate::brivla_rafsi_plan_from_word(&parsed_word, &token)
                 .unwrap()
                 .into_iter()
-                .filter_map(|plan| plan.parts())
+                .filter_map(|plan| plan.as_plan().parts())
                 .map(|candidate| {
                     candidate
                         .iter()

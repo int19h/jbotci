@@ -449,17 +449,6 @@ pub enum RafsiFailure {
     FinalContext,
 }
 
-/// A negative result states which subrule failed, without blaming a whole word.
-#[requires(true)]
-#[ensures(true)]
-pub fn recognize_rafsi_at<'a>(
-    context: &RafsiContext<'a>,
-    kind: RafsiFormKind,
-    cancellation: &CancellationToken,
-) -> Result<Result<RecognizedRafsi<'a>, RafsiFailure>, crate::MorphologyError> {
-    RafsiRecognitionSession::new(context.phonemes, cancellation).recognize(context, kind)
-}
-
 #[requires(cache.char_count == context.phonemes.len())]
 #[ensures(true)]
 fn recognize_piece<'a>(
@@ -981,13 +970,12 @@ mod tests {
                 hyphen_end,
                 usage: RafsiUse::NameNonFinal,
             });
-            let recognized = recognize_rafsi_at(
-                &context,
-                RafsiFormKind::Extended { kind },
-                &CancellationToken::never(),
-            )
-            .unwrap()
-            .unwrap_or_else(|error| panic!("{word}: {error:?}"));
+            let token = CancellationToken::never();
+            let session = RafsiRecognitionSession::new(&chars, &token);
+            let recognized = session
+                .recognize(&context, RafsiFormKind::Extended { kind })
+                .unwrap()
+                .unwrap_or_else(|error| panic!("{word}: {error:?}"));
             assert_eq!(recognized.stress(), Some(stress), "{word}");
         }
     }
@@ -1012,13 +1000,10 @@ mod tests {
                 usage: RafsiUse::Initial,
             });
             assert_eq!(
-                recognize_rafsi_at(
-                    &context,
-                    RafsiFormKind::Extended { kind },
-                    &CancellationToken::never()
-                )
-                .unwrap()
-                .is_ok(),
+                RafsiRecognitionSession::new(&chars, &CancellationToken::never())
+                    .recognize(&context, RafsiFormKind::Extended { kind })
+                    .unwrap()
+                    .is_ok(),
                 accepted,
                 "{word}"
             );

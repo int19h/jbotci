@@ -64,7 +64,7 @@ pub(super) fn resolve_name_final_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jbotci_morphology::{RafsiContext, RafsiFormKind, RafsiUse, recognize_rafsi_at};
+    use jbotci_morphology::{RafsiContext, RafsiFormKind, RafsiRecognitionSession, RafsiUse};
 
     #[requires(!stem.is_empty())]
     #[ensures(true)]
@@ -77,9 +77,9 @@ mod tests {
             hyphen_end: chars.len(),
             usage: RafsiUse::NameFinal,
         });
-        let form = recognize_rafsi_at(&context, kind, &CancellationToken::never())
-            .unwrap()
-            .unwrap();
+        let token = CancellationToken::never();
+        let session = RafsiRecognitionSession::new(&chars, &token);
+        let form = session.recognize(&context, kind).unwrap().unwrap();
         resolve_name_final_source(&form, jbotci_dictionary_data::english())
     }
 

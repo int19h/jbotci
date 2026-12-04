@@ -14,8 +14,6 @@ use jbotci_morphology::{
     brivla_rafsi_plan_from_word, canonicalize_text, ends_with_consonant, find_name_rafsi_plan,
     is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
 };
-#[cfg(test)]
-use jbotci_morphology::{parse_brivla_rafsi_plan, parse_name_rafsi_plans};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -2072,30 +2070,49 @@ mod tests {
             .map(|part| part.phonemes().as_str())
             .collect::<String>();
         let token = CancellationToken::never();
-        let mut plans = parse_name_rafsi_plans(&text, &token).unwrap();
-        plans.extend(parse_brivla_rafsi_plan(&text, &token).unwrap());
-        plans.iter().any(|plan| {
-            let Some(actual) = plan.parts() else {
-                return false;
-            };
-            if actual.len() != parts.len()
-                || !actual.iter().zip(parts).all(|(actual, expected)| {
-                    matches!(actual, LujvoPart::Rafsi(_)) == matches!(expected, LujvoPart::Rafsi(_))
-                        && canonicalize_text(actual.phonemes().as_str())
-                            == canonicalize_text(expected.phonemes().as_str())
-                })
-            {
-                return false;
-            }
-            let view = plan.as_plan();
-            let recognized = if view.domain == RafsiDomain::DirectName {
-                jbotci_morphology::recognize_name_plan(&view, &token)
-            } else {
-                jbotci_morphology::recognize_rafsi_plan(&view, &token)
-            }
-            .unwrap();
-            recognized.is_some_and(|recognized| sources_match(dictionary, inputs, &recognized))
-        })
+        let parts_match = |plan: &RafsiPlan<'_>| {
+            plan.parts().is_some_and(|actual| {
+                actual.len() == parts.len()
+                    && actual.iter().zip(parts).all(|(actual, expected)| {
+                        matches!(actual, LujvoPart::Rafsi(_))
+                            == matches!(expected, LujvoPart::Rafsi(_))
+                            && canonicalize_text(actual.phonemes().as_str())
+                                == canonicalize_text(expected.phonemes().as_str())
+                    })
+            })
+        };
+        let canonical = canonicalize_text(&text);
+        if single_bare_word(&canonical, &token)
+            .unwrap()
+            .is_some_and(|word| word.kind() == WordKind::Cmevla)
+            && find_name_rafsi_plan(&canonical, &token, |plan, _| {
+                // The reader proved every joint with the name reading convention.
+                (parts_match(plan)
+                    && inputs.len() == plan.pieces.len()
+                    && inputs.iter().zip(plan.pieces).all(|(input, piece)| {
+                        let surface = plan.phonemes[piece.start..piece.body_end]
+                            .iter()
+                            .collect::<String>();
+                        form_names_input(dictionary, input, piece.kind, &surface)
+                    }))
+                .then_some(())
+            })
+            .unwrap()
+            .is_some()
+        {
+            return true;
+        }
+
+        single_bare_word(&text, &token)
+            .unwrap()
+            .and_then(|word| brivla_rafsi_plan_from_word(&word, &token).unwrap())
+            .is_some_and(|plan| {
+                let view = plan.as_plan();
+                parts_match(&view)
+                    && jbotci_morphology::recognize_rafsi_plan(&view, &token)
+                        .unwrap()
+                        .is_some_and(|recognized| sources_match(dictionary, inputs, &recognized))
+            })
     }
 
     #[requires(true)]

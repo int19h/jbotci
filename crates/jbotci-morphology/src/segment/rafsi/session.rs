@@ -4,7 +4,7 @@ use super::name::{NameJointConvention, join_name_with_convention};
 use super::*;
 use std::cell::RefCell;
 
-#[cfg(all(test, feature = "rafsi_work_counts"))]
+#[cfg(test)]
 thread_local! {
     pub(super) static RAFSI_RECOGNITION_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -80,7 +80,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         if let Some(result) = self.pieces.borrow().get(&key) {
             return Ok(result.clone());
         }
-        #[cfg(all(test, feature = "rafsi_work_counts"))]
+        #[cfg(test)]
         RAFSI_RECOGNITION_WORK.with(|work| work.set(work.get() + 1));
         let result = recognize_piece(
             context,
@@ -116,7 +116,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         if let Some(result) = self.joints.borrow().get(&key) {
             return Ok(result.clone());
         }
-        #[cfg(all(test, feature = "rafsi_work_counts"))]
+        #[cfg(test)]
         RAFSI_RECOGNITION_WORK.with(|work| work.set(work.get() + 1));
         let result = if left.usage == RafsiUse::NameNonFinal {
             join_name_with_convention(

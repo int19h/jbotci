@@ -43,6 +43,8 @@ mod dialect;
 mod grammar;
 mod lujvo;
 mod segment;
+#[cfg(test)]
+use segment::rafsi::parse_name_rafsi_plans;
 pub use segment::rafsi::{
     BondingHyphen, ExtendedRafsiKind, JointBlockReason, JointContextFailure, JointDecision,
     JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
@@ -50,12 +52,10 @@ pub use segment::rafsi::{
     OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
     RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiStressEvidence,
     RafsiUse, RecognizedRafsi, ordinary_rafsi_form, rafsi_onset, recognize_bonding_hyphen_at,
-    recognize_rafsi_at,
 };
 pub use segment::rafsi::{
     RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
-    find_name_rafsi_plan, parse_brivla_rafsi_plan, parse_name_rafsi_plans, recognize_name_plan,
-    recognize_rafsi_plan, visit_rafsi_realizations,
+    find_name_rafsi_plan, recognize_rafsi_plan, visit_rafsi_realizations,
 };
 mod surface;
 mod syntax_eq;

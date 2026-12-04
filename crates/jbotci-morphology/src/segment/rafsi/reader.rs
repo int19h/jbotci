@@ -3,7 +3,7 @@
 use super::name::NameJointConvention;
 use super::*;
 
-#[cfg(all(test, feature = "rafsi_work_counts"))]
+#[cfg(test)]
 thread_local! {
     static NAME_PROPOSAL_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -30,26 +30,15 @@ impl OwnedRafsiPlan {
         })
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(ret.as_ref().is_none_or(|parts| parts.len() >= self.pieces.len()))]
-    pub fn parts(&self) -> Option<Vec<crate::LujvoPart>> {
+    pub(crate) fn parts(&self) -> Option<Vec<crate::LujvoPart>> {
         self.as_plan().parts()
     }
 }
 
 /// Recover intended roles from the morphology parser's exact part boundaries.
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|plan| plan.as_ref().is_none_or(|plan| plan.domain == RafsiDomain::Brivla)) || ret.is_err())]
-pub fn parse_brivla_rafsi_plan(
-    text: &str,
-    cancellation: &CancellationToken,
-) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
-    let Some(word) = crate::lujvo::single_bare_word(text, cancellation)? else {
-        return Ok(None);
-    };
-    brivla_rafsi_plan_from_word(&word, cancellation)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|plan| plan.as_ref().is_none_or(|plan| plan.domain == RafsiDomain::Brivla)) || ret.is_err())]
 pub fn brivla_rafsi_plan_from_word(
@@ -144,10 +133,11 @@ pub fn brivla_rafsi_plan_from_word(
     Ok(Some(plan))
 }
 
-/// A final borrowing span is a proposal until the source layer qualifies it.
+/// Collect the structural name plans for test assertions.
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|plans| plans.iter().all(|plan| plan.domain == RafsiDomain::DirectName)) || ret.is_err())]
-pub fn parse_name_rafsi_plans(
+pub(crate) fn parse_name_rafsi_plans(
     text: &str,
     cancellation: &CancellationToken,
 ) -> Result<Vec<OwnedRafsiPlan>, crate::MorphologyError> {
@@ -205,7 +195,7 @@ pub fn find_name_rafsi_plan<T>(
 #[requires(start < chars.len())]
 #[ensures(ret.iter().all(|piece| piece.start == start && piece.hyphen_end <= chars.len()))]
 fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[RafsiLayout]> {
-    #[cfg(all(test, feature = "rafsi_work_counts"))]
+    #[cfg(test)]
     NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
     let mut proposals = Vec::new();
     if start != 0 {
@@ -333,7 +323,7 @@ fn collect_name_plans<'a, T>(
         proposals[start].get_or_insert_with(|| name_proposals(chars, start, next_y[start])),
     );
     for proposal in &*at_start {
-        #[cfg(all(test, feature = "rafsi_work_counts"))]
+        #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
         let right = new!(RafsiContext {
@@ -405,8 +395,8 @@ fn collect_name_plans<'a, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::segment::recognition_cache::CACHE_CONSTRUCTIONS;
 
-    #[cfg(feature = "rafsi_work_counts")]
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -418,6 +408,7 @@ mod tests {
                 let token = CancellationToken::never();
                 NAME_PROPOSAL_WORK.set(0);
                 session::RAFSI_RECOGNITION_WORK.set(0);
+                let before = CACHE_CONSTRUCTIONS.get();
                 let result = find_name_rafsi_plan(&word, &token, |plan, _| {
                     (plan.pieces.len() == count + 1).then_some(())
                 })
@@ -425,7 +416,11 @@ mod tests {
                 assert_eq!(result, Some(()), "{stem} x {count}");
                 let proposals = NAME_PROPOSAL_WORK.get();
                 let recognitions = session::RAFSI_RECOGNITION_WORK.get();
-                eprintln!("{stem} x {count}: {proposals} proposals, {recognitions} recognitions");
+                let caches = CACHE_CONSTRUCTIONS.get() - before;
+                eprintln!(
+                    "{stem} x {count}: {proposals} proposals, {recognitions} recognitions, {caches} morphology caches"
+                );
+                assert_eq!(caches, 1, "{stem} x {count} needs one morphology cache");
                 assert!(proposals >= count && recognitions >= count);
                 if let Some((last_proposals, last_recognitions)) = previous {
                     // The chain doubles. Allow a fixed cost for the different
