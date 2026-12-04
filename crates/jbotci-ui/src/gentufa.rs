@@ -736,7 +736,7 @@ pub(super) fn render_bracket_fragment(
                                     }
                                 }
                             }
-                            { render_dictionary_tooltip(card, false, &base_path, script) }
+                            { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, &base_path, script) }
                         }
                     }
                 } else {
@@ -1279,21 +1279,20 @@ pub(super) fn render_block(
                     rsx! {
                         span { class: "block-label",
                             span { class: "block-label-tooltip dictionary-tooltip-host",
-                                title: "{native_title}",
                                 if let Some(route) = jbotci_route_from_href(&base_path, &card.href) {
-                                    Link { class: "block-label-link", to: route,
+                                    Link { class: "block-label-link", to: route, title: "{native_title}",
                                         span { class: "block-label-text",
                                             { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
                                         }
                                     }
                                 } else {
-                                    a { class: "block-label-link", href: "{card.href}",
+                                    a { class: "block-label-link", href: "{card.href}", title: "{native_title}",
                                         span { class: "block-label-text",
                                             { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
                                         }
                                     }
                                 }
-                                { render_dictionary_tooltip(card, false, &base_path, export_script) }
+                                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, &base_path, export_script) }
                             }
                         }
                     }

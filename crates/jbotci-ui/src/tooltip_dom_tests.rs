@@ -33,8 +33,8 @@ fn TooltipCardsPage() -> Element {
         })],
     });
     rsx! {
-        div { id: "missing", { render_dictionary_tooltip(&missing, false, "", GentufaScript::Latin) } }
-        div { id: "known", { render_dictionary_tooltip(&known, false, "", GentufaScript::Latin) } }
+        div { id: "missing", { render_dictionary_tooltip(&missing, TooltipHeadwordTrigger::LinkToHeadword, "", GentufaScript::Latin) } }
+        div { id: "known", { render_dictionary_tooltip(&known, TooltipHeadwordTrigger::LinkToHeadword, "", GentufaScript::Latin) } }
         div { id: "reference", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
     }
 }
@@ -83,7 +83,7 @@ fn NoteLinkPage() -> Element {
         rows: Vec::new(),
     });
     rsx! {
-        div { id: "hover-card", { render_dictionary_tooltip(&card, false, "", GentufaScript::Latin) } }
+        div { id: "hover-card", { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::LinkToHeadword, "", GentufaScript::Latin) } }
         div { id: "reference-card", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
     }
 }
@@ -155,6 +155,10 @@ fn shared_hover_renderer_adds_ordered_components_only_for_missing_lujvo() {
     let reference = &html[reference_start..];
     assert!(missing.contains("dictionary-tooltip-stack"));
     assert!(!known.contains("dictionary-tooltip-stack"));
+    assert!(
+        known.contains("class=\"tooltip-word\">brivla</span>"),
+        "{known}"
+    );
     assert_eq!(known.matches("class=\"tooltip-word\"").count(), 1);
     assert_eq!(
         reference
@@ -167,18 +171,38 @@ fn shared_hover_renderer_adds_ordered_components_only_for_missing_lujvo() {
             < reference.find("reference-resolution-tooltip").unwrap()
     );
     assert!(reference.contains("class=\"reference-row-target\">mi</span>"));
-    for stack in [missing, reference] {
-        let positions = ["klabajra", "klama", "bajra"].map(|word| {
-            stack
-                .find(&format!("class=\"tooltip-word\">{word}</span>"))
-                .unwrap()
-        });
-        assert!(
-            positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "{stack}"
-        );
-        assert_eq!(stack.matches("class=\"tooltip-word\"").count(), 3);
+    let card = dictionary_tooltip_for_word("", "klabajra").unwrap();
+    assert!(
+        missing.contains("class=\"tooltip-word\">klabajra</span>"),
+        "{missing}"
+    );
+    assert!(anchor_open_with(missing, "tooltip-word", &card.href).is_none());
+    let mut previous = missing
+        .find("class=\"tooltip-word\">klabajra</span>")
+        .unwrap();
+    for component in &card.components {
+        let at = anchor_open_with(missing, "tooltip-word", &component.card.href)
+            .unwrap_or_else(|| panic!("{} headword is not a link: {missing}", component.card.word));
+        assert!(previous < at, "{}", component.card.word);
+        previous = at;
     }
+    let reference_head = anchor_open_with(reference, "tooltip-word", &card.href)
+        .unwrap_or_else(|| panic!("reference headword is not a link: {reference}"));
+    assert!(!reference.contains("class=\"tooltip-word\">klabajra</span>"));
+    previous = reference_head;
+    for component in &card.components {
+        let at = anchor_open_with(reference, "tooltip-word", &component.card.href).unwrap_or_else(
+            || {
+                panic!(
+                    "{} headword is not a link: {reference}",
+                    component.card.word
+                )
+            },
+        );
+        assert!(previous < at, "{}", component.card.word);
+        previous = at;
+    }
+    assert_no_nested_activators(&html);
 }
 
 #[test]
@@ -206,12 +230,14 @@ fn hover_card_text_word_refs_are_anchors_when_the_headword_is_not() {
     let hover = &html[hover_start..reference_start];
     let reference = &html[reference_start..];
 
+    let source = dictionary_tooltip_for_word("", "a'a").expect("a'a card");
+    let display_word = source.display_word.replace('\'', "&#39;");
     assert!(
-        hover.contains("class=\"tooltip-word\">"),
+        hover.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
         "the headword stays plain text: {hover}"
     );
     assert!(
-        !hover.contains("<a class=\"tooltip-word\""),
+        anchor_open_with(hover, "tooltip-word", &source.href).is_none(),
         "the headword is not a link: {hover}"
     );
     assert!(
@@ -224,8 +250,12 @@ fn hover_card_text_word_refs_are_anchors_when_the_headword_is_not() {
     assert!(!hover.contains("data-href"), "{hover}");
 
     assert!(
-        !reference.contains("<a class=\"tooltip-word\""),
-        "{reference}"
+        anchor_open_with(reference, "tooltip-word", &source.href).is_some(),
+        "the reference headword is a link: {reference}"
+    );
+    assert!(
+        !reference.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the reference headword is not plain text: {reference}"
     );
     assert!(reference.contains("href=\"/vlacku/jundi\""), "{reference}");
     assert!(reference.contains("href=\"/vlacku/rivbi\""), "{reference}");
@@ -247,4 +277,320 @@ fn dictionary_copy_blocks_have_no_whole_block_titles() {
     assert!(!html.contains("title=\"Morphology\""), "{html}");
     assert!(!html.contains("title=\"Etymology\""), "{html}");
     assert!(!html.contains("Dictionary notes"), "{html}");
+}
+
+#[invariant(true)]
+#[invariant(::CardLinkPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum CardLinkRoute {
+    #[route("/")]
+    CardLinkPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CardLinkApp() -> Element {
+    rsx! { Router::<CardLinkRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CardLinkPage() -> Element {
+    let jbobau = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let tavlyzdani = dictionary_tooltip_for_word("", "tavlyzdani").expect("tavlyzdani");
+    let xamgu = dictionary_tooltip_for_word("", "xamgu").expect("xamgu");
+    let reference = new!(ReferenceTooltip {
+        card: Some(xamgu),
+        missing_word: None,
+        highlighted_places: Vec::new(),
+        definition: Vec::new(),
+        notes: Vec::new(),
+        rows: Vec::new(),
+    });
+    let missing_reference = new!(ReferenceTooltip {
+        card: None,
+        missing_word: Some("klama".to_owned()),
+        highlighted_places: Vec::new(),
+        definition: Vec::new(),
+        notes: Vec::new(),
+        rows: Vec::new(),
+    });
+    let request = GentufaWebRequest {
+        text: "mi klama".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("mi klama parses");
+    };
+    let hover = use_signal(ReferenceHoverState::default);
+    let tooltip_open = use_signal(|| None);
+    let activity = use_signal(AsyncActivityState::default);
+    let export_task = use_signal(|| None);
+    let page_find = PageFindContext::new(
+        &build_page_find_index("", &[]),
+        &PageFindRouteState::default(),
+    );
+    rsx! {
+        div { id: "jbobau-link-trigger",
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::LinkToHeadword, "", GentufaScript::Latin) }
+        }
+        div { id: "jbobau-other-trigger",
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::NotALink, "", GentufaScript::Latin) }
+        }
+        div { id: "tavlyzdani",
+            { render_dictionary_tooltip(&tavlyzdani, TooltipHeadwordTrigger::LinkToHeadword, "", GentufaScript::Latin) }
+        }
+        div { id: "reference-xamgu",
+            { render_reference_tooltip(&reference, "", GentufaScript::Latin) }
+        }
+        div { id: "reference-missing",
+            { render_reference_tooltip(&missing_reference, "", GentufaScript::Latin) }
+        }
+        div { id: "block-title",
+            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, tooltip_open, activity, export_task, &page_find) }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn jbobau_decomposition_chips_are_links() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let slice = slice_between(
+        &html,
+        "id=\"jbobau-link-trigger\"",
+        "id=\"jbobau-other-trigger\"",
+    );
+    let words = card
+        .decomposition
+        .iter()
+        .flat_map(|piece| piece.sources.iter().map(|source| source.word.as_str()))
+        .collect::<Vec<_>>();
+    assert!(words.contains(&"lojbo"), "{words:?}");
+    assert!(words.contains(&"bangu"), "{words:?}");
+    for piece in &card.decomposition {
+        for source in &piece.sources {
+            assert!(
+                anchor_open_with(&slice, "tooltip-rafsi-piece", &source.href).is_some()
+                    || anchor_open_with(&slice, "tooltip-rafsi-source", &source.href).is_some(),
+                "{} is not a chip link: {slice}",
+                source.word
+            );
+        }
+    }
+    assert!(
+        slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            card.display_word
+        )),
+        "the top headword stays plain under a link trigger: {slice}"
+    );
+    assert!(anchor_open_with(&slice, "tooltip-word", &card.href).is_none());
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn top_headword_is_a_link_when_the_trigger_is_not() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let slice = slice_between(&html, "id=\"jbobau-other-trigger\"", "id=\"tavlyzdani\"");
+    assert!(
+        anchor_open_with(&slice, "tooltip-word", &card.href).is_some(),
+        "{slice}"
+    );
+    assert!(!slice.contains(&format!(
+        "class=\"tooltip-word\">{}</span>",
+        card.display_word
+    )));
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn tavlyzdani_component_headwords_are_links() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "tavlyzdani").expect("tavlyzdani");
+    let words = card
+        .components
+        .iter()
+        .map(|component| component.card.word.as_str())
+        .collect::<Vec<_>>();
+    assert!(words.contains(&"tavla"), "{words:?}");
+    assert!(words.contains(&"zdani"), "{words:?}");
+    let slice = slice_between(&html, "id=\"tavlyzdani\"", "id=\"reference-xamgu\"");
+    assert!(
+        slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            card.display_word
+        )),
+        "the top headword stays plain: {slice}"
+    );
+    for component in &card.components {
+        assert!(
+            anchor_open_with(&slice, "tooltip-word", &component.card.href).is_some(),
+            "{} is not a link: {slice}",
+            component.card.word
+        );
+    }
+    for piece in &card.decomposition {
+        for source in &piece.sources {
+            assert!(
+                anchor_open_with(&slice, "tooltip-rafsi-piece", &source.href).is_some()
+                    || anchor_open_with(&slice, "tooltip-rafsi-source", &source.href).is_some(),
+                "{} chip is not a link: {slice}",
+                source.word
+            );
+        }
+    }
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_card_headword_is_a_link() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "xamgu").expect("xamgu");
+    let slice = slice_between(&html, "id=\"reference-xamgu\"", "id=\"reference-missing\"");
+    assert!(
+        anchor_open_with(&slice, "tooltip-word", &card.href).is_some(),
+        "{slice}"
+    );
+    assert!(!slice.contains(&format!(
+        "class=\"tooltip-word\">{}</span>",
+        card.display_word
+    )));
+    let missing = slice_between(&html, "id=\"reference-missing\"", "id=\"block-title\"");
+    assert!(
+        anchor_open_with(missing, "tooltip-word", "/vlacku/klama").is_some(),
+        "{missing}"
+    );
+    assert_no_nested_activators(&html);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_block_title_does_not_cover_the_card() {
+    let html = card_link_html();
+    let slice = &html[html.find("id=\"block-title\"").expect("block title")..];
+    let mut hosts = 0;
+    let mut search_from = 0;
+    while let Some(rel) = slice[search_from..].find("block-label-tooltip dictionary-tooltip-host") {
+        let at = search_from + rel;
+        let tag_start = slice[..at].rfind('<').expect("host tag");
+        let tag_end = slice[at..].find('>').expect("host tag end") + at;
+        let open = &slice[tag_start..=tag_end];
+        assert!(
+            !open.contains("title="),
+            "the host carries the title: {open}"
+        );
+        let link_rel = slice[tag_end..]
+            .find("block-label-link")
+            .expect("label link");
+        let link_at = tag_end + link_rel;
+        let link_tag_start = slice[..link_at].rfind('<').expect("link tag");
+        let link_tag_end = slice[link_at..].find('>').expect("link tag end") + link_at;
+        let link_open = &slice[link_tag_start..=link_tag_end];
+        assert!(
+            link_open.contains("title="),
+            "the label link has no title: {link_open}"
+        );
+        let link_close = slice[link_tag_end..].find("</a>").expect("link close") + link_tag_end;
+        let tooltip_at = slice[tag_end..]
+            .find("rich-dictionary-tooltip")
+            .expect("card")
+            + tag_end;
+        assert!(
+            link_close < tooltip_at,
+            "the card sits inside the titled link"
+        );
+        hosts += 1;
+        search_from = tag_end;
+    }
+    assert!(hosts > 0, "no block label host in {slice}");
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn card_link_html() -> String {
+    let mut dom = VirtualDom::new(CardLinkApp);
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
+}
+
+#[requires(html.contains(start) && html.contains(end))]
+#[ensures(ret.starts_with(start))]
+fn slice_between<'a>(html: &'a str, start: &str, end: &str) -> &'a str {
+    let from = html
+        .find(start)
+        .unwrap_or_else(|| panic!("missing {start}"));
+    let to = html[from + start.len()..]
+        .find(end)
+        .unwrap_or_else(|| panic!("missing {end}"))
+        + from
+        + start.len();
+    &html[from..to]
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn anchor_open_with(html: &str, class_name: &str, href: &str) -> Option<usize> {
+    let class_attr = format!("class=\"{class_name}\"");
+    let href_attr = format!("href=\"{href}\"");
+    let mut offset = 0;
+    while let Some(rel) = html[offset..].find("<a ") {
+        let at = offset + rel;
+        let end = html[at..].find('>')? + at;
+        let open = &html[at..=end];
+        if open.contains(&class_attr) && open.contains(&href_attr) {
+            return Some(at);
+        }
+        offset = end + 1;
+    }
+    None
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_no_nested_activators(html: &str) {
+    let mut link_depth = 0_i32;
+    let mut button_depth = 0_i32;
+    let mut offset = 0;
+    while let Some(rel) = html[offset..].find('<') {
+        let at = offset + rel;
+        let rest = &html[at..];
+        if rest.starts_with("</a>") {
+            link_depth -= 1;
+            assert!(link_depth >= 0, "extra link close");
+            offset = at + 4;
+            continue;
+        }
+        if rest.starts_with("</button>") {
+            button_depth -= 1;
+            assert!(button_depth >= 0, "extra button close");
+            offset = at + 9;
+            continue;
+        }
+        if rest.starts_with("<a ") || rest.starts_with("<a>") {
+            assert_eq!(link_depth, 0, "a link sits inside a link at {at}");
+            assert_eq!(button_depth, 0, "a link sits inside a button at {at}");
+            link_depth += 1;
+        } else if rest.starts_with("<button ") || rest.starts_with("<button>") {
+            assert_eq!(link_depth, 0, "a button sits inside a link at {at}");
+            assert_eq!(button_depth, 0, "a button sits inside a button at {at}");
+            button_depth += 1;
+        }
+        offset = at + 1;
+    }
+    assert_eq!(link_depth, 0);
+    assert_eq!(button_depth, 0);
 }

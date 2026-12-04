@@ -1546,7 +1546,7 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
         let mut dom = VirtualDom::new(|| {
             let card = consume_context::<DictionaryTooltipCard>();
             let script = consume_context::<GentufaScript>();
-            render_dictionary_tooltip_card(&card, false, "", script, "rich-dictionary-tooltip")
+            render_dictionary_tooltip_card(&card, true, "", script, "rich-dictionary-tooltip")
         })
         .with_root_context(card.clone())
         .with_root_context(script);
@@ -2961,6 +2961,10 @@ fn dictionary_prose_blocks_keep_the_text_cursor() {
     assert_eq!(css.matches("cursor: help").count(), 2);
     assert!(gloss.contains("cursor: help;"));
     assert!(meta.contains("cursor: help;"));
+    let chip_link = css_rule(css, ".rich-dictionary-tooltip a.tooltip-rafsi-piece,");
+    assert!(chip_link.contains("a.tooltip-rafsi-source"));
+    assert!(chip_link.contains("a.tooltip-word"));
+    assert!(chip_link.contains("cursor: pointer;"));
 }
 
 #[test]

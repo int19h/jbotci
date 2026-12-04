@@ -2880,6 +2880,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the composition page-find test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",
+        "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:CardLinkRoute::CardLinkPage",
+        "the card-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:CopyBlockRoute::CopyBlockPage",
         "the dictionary copy DOM test router has one payload-free page and no route parameters to constrain",
     ),

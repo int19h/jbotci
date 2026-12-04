@@ -2244,7 +2244,7 @@ fn render_cll_link_with_child(
                     },
                     {child}
                 }
-                { render_dictionary_tooltip(&card, false, base_path, script) }
+                { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
             }
         },
         (Some(card), None) => rsx! {
@@ -2254,7 +2254,7 @@ fn render_cll_link_with_child(
                     href: "{href}",
                     {child}
                 }
-                { render_dictionary_tooltip(&card, false, base_path, script) }
+                { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
             }
         },
         (None, Some((route, click_route, pending_scroll))) => rsx! {
@@ -2703,7 +2703,7 @@ pub(super) fn render_cll_ebnf_elidable(
                             }
                         }
                     }
-                    { render_dictionary_tooltip(card, false, base_path, script) }
+                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
                 }
             }
         } else {
@@ -2797,7 +2797,7 @@ pub(super) fn render_cll_ebnf_link(
                     } else {
                         a { class: "{class_name}", href: "{href}", { render_page_find_text(page_find, body) } }
                     }
-                    { render_dictionary_tooltip(card, false, base_path, script) }
+                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
                 }
             }
         } else {
