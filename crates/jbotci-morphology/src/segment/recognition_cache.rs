@@ -7,7 +7,7 @@
 //! its result. The tables do not record an in-progress mark. `get` returns
 //! `None` both before the body runs and while the body is still running.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -338,10 +338,12 @@ pub(super) struct LujvoPartRangeMemo {
 ///
 /// The bounds count work. They are not a cutoff. Every key still returns the
 /// body's own answer.
+#[invariant(nucleus_index.get().is_none_or(|index: &Rc<super::NucleusIndex>| index.len() == *char_count))]
 #[invariant(*char_count < usize::MAX)]
 #[derive(Debug)]
 pub(crate) struct MorphologyRecognitionCache {
     pub(crate) char_count: usize,
+    nucleus_index: OnceCell<Rc<super::NucleusIndex>>,
     /// Drop hook for the test slot counter.
     ///
     /// The cache wrapper cannot implement `Drop`. Its invariant generates
@@ -395,6 +397,16 @@ pub(crate) struct MorphologyRecognitionCache {
 }
 
 impl MorphologyRecognitionCache {
+    #[requires(chars.len() == self.char_count)]
+    #[ensures(ret.len() == chars.len())]
+    pub(crate) fn indexed_nuclei(&self, chars: &[char]) -> Rc<super::NucleusIndex> {
+        // Every recognizer in this cache uses the same region of letters.
+        Rc::clone(
+            self.nucleus_index
+                .get_or_init(|| Rc::new(super::NucleusIndex::new(chars))),
+        )
+    }
+
     #[requires(char_count < usize::MAX)]
     #[ensures(ret.char_count == char_count)]
     #[ensures(!ret.is_cancelled())]
@@ -409,6 +421,7 @@ impl MorphologyRecognitionCache {
     pub(crate) fn with_cancellation(char_count: usize, cancellation: CancellationToken) -> Self {
         let cache = new!(MorphologyRecognitionCache {
             char_count: char_count,
+            nucleus_index: OnceCell::new(),
             accounted: CacheSlotAccount::new(),
             cancellation: cancellation,
             lujvo_from: RefCell::new(HashMap::new()),
