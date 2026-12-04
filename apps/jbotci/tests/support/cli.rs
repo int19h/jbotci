@@ -1168,13 +1168,6 @@ fn parses_trace_options_and_aliases() {
     assert_eq!(trace.level, TraceLevel::Detailed);
     assert!(trace.filter.is_none());
     assert_eq!(input.text, vec!["coi".to_owned()]);
-
-    assert_eq!(
-        Cli::try_parse_from(["jbotci", "gentufa", "--trace=5", "mi klama"])
-            .expect_err("invalid trace level")
-            .kind(),
-        ErrorKind::ValueValidation
-    );
 }
 
 #[test]
@@ -1196,7 +1189,75 @@ fn empty_trace_value_is_an_argument_error() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn trace_filters_keep_level_three_for_nested_detail() {
+fn malformed_trace_specs_are_argument_errors() {
+    // `Some(level)` is the level text that must fail. `None` is a bad specification.
+    // A bare word such as `sumti` is a filter name, so a non-digit level is the text
+    // after `:`, or a bare sign that reaches the level parser.
+    let rows: &[(&str, Option<&str>)] = &[
+        ("+3", Some("+3")),
+        ("sumti:+3", Some("+3")),
+        ("-3", Some("-3")),
+        ("sumti:-3", Some("-3")),
+        ("-1", Some("-1")),
+        ("sumti:-1", Some("-1")),
+        ("0", Some("0")),
+        ("sumti:0", Some("0")),
+        ("5", Some("5")),
+        ("sumti:5", Some("5")),
+        ("256", Some("256")),
+        ("sumti:256", Some("256")),
+        ("100000000000000000000", Some("100000000000000000000")),
+        ("sumti:100000000000000000000", Some("100000000000000000000")),
+        ("+", Some("+")),
+        ("sumti:+", Some("+")),
+        ("-", Some("-")),
+        ("sumti:-", Some("-")),
+        ("sumti:a", Some("a")),
+        ("5:6:7", Some("6:7")),
+        ("sumti:3:4", Some("3:4")),
+        ("", None),
+        (":", None),
+        (":3", None),
+        ("sumti:", None),
+    ];
+    for (spec, level) in rows {
+        let flag = format!("--trace={spec}");
+        let error =
+            Cli::try_parse_from(["jbotci", "gentufa", flag.as_str(), "mi klama"]).expect_err(spec);
+        assert_eq!(error.kind(), ErrorKind::ValueValidation, "{spec}: {error}");
+        assert_eq!(error.exit_code(), 2, "{spec}: {error}");
+        let message = error.to_string();
+        assert!(
+            !message.contains("unavailable") && !message.contains("trace filter"),
+            "{spec}: {message}"
+        );
+        match level {
+            Some(level) => {
+                let expected = format!("invalid trace level `{level}`. Use a level from 1 to 4");
+                assert!(message.contains(&expected), "{spec}: {message}");
+            }
+            None => {
+                assert!(
+                    message.contains("invalid trace specification"),
+                    "{spec}: {message}"
+                );
+                if spec.is_empty() {
+                    assert!(message.contains("empty value"), "{spec}: {message}");
+                } else {
+                    assert!(
+                        message.contains(&format!("invalid trace specification `{spec}`")),
+                        "{spec}: {message}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn named_trace_specs_parse_with_default_level_three() {
     use jbotci_diagnostics::TraceEntryPoint::{RecoveredMorphology, Syntax};
 
     for filter in jbotci_syntax::SYNTAX_TRACE_FILTERS
@@ -1274,7 +1335,7 @@ fn gentufa_trace_help_explains_attempt_selection() {
             "A bare --trace traces at level 1.",
             "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
             "Use --trace-list to list filters for the selected phase.",
-            "Each report describes one parse attempt.",
+            "Each report describes one parse attempt. Reports are never merged.",
             "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
             "The syntax report can come from the strict parse, a retry, or a recovery trial.",
             "For the full rules, see SyntaxRecoveryParseAttempt in the Rust API source.",
@@ -1299,12 +1360,14 @@ fn vlasei_trace_help_explains_attempt_selection() {
         &help,
         &[
             "Use --trace=N to set a level or --trace=NAME[:N] to select a filter.",
-            "Each report describes one parse attempt.",
+            "Each report describes one parse attempt. Reports are never merged.",
             "If strict segmentation and dialect application succeed, the strict attempt supplies the report.",
             "If either step fails without interruption, a new segmentation attempt with recovery supplies the report.",
             "If parsing stops on cancellation, the CLI exits without writing a trace.",
         ],
     );
+    assert!(!help.contains("SyntaxRecoveryParseAttempt"), "{help}");
+    assert!(!help.contains("syntax report"), "{help}");
 }
 
 #[test]
@@ -1522,6 +1585,10 @@ fn trace_context_flags_require_trace_or_trace_list() {
         (
             ["jbotci", "gentufa", "--trace-limit", "3", "coi"].as_slice(),
             "`--trace-limit` requires `--trace`",
+        ),
+        (
+            ["jbotci", "gentufa", "--trace", "--trace-limit", "0", "coi"].as_slice(),
+            "--trace-limit must be greater than 0",
         ),
         (
             list_with_filter.as_slice(),

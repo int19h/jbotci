@@ -289,7 +289,7 @@ pub(super) fn run_cli_command_with_tool_context<WOut: Write, WErr: Write>(
             let diagnostic_detail = cli_diagnostic_detail(input.detailed_errors);
             let trace = input.trace_config()?;
             if input.trace_list {
-                write_trace_filter_list(stdout, CliTraceCommand::Gentufa, trace.phase)?;
+                trace.write_filter_list(stdout)?;
                 return Ok(CliStatus::Success);
             }
             run_gentufa(

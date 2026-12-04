@@ -19,10 +19,10 @@ pub(crate) fn run_vlasei<WOut: Write, WErr: Write>(
     let trace = input.trace_config()?;
     validate_vlasei_options(&input, glyphs)?;
     if input.trace_list {
-        write_trace_filter_list(stdout, CliTraceCommand::Vlasei, trace.phase)?;
+        trace.write_filter_list(stdout)?;
         return Ok(CliStatus::Success);
     }
-    let morphology_trace_options = trace_options(input.trace.as_ref(), trace);
+    let morphology_trace_options = trace.into_options();
     let source_label = input_source_label(input.file.as_ref(), input.text.is_empty());
     let text = input.read_text_with_stdin(stdin_text)?;
     let dialect = input.dialect_definition()?;

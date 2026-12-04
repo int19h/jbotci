@@ -18,9 +18,9 @@ use super::{
         empty as parser_empty,
     },
     tokens::{
-        ExperimentalCmavoContext, cmevla_word, is_brivla_relation_word, is_cmevla_word,
-        is_koha_argument, is_letter_word, is_relation_word, token_matching,
-        token_matching_with_experimental_context,
+        ExperimentalCmavoContext, TANRU_UNIT_RELATION_WORD_CATEGORIES, cmavo_trace_label,
+        is_brivla_relation_word, is_cmevla_word, is_koha_argument, is_letter_word,
+        is_relation_word, token_matching, token_matching_with_experimental_context,
     },
 };
 use crate::{
@@ -2754,7 +2754,7 @@ fn word_category_experimental_context(category: SyntaxWordCategory) -> Experimen
 pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token> {
     token_matching(
         "quote marker",
-        marker.canonical_text(),
+        cmavo_trace_label(marker),
         vec![new!(SyntaxExpectedToken::Cmavo(marker))],
         move |token, _state| token.quote_marker_cmavo() == Some(marker),
     )
@@ -2763,15 +2763,20 @@ pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
+    let [selbri_word, cmevla] = TANRU_UNIT_RELATION_WORD_CATEGORIES;
     let brivla = token_matching(
-        SyntaxWordCategory::SelbriWord.display_name(),
-        SyntaxWordCategory::SelbriWord.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(
-            SyntaxWordCategory::SelbriWord,
-        ))],
+        selbri_word.display_name(),
+        selbri_word.trace_label(),
+        vec![new!(SyntaxExpectedToken::WordCategory(selbri_word))],
         move |token, _state| is_brivla_relation_word(token),
     );
-    let cbm_cmevla = cmevla_word().map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
+    let cbm_cmevla = token_matching(
+        cmevla.display_name(),
+        cmevla.trace_label(),
+        vec![new!(SyntaxExpectedToken::WordCategory(cmevla))],
+        move |token, _state| is_cmevla_word(token),
+    )
+    .map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
         extra.state().warn(
             ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord,
             &word,
