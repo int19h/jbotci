@@ -194,7 +194,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥731) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥731) {
     SelbriSimpleBridiTail @[3‥48) {
@@ -202,7 +204,9 @@ Text @[1‥731) {
         first_selbri: Gismu @[3‥8) "kláma",
         additional_selbri: [
           OrdinalTanruUnit @[9‥14) {
-            number: Cmavo @[9‥11) "pa",
+            number: NumberWords @[9‥11) {
+              first_number: Cmavo @[9‥11) "pa",
+            },
             moi: Cmavo @[11‥14) "moĭ",
           },
         ],
@@ -374,7 +378,9 @@ Text @[1‥731) {
                         SelbriSimpleBridiTail @[224‥255) {
                           selbri: TanruSelbri @[224‥235) {
                             first_selbri: OrdinalTanruUnit @[224‥229) {
-                              number: Cmavo @[224‥226) "re",
+                              number: NumberWords @[224‥226) {
+                                first_number: Cmavo @[224‥226) "re",
+                              },
                               moi: Cmavo @[226‥229) "meĭ",
                             },
                             additional_selbri: [
@@ -383,7 +389,9 @@ Text @[1‥731) {
                           },
                           terms: [
                             TaggedSumtiTerm @[236‥255) {
-                              tense_modal: Cmavo @[236‥240) "du'i",
+                              tense_modal: ModalTense @[236‥240) {
+                                bai: Cmavo @[236‥240) "du'i",
+                              },
                               sumti: LaheSumti @[241‥255) {
                                 lahe: Cmavo @[241‥245) "tu'a",
                                 DescriptorWithGadriSumti @[246‥255) {
@@ -476,7 +484,9 @@ Text @[1‥731) {
                 additional_selbri: [
                   Gismu @[344‥349) "jgári",
                   OrdinalTanruUnit @[350‥355) {
-                    number: Cmavo @[350‥352) "re",
+                    number: NumberWords @[350‥352) {
+                      first_number: Cmavo @[350‥352) "re",
+                    },
                     moi: Cmavo @[352‥355) "meĭ",
                   },
                 ],
@@ -491,7 +501,9 @@ Text @[1‥731) {
           leading_terms: [
             QuantifiedSumti @[358‥366) {
               quantifier: PaRunQuantifier @[358‥363) {
-                number: Cmavo @[358‥360) "ro",
+                number: NumberWords @[358‥360) {
+                  first_number: Cmavo @[358‥360) "ro",
+                },
                 boi: Cmavo @[360‥363) "boĭ",
               },
               inner_sumti: Cmavo @[364‥366) "py",
@@ -540,7 +552,9 @@ Text @[1‥731) {
           leading_terms: [
             QuantifiedSumti @[409‥419) {
               quantifier: PaRunQuantifier @[409‥416) {
-                number: Cmavo @[409‥413) "so'e",
+                number: NumberWords @[409‥413) {
+                  first_number: Cmavo @[409‥413) "so'e",
+                },
                 boi: Cmavo @[413‥416) "boĭ",
               },
               inner_sumti: Cmavo @[417‥419) "vy",
@@ -629,7 +643,9 @@ Text @[1‥731) {
               },
               terms: [
                 DescriptorWithoutGadriSumti @[534‥545) {
-                  quantifier: Cmavo @[534‥536) "ro",
+                  quantifier: NumberWords @[534‥536) {
+                    first_number: Cmavo @[534‥536) "ro",
+                  },
                   TanruUnitAtom @[537‥545) {
                     conversions: [
                       Cmavo @[537‥539) "se",
@@ -643,7 +659,9 @@ Text @[1‥731) {
             SelbriSimpleBridiTail @[551‥585) {
               selbri: TaggedSelbri @[551‥561) {
                 tense_modal: [
-                  Cmavo @[551‥555) "zo'a",
+                  FahaSpaceOffsetTense @[551‥555) {
+                    faha: Cmavo @[551‥555) "zo'a",
+                  },
                 ],
                 inner_selbri: Gismu @[556‥561) "kláma",
               },
@@ -745,7 +763,9 @@ Text @[1‥731) {
         i: Cmavo @[675‥676) "i",
         SelbriSimpleBridiTail @[677‥731) {
           selbri: OrdinalTanruUnit @[677‥682) {
-            number: Cmavo @[677‥679) "ro",
+            number: NumberWords @[677‥679) {
+              first_number: Cmavo @[677‥679) "ro",
+            },
             moi: Cmavo @[679‥682) "moĭ",
           },
           terms: [
@@ -779,7 +799,9 @@ Text @[1‥731) {
                           first_selbri: Lujvo @[719‥725) "nóltru",
                           additional_selbri: [
                             OrdinalTanruUnit @[726‥731) {
-                              number: Cmavo @[726‥728) "re",
+                              number: NumberWords @[726‥728) {
+                                first_number: Cmavo @[726‥728) "re",
+                              },
                               moi: Cmavo @[728‥731) "meĭ",
                             },
                           ],

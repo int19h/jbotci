@@ -44,14 +44,18 @@ BridiWithLeadingTerms @[0‥22) {
   bridi_tail: SelbriSimpleBridiTail @[3‥22) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "zútse",
     },
     terms: [
       Cmavo @[12‥14) "tu",
       TaggedSumtiTerm @[15‥22) {
-        tense_modal: Cmavo @[15‥19) "ze'a",
+        tense_modal: ZehaTimeIntervalTense @[15‥19) {
+          zeha: Cmavo @[15‥19) "ze'a",
+        },
         sumti: Cmavo @[20‥22) "ma",
       },
     ],

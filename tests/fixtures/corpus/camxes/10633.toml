@@ -37,9 +37,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥30) {
   leading_i_statements: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥1) "i",
-      indicator: Cmavo @[2‥6) "li'a",
+    LeadingIStatement @[0‥6) {
+      i: WithIndicator @[0‥6) {
+        Cmavo @[0‥1) "i",
+        indicator: Cmavo @[2‥6) "li'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥30) {

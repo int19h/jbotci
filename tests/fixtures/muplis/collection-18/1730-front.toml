@@ -42,9 +42,11 @@ brackets = "([.i xu] [ra {kákne (le [ka {zgípli (lo'e pípno)}])}])"
 tree = """
 Text @[1‥38) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥38) {

@@ -106,7 +106,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥328) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥328) {
     BridiWithLeadingTerms @[3‥56) {
@@ -194,7 +196,9 @@ Text @[1‥328) {
         BridiWithLeadingTerms @[97‥137) {
           leading_terms: [
             DescriptorWithoutGadriSumti @[97‥110) {
-              quantifier: Cmavo @[97‥99) "ci",
+              quantifier: NumberWords @[97‥99) {
+                first_number: Cmavo @[97‥99) "ci",
+              },
               Lujvo @[100‥110) "purdykúrji",
             },
           ],
@@ -287,7 +291,9 @@ Text @[1‥328) {
             },
             TaggedSumtiTerm @[224‥243) {
               tense_modal: [
-                Cmavo @[224‥226) "ca",
+                PuTimeOffsetTense @[224‥226) {
+                  pu: Cmavo @[224‥226) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[227‥243) {
                 description: Cmavo @[227‥229) "le",
@@ -297,7 +303,9 @@ Text @[1‥328) {
                     nu: Cmavo @[230‥232) "nu",
                     subbridi: TaggedSelbri @[233‥243) {
                       tense_modal: [
-                        Cmavo @[233‥237) "ba'o",
+                        ZahoIntervalPropertyTense @[233‥237) {
+                          zaho: Cmavo @[233‥237) "ba'o",
+                        },
                       ],
                       inner_selbri: Gismu @[238‥243) "kláma",
                     },
@@ -319,7 +327,9 @@ Text @[1‥328) {
                     subbridi: BridiWithLeadingTerms @[259‥328) {
                       leading_terms: [
                         DescriptorWithOuterQuantifierSumti @[259‥275) {
-                          outer_quantifier: Cmavo @[259‥261) "pa",
+                          outer_quantifier: NumberWords @[259‥261) {
+                            first_number: Cmavo @[259‥261) "pa",
+                          },
                           description: Cmavo @[262‥264) "le",
                           tail: DescriptionTail @[265‥275) {
                             leading_tail_elements: LeadingDescriptionTailElements {},
@@ -339,9 +349,11 @@ Text @[1‥328) {
                             free_modifiers: [
                               VocativeFreeModifier @[292‥299) {
                                 vocative_markers: Cmavo @[292‥295) "doĭ",
-                                sumti: [
-                                  Cmevla @[296‥299) "mum",
-                                ],
+                                sumti: CmevlaVocativeSumti @[296‥299) {
+                                  names: [
+                                    Cmevla @[296‥299) "mum",
+                                  ],
+                                },
                               },
                             ],
                             text: BridiWithLeadingTerms @[300‥323) {

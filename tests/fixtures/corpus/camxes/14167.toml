@@ -63,14 +63,18 @@ BridiWithLeadingTerms @[0‥57) {
               ParentheticalText @[30‥57) {
                 to: Cmavo @[30‥32) "to",
                 text: TaggedSumtiTerm @[33‥53) {
-                  tense_modal: Cmavo @[33‥36) "taĭ",
+                  tense_modal: ModalTense @[33‥36) {
+                    bai: Cmavo @[33‥36) "taĭ",
+                  },
                   sumti: DescriptorWithGadriSumti @[37‥53) {
                     description: Cmavo @[37‥39) "le",
                     tail: DescriptionTail @[40‥53) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: TaggedSelbri @[40‥53) {
                         tense_modal: [
-                          Cmavo @[40‥42) "ca",
+                          PuTimeOffsetTense @[40‥42) {
+                            pu: Cmavo @[40‥42) "ca",
+                          },
                         ],
                         inner_selbri: WithIndicator @[43‥53) {
                           Gismu @[43‥48) "tcíni",

@@ -45,13 +45,17 @@ brackets = "(.i [{(ro da) (poĭ [{(le bi'u naĭ) fétsi} {pu zúkte}])} cu sívn
 tree = """
 Text @[1‥48) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥48) {
     leading_terms: [
       SimpleSumti @[3‥39) {
         base_sumti: QuantifiedSumti @[3‥8) {
-          quantifier: Cmavo @[3‥5) "ro",
+          quantifier: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "ro",
+          },
           inner_sumti: Cmavo @[6‥8) "da",
         },
         relative_clauses: RestrictiveBridiRelativeClause @[9‥39) {
@@ -72,7 +76,9 @@ Text @[1‥48) {
             ],
             bridi_tail: TaggedSelbri @[31‥39) {
               tense_modal: [
-                Cmavo @[31‥33) "pu",
+                PuTimeOffsetTense @[31‥33) {
+                  pu: Cmavo @[31‥33) "pu",
+                },
               ],
               inner_selbri: Gismu @[34‥39) "zúkte",
             },

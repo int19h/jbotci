@@ -40,24 +40,32 @@ brackets = "(.a'i [{mi (ca [ro cérni])} {co'a cíkna}])"
 tree = """
 Text @[1‥30) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'i",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'i",
+    },
   ],
   BridiWithLeadingTerms @[5‥30) {
     leading_terms: [
       Cmavo @[5‥7) "mi",
       TaggedSumtiTerm @[8‥19) {
         tense_modal: [
-          Cmavo @[8‥10) "ca",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ca",
+          },
         ],
         sumti: DescriptorWithoutGadriSumti @[11‥19) {
-          quantifier: Cmavo @[11‥13) "ro",
+          quantifier: NumberWords @[11‥13) {
+            first_number: Cmavo @[11‥13) "ro",
+          },
           Gismu @[14‥19) "cérni",
         },
       },
     ],
     bridi_tail: TaggedSelbri @[20‥30) {
       tense_modal: [
-        Cmavo @[20‥24) "co'a",
+        ZahoIntervalPropertyTense @[20‥24) {
+          zaho: Cmavo @[20‥24) "co'a",
+        },
       ],
       inner_selbri: Gismu @[25‥30) "cíkna",
     },

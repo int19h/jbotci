@@ -51,7 +51,9 @@ Text @[0‥50) {
     },
   ],
   leading_i_statements: [
-    Cmavo @[13‥14) "i",
+    LeadingIStatement @[13‥14) {
+      i: Cmavo @[13‥14) "i",
+    },
   ],
   ParagraphStatementSequence @[15‥50) {
     BridiWithLeadingTerms @[15‥35) {
@@ -71,7 +73,9 @@ Text @[0‥50) {
       ],
       bridi_tail: TaggedSelbri @[27‥35) {
         tense_modal: [
-          Cmavo @[27‥29) "pu",
+          PuTimeOffsetTense @[27‥29) {
+            pu: Cmavo @[27‥29) "pu",
+          },
         ],
         inner_selbri: Gismu @[30‥35) "sréra",
       },

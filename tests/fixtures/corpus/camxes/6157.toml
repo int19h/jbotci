@@ -39,10 +39,14 @@ TermsFragment @[0‥28) {
   Cmavo @[0‥2) "mi",
   TaggedSumtiTerm @[3‥28) {
     tense_modal: [
-      Cmavo @[3‥5) "pu",
+      PuTimeOffsetTense @[3‥5) {
+        pu: Cmavo @[3‥5) "pu",
+      },
     ],
     sumti: DescriptorWithoutGadriSumti @[5‥28) {
-      quantifier: Cmavo @[5‥7) "no",
+      quantifier: NumberWords @[5‥7) {
+        first_number: Cmavo @[5‥7) "no",
+      },
       AbstractionTanruUnit @[7‥28) {
         nu: Cmavo @[7‥9) "ni",
         subbridi: SelbriSimpleBridiTail @[10‥28) {

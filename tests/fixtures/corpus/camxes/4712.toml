@@ -41,30 +41,44 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥37) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥37) {
-    Cmavo @[3‥5) "pa",
+    NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     following: [
       ParagraphStatement @[7‥11) {
         i: Cmavo @[7‥8) "i",
-        Cmavo @[9‥11) "re",
+        NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "re",
+        },
       },
       ParagraphStatement @[13‥17) {
         i: Cmavo @[13‥14) "i",
-        Cmavo @[15‥17) "ci",
+        NumberWords @[15‥17) {
+          first_number: Cmavo @[15‥17) "ci",
+        },
       },
       ParagraphStatement @[19‥23) {
         i: Cmavo @[19‥20) "i",
-        Cmavo @[21‥23) "vo",
+        NumberWords @[21‥23) {
+          first_number: Cmavo @[21‥23) "vo",
+        },
       },
       ParagraphStatement @[25‥29) {
         i: Cmavo @[25‥26) "i",
-        Cmavo @[27‥29) "mu",
+        NumberWords @[27‥29) {
+          first_number: Cmavo @[27‥29) "mu",
+        },
       },
-      WithIndicator @[31‥37) {
-        Cmavo @[31‥32) "i",
-        indicator: Cmavo @[33‥37) "zo'o",
+      ParagraphStatement @[31‥37) {
+        i: WithIndicator @[31‥37) {
+          Cmavo @[31‥32) "i",
+          indicator: Cmavo @[33‥37) "zo'o",
+        },
       },
     ],
   },

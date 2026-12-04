@@ -56,15 +56,19 @@ Paragraph @[0‥37) {
       },
       terms: [
         QuantifiedSumti @[21‥37) {
-          quantifier: Cmavo @[21‥23) "xo",
+          quantifier: NumberWords @[21‥23) {
+            first_number: Cmavo @[21‥23) "xo",
+          },
           inner_sumti: ProSumti @[24‥37) {
             Cmavo @[24‥26) "da",
             free_modifiers: [
               VocativeFreeModifier @[27‥37) {
                 vocative_markers: Cmavo @[27‥30) "doĭ",
-                sumti: [
-                  Cmevla @[31‥37) "tirnos",
-                ],
+                sumti: CmevlaVocativeSumti @[31‥37) {
+                  names: [
+                    Cmevla @[31‥37) "tirnos",
+                  ],
+                },
               },
             ],
           },

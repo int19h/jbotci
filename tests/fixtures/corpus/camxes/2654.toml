@@ -145,13 +145,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥501) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥501) {
     BridiWithLeadingTerms @[3‥56) {
       leading_terms: [
         DescriptorWithOuterQuantifierSumti @[3‥21) {
-          outer_quantifier: Cmavo @[3‥5) "pa",
+          outer_quantifier: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "pa",
+          },
           description: Cmavo @[6‥8) "le",
           tail: DescriptionTail @[9‥21) {
             leading_tail_elements: LeadingDescriptionTailElements {},
@@ -301,12 +305,16 @@ Text @[1‥501) {
             ],
             bridi_tail: SelbriSimpleBridiTail @[195‥322) {
               selbri: TaggedSelbri @[195‥204) {
-                tense_modal: Cmavo @[195‥198) "taĭ",
+                tense_modal: ModalTense @[195‥198) {
+                  bai: Cmavo @[195‥198) "taĭ",
+                },
                 inner_selbri: Gismu @[199‥204) "sútra",
               },
               terms: [
                 TaggedSumtiTerm @[205‥322) {
-                  tense_modal: Cmavo @[205‥209) "ja'e",
+                  tense_modal: ModalTense @[205‥209) {
+                    bai: Cmavo @[205‥209) "ja'e",
+                  },
                   sumti: DescriptorWithGadriSumti @[210‥322) {
                     description: Cmavo @[210‥212) "le",
                     tail: DescriptionTail @[213‥322) {
@@ -416,7 +424,9 @@ Text @[1‥501) {
               Cmavo @[333‥335) "by",
               TaggedSumtiTerm @[336‥367) {
                 tense_modal: [
-                  Cmavo @[336‥338) "ba",
+                  PuTimeOffsetTense @[336‥338) {
+                    pu: Cmavo @[336‥338) "ba",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[339‥367) {
                   description: Cmavo @[339‥341) "le",
@@ -427,7 +437,9 @@ Text @[1‥501) {
                         nu: Cmavo @[342‥344) "nu",
                         subbridi: SelbriSimpleBridiTail @[345‥361) {
                           selbri: TaggedSelbri @[345‥355) {
-                            tense_modal: Cmavo @[345‥349) "ve'u",
+                            tense_modal: VehaSpaceIntervalTense @[345‥349) {
+                              veha: Cmavo @[345‥349) "ve'u",
+                            },
                             inner_selbri: Gismu @[350‥355) "sísku",
                           },
                           terms: [
@@ -475,7 +487,9 @@ Text @[1‥501) {
                             },
                           },
                           TaggedSumtiTerm @[405‥426) {
-                            tense_modal: Cmavo @[405‥409) "ze'a",
+                            tense_modal: ZehaTimeIntervalTense @[405‥409) {
+                              zeha: Cmavo @[405‥409) "ze'a",
+                            },
                             sumti: DescriptorWithGadriSumti @[410‥426) {
                               description: Cmavo @[410‥412) "le",
                               tail: DescriptionTail @[413‥426) {
@@ -523,7 +537,9 @@ Text @[1‥501) {
                 },
               },
               TaggedSumtiTerm @[464‥501) {
-                tense_modal: Cmavo @[464‥468) "ki'u",
+                tense_modal: ModalTense @[464‥468) {
+                  bai: Cmavo @[464‥468) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[469‥501) {
                   description: Cmavo @[469‥471) "le",
                   tail: DescriptionTail @[472‥501) {
@@ -533,7 +549,9 @@ Text @[1‥501) {
                       subbridi: BridiWithLeadingTerms @[475‥501) {
                         leading_terms: [
                           QuantifiedSumti @[475‥479) {
-                            quantifier: Cmavo @[475‥477) "no",
+                            quantifier: NumberWords @[475‥477) {
+                              first_number: Cmavo @[475‥477) "no",
+                            },
                             inner_sumti: Cmavo @[477‥479) "da",
                           },
                         ],

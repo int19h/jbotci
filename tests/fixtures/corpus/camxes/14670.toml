@@ -19,14 +19,20 @@ raw = '{"frames":[],"assignments":[],"selbri-places":[],"references":[]}'
 tree = """
 Text @[0‥13) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   leading_free_modifiers: [
     VocativeFreeModifier @[3‥13) {
-      vocative_markers: Cmavo @[3‥6) "coĭ",
-      sumti: [
-        Cmevla @[7‥13) "xavĭer",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+        first_coi: Cmavo @[3‥6) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[7‥13) {
+        names: [
+          Cmevla @[7‥13) "xavĭer",
+        ],
+      },
     },
   ],
 }"""

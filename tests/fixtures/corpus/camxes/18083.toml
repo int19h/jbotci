@@ -55,14 +55,20 @@ tree = """
 Text @[0‥110) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥24) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
       sumti: QuantifiedSumti @[4‥24) {
-        quantifier: Cmavo @[4‥6) "ro",
+        quantifier: NumberWords @[4‥6) {
+          first_number: Cmavo @[4‥6) "ro",
+        },
         inner_sumti: ProSumti @[6‥24) {
           Cmavo @[6‥8) "do",
           free_modifiers: [
             VocativeFreeModifier @[9‥24) {
-              vocative_markers: Cmavo @[9‥13) "mi'e",
+              vocative_markers: CoiVocativeMarkerWords @[9‥13) {
+                first_coi: Cmavo @[9‥13) "mi'e",
+              },
               sumti: NameSumti @[14‥24) {
                 la: Cmavo @[14‥16) "la",
                 names: [
@@ -122,9 +128,11 @@ Text @[0‥110) {
                 free_modifiers: [
                   VocativeFreeModifier @[84‥95) {
                     vocative_markers: Cmavo @[84‥87) "doĭ",
-                    sumti: [
-                      Cmevla @[88‥95) "muxymus",
-                    ],
+                    sumti: CmevlaVocativeSumti @[88‥95) {
+                      names: [
+                        Cmevla @[88‥95) "muxymus",
+                      ],
+                    },
                   },
                 ],
                 text: BridiWithLeadingTerms @[97‥105) {

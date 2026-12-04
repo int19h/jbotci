@@ -39,14 +39,18 @@ tree = """
 Text @[0‥43) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
-      vocative_markers: Cmavo @[0‥4) "pe'u",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "pe'u",
+      },
       sumti: Cmavo @[5‥7) "do",
     },
   ],
   TermsFragment @[8‥43) {
     Cmavo @[8‥10) "do",
     DescriptorWithoutGadriSumti @[11‥22) {
-      quantifier: Cmavo @[11‥13) "ci",
+      quantifier: NumberWords @[11‥13) {
+        first_number: Cmavo @[11‥13) "ci",
+      },
       Fuhivla @[13‥22) "skasecú'u",
     },
     DescriptorWithGadriSumti @[23‥34) {

@@ -65,7 +65,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥143) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥143) {
     BridiWithLeadingTerms @[3‥70) {
@@ -109,7 +111,9 @@ Text @[1‥143) {
                                     subbridi: TaggedSelbri @[53‥70) {
                                       tense_modal: [
                                         NumberedIntervalPropertyTense @[53‥61) {
-                                          number: Cmavo @[53‥57) "za'u",
+                                          number: NumberWords @[53‥57) {
+                                            first_number: Cmavo @[53‥57) "za'u",
+                                          },
                                           roi: Cmavo @[57‥61) "re'u",
                                         },
                                       ],
@@ -149,7 +153,9 @@ Text @[1‥143) {
             bridi_tail: SelbriSimpleBridiTail @[82‥138) {
               selbri: TaggedSelbri @[82‥103) {
                 tense_modal: [
-                  Cmavo @[82‥84) "ba",
+                  PuTimeOffsetTense @[82‥84) {
+                    pu: Cmavo @[82‥84) "ba",
+                  },
                 ],
                 inner_selbri: WordTanruUnit @[85‥103) {
                   Gismu @[85‥90) "zútse",
@@ -175,7 +181,9 @@ Text @[1‥143) {
                   sumti: Cmavo @[111‥113) "ku",
                 },
                 TaggedSumtiTerm @[114‥138) {
-                  tense_modal: Cmavo @[114‥118) "ze'a",
+                  tense_modal: ZehaTimeIntervalTense @[114‥118) {
+                    zeha: Cmavo @[114‥118) "ze'a",
+                  },
                   sumti: DescriptorWithGadriSumti @[119‥138) {
                     description: Cmavo @[119‥121) "lo",
                     tail: DescriptionTail @[122‥138) {
@@ -186,7 +194,9 @@ Text @[1‥143) {
                           be: Cmavo @[128‥130) "be",
                           first_link: NumberSumti @[131‥138) {
                             li: Cmavo @[131‥133) "li",
-                            Cmavo @[134‥138) "so'i",
+                            NumberWords @[134‥138) {
+                              first_number: Cmavo @[134‥138) "so'i",
+                            },
                           },
                         },
                       },

@@ -29,8 +29,12 @@ json = '[{"PlainWord":{"Cmevla":{"phonemes":"not","span":[0,3]}}},{"PlainWord":{
 
 [expectations.output.gentufa]
 tree = """
-WithIndicator @[0‥7) {
-  Cmevla @[0‥3) "not",
-  indicator: Cmavo @[4‥7) "peĭ",
+Text @[0‥7) {
+  leading_cmevla: [
+    WithIndicator @[0‥7) {
+      Cmevla @[0‥3) "not",
+      indicator: Cmavo @[4‥7) "peĭ",
+    },
+  ],
 }"""
 json = """{"leading_cmevla":[{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"not","span":[0,3]}}}},"indicator":{"Cmavo":{"phonemes":"peĭ","span":[4,7]}}}}]}"""

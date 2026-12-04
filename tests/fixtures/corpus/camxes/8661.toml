@@ -36,14 +36,18 @@ tree = """
 Text @[0‥27) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
       sumti: Lujvo @[4‥12) "fukfínpe",
     },
   ],
   leading_i_statements: [
-    WithIndicator @[14‥18) {
-      Cmavo @[14‥15) "i",
-      indicator: Cmavo @[16‥18) "xu",
+    LeadingIStatement @[14‥18) {
+      i: WithIndicator @[14‥18) {
+        Cmavo @[14‥15) "i",
+        indicator: Cmavo @[16‥18) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[19‥27) {

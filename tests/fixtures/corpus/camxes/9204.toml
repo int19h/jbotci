@@ -57,9 +57,11 @@ Text @[1‥89) {
       indicator: Cmavo @[1‥4) "u'i",
       nai: Cmavo @[4‥7) "naĭ",
     },
-    WithIndicator @[9‥16) {
-      Cmavo @[9‥12) "o'o",
-      indicator: Cmavo @[12‥16) "cu'i",
+    LeadingIndicator @[9‥16) {
+      indicator: WithIndicator @[9‥16) {
+        Cmavo @[9‥12) "o'o",
+        indicator: Cmavo @[12‥16) "cu'i",
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥89) {
@@ -85,7 +87,9 @@ Text @[1‥89) {
         PlaceTaggedSumtiTerm @[34‥54) {
           fa: Cmavo @[34‥36) "fo",
           sumti: DescriptorWithOuterQuantifierSumti @[37‥54) {
-            outer_quantifier: Cmavo @[37‥39) "pa",
+            outer_quantifier: NumberWords @[37‥39) {
+              first_number: Cmavo @[37‥39) "pa",
+            },
             description: Cmavo @[40‥42) "le",
             tail: DescriptionTail @[43‥54) {
               leading_tail_elements: Cmavo @[43‥45) "mi",

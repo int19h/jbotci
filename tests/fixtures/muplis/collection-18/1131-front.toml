@@ -51,7 +51,9 @@ tree = """
 Text @[0‥65) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
       sumti: DescriptorWithGadriSumti @[4‥12) {
         description: Cmavo @[4‥6) "le",
         tail: DescriptionTail @[7‥12) {
@@ -81,14 +83,18 @@ Text @[0‥65) {
           bridi_tail: SelbriSimpleBridiTail @[27‥51) {
             selbri: TaggedSelbri @[27‥37) {
               tense_modal: [
-                Cmavo @[27‥31) "ca'o",
+                ZahoIntervalPropertyTense @[27‥31) {
+                  zaho: Cmavo @[27‥31) "ca'o",
+                },
               ],
               inner_selbri: Gismu @[32‥37) "zútse",
             },
             terms: [
               TaggedSumtiTerm @[38‥51) {
                 tense_modal: [
-                  Cmavo @[38‥42) "bu'u",
+                  FahaSpaceOffsetTense @[38‥42) {
+                    faha: Cmavo @[38‥42) "bu'u",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[43‥51) {
                   description: Cmavo @[43‥45) "le",
@@ -107,7 +113,9 @@ Text @[0‥65) {
         BridiWithLeadingTerms @[54‥65) {
           leading_terms: [
             QuantifiedSumti @[54‥59) {
-              quantifier: Cmavo @[54‥56) "re",
+              quantifier: NumberWords @[54‥56) {
+                first_number: Cmavo @[54‥56) "re",
+              },
               inner_sumti: Cmavo @[57‥59) "da",
             },
           ],

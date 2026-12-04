@@ -55,9 +55,11 @@ brackets = "([.i .aŭ] [{mi ([te vécnu] [{pa (cníno skámi)} {(se va'u) mi}])}
 tree = """
 Text @[1‥85) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "aŭ",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "aŭ",
+      },
     },
   ],
   ParagraphStatementSequence @[6‥85) {
@@ -74,7 +76,9 @@ Text @[1‥85) {
         },
         terms: [
           DescriptorWithoutGadriSumti @[18‥32) {
-            quantifier: Cmavo @[18‥20) "pa",
+            quantifier: NumberWords @[18‥20) {
+              first_number: Cmavo @[18‥20) "pa",
+            },
             TanruSelbri @[21‥32) {
               first_selbri: Gismu @[21‥26) "cníno",
               additional_selbri: [
@@ -98,7 +102,9 @@ Text @[1‥85) {
         BridiWithLeadingTerms @[46‥85) {
           leading_terms: [
             TaggedSumtiTerm @[46‥52) {
-              tense_modal: Cmavo @[46‥49) "gaŭ",
+              tense_modal: ModalTense @[46‥49) {
+                bai: Cmavo @[46‥49) "gaŭ",
+              },
               sumti: Cmavo @[50‥52) "ko",
             },
             Cmavo @[53‥55) "mi",

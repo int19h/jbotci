@@ -46,17 +46,23 @@ Paragraph @[0‥33) {
       PlaceTaggedSumtiTerm @[11‥18) {
         fa: Cmavo @[11‥13) "fi",
         sumti: QuantifiedSumti @[14‥18) {
-          quantifier: Cmavo @[14‥16) "no",
+          quantifier: NumberWords @[14‥16) {
+            first_number: Cmavo @[14‥16) "no",
+          },
           inner_sumti: Cmavo @[16‥18) "da",
         },
       },
       TaggedSumtiTerm @[19‥33) {
-        tense_modal: Cmavo @[19‥23) "ni'i",
+        tense_modal: ModalTense @[19‥23) {
+          bai: Cmavo @[19‥23) "ni'i",
+        },
         sumti: LaheSumti @[24‥33) {
           lahe: Cmavo @[24‥28) "tu'a",
           NumberSumti @[29‥33) {
             li: Cmavo @[29‥31) "li",
-            Cmavo @[32‥33) "no",
+            NumberWords @[32‥33) {
+              first_number: Cmavo @[32‥33) "no",
+            },
           },
         },
       },

@@ -60,7 +60,9 @@ BridiWithLeadingTerms @[0‥52) {
   bridi_tail: SelbriSimpleBridiTail @[12‥52) {
     selbri: TaggedSelbri @[12‥32) {
       tense_modal: [
-        Cmavo @[12‥14) "pu",
+        PuTimeOffsetTense @[12‥14) {
+          pu: Cmavo @[12‥14) "pu",
+        },
       ],
       inner_selbri: ScalarNegatedTanruUnit @[15‥32) {
         nahe: Cmavo @[15‥19) "na'e",

@@ -77,7 +77,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥177) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥177) {
     BridiWithLeadingTerms @[3‥49) {
@@ -93,10 +95,14 @@ Text @[1‥177) {
         selbri: TaggedSelbri @[11‥30) {
           tense_modal: TimeTenseWithOffset @[11‥18) {
             offsets: [
-              Cmavo @[11‥13) "pu",
+              PuTimeOffsetTense @[11‥13) {
+                pu: Cmavo @[11‥13) "pu",
+              },
             ],
             properties: [
-              Cmavo @[14‥18) "ca'o",
+              ZahoIntervalPropertyTense @[14‥18) {
+                zaho: Cmavo @[14‥18) "ca'o",
+              },
             ],
           },
           inner_selbri: TanruSelbri @[19‥30) {
@@ -109,7 +115,9 @@ Text @[1‥177) {
         terms: [
           TaggedSumtiTerm @[31‥49) {
             tense_modal: [
-              Cmavo @[31‥35) "ga'u",
+              FahaSpaceOffsetTense @[31‥35) {
+                faha: Cmavo @[31‥35) "ga'u",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[36‥49) {
               description: Cmavo @[36‥38) "le",
@@ -189,9 +197,11 @@ Text @[1‥177) {
                                       leading_tail_elements: LeadingDescriptionTailElements {},
                                       tail: LinkedTanruUnit @[113‥133) {
                                         base: OrdinalTanruUnit @[113‥121) {
-                                          number: WithIndicator @[113‥118) {
-                                            Cmavo @[113‥115) "xo",
-                                            indicator: Cmavo @[115‥118) "kaŭ",
+                                          number: NumberWords @[113‥118) {
+                                            first_number: WithIndicator @[113‥118) {
+                                              Cmavo @[113‥115) "xo",
+                                              indicator: Cmavo @[115‥118) "kaŭ",
+                                            },
                                           },
                                           moi: Cmavo @[118‥121) "moĭ",
                                         },

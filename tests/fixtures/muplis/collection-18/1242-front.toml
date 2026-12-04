@@ -57,7 +57,9 @@ brackets = "(.i [{ko ([na {co'u mórji}] [le {du'u (sárcu [fa {le ([nu {do (bé
 tree = """
 Text @[1‥98) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   IStatementConnection @[3‥98) {
     leading_statement: BridiWithLeadingTerms @[3‥78) {
@@ -69,7 +71,9 @@ Text @[1‥98) {
           na: Cmavo @[6‥8) "na",
           inner_selbri: TaggedSelbri @[9‥19) {
             tense_modal: [
-              Cmavo @[9‥13) "co'u",
+              ZahoIntervalPropertyTense @[9‥13) {
+                zaho: Cmavo @[9‥13) "co'u",
+              },
             ],
             inner_selbri: Gismu @[14‥19) "mórji",
           },
@@ -105,7 +109,9 @@ Text @[1‥98) {
                                       tail: DescriptionTail @[55‥65) {
                                         leading_tail_elements: LeadingDescriptionTailElements {},
                                         tail: QuantifierRelationDescriptionTail @[55‥65) {
-                                          quantifier: Cmavo @[55‥59) "za'u",
+                                          quantifier: NumberWords @[55‥59) {
+                                            first_number: Cmavo @[55‥59) "za'u",
+                                          },
                                           selbri: Gismu @[60‥65) "xátra",
                                         },
                                       },

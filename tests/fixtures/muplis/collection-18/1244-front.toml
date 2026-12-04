@@ -39,9 +39,11 @@ brackets = "([.i .e'o] [do {jaĭ gaŭ básti}])"
 tree = """
 Text @[1‥24) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "e'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "e'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥24) {
@@ -50,7 +52,9 @@ Text @[1‥24) {
     ],
     bridi_tail: JaiModalTanruUnit @[11‥24) {
       jai: Cmavo @[11‥14) "jaĭ",
-      tense_modal: Cmavo @[15‥18) "gaŭ",
+      tense_modal: ModalTense @[15‥18) {
+        bai: Cmavo @[15‥18) "gaŭ",
+      },
       inner_unit: Gismu @[19‥24) "básti",
     },
   },

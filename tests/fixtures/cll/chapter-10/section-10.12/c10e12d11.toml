@@ -60,7 +60,9 @@ BridiWithLeadingTerms @[0‥35) {
       TaggedSumtiTerm @[18‥35) {
         tense_modal: [
           NumberedIntervalPropertyTense @[18‥23) {
-            number: Cmavo @[18‥20) "re",
+            number: NumberWords @[18‥20) {
+              first_number: Cmavo @[18‥20) "re",
+            },
             roi: Cmavo @[20‥23) "roĭ",
           },
         ],
@@ -70,7 +72,9 @@ BridiWithLeadingTerms @[0‥35) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TaggedSelbri @[27‥35) {
               tense_modal: [
-                Cmavo @[27‥29) "ca",
+                PuTimeOffsetTense @[27‥29) {
+                  pu: Cmavo @[27‥29) "ca",
+                },
               ],
               inner_selbri: Gismu @[30‥35) "djédi",
             },

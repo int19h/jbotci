@@ -52,7 +52,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥86) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥86) {
     BridiWithLeadingTerms @[3‥58) {
@@ -64,7 +66,9 @@ Text @[1‥86) {
             tail: RelationDescriptionTail @[6‥44) {
               selbri: TaggedSelbri @[6‥17) {
                 tense_modal: [
-                  Cmavo @[6‥8) "pu",
+                  PuTimeOffsetTense @[6‥8) {
+                    pu: Cmavo @[6‥8) "pu",
+                  },
                 ],
                 inner_selbri: TanruUnitAtom @[9‥17) {
                   conversions: [
@@ -102,13 +106,17 @@ Text @[1‥86) {
       bridi_tail: TaggedSelbri @[46‥58) {
         tense_modal: ConnectedTenseModal @[46‥52) {
           first: [
-            Cmavo @[46‥48) "pu",
+            PuTimeOffsetTense @[46‥48) {
+              pu: Cmavo @[46‥48) "pu",
+            },
           ],
           continuations: [
             ConnectedTenseModalContinuation @[48‥52) {
               connective: Cmavo @[48‥50) "je",
               tense_modal: [
-                Cmavo @[50‥52) "ca",
+                PuTimeOffsetTense @[50‥52) {
+                  pu: Cmavo @[50‥52) "ca",
+                },
               ],
             },
           ],
@@ -133,9 +141,13 @@ Text @[1‥86) {
         i: Cmavo @[75‥76) "i",
         free_modifiers: [
           VocativeFreeModifier @[77‥86) {
-            vocative_markers: Cmavo @[77‥81) "co'o",
+            vocative_markers: CoiVocativeMarkerWords @[77‥81) {
+              first_coi: Cmavo @[77‥81) "co'o",
+            },
             sumti: QuantifiedSumti @[82‥86) {
-              quantifier: Cmavo @[82‥84) "ro",
+              quantifier: NumberWords @[82‥84) {
+                first_number: Cmavo @[82‥84) "ro",
+              },
               inner_sumti: Cmavo @[84‥86) "do",
             },
           },

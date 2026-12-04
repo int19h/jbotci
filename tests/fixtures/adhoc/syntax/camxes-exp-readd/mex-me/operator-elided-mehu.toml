@@ -25,11 +25,15 @@ BridiWithLeadingTerms @[0‥16) {
   bridi_tail: ExpMeksoSelbriTanruUnit @[3‥16) {
     me: Cmavo @[3‥5) "me",
     InfixMekso @[6‥16) {
-      first_expression: Cmavo @[6‥8) "pa",
+      first_expression: NumberWords @[6‥8) {
+        first_number: Cmavo @[6‥8) "pa",
+      },
       continuations: [
         InfixMeksoContinuation @[9‥16) {
           operator: Cmavo @[9‥13) "su'i",
-          right_expression: Cmavo @[14‥16) "re",
+          right_expression: NumberWords @[14‥16) {
+            first_number: Cmavo @[14‥16) "re",
+          },
         },
       ],
     },

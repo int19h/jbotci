@@ -34,9 +34,13 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"mi'e","span":[0,4]}}},{"PlainWord"
 brackets = "(mi'e .djak.)"
 tree = """
 VocativeFreeModifier @[0‥10) {
-  vocative_markers: Cmavo @[0‥4) "mi'e",
-  sumti: [
-    Cmevla @[6‥10) "djak",
-  ],
+  vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+    first_coi: Cmavo @[0‥4) "mi'e",
+  },
+  sumti: CmevlaVocativeSumti @[6‥10) {
+    names: [
+      Cmevla @[6‥10) "djak",
+    ],
+  },
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"mi'e","span":[0,4]}}}}}},"sumti":{"CmevlaVocativeSumti":{"names":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"djak","span":[6,10]}}}}]}}}}]}"""

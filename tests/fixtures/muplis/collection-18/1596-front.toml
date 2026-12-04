@@ -37,11 +37,15 @@ brackets = "(.i [bu'u {pálci múnje}])"
 tree = """
 Text @[1‥19) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TaggedSelbri @[3‥19) {
     tense_modal: [
-      Cmavo @[3‥7) "bu'u",
+      FahaSpaceOffsetTense @[3‥7) {
+        faha: Cmavo @[3‥7) "bu'u",
+      },
     ],
     inner_selbri: TanruSelbri @[8‥19) {
       first_selbri: Gismu @[8‥13) "pálci",

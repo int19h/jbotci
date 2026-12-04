@@ -72,7 +72,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥188) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥188) {
     lu: Cmavo @[3‥5) "lu",
@@ -153,7 +155,9 @@ Text @[1‥188) {
               TaggedSumtiTerm @[95‥118) {
                 tense_modal: [
                   NumberedIntervalPropertyTense @[95‥100) {
-                    number: Cmavo @[95‥97) "ro",
+                    number: NumberWords @[95‥97) {
+                      first_number: Cmavo @[95‥97) "ro",
+                    },
                     roi: Cmavo @[97‥100) "roĭ",
                   },
                 ],

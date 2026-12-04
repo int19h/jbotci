@@ -39,12 +39,14 @@ brackets = "([{.i .e'a} peĭ] [mi {ze'i súrla}])"
 tree = """
 Text @[1‥25) {
   leading_i_statements: [
-    WithIndicator @[1‥11) {
-      WithIndicator @[1‥7) {
-        Cmavo @[1‥2) "i",
-        indicator: Cmavo @[4‥7) "e'a",
+    LeadingIStatement @[1‥11) {
+      i: WithIndicator @[1‥11) {
+        WithIndicator @[1‥7) {
+          Cmavo @[1‥2) "i",
+          indicator: Cmavo @[4‥7) "e'a",
+        },
+        indicator: Cmavo @[8‥11) "peĭ",
       },
-      indicator: Cmavo @[8‥11) "peĭ",
     },
   ],
   BridiWithLeadingTerms @[12‥25) {
@@ -52,7 +54,9 @@ Text @[1‥25) {
       Cmavo @[12‥14) "mi",
     ],
     bridi_tail: TaggedSelbri @[15‥25) {
-      tense_modal: Cmavo @[15‥19) "ze'i",
+      tense_modal: ZehaTimeIntervalTense @[15‥19) {
+        zeha: Cmavo @[15‥19) "ze'i",
+      },
       inner_selbri: Gismu @[20‥25) "súrla",
     },
   },

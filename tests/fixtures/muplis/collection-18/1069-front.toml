@@ -34,15 +34,19 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ge'e","span":[0,4]}}},{"PlainWord"
 
 [expectations.output.gentufa]
 brackets = "(ge'e [jaĭ zu'e bébna])"
-tree = '''
+tree = """
 Text @[0‥19) {
   leading_indicators: [
-    Cmavo @[0‥4) "ge'e",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ge'e",
+    },
   ],
   JaiModalTanruUnit @[5‥19) {
     jai: Cmavo @[5‥8) "jaĭ",
-    tense_modal: Cmavo @[9‥13) "zu'e",
+    tense_modal: ModalTense @[9‥13) {
+      bai: Cmavo @[9‥13) "zu'e",
+    },
     inner_unit: Gismu @[14‥19) "bébna",
   },
-}'''
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"JaiModalTanruUnit\":{\"jai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"jaĭ\",\"span\":[5,8]}}}},\"tense_modal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"zu'e\",\"span\":[9,13]}}}}}}},\"inner_unit\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bébna\",\"span\":[14,19]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"leading_indicators\":[{\"indicator\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ge'e\",\"span\":[0,4]}}}}}]}"

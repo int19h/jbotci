@@ -47,7 +47,9 @@ TextQuote @[0‥64) {
   lu: Cmavo @[0‥2) "lu",
   text: Text @[3‥64) {
     leading_i_statements: [
-      Cmavo @[3‥4) "i",
+      LeadingIStatement @[3‥4) {
+        i: Cmavo @[3‥4) "i",
+      },
     ],
     BridiWithLeadingTerms @[5‥64) {
       leading_terms: [
@@ -86,7 +88,9 @@ TextQuote @[0‥64) {
                 ],
                 cu: Cmavo @[41‥43) "cu",
                 bridi_tail: OrdinalTanruUnit @[44‥51) {
-                  number: Cmavo @[44‥48) "so'o",
+                  number: NumberWords @[44‥48) {
+                    first_number: Cmavo @[44‥48) "so'o",
+                  },
                   moi: Cmavo @[48‥51) "moĭ",
                 },
               },

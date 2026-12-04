@@ -54,7 +54,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥109) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥109) {
     leading_terms: [
@@ -95,7 +97,9 @@ Text @[1‥109) {
       },
       terms: [
         TaggedSumtiTerm @[54‥109) {
-          tense_modal: Cmavo @[54‥58) "ki'u",
+          tense_modal: ModalTense @[54‥58) {
+            bai: Cmavo @[54‥58) "ki'u",
+          },
           sumti: DescriptorWithGadriSumti @[59‥109) {
             description: Cmavo @[59‥61) "le",
             tail: DescriptionTail @[61‥109) {
@@ -115,7 +119,9 @@ Text @[1‥109) {
                             selbri: TaggedSelbri @[76‥92) {
                               tense_modal: [
                                 NumberedIntervalPropertyTense @[76‥83) {
-                                  number: Cmavo @[76‥80) "so'i",
+                                  number: NumberWords @[76‥80) {
+                                    first_number: Cmavo @[76‥80) "so'i",
+                                  },
                                   roi: Cmavo @[80‥83) "roĭ",
                                 },
                               ],
@@ -123,14 +129,18 @@ Text @[1‥109) {
                             },
                             terms: [
                               TaggedSumtiTerm @[93‥109) {
-                                tense_modal: Cmavo @[93‥97) "ze'a",
+                                tense_modal: ZehaTimeIntervalTense @[93‥97) {
+                                  zeha: Cmavo @[93‥97) "ze'a",
+                                },
                                 sumti: DescriptorWithGadriSumti @[98‥109) {
                                   description: Cmavo @[98‥100) "le",
                                   tail: DescriptionTail @[101‥109) {
                                     leading_tail_elements: LeadingDescriptionTailElements {},
                                     tail: TaggedSelbri @[101‥109) {
                                       tense_modal: [
-                                        Cmavo @[101‥103) "ca",
+                                        PuTimeOffsetTense @[101‥103) {
+                                          pu: Cmavo @[101‥103) "ca",
+                                        },
                                       ],
                                       inner_selbri: Gismu @[104‥109) "dórni",
                                     },

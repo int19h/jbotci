@@ -40,16 +40,20 @@ BridiWithLeadingTerms @[0‥40) {
   leading_terms: [
     TaggedSumtiTerm @[0‥15) {
       tense_modal: [
-        Cmavo @[0‥2) "ca",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "ca",
+        },
       ],
       sumti: ProSumti @[3‥15) {
         Cmavo @[3‥5) "ma",
         free_modifiers: [
           VocativeFreeModifier @[6‥15) {
             vocative_markers: Cmavo @[6‥9) "doĭ",
-            sumti: [
-              Cmevla @[10‥15) "robin",
-            ],
+            sumti: CmevlaVocativeSumti @[10‥15) {
+              names: [
+                Cmevla @[10‥15) "robin",
+              ],
+            },
           },
         ],
       },

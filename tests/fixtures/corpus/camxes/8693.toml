@@ -34,12 +34,16 @@ tree = """
 BridiWithLeadingTerms @[0‥15) {
   leading_terms: [
     QuantifiedSumti @[0‥4) {
-      quantifier: Cmavo @[0‥2) "no",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "no",
+      },
       inner_sumti: Cmavo @[2‥4) "da",
     },
   ],
   bridi_tail: TaggedSelbri @[5‥15) {
-    tense_modal: Cmavo @[5‥9) "ze'e",
+    tense_modal: ZehaTimeIntervalTense @[5‥9) {
+      zeha: Cmavo @[5‥9) "ze'e",
+    },
     inner_selbri: Gismu @[10‥15) "rénvi",
   },
 }"""

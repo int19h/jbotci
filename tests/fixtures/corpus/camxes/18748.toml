@@ -101,11 +101,15 @@ BridiWithLeadingTerms @[0‥117) {
                           continuations: [
                             InfixMeksoContinuation @[49‥56) {
                               operator: Cmavo @[49‥53) "te'a",
-                              right_expression: Cmavo @[54‥56) "re",
+                              right_expression: NumberWords @[54‥56) {
+                                first_number: Cmavo @[54‥56) "re",
+                              },
                             },
                             InfixMeksoContinuation @[57‥64) {
                               operator: Cmavo @[57‥61) "vu'u",
-                              right_expression: Cmavo @[62‥64) "vo",
+                              right_expression: NumberWords @[62‥64) {
+                                first_number: Cmavo @[62‥64) "vo",
+                              },
                             },
                             InfixMeksoContinuation @[65‥73) {
                               operator: Cmavo @[65‥69) "pi'i",
@@ -122,7 +126,9 @@ BridiWithLeadingTerms @[0‥117) {
                         },
                         veho: Cmavo @[84‥88) "ve'o",
                       },
-                      Cmavo @[89‥91) "re",
+                      NumberWords @[89‥91) {
+                        first_number: Cmavo @[89‥91) "re",
+                      },
                     ],
                   },
                 },
@@ -136,7 +142,9 @@ BridiWithLeadingTerms @[0‥117) {
               right_expression: ParenthesizedMeksoOperand @[102‥117) {
                 vei: Cmavo @[102‥105) "veĭ",
                 inner_expression: InfixMekso @[106‥117) {
-                  first_expression: Cmavo @[106‥108) "re",
+                  first_expression: NumberWords @[106‥108) {
+                    first_number: Cmavo @[106‥108) "re",
+                  },
                   continuations: [
                     InfixMeksoContinuation @[109‥117) {
                       operator: Cmavo @[109‥113) "pi'i",

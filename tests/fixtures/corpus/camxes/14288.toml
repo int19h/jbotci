@@ -42,13 +42,17 @@ BridiWithLeadingTerms @[0‥30) {
     selbri: TaggedSelbri @[3‥17) {
       tense_modal: ConnectedTenseModal @[3‥11) {
         first: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         continuations: [
           ConnectedTenseModalContinuation @[6‥11) {
             connective: Cmavo @[6‥8) "je",
             tense_modal: [
-              Cmavo @[9‥11) "ca",
+              PuTimeOffsetTense @[9‥11) {
+                pu: Cmavo @[9‥11) "ca",
+              },
             ],
           },
         ],

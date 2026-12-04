@@ -40,7 +40,9 @@ brackets = "(si'a [mi {gléki (lo [nu {pénmi do}])}])"
 tree = """
 Text @[0‥28) {
   leading_indicators: [
-    Cmavo @[0‥4) "si'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "si'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥28) {
     leading_terms: [

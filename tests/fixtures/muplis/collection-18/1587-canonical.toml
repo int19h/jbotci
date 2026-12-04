@@ -43,11 +43,15 @@ tree = """
 PrenexStatement @[0‥33) {
   prenex_terms: [
     QuantifiedSumti @[0‥5) {
-      quantifier: Cmavo @[0‥2) "no",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "no",
+      },
       inner_sumti: Cmavo @[3‥5) "da",
     },
     QuantifiedSumti @[6‥13) {
-      quantifier: Cmavo @[6‥10) "su'o",
+      quantifier: NumberWords @[6‥10) {
+        first_number: Cmavo @[6‥10) "su'o",
+      },
       inner_sumti: Cmavo @[11‥13) "de",
     },
   ],

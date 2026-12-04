@@ -39,13 +39,17 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}},{"PlainWord":{
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥44) {
-  vocative_markers: Cmavo @[0‥3) "coĭ",
+  vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   sumti: DescriptorWithGadriSumti @[4‥44) {
     description: Cmavo @[4‥6) "le",
     tail: DescriptionTail @[7‥44) {
       leading_tail_elements: LeadingDescriptionTailElements {},
       tail: QuantifierRelationDescriptionTail @[7‥44) {
-        quantifier: Cmavo @[7‥9) "ro",
+        quantifier: NumberWords @[7‥9) {
+          first_number: Cmavo @[7‥9) "ro",
+        },
         selbri: LinkedTanruUnit @[10‥44) {
           base: Gismu @[10‥15) "prámi",
           linkargs: Linkargs @[16‥44) {

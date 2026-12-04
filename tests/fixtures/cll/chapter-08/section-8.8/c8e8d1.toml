@@ -43,7 +43,9 @@ tree = """
 SimpleSumti @[0‥27) {
   base_sumti: NumberSumti @[0‥6) {
     li: Cmavo @[0‥2) "li",
-    Cmavo @[3‥6) "paĭ",
+    NumberWords @[3‥6) {
+      first_number: Cmavo @[3‥6) "paĭ",
+    },
   },
   relative_clauses: IncidentalBridiRelativeClause @[7‥27) {
     noi: Cmavo @[7‥10) "noĭ",

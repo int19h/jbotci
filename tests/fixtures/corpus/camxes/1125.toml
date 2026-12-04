@@ -38,7 +38,9 @@ tree = """
 NumberSumti @[0‥44) {
   li: Cmavo @[0‥2) "li",
   InfixMekso @[3‥44) {
-    first_expression: Cmavo @[3‥5) "pa",
+    first_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     continuations: [
       InfixMeksoContinuation @[6‥44) {
         operator: Cmavo @[6‥10) "vu'u",

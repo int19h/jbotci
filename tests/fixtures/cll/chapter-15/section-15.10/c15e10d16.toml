@@ -38,7 +38,9 @@ brackets = "(na'i go'i)"
 tree = """
 Text @[0‥9) {
   leading_indicators: [
-    Cmavo @[0‥4) "na'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "na'i",
+    },
   ],
   Cmavo @[5‥9) "go'i",
 }"""

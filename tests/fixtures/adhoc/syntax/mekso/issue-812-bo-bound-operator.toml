@@ -18,7 +18,9 @@ tree = """
 NumberSumti @[0‥34) {
   li: Cmavo @[0‥2) "li",
   MeksoPrecedence @[3‥29) {
-    left_expression: Cmavo @[3‥5) "pa",
+    left_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     tail: MeksoPrecedenceTail @[6‥29) {
       bihe: Cmavo @[6‥10) "bi'e",
       operator: BoundMeksoOperator @[11‥26) {
@@ -27,7 +29,9 @@ NumberSumti @[0‥34) {
         bo: Cmavo @[19‥21) "bo",
         right_operator: Cmavo @[22‥26) "pi'i",
       },
-      right_expression: Cmavo @[27‥29) "re",
+      right_expression: NumberWords @[27‥29) {
+        first_number: Cmavo @[27‥29) "re",
+      },
     },
   },
   loho: Cmavo @[30‥34) "lo'o",

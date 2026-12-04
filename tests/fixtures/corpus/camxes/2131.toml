@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥170) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥170) {
     lu: WithIndicator @[3‥9) {
@@ -125,7 +127,9 @@ Text @[1‥170) {
                         ],
                       },
                       TaggedSumtiTerm @[76‥113) {
-                        tense_modal: Cmavo @[76‥80) "ki'u",
+                        tense_modal: ModalTense @[76‥80) {
+                          bai: Cmavo @[76‥80) "ki'u",
+                        },
                         sumti: DescriptorWithGadriSumti @[81‥113) {
                           description: Cmavo @[81‥83) "le",
                           tail: DescriptionTail @[84‥113) {
@@ -180,11 +184,15 @@ Text @[1‥170) {
                       selbri: Gismu @[124‥129) "mítre",
                       terms: [
                         QuantifiedSumti @[130‥136) {
-                          quantifier: Cmavo @[130‥134) "so'i",
+                          quantifier: NumberWords @[130‥134) {
+                            first_number: Cmavo @[130‥134) "so'i",
+                          },
                           inner_sumti: Cmavo @[134‥136) "da",
                         },
                         TaggedSumtiTerm @[137‥150) {
-                          tense_modal: Cmavo @[137‥141) "ze'a",
+                          tense_modal: ZehaTimeIntervalTense @[137‥141) {
+                            zeha: Cmavo @[137‥141) "ze'a",
+                          },
                           sumti: DescriptorWithGadriSumti @[142‥150) {
                             description: Cmavo @[142‥144) "lo",
                             tail: DescriptionTail @[145‥150) {

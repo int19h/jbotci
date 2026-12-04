@@ -37,7 +37,9 @@ BridiWithLeadingTerms @[0‥17) {
     TaggedSumtiTerm @[0‥8) {
       tense_modal: [
         NumberedIntervalPropertyTense @[0‥5) {
-          number: Cmavo @[0‥2) "pa",
+          number: NumberWords @[0‥2) {
+            first_number: Cmavo @[0‥2) "pa",
+          },
           roi: Cmavo @[2‥5) "roĭ",
         },
       ],
@@ -46,7 +48,9 @@ BridiWithLeadingTerms @[0‥17) {
   ],
   bridi_tail: TaggedSelbri @[9‥17) {
     tense_modal: [
-      Cmavo @[9‥11) "pu",
+      PuTimeOffsetTense @[9‥11) {
+        pu: Cmavo @[9‥11) "pu",
+      },
     ],
     inner_selbri: Gismu @[12‥17) "jínga",
   },

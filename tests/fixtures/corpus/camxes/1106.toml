@@ -49,13 +49,17 @@ BridiWithLeadingTerms @[0‥51) {
         fuha: Cmavo @[3‥7) "fu'a",
         parts: ReversePolishParts @[8‥24) {
           first_operand: PaRunQuantifier @[8‥13) {
-            number: Cmavo @[8‥10) "ci",
+            number: NumberWords @[8‥10) {
+              first_number: Cmavo @[8‥10) "ci",
+            },
             boi: Cmavo @[10‥13) "boĭ",
           },
           tails: [
             ReversePolishPartsTail @[14‥24) {
               right_parts: PaRunQuantifier @[14‥19) {
-                number: Cmavo @[14‥16) "mu",
+                number: NumberWords @[14‥16) {
+                  first_number: Cmavo @[14‥16) "mu",
+                },
                 boi: Cmavo @[16‥19) "boĭ",
               },
               operator: Cmavo @[20‥24) "vu'u",
@@ -74,12 +78,16 @@ BridiWithLeadingTerms @[0‥51) {
           fuha: Cmavo @[31‥35) "fu'a",
           parts: ReversePolishParts @[36‥51) {
             first_operand: PaRunQuantifier @[36‥41) {
-              number: Cmavo @[36‥38) "re",
+              number: NumberWords @[36‥38) {
+                first_number: Cmavo @[36‥38) "re",
+              },
               boi: Cmavo @[38‥41) "boĭ",
             },
             tails: [
               ReversePolishPartsTail @[42‥51) {
-                right_parts: Cmavo @[42‥46) "tu'o",
+                right_parts: NumberWords @[42‥46) {
+                  first_number: Cmavo @[42‥46) "tu'o",
+                },
                 operator: Cmavo @[47‥51) "va'a",
               },
             ],

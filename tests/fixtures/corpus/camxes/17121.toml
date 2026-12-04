@@ -46,9 +46,11 @@ Text @[0‥67) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "eĭmis",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "eĭmis",
+        ],
+      },
     },
   ],
   TextQuote @[11‥67) {
@@ -56,7 +58,9 @@ Text @[0‥67) {
     text: BridiWithLeadingTerms @[14‥62) {
       leading_terms: [
         TaggedSumtiTerm @[14‥35) {
-          tense_modal: Cmavo @[14‥18) "mu'i",
+          tense_modal: ModalTense @[14‥18) {
+            bai: Cmavo @[14‥18) "mu'i",
+          },
           sumti: DescriptorWithGadriSumti @[19‥35) {
             description: Cmavo @[19‥21) "le",
             tail: DescriptionTail @[22‥35) {

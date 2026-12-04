@@ -43,7 +43,9 @@ tree = """
 PrenexStatement @[0‥37) {
   prenex_terms: [
     DescriptorWithoutGadriSumti @[0‥17) {
-      quantifier: Cmavo @[0‥4) "tu'o",
+      quantifier: NumberWords @[0‥4) {
+        first_number: Cmavo @[0‥4) "tu'o",
+      },
       TanruUnit @[5‥17) {
         base: Cmavo @[5‥7) "mo",
         assignments: [
@@ -56,7 +58,9 @@ PrenexStatement @[0‥37) {
     },
     TaggedSumtiTerm @[18‥23) {
       tense_modal: [
-        Cmavo @[18‥20) "ca",
+        PuTimeOffsetTense @[18‥20) {
+          pu: Cmavo @[18‥20) "ca",
+        },
       ],
       sumti: Cmavo @[21‥23) "ku",
     },

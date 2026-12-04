@@ -74,7 +74,9 @@ Text @[0‥69) {
           NumberSumti @[21‥35) {
             li: Cmavo @[21‥23) "li",
             PaRunQuantifier @[24‥30) {
-              number: Cmavo @[24‥26) "ci",
+              number: NumberWords @[24‥26) {
+                first_number: Cmavo @[24‥26) "ci",
+              },
               boi: Cmavo @[27‥30) "boĭ",
             },
             loho: Cmavo @[31‥35) "lo'o",
@@ -92,7 +94,9 @@ Text @[0‥69) {
               sumti: Cmavo @[42‥44) "ku",
             },
             TaggedSumtiTerm @[45‥55) {
-              tense_modal: Cmavo @[45‥49) "ze'a",
+              tense_modal: ZehaTimeIntervalTense @[45‥49) {
+                zeha: Cmavo @[45‥49) "ze'a",
+              },
               sumti: LetterString @[50‥55) {
                 first_letter: Cmavo @[50‥52) "cy",
                 continuations: [

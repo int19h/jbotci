@@ -47,7 +47,9 @@ BridiWithLeadingTerms @[0‥34) {
   bridi_tail: SelbriSimpleBridiTail @[3‥34) {
     selbri: TaggedSelbri @[3‥14) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: TanruUnitAtom @[6‥14) {
         conversions: [
@@ -69,7 +71,9 @@ BridiWithLeadingTerms @[0‥34) {
       },
       TaggedSumtiTerm @[29‥34) {
         tense_modal: [
-          Cmavo @[29‥31) "ca",
+          PuTimeOffsetTense @[29‥31) {
+            pu: Cmavo @[29‥31) "ca",
+          },
         ],
         sumti: Cmavo @[32‥34) "ma",
       },

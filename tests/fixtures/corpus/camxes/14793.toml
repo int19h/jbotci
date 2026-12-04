@@ -65,7 +65,9 @@ ParagraphStatementSequence @[0‥59) {
       BridiWithLeadingTerms @[20‥59) {
         leading_terms: [
           TaggedSumtiTerm @[20‥27) {
-            tense_modal: Cmavo @[20‥24) "ki'u",
+            tense_modal: ModalTense @[20‥24) {
+              bai: Cmavo @[20‥24) "ki'u",
+            },
             sumti: Cmavo @[25‥27) "mi",
           },
         ],
@@ -81,7 +83,9 @@ ParagraphStatementSequence @[0‥59) {
             },
             TaggedSumtiTerm @[43‥59) {
               tense_modal: [
-                Cmavo @[43‥47) "ti'a",
+                FahaSpaceOffsetTense @[43‥47) {
+                  faha: Cmavo @[43‥47) "ti'a",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[48‥59) {
                 description: Cmavo @[48‥50) "le",

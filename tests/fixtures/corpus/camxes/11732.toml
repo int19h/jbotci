@@ -31,7 +31,7 @@ tree = """
 json = """[{"PlainWord":{"Gismu":{"phonemes":"fáncu","span":[0,5]}}},{"PlainWord":{"Cmavo":{"phonemes":"le","span":[6,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"jaĭ","span":[9,12]}}},{"PlainWord":{"Cmavo":{"phonemes":"le'a","span":[13,17]}}},{"PlainWord":{"Gismu":{"phonemes":"gúnka","span":[18,23]}}}]"""
 
 [expectations.output.gentufa]
-tree = '''
+tree = """
 SelbriSimpleBridiTail @[0‥23) {
   selbri: Gismu @[0‥5) "fáncu",
   terms: [
@@ -41,11 +41,13 @@ SelbriSimpleBridiTail @[0‥23) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: JaiModalTanruUnit @[9‥23) {
           jai: Cmavo @[9‥12) "jaĭ",
-          tense_modal: Cmavo @[13‥17) "le'a",
+          tense_modal: ModalTense @[13‥17) {
+            bai: Cmavo @[13‥17) "le'a",
+          },
           inner_unit: Gismu @[18‥23) "gúnka",
         },
       },
     },
   ],
-}'''
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fáncu\",\"span\":[0,5]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[6,8]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"JaiModalTanruUnit\":{\"jai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"jaĭ\",\"span\":[9,12]}}}},\"tense_modal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le'a\",\"span\":[13,17]}}}}}}},\"inner_unit\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"gúnka\",\"span\":[18,23]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}}"

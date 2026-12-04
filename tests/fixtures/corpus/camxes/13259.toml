@@ -46,7 +46,9 @@ BridiWithLeadingTerms @[0‥47) {
   bridi_tail: SelbriSimpleBridiTail @[5‥47) {
     selbri: TaggedSelbri @[5‥13) {
       tense_modal: [
-        Cmavo @[5‥7) "pu",
+        PuTimeOffsetTense @[5‥7) {
+          pu: Cmavo @[5‥7) "pu",
+        },
       ],
       inner_selbri: Gismu @[8‥13) "plátu",
     },
@@ -65,7 +67,9 @@ BridiWithLeadingTerms @[0‥47) {
                   Cmavo @[29‥31) "mi",
                   TaggedSumtiTerm @[32‥47) {
                     tense_modal: [
-                      Cmavo @[32‥34) "ca",
+                      PuTimeOffsetTense @[32‥34) {
+                        pu: Cmavo @[32‥34) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[35‥47) {
                       description: Cmavo @[35‥37) "le",

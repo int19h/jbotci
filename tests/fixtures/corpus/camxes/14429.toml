@@ -45,7 +45,9 @@ Paragraph @[0‥37) {
   ],
   TermsFragment @[8‥37) {
     DescriptorWithoutGadriSumti @[8‥34) {
-      quantifier: Cmavo @[8‥10) "no",
+      quantifier: NumberWords @[8‥10) {
+        first_number: Cmavo @[8‥10) "no",
+      },
       TanruSelbri @[11‥34) {
         first_selbri: LinkedTanruUnit @[11‥27) {
           base: Gismu @[11‥16) "dráta",
@@ -66,7 +68,9 @@ Paragraph @[0‥37) {
     },
     TaggedSumtiTerm @[35‥37) {
       tense_modal: [
-        Cmavo @[35‥37) "ca",
+        PuTimeOffsetTense @[35‥37) {
+          pu: Cmavo @[35‥37) "ca",
+        },
       ],
       sumti: TaggedElidedSumti {},
     },

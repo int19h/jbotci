@@ -52,7 +52,9 @@ tree = """
 PrenexStatement @[3‥89) {
   prenex_terms: [
     QuantifiedSumti @[3‥8) {
-      quantifier: Cmavo @[3‥5) "ro",
+      quantifier: NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "ro",
+      },
       inner_sumti: Cmavo @[6‥8) "da",
     },
   ],
@@ -61,7 +63,9 @@ PrenexStatement @[3‥89) {
     leading_terms: [
       TaggedSumtiTerm @[14‥46) {
         tense_modal: [
-          Cmavo @[14‥16) "ba",
+          PuTimeOffsetTense @[14‥16) {
+            pu: Cmavo @[14‥16) "ba",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[17‥46) {
           description: Cmavo @[17‥19) "le",
@@ -75,7 +79,9 @@ PrenexStatement @[3‥89) {
                 ],
                 bridi_tail: TaggedSelbri @[26‥42) {
                   tense_modal: [
-                    Cmavo @[26‥30) "co'a",
+                    ZahoIntervalPropertyTense @[26‥30) {
+                      zaho: Cmavo @[26‥30) "co'a",
+                    },
                   ],
                   inner_selbri: TanruSelbri @[31‥42) {
                     first_selbri: Gismu @[31‥36) "rítli",
@@ -96,7 +102,9 @@ PrenexStatement @[3‥89) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: LinkedTanruUnit @[50‥71) {
             base: OrdinalTanruUnit @[50‥55) {
-              number: Cmavo @[50‥52) "pa",
+              number: NumberWords @[50‥52) {
+                first_number: Cmavo @[50‥52) "pa",
+              },
               moi: Cmavo @[52‥55) "moĭ",
             },
             linkargs: Linkargs @[56‥71) {

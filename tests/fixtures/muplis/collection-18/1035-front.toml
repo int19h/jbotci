@@ -45,7 +45,9 @@ brackets = "(.u'e [seĭ ko cátlu] [{le (pa cípni)} cu {nénri (tu [voĭ trícu
 tree = """
 Text @[1‥51) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'e",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'e",
+    },
   ],
   leading_free_modifiers: [
     SeiFreeModifier @[5‥17) {
@@ -63,7 +65,9 @@ Text @[1‥51) {
         tail: DescriptionTail @[21‥29) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[21‥29) {
-            quantifier: Cmavo @[21‥23) "pa",
+            quantifier: NumberWords @[21‥23) {
+              first_number: Cmavo @[21‥23) "pa",
+            },
             selbri: Gismu @[24‥29) "cípni",
           },
         },

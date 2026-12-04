@@ -63,12 +63,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥138) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥138) {
     TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "ca",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "ca",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "cfári",
     },
@@ -132,7 +136,9 @@ Text @[1‥138) {
           leading_terms: [
             TaggedSumtiTerm @[80‥102) {
               tense_modal: [
-                Cmavo @[80‥82) "ca",
+                PuTimeOffsetTense @[80‥82) {
+                  pu: Cmavo @[80‥82) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[83‥102) {
                 description: Cmavo @[83‥85) "le",
@@ -143,7 +149,9 @@ Text @[1‥138) {
                     subbridi: BridiWithLeadingTerms @[88‥98) {
                       leading_terms: [
                         QuantifiedSumti @[88‥92) {
-                          quantifier: Cmavo @[88‥90) "ro",
+                          quantifier: NumberWords @[88‥90) {
+                            first_number: Cmavo @[88‥90) "ro",
+                          },
                           inner_sumti: Cmavo @[90‥92) "do",
                         },
                       ],
@@ -164,9 +172,11 @@ Text @[1‥138) {
                 free_modifiers: [
                   VocativeFreeModifier @[115‥126) {
                     vocative_markers: Cmavo @[115‥118) "doĭ",
-                    sumti: [
-                      Cmevla @[119‥126) "muxymus",
-                    ],
+                    sumti: CmevlaVocativeSumti @[119‥126) {
+                      names: [
+                        Cmevla @[119‥126) "muxymus",
+                      ],
+                    },
                   },
                 ],
                 text: Gismu @[128‥133) "brédi",

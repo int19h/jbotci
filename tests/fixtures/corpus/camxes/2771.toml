@@ -83,7 +83,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥232) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥232) {
     TextQuote @[3‥40) {
@@ -120,7 +122,9 @@ Text @[1‥232) {
           bridi_tail: SelbriSimpleBridiTail @[46‥75) {
             selbri: TaggedSelbri @[46‥64) {
               tense_modal: [
-                Cmavo @[46‥50) "di'a",
+                ZahoIntervalPropertyTense @[46‥50) {
+                  zaho: Cmavo @[46‥50) "di'a",
+                },
               ],
               inner_selbri: TanruSelbri @[51‥64) {
                 first_selbri: Lujvo @[51‥58) "tólylaŭ",
@@ -189,7 +193,9 @@ Text @[1‥232) {
                   lu: Cmavo @[133‥135) "lu",
                   text: Text @[136‥174) {
                     leading_i_statements: [
-                      Cmavo @[136‥137) "i",
+                      LeadingIStatement @[136‥137) {
+                        i: Cmavo @[136‥137) "i",
+                      },
                     ],
                     ParagraphStatementSequence @[138‥174) {
                       SelbriSimpleBridiTail @[138‥158) {
@@ -200,7 +206,9 @@ Text @[1‥232) {
                             sumti: Cmavo @[147‥149) "mi",
                           },
                           QuantifiedSumti @[150‥155) {
-                            quantifier: Cmavo @[150‥152) "pa",
+                            quantifier: NumberWords @[150‥152) {
+                              first_number: Cmavo @[150‥152) "pa",
+                            },
                             inner_sumti: Cmavo @[153‥155) "da",
                           },
                           Cmavo @[156‥158) "ta",
@@ -210,10 +218,14 @@ Text @[1‥232) {
                         ParagraphStatement @[159‥174) {
                           i: Cmavo @[159‥160) "i",
                           SelbriSimpleBridiTail @[161‥174) {
-                            selbri: Cmavo @[161‥165) "go'i",
+                            selbri: ProBridiTanruUnit @[161‥165) {
+                              goha: Cmavo @[161‥165) "go'i",
+                            },
                             terms: [
                               QuantifiedSumti @[166‥171) {
-                                quantifier: Cmavo @[166‥168) "re",
+                                quantifier: NumberWords @[166‥168) {
+                                  first_number: Cmavo @[166‥168) "re",
+                                },
                                 inner_sumti: Cmavo @[169‥171) "da",
                               },
                               Cmavo @[172‥174) "tu",

@@ -37,9 +37,11 @@ brackets = "([.i .eĭ] [mi'aĭ cítka])"
 tree = """
 Text @[1‥18) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥6) "eĭ",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥6) "eĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥18) {

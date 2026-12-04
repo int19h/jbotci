@@ -75,7 +75,9 @@ Text @[0‥76) {
         subbridi: PrenexSubbridi @[18‥43) {
           prenex_terms: [
             TaggedSumtiTerm @[18‥24) {
-              tense_modal: Cmavo @[18‥21) "gaŭ",
+              tense_modal: ModalTense @[18‥21) {
+                bai: Cmavo @[18‥21) "gaŭ",
+              },
               sumti: Cmavo @[22‥24) "mi",
             },
           ],
@@ -102,7 +104,9 @@ Text @[0‥76) {
           prenex_terms: [
             TaggedSumtiTerm @[51‥56) {
               tense_modal: [
-                Cmavo @[51‥53) "pu",
+                PuTimeOffsetTense @[51‥53) {
+                  pu: Cmavo @[51‥53) "pu",
+                },
               ],
               sumti: Cmavo @[54‥56) "ku",
             },

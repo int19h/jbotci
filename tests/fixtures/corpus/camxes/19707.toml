@@ -40,16 +40,20 @@ Text @[0‥44) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[5‥11) "grizis",
-      ],
+      sumti: CmevlaVocativeSumti @[5‥11) {
+        names: [
+          Cmevla @[5‥11) "grizis",
+        ],
+      },
     },
   ],
   leading_i_statements: [
     LeadingIStatement @[14‥21) {
       i: Cmavo @[14‥15) "i",
       connective: StandardParagraphBoConnective @[15‥21) {
-        stag: Cmavo @[15‥19) "mu'i",
+        stag: BareModalTense @[15‥19) {
+          bai: Cmavo @[15‥19) "mu'i",
+        },
         bo: Cmavo @[19‥21) "bo",
       },
     },

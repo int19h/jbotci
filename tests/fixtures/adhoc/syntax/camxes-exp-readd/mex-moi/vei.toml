@@ -26,11 +26,15 @@ BridiWithLeadingTerms @[0‥26) {
     ParenthesizedMeksoOperand @[3‥22) {
       vei: Cmavo @[3‥6) "veĭ",
       inner_expression: InfixMekso @[7‥17) {
-        first_expression: Cmavo @[7‥9) "pa",
+        first_expression: NumberWords @[7‥9) {
+          first_number: Cmavo @[7‥9) "pa",
+        },
         continuations: [
           InfixMeksoContinuation @[10‥17) {
             operator: Cmavo @[10‥14) "su'i",
-            right_expression: Cmavo @[15‥17) "re",
+            right_expression: NumberWords @[15‥17) {
+              first_number: Cmavo @[15‥17) "re",
+            },
           },
         ],
       },

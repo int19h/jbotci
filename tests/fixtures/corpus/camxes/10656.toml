@@ -44,7 +44,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥62) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥62) {
     leading_terms: [
@@ -79,7 +81,9 @@ Text @[0‥62) {
                   selbri: Gismu @[37‥42) "fánva",
                   terms: [
                     TaggedSumtiTerm @[43‥62) {
-                      tense_modal: Cmavo @[43‥47) "va'o",
+                      tense_modal: ModalTense @[43‥47) {
+                        bai: Cmavo @[43‥47) "va'o",
+                      },
                       sumti: DescriptorWithGadriSumti @[48‥62) {
                         description: Cmavo @[48‥50) "le",
                         tail: DescriptionTail @[51‥62) {

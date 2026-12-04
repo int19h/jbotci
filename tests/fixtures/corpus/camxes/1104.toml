@@ -59,11 +59,15 @@ BridiWithLeadingTerms @[0‥33) {
       NumberSumti @[21‥33) {
         li: Cmavo @[21‥23) "li",
         InfixMekso @[24‥33) {
-          first_expression: Cmavo @[24‥26) "bi",
+          first_expression: NumberWords @[24‥26) {
+            first_number: Cmavo @[24‥26) "bi",
+          },
           continuations: [
             InfixMeksoContinuation @[27‥33) {
               operator: Cmavo @[27‥30) "geĭ",
-              right_expression: Cmavo @[31‥33) "ci",
+              right_expression: NumberWords @[31‥33) {
+                first_number: Cmavo @[31‥33) "ci",
+              },
             },
           ],
         },

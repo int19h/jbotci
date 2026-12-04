@@ -43,7 +43,9 @@ BridiWithLeadingTerms @[0‥31) {
     tense_modal: ConnectedTenseModal @[3‥25) {
       first: MohiSpaceOffsetTense @[3‥11) {
         mohi: Cmavo @[3‥7) "mo'i",
-        offset: Cmavo @[7‥11) "zu'a",
+        offset: FahaSpaceOffsetTense @[7‥11) {
+          faha: Cmavo @[7‥11) "zu'a",
+        },
       },
       continuations: [
         ConnectedTenseModalContinuation @[12‥25) {
@@ -53,7 +55,9 @@ BridiWithLeadingTerms @[0‥31) {
           },
           tense_modal: MohiSpaceOffsetTense @[17‥25) {
             mohi: Cmavo @[17‥21) "mo'i",
-            offset: Cmavo @[21‥25) "ri'u",
+            offset: FahaSpaceOffsetTense @[21‥25) {
+              faha: Cmavo @[21‥25) "ri'u",
+            },
           },
         },
       ],

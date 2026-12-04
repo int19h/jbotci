@@ -64,9 +64,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥139) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[2‥6) "ku'i",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[2‥6) "ku'i",
+      },
     },
   ],
   BoStatementConnection @[7‥139) {
@@ -100,7 +102,9 @@ Text @[1‥139) {
     },
     connective: StandardBoStatementConnective @[34‥41) {
       i: Cmavo @[34‥35) "i",
-      stag: Cmavo @[35‥39) "ki'u",
+      stag: BareModalTense @[35‥39) {
+        bai: Cmavo @[35‥39) "ki'u",
+      },
       bo: Cmavo @[39‥41) "bo",
     },
     trailing_statement: BridiWithLeadingTerms @[42‥139) {
@@ -116,7 +120,9 @@ Text @[1‥139) {
               leading_terms: [
                 TaggedSumtiTerm @[54‥59) {
                   tense_modal: [
-                    Cmavo @[54‥56) "ca",
+                    PuTimeOffsetTense @[54‥56) {
+                      pu: Cmavo @[54‥56) "ca",
+                    },
                   ],
                   sumti: Cmavo @[57‥59) "ma",
                 },
@@ -126,7 +132,9 @@ Text @[1‥139) {
                 selbri: Gismu @[63‥68) "távla",
                 terms: [
                   TaggedSumtiTerm @[69‥82) {
-                    tense_modal: Cmavo @[69‥72) "baŭ",
+                    tense_modal: ModalTense @[69‥72) {
+                      bai: Cmavo @[69‥72) "baŭ",
+                    },
                     sumti: NameSumti @[73‥82) {
                       la: Cmavo @[73‥75) "la",
                       names: [

@@ -39,7 +39,9 @@ brackets = "(.i [do {(ba kánsa) (su'o da)}])"
 tree = """
 Text @[1‥22) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥22) {
     leading_terms: [
@@ -48,13 +50,17 @@ Text @[1‥22) {
     bridi_tail: SelbriSimpleBridiTail @[6‥22) {
       selbri: TaggedSelbri @[6‥14) {
         tense_modal: [
-          Cmavo @[6‥8) "ba",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "ba",
+          },
         ],
         inner_selbri: Gismu @[9‥14) "kánsa",
       },
       terms: [
         QuantifiedSumti @[15‥22) {
-          quantifier: Cmavo @[15‥19) "su'o",
+          quantifier: NumberWords @[15‥19) {
+            first_number: Cmavo @[15‥19) "su'o",
+          },
           inner_sumti: Cmavo @[20‥22) "da",
         },
       ],

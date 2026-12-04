@@ -51,7 +51,9 @@ Text @[0‥72) {
     VocativeFreeModifier @[0‥15) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
       sumti: QuantifiedSumti @[4‥15) {
-        quantifier: Cmavo @[4‥6) "ro",
+        quantifier: NumberWords @[4‥6) {
+          first_number: Cmavo @[4‥6) "ro",
+        },
         inner_sumti: WithIndicator @[6‥15) {
           WithIndicator @[6‥12) {
             Cmavo @[6‥8) "do",
@@ -65,7 +67,9 @@ Text @[0‥72) {
   SelbriSimpleBridiTail @[16‥72) {
     selbri: TaggedSelbri @[16‥24) {
       tense_modal: [
-        Cmavo @[16‥18) "ba",
+        PuTimeOffsetTense @[16‥18) {
+          pu: Cmavo @[16‥18) "ba",
+        },
       ],
       inner_selbri: Gismu @[19‥24) "kélci",
     },

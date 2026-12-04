@@ -43,7 +43,9 @@ brackets = "(.i [{([le bi'u naĭ] nákni) ([se la'u] [li so'i])} tsáli])"
 tree = """
 Text @[1‥42) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥42) {
     leading_terms: [
@@ -65,7 +67,9 @@ Text @[1‥42) {
         },
         sumti: NumberSumti @[29‥36) {
           li: Cmavo @[29‥31) "li",
-          Cmavo @[32‥36) "so'i",
+          NumberWords @[32‥36) {
+            first_number: Cmavo @[32‥36) "so'i",
+          },
         },
       },
     ],

@@ -20,16 +20,22 @@ tree = """
 Text @[0‥25) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
-      sumti: [
-        Cmevla @[4‥10) "xavĭer",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          Cmevla @[4‥10) "xavĭer",
+        ],
+      },
     },
   ],
   SelbriSimpleBridiTail @[11‥25) {
     selbri: TaggedSelbri @[11‥19) {
       tense_modal: [
-        Cmavo @[11‥13) "ca",
+        PuTimeOffsetTense @[11‥13) {
+          pu: Cmavo @[11‥13) "ca",
+        },
       ],
       inner_selbri: Gismu @[14‥19) "vánci",
     },

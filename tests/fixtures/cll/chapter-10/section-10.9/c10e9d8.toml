@@ -49,11 +49,15 @@ BridiWithLeadingTerms @[0‥26) {
     selbri: TaggedSelbri @[3‥17) {
       tense_modal: TimeTenseWithOffset @[3‥11) {
         offsets: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         properties: [
           NumberedIntervalPropertyTense @[6‥11) {
-            number: Cmavo @[6‥8) "re",
+            number: NumberWords @[6‥8) {
+              first_number: Cmavo @[6‥8) "re",
+            },
             roi: Cmavo @[8‥11) "roĭ",
           },
         ],

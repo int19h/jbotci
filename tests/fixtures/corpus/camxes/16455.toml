@@ -34,11 +34,15 @@ VocativeFreeModifier @[0‥18) {
   vocative_markers: CoiVocativeMarkerWords @[0‥9) {
     first_coi: Cmavo @[0‥4) "co'o",
     additional_coi: [
-      Cmavo @[5‥9) "mi'e",
+      AdditionalCoiVocativeMarker @[5‥9) {
+        coi: Cmavo @[5‥9) "mi'e",
+      },
     ],
   },
-  sumti: [
-    Cmevla @[11‥18) "evgenis",
-  ],
+  sumti: CmevlaVocativeSumti @[11‥18) {
+    names: [
+      Cmevla @[11‥18) "evgenis",
+    ],
+  },
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"co'o","span":[0,4]}}}},"additional_coi":[{"coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"mi'e","span":[5,9]}}}}}]}},"sumti":{"CmevlaVocativeSumti":{"names":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"evgenis","span":[11,18]}}}}]}}}}]}"""

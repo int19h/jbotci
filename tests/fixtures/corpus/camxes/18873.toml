@@ -42,7 +42,9 @@ BridiWithLeadingTerms @[0‥32) {
       tail: DescriptionTail @[4‥12) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: QuantifierRelationDescriptionTail @[4‥12) {
-          quantifier: Cmavo @[4‥6) "ze",
+          quantifier: NumberWords @[4‥6) {
+            first_number: Cmavo @[4‥6) "ze",
+          },
           selbri: Gismu @[7‥12) "prénu",
         },
       },
@@ -51,7 +53,9 @@ BridiWithLeadingTerms @[0‥32) {
   cu: Cmavo @[13‥15) "cu",
   bridi_tail: SelbriSimpleBridiTail @[16‥32) {
     selbri: OrdinalTanruUnit @[16‥21) {
-      number: Cmavo @[16‥18) "ze",
+      number: NumberWords @[16‥18) {
+        first_number: Cmavo @[16‥18) "ze",
+      },
       moi: Cmavo @[18‥21) "moĭ",
     },
     terms: [

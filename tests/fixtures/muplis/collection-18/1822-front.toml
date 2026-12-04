@@ -49,17 +49,23 @@ BridiWithLeadingTerms @[0‥40) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: TimeTenseWithOffset @[3‥10) {
         offsets: [
-          Cmavo @[3‥5) "ba",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ba",
+          },
         ],
         properties: [
-          Cmavo @[6‥10) "di'a",
+          ZahoIntervalPropertyTense @[6‥10) {
+            zaho: Cmavo @[6‥10) "di'a",
+          },
         ],
       },
       inner_selbri: Gismu @[11‥16) "zváti",
     },
     terms: [
       TaggedSumtiTerm @[17‥40) {
-        tense_modal: Cmavo @[17‥21) "la'u",
+        tense_modal: ModalTense @[17‥21) {
+          bai: Cmavo @[17‥21) "la'u",
+        },
         sumti: DescriptorWithGadriSumti @[22‥40) {
           description: Cmavo @[22‥24) "le",
           tail: DescriptionTail @[25‥40) {
@@ -70,7 +76,9 @@ BridiWithLeadingTerms @[0‥40) {
                 be: Cmavo @[31‥33) "be",
                 first_link: NumberSumti @[34‥40) {
                   li: Cmavo @[34‥36) "li",
-                  Cmavo @[37‥40) "daŭ",
+                  NumberWords @[37‥40) {
+                    first_number: Cmavo @[37‥40) "daŭ",
+                  },
                 },
               },
             },

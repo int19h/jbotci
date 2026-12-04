@@ -44,9 +44,13 @@ BridiWithLeadingTerms @[0‥21) {
         Cmavo @[9‥11) "mi",
         free_modifiers: [
           VocativeFreeModifier @[12‥21) {
-            vocative_markers: Cmavo @[12‥16) "pe'u",
+            vocative_markers: CoiVocativeMarkerWords @[12‥16) {
+              first_coi: Cmavo @[12‥16) "pe'u",
+            },
             sumti: QuantifiedSumti @[17‥21) {
-              quantifier: Cmavo @[17‥19) "ro",
+              quantifier: NumberWords @[17‥19) {
+                first_number: Cmavo @[17‥19) "ro",
+              },
               inner_sumti: Cmavo @[19‥21) "do",
             },
           },

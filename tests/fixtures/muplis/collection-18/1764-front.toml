@@ -41,7 +41,9 @@ brackets = "(.i [{leĭ (za'u [{me ti} {se pónse}])} mi])"
 tree = """
 Text @[1‥29) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TermsFragment @[3‥29) {
     DescriptorWithGadriSumti @[3‥26) {
@@ -49,7 +51,9 @@ Text @[1‥29) {
       tail: DescriptionTail @[7‥26) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: QuantifierRelationDescriptionTail @[7‥26) {
-          quantifier: Cmavo @[7‥11) "za'u",
+          quantifier: NumberWords @[7‥11) {
+            first_number: Cmavo @[7‥11) "za'u",
+          },
           selbri: TanruSelbri @[12‥26) {
             first_selbri: SumtiSelbriTanruUnit @[12‥17) {
               me: Cmavo @[12‥14) "me",

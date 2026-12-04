@@ -78,13 +78,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥188) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥188) {
     BridiWithLeadingTerms @[3‥41) {
       leading_terms: [
         DescriptorWithOuterQuantifierSumti @[3‥23) {
-          outer_quantifier: Cmavo @[3‥7) "so'o",
+          outer_quantifier: NumberWords @[3‥7) {
+            first_number: Cmavo @[3‥7) "so'o",
+          },
           description: Cmavo @[8‥10) "le",
           tail: DescriptionTail @[11‥23) {
             leading_tail_elements: LeadingDescriptionTailElements {},
@@ -109,7 +113,9 @@ Text @[1‥188) {
         TermsFragment @[44‥67) {
           QuantifiedSumti @[44‥55) {
             quantifier: PaRunQuantifier @[44‥52) {
-              number: Cmavo @[44‥48) "so'o",
+              number: NumberWords @[44‥48) {
+                first_number: Cmavo @[44‥48) "so'o",
+              },
               boi: Cmavo @[49‥52) "boĭ",
             },
             inner_sumti: Cmavo @[53‥55) "py",
@@ -138,7 +144,9 @@ Text @[1‥188) {
             },
             terms: [
               TaggedSumtiTerm @[89‥139) {
-                tense_modal: Cmavo @[89‥93) "ki'u",
+                tense_modal: ModalTense @[89‥93) {
+                  bai: Cmavo @[89‥93) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[94‥139) {
                   description: Cmavo @[94‥96) "le",
                   tail: DescriptionTail @[97‥139) {

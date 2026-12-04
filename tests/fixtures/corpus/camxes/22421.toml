@@ -34,10 +34,14 @@ tree = """
 Text @[0‥20) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
-      vocative_markers: Cmavo @[0‥4) "co'o",
-      sumti: [
-        Cmevla @[5‥10) "robin",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "co'o",
+      },
+      sumti: CmevlaVocativeSumti @[5‥10) {
+        names: [
+          Cmevla @[5‥10) "robin",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥20) {

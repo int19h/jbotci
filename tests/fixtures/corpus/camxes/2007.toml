@@ -76,14 +76,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥158) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥158) {
     BridiWithLeadingTerms @[3‥50) {
       leading_terms: [
         TaggedSumtiTerm @[3‥7) {
           tense_modal: [
-            Cmavo @[3‥5) "ca",
+            PuTimeOffsetTense @[3‥5) {
+              pu: Cmavo @[3‥5) "ca",
+            },
           ],
           sumti: Cmavo @[5‥7) "ku",
         },
@@ -140,13 +144,17 @@ Text @[1‥158) {
           bridi_tail: SelbriSimpleBridiTail @[62‥85) {
             selbri: TaggedSelbri @[62‥70) {
               tense_modal: [
-                Cmavo @[62‥64) "ca",
+                PuTimeOffsetTense @[62‥64) {
+                  pu: Cmavo @[62‥64) "ca",
+                },
               ],
               inner_selbri: Gismu @[65‥70) "mítre",
             },
             terms: [
               QuantifiedSumti @[71‥85) {
-                quantifier: Cmavo @[71‥75) "za'u",
+                quantifier: NumberWords @[71‥75) {
+                  first_number: Cmavo @[71‥75) "za'u",
+                },
                 inner_sumti: NumberSumti @[76‥85) {
                   li: Cmavo @[76‥78) "li",
                   NumberWords @[79‥85) {
@@ -174,7 +182,9 @@ Text @[1‥158) {
           bridi_tail: AfterthoughtBridiTail @[92‥158) {
             SelbriSimpleBridiTail @[92‥126) {
               selbri: TaggedSelbri @[92‥102) {
-                tense_modal: Cmavo @[92‥96) "ze'i",
+                tense_modal: ZehaTimeIntervalTense @[92‥96) {
+                  zeha: Cmavo @[92‥96) "ze'i",
+                },
                 inner_selbri: Gismu @[97‥102) "lébna",
               },
               terms: [

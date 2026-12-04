@@ -33,10 +33,14 @@ tree = """
 TaggedSelbri @[0‥13) {
   tense_modal: TimeTenseWithOffset @[0‥7) {
     offsets: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     properties: [
-      Cmavo @[3‥7) "ca'o",
+      ZahoIntervalPropertyTense @[3‥7) {
+        zaho: Cmavo @[3‥7) "ca'o",
+      },
     ],
   },
   inner_selbri: Gismu @[8‥13) "cárvi",

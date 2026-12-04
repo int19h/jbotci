@@ -44,12 +44,14 @@ Text @[0‥55) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥14) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥14) {
-          Cmevla @[4‥10) "xorxes",
-          indicator: Cmavo @[12‥14) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥14) {
+        names: [
+          WithIndicator @[4‥14) {
+            Cmevla @[4‥10) "xorxes",
+            indicator: Cmavo @[12‥14) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[15‥55) {
@@ -59,7 +61,9 @@ Text @[0‥55) {
     bridi_tail: SelbriSimpleBridiTail @[18‥55) {
       selbri: TaggedSelbri @[18‥29) {
         tense_modal: [
-          Cmavo @[18‥20) "pu",
+          PuTimeOffsetTense @[18‥20) {
+            pu: Cmavo @[18‥20) "pu",
+          },
         ],
         inner_selbri: TanruUnitAtom @[21‥29) {
           conversions: [
@@ -83,7 +87,9 @@ Text @[0‥55) {
               relative_clauses: SumtiAssociationRelativeClause @[45‥55) {
                 association_marker: Cmavo @[45‥47) "pe",
                 sumti: NonabsTaggedSumtiTerm @[48‥55) {
-                  tense_modal: Cmavo @[48‥52) "fi'e",
+                  tense_modal: ModalTense @[48‥52) {
+                    bai: Cmavo @[48‥52) "fi'e",
+                  },
                   sumti: Cmavo @[53‥55) "mi",
                 },
               },

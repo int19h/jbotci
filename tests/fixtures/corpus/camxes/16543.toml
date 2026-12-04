@@ -39,7 +39,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"PlainWord":{
 tree = """
 Text @[0‥44) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   PrenexStatement @[3‥44) {
     prenex_terms: [
@@ -59,7 +61,9 @@ Text @[0‥44) {
           tail: DescriptionTail @[21‥35) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[21‥35) {
-              quantifier: Cmavo @[21‥23) "ro",
+              quantifier: NumberWords @[21‥23) {
+                first_number: Cmavo @[21‥23) "ro",
+              },
               selbri: TanruSelbri @[24‥35) {
                 first_selbri: Gismu @[24‥29) "lérfu",
                 additional_selbri: [

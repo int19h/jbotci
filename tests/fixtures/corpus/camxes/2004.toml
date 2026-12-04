@@ -79,7 +79,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"LerfuWord":{"
 tree = """
 Text @[0‥174) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥174) {
     BridiWithLeadingTerms @[2‥38) {
@@ -92,7 +94,9 @@ Text @[0‥174) {
       bridi_tail: SelbriSimpleBridiTail @[6‥38) {
         selbri: TaggedSelbri @[6‥16) {
           tense_modal: [
-            Cmavo @[6‥10) "ca'o",
+            ZahoIntervalPropertyTense @[6‥10) {
+              zaho: Cmavo @[6‥10) "ca'o",
+            },
           ],
           inner_selbri: Gismu @[11‥16) "plátu",
         },
@@ -107,7 +111,9 @@ Text @[0‥174) {
                   selbri: Cmavo @[23‥27) "co'e",
                   terms: [
                     TaggedSumtiTerm @[28‥38) {
-                      tense_modal: Cmavo @[28‥32) "ta'i",
+                      tense_modal: ModalTense @[28‥32) {
+                        bai: Cmavo @[28‥32) "ta'i",
+                      },
                       sumti: WithIndicator @[33‥38) {
                         Cmavo @[33‥35) "ma",
                         indicator: Cmavo @[35‥38) "kaŭ",
@@ -168,7 +174,9 @@ Text @[0‥174) {
                 SelbriSimpleBridiTail @[85‥134) {
                   selbri: TaggedSelbri @[85‥93) {
                     tense_modal: [
-                      Cmavo @[85‥87) "ba",
+                      PuTimeOffsetTense @[85‥87) {
+                        pu: Cmavo @[85‥87) "ba",
+                      },
                     ],
                     inner_selbri: Gismu @[88‥93) "xájmi",
                   },
@@ -225,7 +233,9 @@ Text @[0‥174) {
                   bridi_tail: SelbriSimpleBridiTail @[149‥169) {
                     selbri: TaggedSelbri @[149‥157) {
                       tense_modal: [
-                        Cmavo @[149‥151) "ba",
+                        PuTimeOffsetTense @[149‥151) {
+                          pu: Cmavo @[149‥151) "ba",
+                        },
                       ],
                       inner_selbri: Gismu @[152‥157) "símlu",
                     },

@@ -56,9 +56,11 @@ Text @[0‥106) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "elron",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "elron",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[11‥106) {
@@ -100,7 +102,9 @@ Text @[0‥106) {
                         selbri: Gismu @[48‥53) "cúsku",
                         terms: [
                           TaggedSumtiTerm @[54‥84) {
-                            tense_modal: Cmavo @[54‥57) "baŭ",
+                            tense_modal: ModalTense @[54‥57) {
+                              bai: Cmavo @[54‥57) "baŭ",
+                            },
                             sumti: SumtiAfterthought @[58‥84) {
                               leading_sumti: NameSumti @[58‥67) {
                                 la: Cmavo @[58‥60) "la",
@@ -126,7 +130,9 @@ Text @[0‥106) {
                             },
                           },
                           TaggedSumtiTerm @[85‥106) {
-                            tense_modal: Cmavo @[85‥89) "mu'i",
+                            tense_modal: ModalTense @[85‥89) {
+                              bai: Cmavo @[85‥89) "mu'i",
+                            },
                             sumti: DescriptorWithGadriSumti @[90‥106) {
                               description: Cmavo @[90‥92) "le",
                               tail: DescriptionTail @[93‥106) {

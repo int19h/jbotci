@@ -92,7 +92,9 @@ Text @[0‥184) {
     PrenexStatement @[9‥97) {
       prenex_terms: [
         QuantifiedSumti @[9‥14) {
-          quantifier: Cmavo @[9‥11) "ro",
+          quantifier: NumberWords @[9‥11) {
+            first_number: Cmavo @[9‥11) "ro",
+          },
           inner_sumti: Cmavo @[12‥14) "da",
         },
       ],
@@ -156,7 +158,9 @@ Text @[0‥184) {
               },
             ],
             bridi_tail: OrdinalTanruUnit @[89‥97) {
-              number: Cmavo @[89‥93) "za'u",
+              number: NumberWords @[89‥93) {
+                first_number: Cmavo @[89‥93) "za'u",
+              },
               moi: Cmavo @[94‥97) "meĭ",
             },
           },
@@ -170,17 +174,23 @@ Text @[0‥184) {
           prenex_terms: [
             TaggedSumtiTerm @[101‥106) {
               tense_modal: [
-                Cmavo @[101‥103) "pu",
+                PuTimeOffsetTense @[101‥103) {
+                  pu: Cmavo @[101‥103) "pu",
+                },
               ],
               sumti: Cmavo @[104‥106) "ku",
             },
             QuantifiedSumti @[107‥114) {
-              quantifier: Cmavo @[107‥111) "su'o",
+              quantifier: NumberWords @[107‥111) {
+                first_number: Cmavo @[107‥111) "su'o",
+              },
               inner_sumti: Cmavo @[112‥114) "da",
             },
             SimpleSumti @[115‥170) {
               base_sumti: QuantifiedSumti @[115‥122) {
-                quantifier: Cmavo @[115‥119) "su'o",
+                quantifier: NumberWords @[115‥119) {
+                  first_number: Cmavo @[115‥119) "su'o",
+                },
                 inner_sumti: Cmavo @[120‥122) "de",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[123‥170) {

@@ -38,7 +38,9 @@ brackets = "(.a'o [ra {(ba zi) kánro}])"
 tree = """
 Text @[1‥18) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥18) {
     leading_terms: [

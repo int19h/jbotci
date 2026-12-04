@@ -38,7 +38,9 @@ SelbriSimpleBridiTail @[0‥26) {
   selbri: Cmavo @[0‥4) "go'i",
   terms: [
     TaggedSumtiTerm @[5‥26) {
-      tense_modal: Cmavo @[5‥9) "ze'u",
+      tense_modal: ZehaTimeIntervalTense @[5‥9) {
+        zeha: Cmavo @[5‥9) "ze'u",
+      },
       sumti: DescriptorWithGadriSumti @[10‥26) {
         description: Cmavo @[10‥12) "lo",
         tail: DescriptionTail @[13‥26) {
@@ -49,7 +51,9 @@ SelbriSimpleBridiTail @[0‥26) {
               be: Cmavo @[19‥21) "be",
               first_link: NumberSumti @[22‥26) {
                 li: Cmavo @[22‥24) "li",
-                Cmavo @[25‥26) "pa",
+                NumberWords @[25‥26) {
+                  first_number: Cmavo @[25‥26) "pa",
+                },
               },
             },
           },

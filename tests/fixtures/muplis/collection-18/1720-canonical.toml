@@ -47,22 +47,28 @@ brackets = "([xu kaŭ] [{(pu ku) ([su'o da] [poĭ {ke'a jétnu} ku'o])} zo'u {mi
 tree = """
 Text @[0‥57) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "xu",
-      indicator: Cmavo @[3‥6) "kaŭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "xu",
+        indicator: Cmavo @[3‥6) "kaŭ",
+      },
     },
   ],
   PrenexStatement @[7‥57) {
     prenex_terms: [
       TaggedSumtiTerm @[7‥12) {
         tense_modal: [
-          Cmavo @[7‥9) "pu",
+          PuTimeOffsetTense @[7‥9) {
+            pu: Cmavo @[7‥9) "pu",
+          },
         ],
         sumti: Cmavo @[10‥12) "ku",
       },
       SimpleSumti @[13‥40) {
         base_sumti: QuantifiedSumti @[13‥20) {
-          quantifier: Cmavo @[13‥17) "su'o",
+          quantifier: NumberWords @[13‥17) {
+            first_number: Cmavo @[13‥17) "su'o",
+          },
           inner_sumti: Cmavo @[18‥20) "da",
         },
         relative_clauses: RestrictiveBridiRelativeClause @[21‥40) {

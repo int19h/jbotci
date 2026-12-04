@@ -97,7 +97,9 @@ Text @[0‥200) {
     PrenexStatement @[9‥129) {
       prenex_terms: [
         QuantifiedSumti @[9‥14) {
-          quantifier: Cmavo @[9‥11) "ro",
+          quantifier: NumberWords @[9‥11) {
+            first_number: Cmavo @[9‥11) "ro",
+          },
           inner_sumti: Cmavo @[12‥14) "da",
         },
       ],
@@ -108,7 +110,9 @@ Text @[0‥200) {
           prenex_terms: [
             SimpleSumti @[23‥53) {
               base_sumti: QuantifiedSumti @[23‥28) {
-                quantifier: Cmavo @[23‥25) "ro",
+                quantifier: NumberWords @[23‥25) {
+                  first_number: Cmavo @[23‥25) "ro",
+                },
                 inner_sumti: Cmavo @[26‥28) "de",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[29‥53) {
@@ -187,7 +191,9 @@ Text @[0‥200) {
               },
             ],
             bridi_tail: OrdinalTanruUnit @[123‥129) {
-              number: Cmavo @[123‥125) "pa",
+              number: NumberWords @[123‥125) {
+                first_number: Cmavo @[123‥125) "pa",
+              },
               moi: Cmavo @[126‥129) "meĭ",
             },
           },

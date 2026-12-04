@@ -76,7 +76,9 @@ Text @[0‥77) {
           NumberSumti @[21‥35) {
             li: Cmavo @[21‥23) "li",
             PaRunQuantifier @[24‥30) {
-              number: Cmavo @[24‥26) "ci",
+              number: NumberWords @[24‥26) {
+                first_number: Cmavo @[24‥26) "ci",
+              },
               boi: Cmavo @[27‥30) "boĭ",
             },
             loho: Cmavo @[31‥35) "lo'o",
@@ -91,18 +93,24 @@ Text @[0‥77) {
           prenex_terms: [
             TaggedSumtiTerm @[39‥44) {
               tense_modal: [
-                Cmavo @[39‥41) "ba",
+                PuTimeOffsetTense @[39‥41) {
+                  pu: Cmavo @[39‥41) "ba",
+                },
               ],
               sumti: Cmavo @[42‥44) "ku",
             },
             TaggedSumtiTerm @[45‥52) {
               tense_modal: [
-                Cmavo @[45‥49) "di'a",
+                ZahoIntervalPropertyTense @[45‥49) {
+                  zaho: Cmavo @[45‥49) "di'a",
+                },
               ],
               sumti: Cmavo @[50‥52) "ku",
             },
             TaggedSumtiTerm @[53‥63) {
-              tense_modal: Cmavo @[53‥57) "la'u",
+              tense_modal: ModalTense @[53‥57) {
+                bai: Cmavo @[53‥57) "la'u",
+              },
               sumti: LetterString @[58‥63) {
                 first_letter: Cmavo @[58‥60) "cy",
                 continuations: [

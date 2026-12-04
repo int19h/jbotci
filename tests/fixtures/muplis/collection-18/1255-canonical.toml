@@ -71,7 +71,9 @@ Text @[0‥108) {
     PrenexStatement @[9‥61) {
       prenex_terms: [
         QuantifiedSumti @[9‥14) {
-          quantifier: Cmavo @[9‥11) "ro",
+          quantifier: NumberWords @[9‥11) {
+            first_number: Cmavo @[9‥11) "ro",
+          },
           inner_sumti: Cmavo @[12‥14) "da",
         },
       ],
@@ -118,7 +120,9 @@ Text @[0‥108) {
         PrenexStatement @[65‥108) {
           prenex_terms: [
             TaggedSumtiTerm @[65‥97) {
-              tense_modal: Cmavo @[65‥69) "mu'i",
+              tense_modal: ModalTense @[65‥69) {
+                bai: Cmavo @[65‥69) "mu'i",
+              },
               sumti: NumberSumti @[70‥97) {
                 li: Cmavo @[70‥72) "li",
                 ForethoughtCallMekso @[73‥92) {

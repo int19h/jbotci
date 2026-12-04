@@ -150,12 +150,16 @@ Text @[0‥133) {
         PrenexStatement @[89‥133) {
           prenex_terms: [
             QuantifiedSumti @[89‥94) {
-              quantifier: Cmavo @[89‥91) "no",
+              quantifier: NumberWords @[89‥91) {
+                first_number: Cmavo @[89‥91) "no",
+              },
               inner_sumti: Cmavo @[92‥94) "da",
             },
             TaggedSumtiTerm @[95‥105) {
               tense_modal: [
-                Cmavo @[95‥99) "bu'u",
+                FahaSpaceOffsetTense @[95‥99) {
+                  faha: Cmavo @[95‥99) "bu'u",
+                },
               ],
               sumti: LetterString @[100‥105) {
                 first_letter: Cmavo @[100‥102) "cy",

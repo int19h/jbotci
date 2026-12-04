@@ -20,11 +20,15 @@ raw = '{"frames":[],"assignments":[],"selbri-places":[],"references":[]}'
 [expectations.output.gentufa]
 tree = """
 AfterthoughtMeksoOperand @[3‥15) {
-  Cmavo @[3‥5) "so",
+  NumberWords @[3‥5) {
+    first_number: Cmavo @[3‥5) "so",
+  },
   Afterthought @[7‥11) {
     Cmavo @[7‥8) "e",
     nai: Cmavo @[8‥11) "naĭ",
   },
-  Cmavo @[12‥15) "daŭ",
+  NumberWords @[12‥15) {
+    first_number: Cmavo @[12‥15) "daŭ",
+  },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"MeksoFragment\":{\"ExpMeksoQuantifier\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"so\",\"span\":[3,5]}}}}}}}},\"links\":[{\"operand_connective\":{\"EkConnective\":{\"a\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"e\",\"span\":[7,8]}}}},\"nai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"naĭ\",\"span\":[8,11]}}}}}},\"trailing_expression\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"daŭ\",\"span\":[12,15]}}}}}}}}}]}}}}}}}}}}}}}"

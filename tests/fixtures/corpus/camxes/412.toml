@@ -62,9 +62,13 @@ Text @[1‥71) {
           sehu: Cmavo @[21‥25) "se'u",
           free_modifiers: [
             VocativeFreeModifier @[26‥39) {
-              vocative_markers: Cmavo @[26‥30) "fi'i",
+              vocative_markers: CoiVocativeMarkerWords @[26‥30) {
+                first_coi: Cmavo @[26‥30) "fi'i",
+              },
               sumti: DescriptorWithoutGadriSumti @[31‥39) {
-                quantifier: Cmavo @[31‥33) "ro",
+                quantifier: NumberWords @[31‥33) {
+                  first_number: Cmavo @[31‥33) "ro",
+                },
                 Gismu @[34‥39) "zváti",
               },
             },
@@ -81,7 +85,9 @@ Text @[1‥71) {
       selbri: Gismu @[43‥48) "pínxe",
       terms: [
         DescriptorWithoutGadriSumti @[49‥57) {
-          quantifier: Cmavo @[49‥51) "pa",
+          quantifier: NumberWords @[49‥51) {
+            first_number: Cmavo @[49‥51) "pa",
+          },
           Gismu @[52‥57) "ckáfi",
         },
         TaggedSumtiTerm @[58‥71) {

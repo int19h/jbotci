@@ -39,7 +39,9 @@ brackets = "(.i [{mi ji'a} {nélci (lo'e plíse)}])"
 tree = """
 Text @[1‥27) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥27) {
     leading_terms: [

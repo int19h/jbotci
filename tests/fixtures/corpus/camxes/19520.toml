@@ -73,7 +73,9 @@ TextNihoParagraphs @[0‥83) {
       bridi_tail: SelbriSimpleBridiTail @[23‥34) {
         selbri: TaggedSelbri @[23‥31) {
           tense_modal: [
-            Cmavo @[23‥25) "pu",
+            PuTimeOffsetTense @[23‥25) {
+              pu: Cmavo @[23‥25) "pu",
+            },
           ],
           inner_selbri: Gismu @[26‥31) "cfípu",
         },
@@ -106,7 +108,9 @@ TextNihoParagraphs @[0‥83) {
               leading_tail_elements: LeadingDescriptionTailElements {},
               tail: TaggedSelbri @[61‥83) {
                 tense_modal: [
-                  Cmavo @[61‥65) "ca'o",
+                  ZahoIntervalPropertyTense @[61‥65) {
+                    zaho: Cmavo @[61‥65) "ca'o",
+                  },
                 ],
                 inner_selbri: LinkedTanruUnit @[66‥83) {
                   base: Gismu @[66‥71) "cítri",

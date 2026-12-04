@@ -108,7 +108,9 @@ Text @[0‥238) {
     PrenexStatement @[9‥92) {
       prenex_terms: [
         QuantifiedSumti @[9‥14) {
-          quantifier: Cmavo @[9‥11) "ro",
+          quantifier: NumberWords @[9‥11) {
+            first_number: Cmavo @[9‥11) "ro",
+          },
           inner_sumti: Cmavo @[12‥14) "da",
         },
       ],
@@ -249,7 +251,9 @@ Text @[0‥238) {
           prenex_terms: [
             TaggedSumtiTerm @[174‥184) {
               tense_modal: [
-                Cmavo @[174‥178) "bu'u",
+                FahaSpaceOffsetTense @[174‥178) {
+                  faha: Cmavo @[174‥178) "bu'u",
+                },
               ],
               sumti: LetterString @[179‥184) {
                 first_letter: Cmavo @[179‥181) "cy",
@@ -260,7 +264,9 @@ Text @[0‥238) {
             },
             TaggedSumtiTerm @[185‥192) {
               tense_modal: [
-                Cmavo @[185‥189) "co'u",
+                ZahoIntervalPropertyTense @[185‥189) {
+                  zaho: Cmavo @[185‥189) "co'u",
+                },
               ],
               sumti: Cmavo @[190‥192) "ku",
             },

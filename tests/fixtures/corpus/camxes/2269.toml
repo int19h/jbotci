@@ -72,7 +72,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥187) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥187) {
     lu: Cmavo @[3‥5) "lu",
@@ -83,7 +85,9 @@ Text @[1‥187) {
             tense_modal: SpaceTenseWithVa @[6‥12) {
               va: Cmavo @[6‥8) "vu",
               offsets: [
-                Cmavo @[8‥12) "fa'a",
+                FahaSpaceOffsetTense @[8‥12) {
+                  faha: Cmavo @[8‥12) "fa'a",
+                },
               ],
             },
             sumti: ProSumti @[13‥55) {
@@ -137,7 +141,9 @@ Text @[1‥187) {
                 tense_modal: SpaceTenseWithVa @[78‥84) {
                   va: Cmavo @[78‥80) "vu",
                   offsets: [
-                    Cmavo @[80‥84) "fa'a",
+                    FahaSpaceOffsetTense @[80‥84) {
+                      faha: Cmavo @[80‥84) "fa'a",
+                    },
                   ],
                 },
                 sumti: ProSumti @[85‥109) {
@@ -211,7 +217,9 @@ Text @[1‥187) {
                 tail: DescriptionTail @[172‥176) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: QuantifierSumtiDescriptionTail @[172‥176) {
-                    quantifier: Cmavo @[172‥174) "re",
+                    quantifier: NumberWords @[172‥174) {
+                      first_number: Cmavo @[172‥174) "re",
+                    },
                     sumti: Cmavo @[174‥176) "da",
                   },
                 },

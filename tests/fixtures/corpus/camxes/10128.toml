@@ -55,9 +55,13 @@ BridiWithLeadingTerms @[3‥55) {
           relative_clauses: SumtiAssociationRelativeClause @[19‥34) {
             association_marker: Cmavo @[19‥21) "ne",
             sumti: NonabsTaggedSumtiTerm @[22‥34) {
-              tense_modal: Cmavo @[22‥25) "taĭ",
+              tense_modal: ModalTense @[22‥25) {
+                bai: Cmavo @[22‥25) "taĭ",
+              },
               sumti: DescriptorWithoutGadriSumti @[26‥34) {
-                quantifier: Cmavo @[26‥28) "no",
+                quantifier: NumberWords @[26‥28) {
+                  first_number: Cmavo @[26‥28) "no",
+                },
                 Gismu @[29‥34) "dráta",
               },
             },

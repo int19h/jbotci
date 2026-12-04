@@ -38,8 +38,10 @@ brackets = "(doĭ .djan.)"
 tree = """
 VocativeFreeModifier @[0‥9) {
   vocative_markers: Cmavo @[0‥3) "doĭ",
-  sumti: [
-    Cmevla @[5‥9) "djan",
-  ],
+  sumti: CmevlaVocativeSumti @[5‥9) {
+    names: [
+      Cmevla @[5‥9) "djan",
+    ],
+  },
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"DoiVocativeMarkerWords":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"doĭ","span":[0,3]}}}}},"sumti":{"CmevlaVocativeSumti":{"names":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"djan","span":[5,9]}}}}]}}}}]}"""

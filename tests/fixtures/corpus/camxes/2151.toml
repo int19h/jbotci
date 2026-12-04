@@ -19,14 +19,18 @@ raw = '{"frames":[{"index":0,"node":{"offset":43,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[1‥126) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥126) {
     BridiWithLeadingTerms @[3‥67) {
       leading_terms: [
         TaggedSumtiTerm @[3‥39) {
           tense_modal: [
-            Cmavo @[3‥5) "ca",
+            PuTimeOffsetTense @[3‥5) {
+              pu: Cmavo @[3‥5) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[6‥39) {
             description: Cmavo @[6‥8) "le",
@@ -87,7 +91,9 @@ Text @[1‥126) {
           leading_terms: [
             TaggedSumtiTerm @[70‥82) {
               tense_modal: [
-                Cmavo @[70‥72) "ca",
+                PuTimeOffsetTense @[70‥72) {
+                  pu: Cmavo @[70‥72) "ca",
+                },
               ],
               sumti: WithIndicator @[72‥82) {
                 WithIndicator @[72‥79) {
@@ -99,7 +105,9 @@ Text @[1‥126) {
             },
             Cmavo @[83‥85) "mi",
             QuantifiedSumti @[86‥90) {
-              quantifier: Cmavo @[86‥88) "no",
+              quantifier: NumberWords @[86‥88) {
+                first_number: Cmavo @[86‥88) "no",
+              },
               inner_sumti: Cmavo @[88‥90) "da",
             },
           ],
@@ -127,7 +135,9 @@ Text @[1‥126) {
             tense_modal: TimeThenSpaceCahaTense @[111‥121) {
               time: [
                 NumberedIntervalPropertyTense @[111‥116) {
-                  number: Cmavo @[111‥113) "ro",
+                  number: NumberWords @[111‥113) {
+                    first_number: Cmavo @[111‥113) "ro",
+                  },
                   roi: Cmavo @[113‥116) "roĭ",
                 },
               ],

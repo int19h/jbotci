@@ -39,7 +39,9 @@ brackets = "(.aŭ [mi {víska (le [za'u kláji])}])"
 tree = """
 Text @[1‥26) {
   leading_indicators: [
-    Cmavo @[1‥3) "aŭ",
+    LeadingIndicator @[1‥3) {
+      indicator: Cmavo @[1‥3) "aŭ",
+    },
   ],
   BridiWithLeadingTerms @[4‥26) {
     leading_terms: [
@@ -53,7 +55,9 @@ Text @[1‥26) {
           tail: DescriptionTail @[16‥26) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[16‥26) {
-              quantifier: Cmavo @[16‥20) "za'u",
+              quantifier: NumberWords @[16‥20) {
+                first_number: Cmavo @[16‥20) "za'u",
+              },
               selbri: Gismu @[21‥26) "kláji",
             },
           },

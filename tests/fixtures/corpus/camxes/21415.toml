@@ -44,17 +44,23 @@ tree = """
 Text @[0‥56) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
       sumti: Gismu @[4‥9) "tsáli",
     },
   ],
   leading_i_statements: [
-    Cmavo @[11‥12) "i",
+    LeadingIStatement @[11‥12) {
+      i: Cmavo @[11‥12) "i",
+    },
   ],
   BridiWithLeadingTerms @[13‥56) {
     leading_terms: [
       TaggedSumtiTerm @[13‥20) {
-        tense_modal: Cmavo @[13‥17) "ba'i",
+        tense_modal: ModalTense @[13‥17) {
+          bai: Cmavo @[13‥17) "ba'i",
+        },
         sumti: Cmavo @[18‥20) "do",
       },
     ],
@@ -74,7 +80,9 @@ Text @[0‥56) {
                 bridi_tail: SelbriSimpleBridiTail @[36‥56) {
                   selbri: TaggedSelbri @[36‥44) {
                     tense_modal: [
-                      Cmavo @[36‥38) "ca",
+                      PuTimeOffsetTense @[36‥38) {
+                        pu: Cmavo @[36‥38) "ca",
+                      },
                     ],
                     inner_selbri: Gismu @[39‥44) "gúnka",
                   },

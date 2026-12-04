@@ -45,7 +45,9 @@ BridiWithLeadingTerms @[0‥40) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: TimeThenSpaceCahaTense @[3‥10) {
         time: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         caha: Cmavo @[6‥10) "ca'a",
       },
@@ -54,7 +56,9 @@ BridiWithLeadingTerms @[0‥40) {
     terms: [
       SimpleSumti @[17‥40) {
         base_sumti: QuantifiedSumti @[17‥22) {
-          quantifier: Cmavo @[17‥19) "ro",
+          quantifier: NumberWords @[17‥19) {
+            first_number: Cmavo @[17‥19) "ro",
+          },
           inner_sumti: Cmavo @[20‥22) "da",
         },
         relative_clauses: RestrictiveBridiRelativeClause @[23‥40) {

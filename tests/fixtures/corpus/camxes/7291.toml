@@ -33,12 +33,14 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"zo'o","span":[0,4]}}},{"PlainWord":{"Cmavo":{"phonemes":"ru'e","span":[4,8]}}},{"PlainWord":{"Gismu":{"phonemes":"fáncu","span":[9,14]}}},{"PlainWord":{"Cmavo":{"phonemes":"le","span":[15,17]}}},{"PlainWord":{"Cmavo":{"phonemes":"jaĭ","span":[18,21]}}},{"PlainWord":{"Gismu":{"phonemes":"skámi","span":[22,27]}}},{"PlainWord":{"Gismu":{"phonemes":"sútra","span":[28,33]}}}]"""
 
 [expectations.output.gentufa]
-tree = '''
+tree = """
 Text @[0‥33) {
   leading_indicators: [
-    WithIndicator @[0‥8) {
-      Cmavo @[0‥4) "zo'o",
-      indicator: Cmavo @[4‥8) "ru'e",
+    LeadingIndicator @[0‥8) {
+      indicator: WithIndicator @[0‥8) {
+        Cmavo @[0‥4) "zo'o",
+        indicator: Cmavo @[4‥8) "ru'e",
+      },
     },
   ],
   SelbriSimpleBridiTail @[9‥33) {
@@ -61,5 +63,5 @@ Text @[0‥33) {
       },
     ],
   },
-}'''
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fáncu\",\"span\":[9,14]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[15,17]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"JaiModalTanruUnit\":{\"jai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"jaĭ\",\"span\":[18,21]}}}},\"inner_unit\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"skámi\",\"span\":[22,27]}}}}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"sútra\",\"span\":[28,33]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}},\"leading_indicators\":[{\"indicator\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"zo'o\",\"span\":[0,4]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"ru'e\",\"span\":[4,8]}}}}}]}"

@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥171) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥171) {
     lu: WithIndicator @[3‥8) {
@@ -85,11 +87,15 @@ Text @[1‥171) {
           selbri: TaggedSelbri @[12‥32) {
             tense_modal: [
               NumberedIntervalPropertyTense @[12‥17) {
-                number: Cmavo @[12‥14) "no",
+                number: NumberWords @[12‥14) {
+                  first_number: Cmavo @[12‥14) "no",
+                },
                 roi: Cmavo @[14‥17) "roĭ",
               },
               NumberedIntervalPropertyTense @[18‥26) {
-                number: Cmavo @[18‥22) "za'u",
+                number: NumberWords @[18‥22) {
+                  first_number: Cmavo @[18‥22) "za'u",
+                },
                 roi: Cmavo @[22‥26) "re'u",
               },
             ],
@@ -113,7 +119,9 @@ Text @[1‥171) {
                     },
                     TaggedSumtiTerm @[53‥88) {
                       tense_modal: [
-                        Cmavo @[53‥55) "ca",
+                        PuTimeOffsetTense @[53‥55) {
+                          pu: Cmavo @[53‥55) "ca",
+                        },
                       ],
                       sumti: DescriptorWithGadriSumti @[56‥88) {
                         description: Cmavo @[56‥58) "le",
@@ -131,7 +139,9 @@ Text @[1‥171) {
                               terms: [
                                 TaggedSumtiTerm @[74‥88) {
                                   tense_modal: [
-                                    Cmavo @[74‥78) "pa'o",
+                                    FahaSpaceOffsetTense @[74‥78) {
+                                      faha: Cmavo @[74‥78) "pa'o",
+                                    },
                                   ],
                                   sumti: DescriptorWithGadriSumti @[79‥88) {
                                     description: Cmavo @[79‥81) "le",
@@ -191,7 +201,9 @@ Text @[1‥171) {
                           terms: [
                             TaggedSumtiTerm @[149‥166) {
                               tense_modal: [
-                                Cmavo @[149‥151) "ca",
+                                PuTimeOffsetTense @[149‥151) {
+                                  pu: Cmavo @[149‥151) "ca",
+                                },
                               ],
                               sumti: DescriptorWithGadriSumti @[152‥166) {
                                 description: Cmavo @[152‥154) "le",

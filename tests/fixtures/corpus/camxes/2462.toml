@@ -61,7 +61,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥133) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥133) {
     BridiWithLeadingTerms @[3‥63) {
@@ -79,14 +81,20 @@ Text @[1‥133) {
         selbri: Gismu @[20‥25) "cíkre",
         terms: [
           TaggedSumtiTerm @[26‥35) {
-            tense_modal: Cmavo @[26‥30) "ta'i",
+            tense_modal: ModalTense @[26‥30) {
+              bai: Cmavo @[26‥30) "ta'i",
+            },
             sumti: QuantifiedSumti @[31‥35) {
-              quantifier: Cmavo @[31‥33) "pa",
+              quantifier: NumberWords @[31‥33) {
+                first_number: Cmavo @[31‥33) "pa",
+              },
               inner_sumti: Cmavo @[33‥35) "da",
             },
           },
           DescriptorWithoutGadriSumti @[36‥63) {
-            quantifier: Cmavo @[36‥38) "ro",
+            quantifier: NumberWords @[36‥38) {
+              first_number: Cmavo @[36‥38) "ro",
+            },
             Gismu @[39‥44) "nábmi",
             relative_clauses: IncidentalBridiRelativeClause @[45‥63) {
               noi: Cmavo @[45‥48) "noĭ",
@@ -141,7 +149,9 @@ Text @[1‥133) {
                             nu: Cmavo @[106‥108) "nu",
                             subbridi: TaggedSelbri @[109‥119) {
                               tense_modal: [
-                                Cmavo @[109‥113) "fa'a",
+                                FahaSpaceOffsetTense @[109‥113) {
+                                  faha: Cmavo @[109‥113) "fa'a",
+                                },
                               ],
                               inner_selbri: Gismu @[114‥119) "cátlu",
                             },

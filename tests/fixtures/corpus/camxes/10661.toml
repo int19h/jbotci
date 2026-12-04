@@ -40,7 +40,9 @@ tree = """
 Text @[0‥42) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
-      vocative_markers: Cmavo @[0‥4) "pe'u",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "pe'u",
+      },
       sumti: Cmavo @[5‥7) "ko",
     },
   ],
@@ -49,7 +51,9 @@ Text @[0‥42) {
     terms: [
       TaggedSumtiTerm @[14‥42) {
         tense_modal: [
-          Cmavo @[14‥18) "co'a",
+          ZahoIntervalPropertyTense @[14‥18) {
+            zaho: Cmavo @[14‥18) "co'a",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[19‥42) {
           description: Cmavo @[19‥21) "le",

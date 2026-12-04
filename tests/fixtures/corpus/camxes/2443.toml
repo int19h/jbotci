@@ -77,7 +77,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥223) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥223) {
     TextQuote @[3‥70) {
@@ -117,7 +119,9 @@ Text @[1‥223) {
                               ],
                               selbri: TaggedSelbri @[55‥65) {
                                 tense_modal: [
-                                  Cmavo @[55‥59) "co'a",
+                                  ZahoIntervalPropertyTense @[55‥59) {
+                                    zaho: Cmavo @[55‥59) "co'a",
+                                  },
                                 ],
                                 inner_selbri: Gismu @[60‥65) "cúsku",
                               },
@@ -186,7 +190,9 @@ Text @[1‥223) {
           ],
           text: Text @[141‥218) {
             leading_i_statements: [
-              Cmavo @[141‥142) "i",
+              LeadingIStatement @[141‥142) {
+                i: Cmavo @[141‥142) "i",
+              },
             ],
             TextParagraphWithAdditionalNiho @[143‥218) {
               ParagraphStatementSequence @[143‥170) {
@@ -203,13 +209,17 @@ Text @[1‥223) {
                   ],
                   bridi_tail: TaggedSelbri @[160‥168) {
                     tense_modal: [
-                      Cmavo @[160‥162) "ba",
+                      PuTimeOffsetTense @[160‥162) {
+                        pu: Cmavo @[160‥162) "ba",
+                      },
                     ],
                     inner_selbri: Gismu @[163‥168) "tírna",
                   },
                 },
                 following: [
-                  Cmavo @[169‥170) "i",
+                  ParagraphStatement @[169‥170) {
+                    i: Cmavo @[169‥170) "i",
+                  },
                 ],
               },
               additional_niho: [
@@ -224,7 +234,9 @@ Text @[1‥223) {
                       ],
                       bridi_tail: TaggedSelbri @[179‥193) {
                         tense_modal: [
-                          Cmavo @[179‥181) "pu",
+                          PuTimeOffsetTense @[179‥181) {
+                            pu: Cmavo @[179‥181) "pu",
+                          },
                         ],
                         inner_selbri: TanruSelbri @[182‥193) {
                           first_selbri: Gismu @[182‥187) "lérci",

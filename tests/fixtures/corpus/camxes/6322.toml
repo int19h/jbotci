@@ -46,10 +46,14 @@ BridiWithLeadingTerms @[0‥43) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: TimeTenseWithOffset @[3‥10) {
         offsets: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         properties: [
-          Cmavo @[6‥10) "mo'u",
+          ZahoIntervalPropertyTense @[6‥10) {
+            zaho: Cmavo @[6‥10) "mo'u",
+          },
         ],
       },
       inner_selbri: Gismu @[11‥16) "tcídu",
@@ -62,7 +66,9 @@ BridiWithLeadingTerms @[0‥43) {
           tail: TaggedSelbri @[20‥43) {
             tense_modal: [
               NumberedIntervalPropertyTense @[20‥25) {
-                number: Cmavo @[20‥22) "pa",
+                number: NumberWords @[20‥22) {
+                  first_number: Cmavo @[20‥22) "pa",
+                },
                 roi: Cmavo @[22‥25) "roĭ",
               },
             ],

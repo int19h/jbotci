@@ -41,7 +41,9 @@ BridiWithLeadingTerms @[0‥30) {
   bridi_tail: SelbriSimpleBridiTail @[3‥30) {
     selbri: TaggedSelbri @[3‥20) {
       tense_modal: [
-        Cmavo @[3‥5) "ca",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "ca",
+        },
       ],
       inner_selbri: ConnectedSelbri @[6‥20) {
         leading_selbri: Gismu @[6‥11) "pónse",

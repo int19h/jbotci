@@ -46,7 +46,9 @@ ParagraphStatementSequence @[0‥50) {
     ],
     bridi_tail: TaggedSelbri @[3‥17) {
       tense_modal: [
-        Cmavo @[3‥5) "ca",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "ca",
+        },
       ],
       inner_selbri: TanruSelbri @[6‥17) {
         first_selbri: Gismu @[6‥11) "mílxe",
@@ -66,10 +68,14 @@ ParagraphStatementSequence @[0‥50) {
         bridi_tail: TaggedSelbri @[24‥42) {
           tense_modal: TimeTenseWithOffset @[24‥30) {
             offsets: [
-              Cmavo @[24‥26) "ca",
+              PuTimeOffsetTense @[24‥26) {
+                pu: Cmavo @[24‥26) "ca",
+              },
             ],
             properties: [
-              Cmavo @[26‥30) "pu'o",
+              ZahoIntervalPropertyTense @[26‥30) {
+                zaho: Cmavo @[26‥30) "pu'o",
+              },
             ],
           },
           inner_selbri: TanruSelbri @[31‥42) {
@@ -84,7 +90,9 @@ ParagraphStatementSequence @[0‥50) {
     ParagraphStatement @[44‥50) {
       i: Cmavo @[44‥45) "i",
       free_modifiers: [
-        Cmavo @[46‥50) "co'o",
+        CoiVocativeMarkerWords @[46‥50) {
+          first_coi: Cmavo @[46‥50) "co'o",
+        },
       ],
     },
   ],

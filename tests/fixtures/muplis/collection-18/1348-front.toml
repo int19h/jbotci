@@ -40,7 +40,9 @@ brackets = "(.i [{la .judis.} {(ta'e xéndo) (ro prénu)}])"
 tree = """
 Text @[0‥30) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥30) {
     leading_terms: [
@@ -54,13 +56,17 @@ Text @[0‥30) {
     bridi_tail: SelbriSimpleBridiTail @[11‥30) {
       selbri: TaggedSelbri @[11‥21) {
         tense_modal: [
-          Cmavo @[11‥15) "ta'e",
+          TaheIntervalPropertyTense @[11‥15) {
+            tahe: Cmavo @[11‥15) "ta'e",
+          },
         ],
         inner_selbri: Gismu @[16‥21) "xéndo",
       },
       terms: [
         DescriptorWithoutGadriSumti @[22‥30) {
-          quantifier: Cmavo @[22‥24) "ro",
+          quantifier: NumberWords @[22‥24) {
+            first_number: Cmavo @[22‥24) "ro",
+          },
           Gismu @[25‥30) "prénu",
         },
       ],

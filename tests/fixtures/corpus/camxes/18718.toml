@@ -43,7 +43,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cm
 tree = """
 Text @[1‥48) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥48) {
     leading_terms: [
@@ -54,7 +56,9 @@ Text @[1‥48) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TanruSelbri @[6‥17) {
               first_selbri: OrdinalTanruUnit @[6‥11) {
-                number: Cmavo @[6‥8) "pa",
+                number: NumberWords @[6‥8) {
+                  first_number: Cmavo @[6‥8) "pa",
+                },
                 moi: Cmavo @[8‥11) "moĭ",
               },
               additional_selbri: [
@@ -73,7 +77,9 @@ Text @[1‥48) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: TanruSelbri @[28‥39) {
                   first_selbri: OrdinalTanruUnit @[28‥33) {
-                    number: Cmavo @[28‥30) "re",
+                    number: NumberWords @[28‥30) {
+                      first_number: Cmavo @[28‥30) "re",
+                    },
                     moi: Cmavo @[30‥33) "moĭ",
                   },
                   additional_selbri: [
@@ -88,7 +94,9 @@ Text @[1‥48) {
     ],
     cu: Cmavo @[40‥42) "cu",
     bridi_tail: OrdinalTanruUnit @[43‥48) {
-      number: Cmavo @[43‥45) "re",
+      number: NumberWords @[43‥45) {
+        first_number: Cmavo @[43‥45) "re",
+      },
       moi: Cmavo @[45‥48) "meĭ",
     },
   },

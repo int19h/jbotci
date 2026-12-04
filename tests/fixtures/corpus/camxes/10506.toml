@@ -42,13 +42,17 @@ BridiWithLeadingTerms @[0‥39) {
   bridi_tail: SelbriSimpleBridiTail @[3‥39) {
     selbri: TaggedSelbri @[3‥13) {
       tense_modal: [
-        Cmavo @[3‥7) "ca'o",
+        ZahoIntervalPropertyTense @[3‥7) {
+          zaho: Cmavo @[3‥7) "ca'o",
+        },
       ],
       inner_selbri: Gismu @[8‥13) "pónse",
     },
     terms: [
       DescriptorWithoutGadriSumti @[14‥39) {
-        quantifier: Cmavo @[14‥16) "pa",
+        quantifier: NumberWords @[14‥16) {
+          first_number: Cmavo @[14‥16) "pa",
+        },
         LinkedTanruUnit @[17‥39) {
           base: Gismu @[17‥22) "págbu",
           linkargs: Linkargs @[23‥39) {

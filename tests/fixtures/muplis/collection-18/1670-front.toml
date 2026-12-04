@@ -38,7 +38,9 @@ brackets = "(xu [do {cníno (va'o ti)}])"
 tree = """
 Text @[0‥19) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥19) {
     leading_terms: [
@@ -48,7 +50,9 @@ Text @[0‥19) {
       selbri: Gismu @[6‥11) "cníno",
       terms: [
         TaggedSumtiTerm @[12‥19) {
-          tense_modal: Cmavo @[12‥16) "va'o",
+          tense_modal: ModalTense @[12‥16) {
+            bai: Cmavo @[12‥16) "va'o",
+          },
           sumti: Cmavo @[17‥19) "ti",
         },
       ],

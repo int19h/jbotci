@@ -45,7 +45,9 @@ BridiWithLeadingTerms @[0‥62) {
   leading_terms: [
     TaggedSumtiTerm @[0‥15) {
       tense_modal: [
-        Cmavo @[0‥2) "ca",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "ca",
+        },
       ],
       sumti: DescriptorWithGadriSumti @[3‥15) {
         description: Cmavo @[3‥5) "le",
@@ -60,7 +62,9 @@ BridiWithLeadingTerms @[0‥62) {
   bridi_tail: SelbriSimpleBridiTail @[16‥62) {
     selbri: TaggedSelbri @[16‥36) {
       tense_modal: [
-        Cmavo @[16‥20) "co'a",
+        ZahoIntervalPropertyTense @[16‥20) {
+          zaho: Cmavo @[16‥20) "co'a",
+        },
       ],
       inner_selbri: TanruSelbri @[21‥36) {
         first_selbri: Fuhivla @[21‥30) "nabrpítsa",
@@ -84,7 +88,9 @@ BridiWithLeadingTerms @[0‥62) {
                   be: Cmavo @[54‥56) "be",
                   first_link: NumberSumti @[57‥62) {
                     li: Cmavo @[57‥59) "li",
-                    Cmavo @[60‥62) "mu",
+                    NumberWords @[60‥62) {
+                      first_number: Cmavo @[60‥62) "mu",
+                    },
                   },
                 },
               },

@@ -31,7 +31,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"pu","span":[30,32]}}},{"PlainWord":{
 tree = """
 TaggedSelbri @[30‥38) {
   tense_modal: [
-    Cmavo @[30‥32) "pu",
+    PuTimeOffsetTense @[30‥32) {
+      pu: Cmavo @[30‥32) "pu",
+    },
   ],
   inner_selbri: Gismu @[33‥38) "kákne",
 }"""

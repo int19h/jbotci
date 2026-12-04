@@ -36,7 +36,9 @@ tree = """
 BridiWithLeadingTerms @[0‥25) {
   leading_terms: [
     TaggedSumtiTerm @[0‥6) {
-      tense_modal: Cmavo @[0‥3) "kaĭ",
+      tense_modal: ModalTense @[0‥3) {
+        bai: Cmavo @[0‥3) "kaĭ",
+      },
       sumti: Cmavo @[4‥6) "ma",
     },
     Cmavo @[7‥9) "do",
@@ -46,9 +48,11 @@ BridiWithLeadingTerms @[0‥25) {
     free_modifiers: [
       VocativeFreeModifier @[16‥25) {
         vocative_markers: Cmavo @[16‥19) "doĭ",
-        sumti: [
-          Cmevla @[20‥25) "robin",
-        ],
+        sumti: CmevlaVocativeSumti @[20‥25) {
+          names: [
+            Cmevla @[20‥25) "robin",
+          ],
+        },
       },
     ],
   },

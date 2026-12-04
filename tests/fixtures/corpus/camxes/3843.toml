@@ -43,7 +43,9 @@ BridiWithLeadingTerms @[0‥39) {
   bridi_tail: SelbriSimpleBridiTail @[3‥39) {
     selbri: TanruSelbri @[3‥14) {
       first_selbri: OrdinalTanruUnit @[3‥8) {
-        number: Cmavo @[3‥5) "pa",
+        number: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "pa",
+        },
         moi: Cmavo @[5‥8) "moĭ",
       },
       additional_selbri: [
@@ -59,7 +61,9 @@ BridiWithLeadingTerms @[0‥39) {
       },
       TaggedSumtiTerm @[24‥39) {
         tense_modal: [
-          Cmavo @[24‥26) "ca",
+          PuTimeOffsetTense @[24‥26) {
+            pu: Cmavo @[24‥26) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[27‥39) {
           description: Cmavo @[27‥29) "le",

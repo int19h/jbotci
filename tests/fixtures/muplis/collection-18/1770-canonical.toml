@@ -91,12 +91,16 @@ ParagraphStatementSequence @[0‥84) {
             prenex_terms: [
               TaggedSumtiTerm @[33‥38) {
                 tense_modal: [
-                  Cmavo @[33‥35) "pu",
+                  PuTimeOffsetTense @[33‥35) {
+                    pu: Cmavo @[33‥35) "pu",
+                  },
                 ],
                 sumti: Cmavo @[36‥38) "ku",
               },
               TaggedSumtiTerm @[39‥45) {
-                tense_modal: Cmavo @[39‥42) "gaŭ",
+                tense_modal: ModalTense @[39‥42) {
+                  bai: Cmavo @[39‥42) "gaŭ",
+                },
                 sumti: Cmavo @[43‥45) "mi",
               },
             ],

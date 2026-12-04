@@ -27,5 +27,10 @@ tree = """
 json = '[{"PlainWord":{"Cmevla":{"phonemes":"god","span":[3,6]}}}]'
 
 [expectations.output.gentufa]
-tree = 'Cmevla @[3‥6) "god"'
+tree = """
+Text @[3‥6) {
+  leading_cmevla: [
+    Cmevla @[3‥6) "god",
+  ],
+}"""
 json = """{"leading_cmevla":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"god","span":[3,6]}}}}]}"""

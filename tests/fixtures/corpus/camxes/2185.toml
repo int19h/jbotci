@@ -46,7 +46,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥63) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥63) {
     lu: Cmavo @[3‥5) "lu",
@@ -58,7 +60,9 @@ Text @[1‥63) {
         selbri: Gismu @[9‥14) "jímpe",
         terms: [
           QuantifiedSumti @[15‥19) {
-            quantifier: Cmavo @[15‥17) "no",
+            quantifier: NumberWords @[15‥17) {
+              first_number: Cmavo @[15‥17) "no",
+            },
             inner_sumti: Cmavo @[17‥19) "da",
           },
           DescriptorWithGadriSumti @[20‥58) {

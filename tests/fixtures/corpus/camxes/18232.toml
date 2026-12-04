@@ -39,9 +39,11 @@ Text @[0‥38) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥11) "araĭzen",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥11) {
+        names: [
+          Cmevla @[4‥11) "araĭzen",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥38) {
@@ -59,7 +61,9 @@ Text @[0‥38) {
           },
         },
         TaggedSumtiTerm @[32‥38) {
-          tense_modal: Cmavo @[32‥35) "baŭ",
+          tense_modal: ModalTense @[32‥35) {
+            bai: Cmavo @[32‥35) "baŭ",
+          },
           sumti: Cmavo @[36‥38) "ma",
         },
       ],

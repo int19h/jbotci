@@ -29,8 +29,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"re'i","span":[0,4]}}},{"PlainWord"
 
 [expectations.output.gentufa]
 tree = """
-WithIndicator @[0‥8) {
-  Cmavo @[0‥4) "re'i",
-  indicator: Cmavo @[4‥8) "cu'i",
+CoiVocativeMarkerWords @[0‥8) {
+  first_coi: WithIndicator @[0‥8) {
+    Cmavo @[0‥4) "re'i",
+    indicator: Cmavo @[4‥8) "cu'i",
+  },
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"re'i","span":[0,4]}}}},"indicator":{"Cmavo":{"phonemes":"cu'i","span":[4,8]}}}}}}}}]}"""

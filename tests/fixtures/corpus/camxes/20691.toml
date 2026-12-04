@@ -41,9 +41,13 @@ tree = """
 Text @[0‥50) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
-      vocative_markers: Cmavo @[0‥4) "pe'u",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "pe'u",
+      },
       sumti: QuantifiedSumti @[5‥9) {
-        quantifier: Cmavo @[5‥7) "ro",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "ro",
+        },
         inner_sumti: Cmavo @[7‥9) "do",
       },
     },
@@ -67,7 +71,9 @@ Text @[0‥50) {
         },
       },
       TaggedSumtiTerm @[36‥50) {
-        tense_modal: Cmavo @[36‥39) "baŭ",
+        tense_modal: ModalTense @[36‥39) {
+          bai: Cmavo @[36‥39) "baŭ",
+        },
         sumti: NameSumti @[40‥50) {
           la: Cmavo @[40‥42) "la",
           names: [

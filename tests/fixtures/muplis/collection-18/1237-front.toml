@@ -39,9 +39,11 @@ brackets = "([.i .eĭ] [mi {ca (clíva co'o)}])"
 tree = """
 Text @[1‥23) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥6) "eĭ",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥6) "eĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥23) {
@@ -50,12 +52,16 @@ Text @[1‥23) {
     ],
     bridi_tail: TaggedSelbri @[10‥23) {
       tense_modal: [
-        Cmavo @[10‥12) "ca",
+        PuTimeOffsetTense @[10‥12) {
+          pu: Cmavo @[10‥12) "ca",
+        },
       ],
       inner_selbri: WordTanruUnit @[13‥23) {
         Gismu @[13‥18) "clíva",
         free_modifiers: [
-          Cmavo @[19‥23) "co'o",
+          CoiVocativeMarkerWords @[19‥23) {
+            first_coi: Cmavo @[19‥23) "co'o",
+          },
         ],
       },
     },

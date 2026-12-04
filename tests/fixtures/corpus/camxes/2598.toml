@@ -96,7 +96,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥308) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥308) {
     lu: Cmavo @[3‥5) "lu",
@@ -167,7 +169,9 @@ Text @[1‥308) {
               },
               terms: [
                 TaggedSumtiTerm @[95‥122) {
-                  tense_modal: Cmavo @[95‥99) "va'o",
+                  tense_modal: ModalTense @[95‥99) {
+                    bai: Cmavo @[95‥99) "va'o",
+                  },
                   sumti: DescriptorWithGadriSumti @[100‥122) {
                     description: Cmavo @[100‥104) "lo'e",
                     tail: DescriptionTail @[105‥122) {
@@ -247,7 +251,9 @@ Text @[1‥308) {
                     terms: [
                       TaggedSumtiTerm @[190‥194) {
                         tense_modal: [
-                          Cmavo @[190‥192) "ca",
+                          PuTimeOffsetTense @[190‥192) {
+                            pu: Cmavo @[190‥192) "ca",
+                          },
                         ],
                         sumti: Cmavo @[192‥194) "ku",
                       },
@@ -307,7 +313,9 @@ Text @[1‥308) {
                     SumtiAfterthoughtTail @[265‥303) {
                       connective: Cmavo @[265‥266) "e",
                       sumti: DescriptorWithoutGadriSumti @[267‥303) {
-                        quantifier: Cmavo @[267‥269) "ro",
+                        quantifier: NumberWords @[267‥269) {
+                          first_number: Cmavo @[267‥269) "ro",
+                        },
                         WordTanruUnit @[270‥303) {
                           Gismu @[270‥275) "srána",
                           free_modifiers: [

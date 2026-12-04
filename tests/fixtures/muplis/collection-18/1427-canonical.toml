@@ -87,7 +87,9 @@ Text @[0‥120) {
           prenex_terms: [
             SimpleSumti @[18‥45) {
               base_sumti: QuantifiedSumti @[18‥25) {
-                quantifier: Cmavo @[18‥22) "su'o",
+                quantifier: NumberWords @[18‥22) {
+                  first_number: Cmavo @[18‥22) "su'o",
+                },
                 inner_sumti: Cmavo @[23‥25) "da",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[26‥45) {
@@ -139,7 +141,9 @@ Text @[0‥120) {
           prenex_terms: [
             TaggedSumtiTerm @[85‥95) {
               tense_modal: [
-                Cmavo @[85‥89) "bu'u",
+                FahaSpaceOffsetTense @[85‥89) {
+                  faha: Cmavo @[85‥89) "bu'u",
+                },
               ],
               sumti: LetterString @[90‥95) {
                 first_letter: Cmavo @[90‥92) "cy",
@@ -149,7 +153,9 @@ Text @[0‥120) {
               },
             },
             TaggedSumtiTerm @[96‥106) {
-              tense_modal: Cmavo @[96‥100) "mu'i",
+              tense_modal: ModalTense @[96‥100) {
+                bai: Cmavo @[96‥100) "mu'i",
+              },
               sumti: LetterString @[101‥106) {
                 first_letter: Cmavo @[101‥103) "cy",
                 continuations: [

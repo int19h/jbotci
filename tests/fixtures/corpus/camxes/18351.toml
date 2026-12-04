@@ -39,15 +39,21 @@ BridiWithLeadingTerms @[0‥21) {
   ],
   bridi_tail: TaggedSelbri @[3‥21) {
     tense_modal: [
-      Cmavo @[3‥5) "ba",
+      PuTimeOffsetTense @[3‥5) {
+        pu: Cmavo @[3‥5) "ba",
+      },
     ],
     inner_selbri: WordTanruUnit @[6‥21) {
       Gismu @[6‥11) "sípna",
       free_modifiers: [
         VocativeFreeModifier @[12‥21) {
-          vocative_markers: Cmavo @[12‥16) "co'o",
+          vocative_markers: CoiVocativeMarkerWords @[12‥16) {
+            first_coi: Cmavo @[12‥16) "co'o",
+          },
           sumti: QuantifiedSumti @[17‥21) {
-            quantifier: Cmavo @[17‥19) "ro",
+            quantifier: NumberWords @[17‥19) {
+              first_number: Cmavo @[17‥19) "ro",
+            },
             inner_sumti: Cmavo @[19‥21) "do",
           },
         },

@@ -42,7 +42,9 @@ brackets = "(.i [ko {(na [jaĭ gaŭ rálte]) ([faĭ mi] ta)}])"
 tree = """
 Text @[1‥32) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥32) {
     leading_terms: [
@@ -53,7 +55,9 @@ Text @[1‥32) {
         na: Cmavo @[6‥8) "na",
         inner_selbri: JaiModalTanruUnit @[9‥22) {
           jai: Cmavo @[9‥12) "jaĭ",
-          tense_modal: Cmavo @[13‥16) "gaŭ",
+          tense_modal: ModalTense @[13‥16) {
+            bai: Cmavo @[13‥16) "gaŭ",
+          },
           inner_unit: Gismu @[17‥22) "rálte",
         },
       },

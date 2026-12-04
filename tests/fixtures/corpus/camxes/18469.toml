@@ -59,9 +59,11 @@ Text @[0‥117) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[9‥117) {
@@ -126,7 +128,9 @@ Text @[0‥117) {
                                         ParentheticalText @[88‥117) {
                                           to: Cmavo @[88‥90) "to",
                                           text: TaggedSumtiTerm @[91‥113) {
-                                            tense_modal: Cmavo @[91‥95) "ri'a",
+                                            tense_modal: ModalTense @[91‥95) {
+                                              bai: Cmavo @[91‥95) "ri'a",
+                                            },
                                             sumti: DescriptorWithGadriSumti @[96‥113) {
                                               description: Cmavo @[96‥98) "le",
                                               tail: DescriptionTail @[99‥113) {

@@ -49,7 +49,9 @@ brackets = "(.i [{mi .aĭ} {cádzu ([bu'u {lo bártu}] [mu'i {le ([nu .aŭ] [mi 
 tree = """
 Text @[1‥67) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥67) {
     leading_terms: [
@@ -63,7 +65,9 @@ Text @[1‥67) {
       terms: [
         TaggedSumtiTerm @[16‥29) {
           tense_modal: [
-            Cmavo @[16‥20) "bu'u",
+            FahaSpaceOffsetTense @[16‥20) {
+              faha: Cmavo @[16‥20) "bu'u",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[21‥29) {
             description: Cmavo @[21‥23) "lo",
@@ -74,7 +78,9 @@ Text @[1‥67) {
           },
         },
         TaggedSumtiTerm @[30‥67) {
-          tense_modal: Cmavo @[30‥34) "mu'i",
+          tense_modal: ModalTense @[30‥34) {
+            bai: Cmavo @[30‥34) "mu'i",
+          },
           sumti: DescriptorWithGadriSumti @[35‥67) {
             description: Cmavo @[35‥37) "le",
             tail: DescriptionTail @[38‥67) {
@@ -97,7 +103,9 @@ Text @[1‥67) {
                     },
                     terms: [
                       DescriptorWithoutGadriSumti @[57‥67) {
-                        quantifier: Cmavo @[57‥61) "su'o",
+                        quantifier: NumberWords @[57‥61) {
+                          first_number: Cmavo @[57‥61) "su'o",
+                        },
                         Gismu @[62‥67) "zábna",
                       },
                     ],

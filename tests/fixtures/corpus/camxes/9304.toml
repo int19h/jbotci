@@ -74,7 +74,9 @@ BridiWithLeadingTerms @[0‥64) {
                 },
                 TaggedSumtiTerm @[33‥64) {
                   tense_modal: [
-                    Cmavo @[33‥35) "pu",
+                    PuTimeOffsetTense @[33‥35) {
+                      pu: Cmavo @[33‥35) "pu",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[36‥64) {
                     description: Cmavo @[36‥38) "le",
@@ -90,7 +92,9 @@ BridiWithLeadingTerms @[0‥64) {
                             selbri: Gismu @[47‥52) "pónse",
                             terms: [
                               DescriptorWithOuterQuantifierSumti @[53‥64) {
-                                outer_quantifier: Cmavo @[53‥55) "ro",
+                                outer_quantifier: NumberWords @[53‥55) {
+                                  first_number: Cmavo @[53‥55) "ro",
+                                },
                                 description: Cmavo @[56‥58) "lo",
                                 tail: DescriptionTail @[59‥64) {
                                   leading_tail_elements: LeadingDescriptionTailElements {},

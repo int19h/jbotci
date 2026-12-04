@@ -38,9 +38,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"sa'e","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥36) {
   leading_indicators: [
-    WithIndicator @[0‥7) {
-      Cmavo @[0‥4) "sa'e",
-      indicator: Cmavo @[4‥7) "caĭ",
+    LeadingIndicator @[0‥7) {
+      indicator: WithIndicator @[0‥7) {
+        Cmavo @[0‥4) "sa'e",
+        indicator: Cmavo @[4‥7) "caĭ",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥36) {
@@ -50,7 +52,9 @@ Text @[0‥36) {
         PlaceTaggedSumtiTerm @[14‥21) {
           fa: Cmavo @[14‥16) "fi",
           sumti: QuantifiedSumti @[17‥21) {
-            quantifier: Cmavo @[17‥19) "no",
+            quantifier: NumberWords @[17‥19) {
+              first_number: Cmavo @[17‥19) "no",
+            },
             inner_sumti: Cmavo @[19‥21) "da",
           },
         },

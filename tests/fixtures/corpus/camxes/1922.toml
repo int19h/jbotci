@@ -45,13 +45,19 @@ BridiWithLeadingTerms @[0‥47) {
       quantifier: MeksoQuantifier @[0‥22) {
         vei: Cmavo @[0‥3) "veĭ",
         mekso: BoundMeksoOperand @[4‥16) {
-          left_expression: Cmavo @[4‥6) "ci",
+          left_expression: NumberWords @[4‥6) {
+            first_number: Cmavo @[4‥6) "ci",
+          },
           operand_connective: Cmavo @[8‥9) "e",
           tense_modal: [
-            Cmavo @[9‥11) "ba",
+            PuTimeOffsetTense @[9‥11) {
+              pu: Cmavo @[9‥11) "ba",
+            },
           ],
           bo: Cmavo @[11‥13) "bo",
-          right_expression: Cmavo @[14‥16) "vo",
+          right_expression: NumberWords @[14‥16) {
+            first_number: Cmavo @[14‥16) "vo",
+          },
         },
         veho: Cmavo @[18‥22) "ve'o",
       },

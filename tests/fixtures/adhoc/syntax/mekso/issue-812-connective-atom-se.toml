@@ -18,14 +18,18 @@ tree = """
 NumberSumti @[0‥24) {
   li: Cmavo @[0‥2) "li",
   MeksoPrecedence @[3‥19) {
-    left_expression: Cmavo @[3‥5) "pa",
+    left_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     tail: MeksoPrecedenceTail @[6‥19) {
       bihe: Cmavo @[6‥10) "bi'e",
       operator: ConvertedMeksoOperator @[11‥16) {
         se: Cmavo @[11‥13) "se",
         inner_operator: Cmavo @[14‥16) "je",
       },
-      right_expression: Cmavo @[17‥19) "re",
+      right_expression: NumberWords @[17‥19) {
+        first_number: Cmavo @[17‥19) "re",
+      },
     },
   },
   loho: Cmavo @[20‥24) "lo'o",

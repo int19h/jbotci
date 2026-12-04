@@ -53,16 +53,20 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥102) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "la'a",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "la'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥102) {
     leading_terms: [
       TaggedSumtiTerm @[8‥53) {
         tense_modal: [
-          Cmavo @[8‥10) "ba",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ba",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[11‥53) {
           description: Cmavo @[11‥13) "le",
@@ -73,7 +77,9 @@ Text @[1‥102) {
               subbridi: BridiWithLeadingTerms @[17‥49) {
                 leading_terms: [
                   DescriptorWithOuterQuantifierSumti @[17‥31) {
-                    outer_quantifier: Cmavo @[17‥21) "so'i",
+                    outer_quantifier: NumberWords @[17‥21) {
+                      first_number: Cmavo @[17‥21) "so'i",
+                    },
                     description: Cmavo @[22‥24) "le",
                     tail: DescriptionTail @[25‥31) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
@@ -111,7 +117,9 @@ Text @[1‥102) {
     bridi_tail: SelbriSimpleBridiTail @[63‥102) {
       selbri: TaggedSelbri @[63‥73) {
         tense_modal: [
-          Cmavo @[63‥67) "co'a",
+          ZahoIntervalPropertyTense @[63‥67) {
+            zaho: Cmavo @[63‥67) "co'a",
+          },
         ],
         inner_selbri: Gismu @[68‥73) "nítcu",
       },
@@ -128,7 +136,9 @@ Text @[1‥102) {
                   PlaceTaggedSumtiTerm @[86‥102) {
                     fa: Cmavo @[86‥88) "fa",
                     sumti: DescriptorWithOuterQuantifierSumti @[89‥102) {
-                      outer_quantifier: Cmavo @[89‥93) "za'u",
+                      outer_quantifier: NumberWords @[89‥93) {
+                        first_number: Cmavo @[89‥93) "za'u",
+                      },
                       description: Cmavo @[94‥96) "le",
                       tail: DescriptionTail @[97‥102) {
                         leading_tail_elements: LeadingDescriptionTailElements {},

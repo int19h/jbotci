@@ -64,7 +64,9 @@ ParagraphStatementSequence @[0‥50) {
                   first_link: ProSumti @[28‥35) {
                     Cmavo @[28‥30) "mi",
                     free_modifiers: [
-                      Cmavo @[31‥35) "co'o",
+                      CoiVocativeMarkerWords @[31‥35) {
+                        first_coi: Cmavo @[31‥35) "co'o",
+                      },
                     ],
                   },
                 },
@@ -84,7 +86,9 @@ ParagraphStatementSequence @[0‥50) {
           Cmavo @[45‥47) "mi",
           TaggedSumtiTerm @[48‥50) {
             tense_modal: [
-              Cmavo @[48‥50) "ba",
+              PuTimeOffsetTense @[48‥50) {
+                pu: Cmavo @[48‥50) "ba",
+              },
             ],
             sumti: TaggedElidedSumti {},
           },

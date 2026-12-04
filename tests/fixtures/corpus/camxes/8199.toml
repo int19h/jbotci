@@ -46,7 +46,9 @@ Text @[1‥53) {
       indicator: Cmavo @[1‥3) "ŭi",
       nai: Cmavo @[3‥6) "naĭ",
     },
-    Cmavo @[7‥9) "oĭ",
+    LeadingIndicator @[7‥9) {
+      indicator: Cmavo @[7‥9) "oĭ",
+    },
   ],
   BridiWithLeadingTerms @[10‥53) {
     leading_terms: [
@@ -75,7 +77,9 @@ Text @[1‥53) {
       selbri: Gismu @[39‥44) "vásru",
       terms: [
         DescriptorWithoutGadriSumti @[45‥53) {
-          quantifier: Cmavo @[45‥47) "no",
+          quantifier: NumberWords @[45‥47) {
+            first_number: Cmavo @[45‥47) "no",
+          },
           Gismu @[48‥53) "díkca",
         },
       ],

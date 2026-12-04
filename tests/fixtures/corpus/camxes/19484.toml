@@ -72,7 +72,9 @@ BridiWithLeadingTerms @[0‥75) {
               bridi_tail: SelbriSimpleBridiTail @[23‥75) {
                 selbri: TaggedSelbri @[23‥31) {
                   tense_modal: [
-                    Cmavo @[23‥25) "ba",
+                    PuTimeOffsetTense @[23‥25) {
+                      pu: Cmavo @[23‥25) "ba",
+                    },
                   ],
                   inner_selbri: Gismu @[26‥31) "spácu",
                 },
@@ -97,7 +99,9 @@ BridiWithLeadingTerms @[0‥75) {
                     },
                   },
                   TaggedSumtiTerm @[57‥75) {
-                    tense_modal: Cmavo @[57‥61) "de'i",
+                    tense_modal: ModalTense @[57‥61) {
+                      bai: Cmavo @[57‥61) "de'i",
+                    },
                     sumti: NumberSumti @[62‥75) {
                       li: Cmavo @[62‥64) "li",
                       NumberWords @[65‥75) {

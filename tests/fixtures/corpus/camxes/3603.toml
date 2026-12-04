@@ -19,7 +19,9 @@ raw = '{"frames":[{"index":0,"node":{"offset":5,"length":5},"kind":"tanru-unit",
 tree = """
 Text @[0‥25) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥25) {
     leading_terms: [
@@ -33,9 +35,11 @@ Text @[0‥25) {
           free_modifiers: [
             VocativeFreeModifier @[14‥25) {
               vocative_markers: Cmavo @[14‥17) "doĭ",
-              sumti: [
-                Cmevla @[18‥25) "zedŭard",
-              ],
+              sumti: CmevlaVocativeSumti @[18‥25) {
+                names: [
+                  Cmevla @[18‥25) "zedŭard",
+                ],
+              },
             },
           ],
         },

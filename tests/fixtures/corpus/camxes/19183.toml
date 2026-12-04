@@ -51,15 +51,19 @@ ParagraphStatementSequence @[0‥30) {
     ParagraphStatement @[15‥21) {
       i: Cmavo @[15‥16) "i",
       free_modifiers: [
-        Cmavo @[17‥21) "co'o",
+        CoiVocativeMarkerWords @[17‥21) {
+          first_coi: Cmavo @[17‥21) "co'o",
+        },
       ],
     },
-    WithIndicator @[22‥30) {
-      WithIndicator @[22‥27) {
-        Cmavo @[22‥23) "i",
-        indicator: Cmavo @[24‥27) "u'i",
+    ParagraphStatement @[22‥30) {
+      i: WithIndicator @[22‥30) {
+        WithIndicator @[22‥27) {
+          Cmavo @[22‥23) "i",
+          indicator: Cmavo @[24‥27) "u'i",
+        },
+        indicator: Cmavo @[27‥30) "saĭ",
       },
-      indicator: Cmavo @[27‥30) "saĭ",
     },
   ],
 }"""

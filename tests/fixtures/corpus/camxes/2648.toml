@@ -78,9 +78,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥215) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ta'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ta'o",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥215) {
@@ -149,7 +151,9 @@ Text @[1‥215) {
                                                   },
                                                 },
                                                 TaggedSumtiTerm @[106‥160) {
-                                                  tense_modal: Cmavo @[106‥110) "va'o",
+                                                  tense_modal: ModalTense @[106‥110) {
+                                                    bai: Cmavo @[106‥110) "va'o",
+                                                  },
                                                   sumti: DescriptorWithGadriSumti @[111‥160) {
                                                     description: Cmavo @[111‥113) "le",
                                                     tail: DescriptionTail @[114‥160) {
@@ -182,7 +186,9 @@ Text @[1‥215) {
                                                                                 selbri: Gismu @[144‥149) "dásni",
                                                                                 terms: [
                                                                                   TaggedSumtiTerm @[150‥160) {
-                                                                                    tense_modal: Cmavo @[150‥154) "ta'i",
+                                                                                    tense_modal: ModalTense @[150‥154) {
+                                                                                      bai: Cmavo @[150‥154) "ta'i",
+                                                                                    },
                                                                                     sumti: WithIndicator @[155‥160) {
                                                                                       Cmavo @[155‥157) "ma",
                                                                                       indicator: Cmavo @[157‥160) "kaŭ",

@@ -38,10 +38,14 @@ TanruSelbri @[0‥22) {
       Gismu @[6‥11) "múpli",
       free_modifiers: [
         VocativeFreeModifier @[12‥22) {
-          vocative_markers: Cmavo @[12‥16) "pe'u",
-          sumti: [
-            Cmevla @[18‥22) "djan",
-          ],
+          vocative_markers: CoiVocativeMarkerWords @[12‥16) {
+            first_coi: Cmavo @[12‥16) "pe'u",
+          },
+          sumti: CmevlaVocativeSumti @[18‥22) {
+            names: [
+              Cmevla @[18‥22) "djan",
+            ],
+          },
         },
       ],
     },

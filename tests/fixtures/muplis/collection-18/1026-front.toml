@@ -46,7 +46,9 @@ brackets = "(.i [{(le bi'u naĭ) fétsi} {(pu [jaĭ zu'e {se púrdi}]) (fi [lo'e
 tree = """
 Text @[1‥55) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥55) {
     leading_terms: [
@@ -65,11 +67,15 @@ Text @[1‥55) {
     bridi_tail: SelbriSimpleBridiTail @[21‥55) {
       selbri: TaggedSelbri @[21‥41) {
         tense_modal: [
-          Cmavo @[21‥23) "pu",
+          PuTimeOffsetTense @[21‥23) {
+            pu: Cmavo @[21‥23) "pu",
+          },
         ],
         inner_selbri: JaiModalTanruUnit @[24‥41) {
           jai: Cmavo @[24‥27) "jaĭ",
-          tense_modal: Cmavo @[28‥32) "zu'e",
+          tense_modal: ModalTense @[28‥32) {
+            bai: Cmavo @[28‥32) "zu'e",
+          },
           inner_unit: TanruUnitAtom @[33‥41) {
             conversions: [
               Cmavo @[33‥35) "se",

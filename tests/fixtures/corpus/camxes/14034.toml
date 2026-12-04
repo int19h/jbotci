@@ -52,7 +52,9 @@ ParagraphStatementSequence @[0‥52) {
               SumtiAfterthoughtTail @[11‥19) {
                 connective: Cmavo @[11‥14) "joĭ",
                 sumti: QuantifiedSumti @[15‥19) {
-                  quantifier: Cmavo @[15‥17) "no",
+                  quantifier: NumberWords @[15‥17) {
+                    first_number: Cmavo @[15‥17) "no",
+                  },
                   inner_sumti: Cmavo @[17‥19) "da",
                 },
               },
@@ -71,7 +73,9 @@ ParagraphStatementSequence @[0‥52) {
             },
             TaggedSumtiTerm @[37‥52) {
               tense_modal: [
-                Cmavo @[37‥39) "ca",
+                PuTimeOffsetTense @[37‥39) {
+                  pu: Cmavo @[37‥39) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[40‥52) {
                 description: Cmavo @[40‥42) "le",

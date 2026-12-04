@@ -59,7 +59,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥97) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥97) {
     BridiWithLeadingTerms @[3‥21) {
@@ -75,7 +77,9 @@ Text @[1‥97) {
         selbri: Gismu @[11‥16) "cúsku",
         terms: [
           QuantifiedSumti @[17‥21) {
-            quantifier: Cmavo @[17‥19) "no",
+            quantifier: NumberWords @[17‥19) {
+              first_number: Cmavo @[17‥19) "no",
+            },
             inner_sumti: Cmavo @[19‥21) "da",
           },
         ],
@@ -91,13 +95,17 @@ Text @[1‥97) {
               bu: Cmavo @[25‥27) "bu",
             },
             [
-              Cmavo @[28‥30) "pu",
+              PuTimeOffsetTense @[28‥30) {
+                pu: Cmavo @[28‥30) "pu",
+              },
             ],
           ],
           bridi_tail: AfterthoughtBridiTail @[31‥97) {
             SelbriSimpleBridiTail @[31‥65) {
               selbri: TaggedSelbri @[31‥43) {
-                tense_modal: Cmavo @[31‥34) "taĭ",
+                tense_modal: ModalTense @[31‥34) {
+                  bai: Cmavo @[31‥34) "taĭ",
+                },
                 inner_selbri: TanruUnitAtom @[35‥43) {
                   conversions: [
                     Cmavo @[35‥37) "se",
@@ -109,7 +117,9 @@ Text @[1‥97) {
                 TaggedSumtiTerm @[44‥65) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[44‥49) {
-                      number: Cmavo @[44‥46) "no",
+                      number: NumberWords @[44‥46) {
+                        first_number: Cmavo @[44‥46) "no",
+                      },
                       roi: Cmavo @[46‥49) "roĭ",
                     },
                   ],
@@ -130,7 +140,9 @@ Text @[1‥97) {
             SelbriSimpleBridiTail @[71‥97) {
               selbri: TaggedSelbri @[71‥79) {
                 tense_modal: [
-                  Cmavo @[71‥73) "ca",
+                  PuTimeOffsetTense @[71‥73) {
+                    pu: Cmavo @[71‥73) "ca",
+                  },
                 ],
                 inner_selbri: Gismu @[74‥79) "cínmo",
               },

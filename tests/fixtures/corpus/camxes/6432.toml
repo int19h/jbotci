@@ -27,5 +27,8 @@ tree = """
 json = '[{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[3,6]}}}]'
 
 [expectations.output.gentufa]
-tree = 'Cmavo @[3‥6) "coĭ"'
+tree = """
+CoiVocativeMarkerWords @[3‥6) {
+  first_coi: Cmavo @[3‥6) "coĭ",
+}"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[3,6]}}}}}}}}]}"""

@@ -41,12 +41,16 @@ PrenexStatement @[0‥25) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥7) {
       tense_modal: [
-        Cmavo @[0‥4) "ca'o",
+        ZahoIntervalPropertyTense @[0‥4) {
+          zaho: Cmavo @[0‥4) "ca'o",
+        },
       ],
       sumti: Cmavo @[5‥7) "ku",
     },
     TaggedSumtiTerm @[8‥14) {
-      tense_modal: Cmavo @[8‥11) "gaŭ",
+      tense_modal: ModalTense @[8‥11) {
+        bai: Cmavo @[8‥11) "gaŭ",
+      },
       sumti: Cmavo @[12‥14) "mi",
     },
   ],

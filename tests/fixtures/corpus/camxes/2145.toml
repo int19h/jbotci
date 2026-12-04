@@ -75,7 +75,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥177) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥177) {
     lu: WithIndicator @[3‥8) {
@@ -89,7 +91,9 @@ Text @[1‥177) {
         ],
         bridi_tail: TaggedSelbri @[12‥48) {
           tense_modal: [
-            Cmavo @[12‥16) "ba'o",
+            ZahoIntervalPropertyTense @[12‥16) {
+              zaho: Cmavo @[12‥16) "ba'o",
+            },
           ],
           inner_selbri: WordTanruUnit @[17‥48) {
             Gismu @[17‥22) "cénba",
@@ -146,7 +150,9 @@ Text @[1‥177) {
                             },
                           },
                           TaggedSumtiTerm @[83‥108) {
-                            tense_modal: Cmavo @[83‥86) "taĭ",
+                            tense_modal: ModalTense @[83‥86) {
+                              bai: Cmavo @[83‥86) "taĭ",
+                            },
                             sumti: DescriptorWithGadriSumti @[87‥108) {
                               description: Cmavo @[87‥89) "le",
                               tail: DescriptionTail @[90‥108) {
@@ -160,10 +166,14 @@ Text @[1‥177) {
                                     bridi_tail: TaggedSelbri @[96‥108) {
                                       tense_modal: TimeTenseWithOffset @[96‥103) {
                                         offsets: [
-                                          Cmavo @[96‥98) "pu",
+                                          PuTimeOffsetTense @[96‥98) {
+                                            pu: Cmavo @[96‥98) "pu",
+                                          },
                                         ],
                                         properties: [
-                                          Cmavo @[99‥103) "na'o",
+                                          TaheIntervalPropertyTense @[99‥103) {
+                                            tahe: Cmavo @[99‥103) "na'o",
+                                          },
                                         ],
                                       },
                                       inner_selbri: Cmavo @[104‥108) "no'a",
@@ -209,7 +219,9 @@ Text @[1‥177) {
                   },
                 },
                 TaggedSumtiTerm @[144‥172) {
-                  tense_modal: Cmavo @[144‥148) "ze'a",
+                  tense_modal: ZehaTimeIntervalTense @[144‥148) {
+                    zeha: Cmavo @[144‥148) "ze'a",
+                  },
                   sumti: DescriptorWithGadriSumti @[149‥172) {
                     description: Cmavo @[149‥151) "lo",
                     tail: DescriptionTail @[152‥172) {

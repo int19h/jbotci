@@ -54,7 +54,9 @@ ParagraphStatementSequence @[1‥146) {
                   ],
                   bridi_tail: TaggedSelbri @[45‥55) {
                     tense_modal: [
-                      Cmavo @[45‥49) "za'o",
+                      ZahoIntervalPropertyTense @[45‥49) {
+                        zaho: Cmavo @[45‥49) "za'o",
+                      },
                     ],
                     inner_selbri: Gismu @[50‥55) "júkpa",
                   },
@@ -66,7 +68,9 @@ ParagraphStatementSequence @[1‥146) {
                       indicator: Cmavo @[58‥60) "eĭ",
                     },
                     TaggedSelbri @[61‥72) {
-                      tense_modal: Cmavo @[61‥64) "gaŭ",
+                      tense_modal: ModalTense @[61‥64) {
+                        bai: Cmavo @[61‥64) "gaŭ",
+                      },
                       inner_selbri: Lujvo @[65‥72) "kresí'e",
                     },
                   },
@@ -116,9 +120,11 @@ ParagraphStatementSequence @[1‥146) {
                             SumtiAfterthoughtTail @[131‥146) {
                               connective: Cmavo @[131‥132) "e",
                               sumti: DescriptorWithoutGadriSumti @[133‥146) {
-                                quantifier: WithIndicator @[133‥140) {
-                                  Cmavo @[133‥135) "ro",
-                                  indicator: Cmavo @[136‥140) "si'a",
+                                quantifier: NumberWords @[133‥140) {
+                                  first_number: WithIndicator @[133‥140) {
+                                    Cmavo @[133‥135) "ro",
+                                    indicator: Cmavo @[136‥140) "si'a",
+                                  },
                                 },
                                 Gismu @[141‥146) "vríci",
                               },

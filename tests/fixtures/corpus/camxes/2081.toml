@@ -157,7 +157,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥466) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥466) {
     TextQuote @[3‥196) {
@@ -175,7 +177,9 @@ Text @[1‥466) {
               na: Cmavo @[12‥14) "na",
               inner_selbri: TaggedSelbri @[15‥23) {
                 tense_modal: [
-                  Cmavo @[15‥17) "pu",
+                  PuTimeOffsetTense @[15‥17) {
+                    pu: Cmavo @[15‥17) "pu",
+                  },
                 ],
                 inner_selbri: Gismu @[18‥23) "távla",
               },
@@ -218,7 +222,9 @@ Text @[1‥466) {
               leading_terms: [
                 SimpleSumti @[63‥76) {
                   base_sumti: QuantifiedSumti @[63‥68) {
-                    quantifier: Cmavo @[63‥65) "no",
+                    quantifier: NumberWords @[63‥65) {
+                      first_number: Cmavo @[63‥65) "no",
+                    },
                     inner_sumti: Cmavo @[66‥68) "da",
                   },
                   relative_clauses: SumtiAssociationRelativeClause @[69‥76) {
@@ -294,18 +300,20 @@ Text @[1‥466) {
             free_modifiers: [
               VocativeFreeModifier @[148‥167) {
                 vocative_markers: Cmavo @[148‥151) "doĭ",
-                sumti: [
-                  WithIndicator @[152‥167) {
-                    WithIndicator @[152‥164) {
-                      WithIndicator @[152‥160) {
-                        Cmevla @[152‥157) "dinas",
-                        indicator: Cmavo @[158‥160) "ĭu",
+                sumti: CmevlaVocativeSumti @[152‥167) {
+                  names: [
+                    WithIndicator @[152‥167) {
+                      WithIndicator @[152‥164) {
+                        WithIndicator @[152‥160) {
+                          Cmevla @[152‥157) "dinas",
+                          indicator: Cmavo @[158‥160) "ĭu",
+                        },
+                        indicator: Cmavo @[161‥164) "i'i",
                       },
-                      indicator: Cmavo @[161‥164) "i'i",
+                      indicator: Cmavo @[165‥167) "xu",
                     },
-                    indicator: Cmavo @[165‥167) "xu",
-                  },
-                ],
+                  ],
+                },
               },
             ],
             BridiWithLeadingTerms @[168‥191) {
@@ -316,11 +324,15 @@ Text @[1‥466) {
               bridi_tail: TaggedSelbri @[174‥191) {
                 tense_modal: TimeTenseWithOffset @[174‥185) {
                   offsets: [
-                    Cmavo @[174‥176) "ba",
+                    PuTimeOffsetTense @[174‥176) {
+                      pu: Cmavo @[174‥176) "ba",
+                    },
                   ],
                   properties: [
                     NumberedIntervalPropertyTense @[177‥185) {
-                      number: Cmavo @[177‥181) "za'u",
+                      number: NumberWords @[177‥181) {
+                        first_number: Cmavo @[177‥181) "za'u",
+                      },
                       roi: Cmavo @[181‥185) "re'u",
                     },
                   ],
@@ -342,7 +354,9 @@ Text @[1‥466) {
               leading_terms: [
                 TaggedSumtiTerm @[199‥203) {
                   tense_modal: [
-                    Cmavo @[199‥201) "ca",
+                    PuTimeOffsetTense @[199‥201) {
+                      pu: Cmavo @[199‥201) "ca",
+                    },
                   ],
                   sumti: Cmavo @[201‥203) "ku",
                 },
@@ -359,9 +373,13 @@ Text @[1‥466) {
               bridi_tail: SelbriSimpleBridiTail @[215‥288) {
                 selbri: TaggedSelbri @[215‥234) {
                   tense_modal: [
-                    Cmavo @[215‥219) "co'a",
+                    ZahoIntervalPropertyTense @[215‥219) {
+                      zaho: Cmavo @[215‥219) "co'a",
+                    },
                     NumberedIntervalPropertyTense @[220‥228) {
-                      number: Cmavo @[220‥224) "za'u",
+                      number: NumberWords @[220‥224) {
+                        first_number: Cmavo @[220‥224) "za'u",
+                      },
                       roi: Cmavo @[224‥228) "re'u",
                     },
                   ],
@@ -369,7 +387,9 @@ Text @[1‥466) {
                 },
                 terms: [
                   TaggedSumtiTerm @[235‥288) {
-                    tense_modal: Cmavo @[235‥239) "ki'u",
+                    tense_modal: ModalTense @[235‥239) {
+                      bai: Cmavo @[235‥239) "ki'u",
+                    },
                     sumti: DescriptorWithGadriSumti @[240‥288) {
                       description: Cmavo @[240‥242) "le",
                       tail: DescriptionTail @[243‥288) {
@@ -445,7 +465,9 @@ Text @[1‥466) {
                 selbri: TaggedSelbri @[309‥323) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[309‥317) {
-                      number: Cmavo @[309‥313) "za'u",
+                      number: NumberWords @[309‥313) {
+                        first_number: Cmavo @[309‥313) "za'u",
+                      },
                       roi: Cmavo @[313‥317) "re'u",
                     },
                   ],
@@ -553,7 +575,9 @@ Text @[1‥466) {
                                             subbridi: SelbriSimpleBridiTail @[447‥466) {
                                               selbri: TaggedSelbri @[447‥457) {
                                                 tense_modal: [
-                                                  Cmavo @[447‥451) "mo'u",
+                                                  ZahoIntervalPropertyTense @[447‥451) {
+                                                    zaho: Cmavo @[447‥451) "mo'u",
+                                                  },
                                                 ],
                                                 inner_selbri: Gismu @[452‥457) "cúsku",
                                               },

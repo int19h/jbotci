@@ -47,8 +47,12 @@ BridiWithLeadingTerms @[0‥33) {
   bridi_tail: SelbriSimpleBridiTail @[9‥33) {
     selbri: TaggedSelbri @[9‥24) {
       tense_modal: [
-        Cmavo @[9‥13) "ga'u",
-        Cmavo @[14‥18) "zu'a",
+        FahaSpaceOffsetTense @[9‥13) {
+          faha: Cmavo @[9‥13) "ga'u",
+        },
+        FahaSpaceOffsetTense @[14‥18) {
+          faha: Cmavo @[14‥18) "zu'a",
+        },
       ],
       inner_selbri: Gismu @[19‥24) "bátci",
     },

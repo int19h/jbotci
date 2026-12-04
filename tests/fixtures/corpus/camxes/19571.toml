@@ -40,15 +40,21 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"oĭ","span":[1,3]}}},{"PlainWord":
 tree = """
 Text @[1‥46) {
   leading_indicators: [
-    Cmavo @[1‥3) "oĭ",
+    LeadingIndicator @[1‥3) {
+      indicator: Cmavo @[1‥3) "oĭ",
+    },
   ],
   leading_i_statements: [
-    Cmavo @[5‥6) "i",
+    LeadingIStatement @[5‥6) {
+      i: Cmavo @[5‥6) "i",
+    },
   ],
   BridiWithLeadingTerms @[7‥46) {
     leading_terms: [
       TaggedSumtiTerm @[7‥14) {
-        tense_modal: Cmavo @[7‥11) "mu'i",
+        tense_modal: ModalTense @[7‥11) {
+          bai: Cmavo @[7‥11) "mu'i",
+        },
         sumti: Cmavo @[12‥14) "ma",
       },
     ],
@@ -56,7 +62,9 @@ Text @[1‥46) {
       selbri: NegatedSelbri @[15‥32) {
         na: Cmavo @[15‥17) "na",
         inner_selbri: TaggedSelbri @[18‥32) {
-          tense_modal: Cmavo @[18‥21) "taĭ",
+          tense_modal: ModalTense @[18‥21) {
+            bai: Cmavo @[18‥21) "taĭ",
+          },
           inner_selbri: ScalarNegatedTanruUnit @[22‥32) {
             nahe: Cmavo @[22‥26) "no'e",
             inner_unit: Gismu @[27‥32) "dánfu",
@@ -65,7 +73,9 @@ Text @[1‥46) {
       },
       terms: [
         TaggedSumtiTerm @[33‥46) {
-          tense_modal: Cmavo @[33‥36) "baŭ",
+          tense_modal: ModalTense @[33‥36) {
+            bai: Cmavo @[33‥36) "baŭ",
+          },
           sumti: NameSumti @[37‥46) {
             la: Cmavo @[37‥39) "la",
             names: [

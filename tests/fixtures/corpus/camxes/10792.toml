@@ -38,7 +38,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"PlainWord":{"G
 tree = """
 Text @[0‥36) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   SelbriSimpleBridiTail @[3‥36) {
     selbri: Gismu @[3‥8) "cúmki",
@@ -57,7 +59,9 @@ Text @[0‥36) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: TanruSelbri @[24‥36) {
                     first_selbri: OrdinalTanruUnit @[24‥30) {
-                      number: Cmavo @[24‥27) "daŭ",
+                      number: NumberWords @[24‥27) {
+                        first_number: Cmavo @[24‥27) "daŭ",
+                      },
                       moi: Cmavo @[27‥30) "moĭ",
                     },
                     additional_selbri: [

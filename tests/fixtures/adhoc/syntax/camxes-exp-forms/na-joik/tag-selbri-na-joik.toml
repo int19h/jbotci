@@ -22,7 +22,9 @@ tree = """
 TaggedSelbri @[0‥18) {
   tense_modal: ConnectedTenseModal @[0‥12) {
     first: [
-      Cmavo @[0‥2) "pu",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "pu",
+      },
     ],
     continuations: [
       ConnectedTenseModalContinuation @[3‥12) {
@@ -31,7 +33,9 @@ TaggedSelbri @[0‥18) {
           Cmavo @[6‥9) "joĭ",
         },
         tense_modal: [
-          Cmavo @[10‥12) "ca",
+          PuTimeOffsetTense @[10‥12) {
+            pu: Cmavo @[10‥12) "ca",
+          },
         ],
       },
     ],

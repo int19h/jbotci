@@ -34,10 +34,14 @@ LeadingIStatement @[1‥12) {
   i: Cmavo @[1‥2) "i",
   free_modifiers: [
     VocativeFreeModifier @[3‥12) {
-      vocative_markers: Cmavo @[3‥6) "coĭ",
-      sumti: [
-        Cmevla @[7‥12) "robin",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+        first_coi: Cmavo @[3‥6) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[7‥12) {
+        names: [
+          Cmevla @[7‥12) "robin",
+        ],
+      },
     },
   ],
 }"""

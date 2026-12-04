@@ -36,7 +36,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{
 [expectations.output.gentufa]
 tree = """
 DescriptorWithoutGadriSumti @[0‥32) {
-  quantifier: Cmavo @[0‥2) "no",
+  quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "no",
+  },
   Gismu @[3‥8) "cínri",
   relative_clauses: RestrictiveBridiRelativeClause @[9‥32) {
     poi: Cmavo @[9‥12) "poĭ",
@@ -48,7 +50,9 @@ DescriptorWithoutGadriSumti @[0‥32) {
         selbri: TaggedSelbri @[16‥29) {
           tense_modal: TimeThenSpaceCahaTense @[16‥23) {
             time: [
-              Cmavo @[16‥18) "ca",
+              PuTimeOffsetTense @[16‥18) {
+                pu: Cmavo @[16‥18) "ca",
+              },
             ],
             caha: Cmavo @[19‥23) "ka'e",
           },

@@ -96,7 +96,9 @@ tree = """
 Text @[0‥286) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -186,7 +188,9 @@ Text @[0‥286) {
           leading_terms: [
             TaggedSumtiTerm @[96‥121) {
               tense_modal: [
-                Cmavo @[96‥100) "fa'a",
+                FahaSpaceOffsetTense @[96‥100) {
+                  faha: Cmavo @[96‥100) "fa'a",
+                },
               ],
               sumti: SumtiAfterthought @[101‥121) {
                 leading_sumti: DescriptorWithGadriSumti @[101‥109) {
@@ -221,7 +225,9 @@ Text @[0‥286) {
           leading_terms: [
             TaggedSumtiTerm @[136‥161) {
               tense_modal: [
-                Cmavo @[136‥140) "fa'a",
+                FahaSpaceOffsetTense @[136‥140) {
+                  faha: Cmavo @[136‥140) "fa'a",
+                },
               ],
               sumti: SumtiAfterthought @[141‥161) {
                 leading_sumti: DescriptorWithGadriSumti @[141‥149) {

@@ -50,7 +50,9 @@ BridiWithLeadingTerms @[0‥46) {
       tail: DescriptionTail @[3‥11) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: QuantifierRelationDescriptionTail @[3‥11) {
-          quantifier: Cmavo @[3‥5) "pa",
+          quantifier: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "pa",
+          },
           selbri: Gismu @[6‥11) "gérku",
         },
       },
@@ -60,10 +62,14 @@ BridiWithLeadingTerms @[0‥46) {
     selbri: TaggedSelbri @[12‥25) {
       tense_modal: TimeTenseWithOffset @[12‥19) {
         offsets: [
-          Cmavo @[12‥14) "pu",
+          PuTimeOffsetTense @[12‥14) {
+            pu: Cmavo @[12‥14) "pu",
+          },
         ],
         properties: [
-          Cmavo @[15‥19) "mo'u",
+          ZahoIntervalPropertyTense @[15‥19) {
+            zaho: Cmavo @[15‥19) "mo'u",
+          },
         ],
       },
       inner_selbri: Gismu @[20‥25) "cítka",
@@ -75,7 +81,9 @@ BridiWithLeadingTerms @[0‥46) {
           tail: DescriptionTail @[29‥37) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[29‥37) {
-              quantifier: Cmavo @[29‥31) "pa",
+              quantifier: NumberWords @[29‥31) {
+                first_number: Cmavo @[29‥31) "pa",
+              },
               selbri: Gismu @[32‥37) "cútci",
             },
           },

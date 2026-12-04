@@ -32,7 +32,9 @@ tree = """
 Other @[0‥5) {
   Cmavo @[0‥2) "na",
   free_modifiers: [
-    Cmavo @[2‥5) "coĭ",
+    CoiVocativeMarkerWords @[2‥5) {
+      first_coi: Cmavo @[2‥5) "coĭ",
+    },
   ],
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"SingleNaFragment\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[0,2]}}}},{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"coĭ\",\"span\":[2,5]}}}}}}}}]}}}}}}"

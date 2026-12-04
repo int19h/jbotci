@@ -49,9 +49,11 @@ brackets = "([.i ti'e] [sírji {(la .tokĭos.) (la .osakan.) (fa [le {mítre (be
 tree = """
 Text @[1‥68) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ti'e",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ti'e",
+      },
     },
   ],
   SelbriSimpleBridiTail @[8‥68) {

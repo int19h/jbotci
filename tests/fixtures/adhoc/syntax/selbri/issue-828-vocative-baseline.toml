@@ -16,7 +16,9 @@ diagnostics = []
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥24) {
-  vocative_markers: Cmavo @[0‥3) "coĭ",
+  vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   sumti: SelbriVocativeSumti @[4‥19) {
     Gismu @[4‥9) "bróda",
     trailing_relative_clauses: RestrictiveBridiRelativeClause @[10‥19) {

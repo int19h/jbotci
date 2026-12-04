@@ -56,7 +56,9 @@ brackets = "(.i [{(lo [ka {([lu'a ce'u] [{su'o roĭ} {ro détydeĭ}]) cu (pínxe
 tree = """
 Text @[0‥97) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥97) {
     leading_terms: [
@@ -75,12 +77,16 @@ Text @[0‥97) {
                 TaggedSumtiTerm @[18‥37) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[18‥26) {
-                      number: Cmavo @[18‥22) "su'o",
+                      number: NumberWords @[18‥22) {
+                        first_number: Cmavo @[18‥22) "su'o",
+                      },
                       roi: Cmavo @[23‥26) "roĭ",
                     },
                   ],
                   sumti: DescriptorWithoutGadriSumti @[27‥37) {
-                    quantifier: Cmavo @[27‥29) "ro",
+                    quantifier: NumberWords @[27‥29) {
+                      first_number: Cmavo @[27‥29) "ro",
+                    },
                     Lujvo @[30‥37) "détydeĭ",
                   },
                 },

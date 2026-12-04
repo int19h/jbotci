@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥159) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥159) {
     lu: WithIndicator @[3‥15) {
@@ -102,11 +104,15 @@ Text @[1‥159) {
           selbri: TaggedSelbri @[37‥51) {
             tense_modal: TimeTenseWithOffset @[37‥45) {
               offsets: [
-                Cmavo @[37‥39) "ba",
+                PuTimeOffsetTense @[37‥39) {
+                  pu: Cmavo @[37‥39) "ba",
+                },
               ],
               properties: [
                 NumberedIntervalPropertyTense @[40‥45) {
-                  number: Cmavo @[40‥42) "no",
+                  number: NumberWords @[40‥42) {
+                    first_number: Cmavo @[40‥42) "no",
+                  },
                   roi: Cmavo @[42‥45) "roĭ",
                 },
               ],
@@ -149,7 +155,9 @@ Text @[1‥159) {
             bridi_tail: TaggedSelbri @[90‥110) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[90‥95) {
-                  number: Cmavo @[90‥92) "no",
+                  number: NumberWords @[90‥92) {
+                    first_number: Cmavo @[90‥92) "no",
+                  },
                   roi: Cmavo @[92‥95) "roĭ",
                 },
               ],
@@ -175,7 +183,9 @@ Text @[1‥159) {
               selbri: TaggedSelbri @[121‥132) {
                 tense_modal: [
                   NumberedIntervalPropertyTense @[121‥126) {
-                    number: Cmavo @[121‥123) "ro",
+                    number: NumberWords @[121‥123) {
+                      first_number: Cmavo @[121‥123) "ro",
+                    },
                     roi: Cmavo @[123‥126) "roĭ",
                   },
                 ],

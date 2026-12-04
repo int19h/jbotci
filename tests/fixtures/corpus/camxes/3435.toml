@@ -20,7 +20,9 @@ tree = """
 BridiWithLeadingTerms @[0‥49) {
   leading_terms: [
     TaggedSumtiTerm @[0‥14) {
-      tense_modal: Cmavo @[0‥3) "baĭ",
+      tense_modal: ModalTense @[0‥3) {
+        bai: Cmavo @[0‥3) "baĭ",
+      },
       sumti: NameSumti @[4‥14) {
         la: Cmavo @[4‥6) "la",
         names: [
@@ -33,7 +35,9 @@ BridiWithLeadingTerms @[0‥49) {
     selbri: Gismu @[15‥20) "bácru",
     terms: [
       TaggedSumtiTerm @[21‥49) {
-        tense_modal: Cmavo @[21‥25) "ta'i",
+        tense_modal: ModalTense @[21‥25) {
+          bai: Cmavo @[21‥25) "ta'i",
+        },
         sumti: DescriptorWithGadriSumti @[26‥49) {
           description: Cmavo @[26‥28) "le",
           tail: DescriptionTail @[29‥49) {
@@ -43,13 +47,17 @@ BridiWithLeadingTerms @[0‥49) {
               subbridi: BridiWithLeadingTerms @[32‥49) {
                 leading_terms: [
                   DescriptorWithoutGadriSumti @[32‥40) {
-                    quantifier: Cmavo @[32‥34) "ro",
+                    quantifier: NumberWords @[32‥34) {
+                      first_number: Cmavo @[32‥34) "ro",
+                    },
                     Gismu @[35‥40) "válsi",
                   },
                 ],
                 cu: Cmavo @[41‥43) "cu",
                 bridi_tail: OrdinalTanruUnit @[44‥49) {
-                  number: Cmavo @[44‥46) "pa",
+                  number: NumberWords @[44‥46) {
+                    first_number: Cmavo @[44‥46) "pa",
+                  },
                   moi: Cmavo @[46‥49) "meĭ",
                 },
               },

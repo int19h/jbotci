@@ -68,7 +68,9 @@ Paragraph @[0‥72) {
       selbri: TaggedSelbri @[15‥28) {
         tense_modal: [
           NumberedIntervalPropertyTense @[15‥22) {
-            number: Cmavo @[15‥19) "so'i",
+            number: NumberWords @[15‥19) {
+              first_number: Cmavo @[15‥19) "so'i",
+            },
             roi: Cmavo @[19‥22) "roĭ",
           },
         ],
@@ -92,7 +94,9 @@ Paragraph @[0‥72) {
         },
         TaggedSumtiTerm @[46‥72) {
           tense_modal: [
-            Cmavo @[46‥48) "ca",
+            PuTimeOffsetTense @[46‥48) {
+              pu: Cmavo @[46‥48) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[49‥72) {
             description: Cmavo @[49‥51) "le",

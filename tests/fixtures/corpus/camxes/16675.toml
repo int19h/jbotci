@@ -19,9 +19,11 @@ raw = '{"frames":[{"index":0,"node":{"offset":14,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[1‥67) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ji'a",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ji'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥67) {
@@ -31,7 +33,9 @@ Text @[1‥67) {
     bridi_tail: SelbriSimpleBridiTail @[11‥67) {
       selbri: TaggedSelbri @[11‥19) {
         tense_modal: [
-          Cmavo @[11‥13) "ba",
+          PuTimeOffsetTense @[11‥13) {
+            pu: Cmavo @[11‥13) "ba",
+          },
         ],
         inner_selbri: Gismu @[14‥19) "tróci",
       },
@@ -59,7 +63,9 @@ Text @[1‥67) {
                   },
                   TaggedSumtiTerm @[50‥67) {
                     tense_modal: [
-                      Cmavo @[50‥54) "ne'i",
+                      FahaSpaceOffsetTense @[50‥54) {
+                        faha: Cmavo @[50‥54) "ne'i",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[55‥67) {
                       description: Cmavo @[55‥57) "le",

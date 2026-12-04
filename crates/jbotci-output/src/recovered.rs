@@ -1042,7 +1042,7 @@ pub fn compact_recovered_syntax_json_string_with_limits(
 fn recovered_tree_json_value(value: &TreeValue) -> Value {
     match value {
         TreeValue::Node(node) => {
-            let has_labelled_entries = node.entries.iter().any(|entry| entry.label.is_some());
+            let has_labelled_entries = node.entries.iter().any(|entry| entry.label().is_some());
             let payload = if !has_labelled_entries {
                 let mut primary = node
                     .entries
@@ -1059,11 +1059,11 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
                 let mut primary = node
                     .entries
                     .iter()
-                    .filter(|entry| entry.label.is_none())
+                    .filter(|entry| entry.label().is_none())
                     .map(|entry| recovered_tree_json_value(&entry.value))
                     .collect::<Vec<_>>();
                 for entry in &node.entries {
-                    if let Some(label) = entry.label {
+                    if let Some(label) = entry.label() {
                         fields.insert(label.to_owned(), recovered_tree_json_value(&entry.value));
                     } else if !primary.is_empty() {
                         insert_primary_json_field(&mut fields, &mut primary);

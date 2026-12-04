@@ -204,12 +204,16 @@ ParagraphStatementSequence @[0‥174) {
         prenex_terms: [
           TaggedSumtiTerm @[131‥136) {
             tense_modal: [
-              Cmavo @[131‥133) "pu",
+              PuTimeOffsetTense @[131‥133) {
+                pu: Cmavo @[131‥133) "pu",
+              },
             ],
             sumti: Cmavo @[134‥136) "ku",
           },
           TaggedSumtiTerm @[137‥147) {
-            tense_modal: Cmavo @[137‥141) "ze'a",
+            tense_modal: ZehaTimeIntervalTense @[137‥141) {
+              zeha: Cmavo @[137‥141) "ze'a",
+            },
             sumti: LetterString @[142‥147) {
               first_letter: Cmavo @[142‥144) "cy",
               continuations: [
@@ -218,7 +222,9 @@ ParagraphStatementSequence @[0‥174) {
             },
           },
           TaggedSumtiTerm @[148‥157) {
-            tense_modal: Cmavo @[148‥151) "gaŭ",
+            tense_modal: ModalTense @[148‥151) {
+              bai: Cmavo @[148‥151) "gaŭ",
+            },
             sumti: LetterString @[152‥157) {
               first_letter: Cmavo @[152‥154) "cy",
               continuations: [

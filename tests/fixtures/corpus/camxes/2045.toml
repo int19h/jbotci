@@ -19,7 +19,9 @@ raw = '{"frames":[{"index":0,"node":{"offset":9,"length":5},"kind":"tanru-unit",
 tree = """
 Text @[1‥272) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥272) {
     TextQuote @[3‥152) {
@@ -33,7 +35,9 @@ Text @[1‥272) {
             selbri: Gismu @[9‥14) "távla",
             terms: [
               TaggedSumtiTerm @[15‥63) {
-                tense_modal: Cmavo @[15‥18) "baŭ",
+                tense_modal: ModalTense @[15‥18) {
+                  bai: Cmavo @[15‥18) "baŭ",
+                },
                 sumti: NameSumti @[19‥63) {
                   la: Cmavo @[19‥21) "la",
                   names: [
@@ -175,7 +179,9 @@ Text @[1‥272) {
                 },
               },
               TaggedSumtiTerm @[196‥224) {
-                tense_modal: Cmavo @[196‥200) "mu'i",
+                tense_modal: ModalTense @[196‥200) {
+                  bai: Cmavo @[196‥200) "mu'i",
+                },
                 sumti: DescriptorWithGadriSumti @[201‥224) {
                   description: Cmavo @[201‥203) "le",
                   tail: DescriptionTail @[204‥224) {

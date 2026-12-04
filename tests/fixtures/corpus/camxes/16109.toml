@@ -39,9 +39,11 @@ Text @[1‥49) {
     Cmevla @[1‥7) "xorxes",
   ],
   leading_i_statements: [
-    WithIndicator @[9‥14) {
-      Cmavo @[9‥10) "i",
-      indicator: Cmavo @[11‥14) "a'o",
+    LeadingIStatement @[9‥14) {
+      i: WithIndicator @[9‥14) {
+        Cmavo @[9‥10) "i",
+        indicator: Cmavo @[11‥14) "a'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[15‥49) {
@@ -52,7 +54,9 @@ Text @[1‥49) {
       selbri: TaggedSelbri @[18‥31) {
         tense_modal: TimeThenSpaceCahaTense @[18‥25) {
           time: [
-            Cmavo @[18‥20) "ba",
+            PuTimeOffsetTense @[18‥20) {
+              pu: Cmavo @[18‥20) "ba",
+            },
           ],
           caha: Cmavo @[21‥25) "ka'e",
         },

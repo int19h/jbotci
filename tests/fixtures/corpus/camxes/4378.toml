@@ -56,14 +56,18 @@ BridiWithLeadingTerms @[0‥54) {
             subbridi: SelbriSimpleBridiTail @[15‥54) {
               selbri: TaggedSelbri @[15‥25) {
                 tense_modal: [
-                  Cmavo @[15‥19) "mo'u",
+                  ZahoIntervalPropertyTense @[15‥19) {
+                    zaho: Cmavo @[15‥19) "mo'u",
+                  },
                 ],
                 inner_selbri: Gismu @[20‥25) "mórji",
               },
               terms: [
                 TaggedSumtiTerm @[26‥54) {
                   tense_modal: [
-                    Cmavo @[26‥28) "pu",
+                    PuTimeOffsetTense @[26‥28) {
+                      pu: Cmavo @[26‥28) "pu",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[29‥54) {
                     description: Cmavo @[29‥31) "le",
@@ -75,7 +79,9 @@ BridiWithLeadingTerms @[0‥54) {
                           selbri: Gismu @[35‥40) "císka",
                           terms: [
                             TaggedSumtiTerm @[41‥54) {
-                              tense_modal: Cmavo @[41‥44) "baŭ",
+                              tense_modal: ModalTense @[41‥44) {
+                                bai: Cmavo @[41‥44) "baŭ",
+                              },
                               sumti: NameSumti @[45‥54) {
                                 la: Cmavo @[45‥47) "la",
                                 names: [

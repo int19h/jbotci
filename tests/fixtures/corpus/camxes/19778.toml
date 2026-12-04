@@ -33,13 +33,17 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Gi
 tree = """
 Text @[1‥17) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   SelbriSimpleBridiTail @[3‥17) {
     selbri: Gismu @[3‥8) "gásnu",
     terms: [
       DescriptorWithoutGadriSumti @[9‥17) {
-        quantifier: Cmavo @[9‥11) "no",
+        quantifier: NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "no",
+        },
         Gismu @[12‥17) "cínri",
       },
     ],

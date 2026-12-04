@@ -40,11 +40,15 @@ Text @[0‥30) {
     XiNumberFreeModifier @[0‥11) {
       xi: Cmavo @[0‥2) "xi",
       expression: PaRunQuantifier @[3‥11) {
-        number: Cmavo @[3‥5) "xo",
+        number: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "xo",
+        },
         free_modifiers: [
           XiNumberFreeModifier @[6‥11) {
             xi: Cmavo @[6‥8) "xi",
-            expression: Cmavo @[9‥11) "xo",
+            expression: NumberWords @[9‥11) {
+              first_number: Cmavo @[9‥11) "xo",
+            },
           },
         ],
       },

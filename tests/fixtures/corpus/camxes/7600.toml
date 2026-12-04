@@ -41,12 +41,14 @@ Text @[0‥26) {
         first_coi: Cmavo @[0‥3) "coĭ",
         doi: Cmavo @[4‥7) "doĭ",
       },
-      sumti: [
-        WithIndicator @[8‥14) {
-          Cmevla @[8‥11) "xod",
-          indicator: Cmavo @[12‥14) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[8‥14) {
+        names: [
+          WithIndicator @[8‥14) {
+            Cmevla @[8‥11) "xod",
+            indicator: Cmavo @[12‥14) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[15‥26) {
@@ -55,7 +57,9 @@ Text @[0‥26) {
     ],
     bridi_tail: TaggedSelbri @[18‥26) {
       tense_modal: [
-        Cmavo @[18‥20) "ca",
+        PuTimeOffsetTense @[18‥20) {
+          pu: Cmavo @[18‥20) "ca",
+        },
       ],
       inner_selbri: Gismu @[21‥26) "júndi",
     },

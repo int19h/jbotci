@@ -40,7 +40,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥47) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥47) {
     leading_terms: [
@@ -49,13 +51,17 @@ Text @[0‥47) {
     bridi_tail: SelbriSimpleBridiTail @[5‥47) {
       selbri: TaggedSelbri @[5‥15) {
         tense_modal: [
-          Cmavo @[5‥9) "mo'u",
+          ZahoIntervalPropertyTense @[5‥9) {
+            zaho: Cmavo @[5‥9) "mo'u",
+          },
         ],
         inner_selbri: Gismu @[10‥15) "fínti",
       },
       terms: [
         DescriptorWithoutGadriSumti @[16‥47) {
-          quantifier: Cmavo @[16‥18) "ro",
+          quantifier: NumberWords @[16‥18) {
+            first_number: Cmavo @[16‥18) "ro",
+          },
           TanruSelbri @[19‥30) {
             first_selbri: Gismu @[19‥24) "cmávo",
             additional_selbri: [
@@ -65,7 +71,9 @@ Text @[0‥47) {
           relative_clauses: SumtiAssociationRelativeClause @[31‥47) {
             association_marker: Cmavo @[31‥33) "pe",
             sumti: NonabsTaggedSumtiTerm @[34‥47) {
-              tense_modal: Cmavo @[34‥37) "baŭ",
+              tense_modal: ModalTense @[34‥37) {
+                bai: Cmavo @[34‥37) "baŭ",
+              },
               sumti: NameSumti @[38‥47) {
                 la: Cmavo @[38‥40) "la",
                 names: [

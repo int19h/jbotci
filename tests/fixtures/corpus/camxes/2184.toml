@@ -56,7 +56,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥115) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥115) {
     TextQuote @[3‥52) {
@@ -111,7 +113,9 @@ Text @[1‥115) {
                   prenex_terms: [
                     SimpleSumti @[73‥90) {
                       base_sumti: QuantifiedSumti @[73‥77) {
-                        quantifier: Cmavo @[73‥75) "ro",
+                        quantifier: NumberWords @[73‥75) {
+                          first_number: Cmavo @[73‥75) "ro",
+                        },
                         inner_sumti: Cmavo @[75‥77) "da",
                       },
                       relative_clauses: RestrictiveBridiRelativeClause @[78‥90) {

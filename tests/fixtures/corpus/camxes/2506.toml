@@ -68,7 +68,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥154) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥154) {
     lu: WithIndicator @[3‥14) {
@@ -91,7 +93,9 @@ Text @[1‥154) {
           },
           TaggedSumtiTerm @[33‥65) {
             tense_modal: [
-              Cmavo @[33‥35) "ca",
+              PuTimeOffsetTense @[33‥35) {
+                pu: Cmavo @[33‥35) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[36‥65) {
               description: Cmavo @[36‥38) "le",
@@ -164,7 +168,9 @@ Text @[1‥154) {
             selbri: Cmavo @[109‥113) "go'i",
             terms: [
               TaggedSumtiTerm @[114‥138) {
-                tense_modal: Cmavo @[114‥118) "ze'i",
+                tense_modal: ZehaTimeIntervalTense @[114‥118) {
+                  zeha: Cmavo @[114‥118) "ze'i",
+                },
                 sumti: DescriptorWithOuterQuantifierSumti @[119‥138) {
                   outer_quantifier: NumberWords @[119‥123) {
                     first_number: Cmavo @[119‥121) "pi",
@@ -179,7 +185,9 @@ Text @[1‥154) {
                       first_selbri: Gismu @[127‥132) "témci",
                       additional_selbri: [
                         OrdinalTanruUnit @[133‥138) {
-                          number: Cmavo @[133‥135) "no",
+                          number: NumberWords @[133‥135) {
+                            first_number: Cmavo @[133‥135) "no",
+                          },
                           moi: Cmavo @[135‥138) "meĭ",
                         },
                       ],

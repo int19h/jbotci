@@ -40,12 +40,16 @@ tree = """
 TermsFragment @[0‥39) {
   TaggedSumtiTerm @[0‥4) {
     tense_modal: [
-      Cmavo @[0‥2) "pu",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "pu",
+      },
     ],
     sumti: Cmavo @[2‥4) "ku",
   },
   DescriptorWithoutGadriSumti @[5‥19) {
-    quantifier: Cmavo @[5‥7) "no",
+    quantifier: NumberWords @[5‥7) {
+      first_number: Cmavo @[5‥7) "no",
+    },
     TanruSelbri @[8‥19) {
       first_selbri: Gismu @[8‥13) "díkca",
       additional_selbri: [
@@ -54,7 +58,9 @@ TermsFragment @[0‥39) {
     },
   },
   TaggedSumtiTerm @[20‥39) {
-    tense_modal: Cmavo @[20‥24) "do'e",
+    tense_modal: ModalTense @[20‥24) {
+      bai: Cmavo @[20‥24) "do'e",
+    },
     sumti: DescriptorWithGadriSumti @[25‥39) {
       description: Cmavo @[25‥27) "le",
       tail: DescriptionTail @[28‥39) {

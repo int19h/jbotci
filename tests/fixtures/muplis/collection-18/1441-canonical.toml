@@ -86,7 +86,9 @@ Text @[0‥119) {
           prenex_terms: [
             SimpleSumti @[18‥45) {
               base_sumti: QuantifiedSumti @[18‥25) {
-                quantifier: Cmavo @[18‥22) "su'o",
+                quantifier: NumberWords @[18‥22) {
+                  first_number: Cmavo @[18‥22) "su'o",
+                },
                 inner_sumti: Cmavo @[23‥25) "da",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[26‥45) {
@@ -134,7 +136,9 @@ Text @[0‥119) {
           prenex_terms: [
             TaggedSumtiTerm @[88‥93) {
               tense_modal: [
-                Cmavo @[88‥90) "pu",
+                PuTimeOffsetTense @[88‥90) {
+                  pu: Cmavo @[88‥90) "pu",
+                },
               ],
               sumti: Cmavo @[91‥93) "ku",
             },

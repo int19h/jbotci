@@ -57,7 +57,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥105) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥105) {
     BridiWithLeadingTerms @[3‥14) {
@@ -66,7 +68,9 @@ Text @[1‥105) {
       ],
       bridi_tail: TaggedSelbri @[6‥14) {
         tense_modal: [
-          Cmavo @[6‥8) "pu",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "pu",
+          },
         ],
         inner_selbri: Gismu @[9‥14) "lífri",
       },
@@ -87,7 +91,9 @@ Text @[1‥105) {
           leading_statement: BridiWithLeadingTerms @[31‥66) {
             leading_terms: [
               DescriptorWithOuterQuantifierSumti @[31‥45) {
-                outer_quantifier: Cmavo @[31‥33) "pa",
+                outer_quantifier: NumberWords @[31‥33) {
+                  first_number: Cmavo @[31‥33) "pa",
+                },
                 description: Cmavo @[34‥36) "le",
                 tail: DescriptionTail @[37‥45) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
@@ -103,7 +109,9 @@ Text @[1‥105) {
               selbri: Gismu @[49‥54) "cábna",
               terms: [
                 DescriptorWithOuterQuantifierSumti @[55‥66) {
-                  outer_quantifier: Cmavo @[55‥57) "ci",
+                  outer_quantifier: NumberWords @[55‥57) {
+                    first_number: Cmavo @[55‥57) "ci",
+                  },
                   description: Cmavo @[58‥60) "le",
                   tail: DescriptionTail @[61‥66) {
                     leading_tail_elements: LeadingDescriptionTailElements {},
@@ -124,7 +132,9 @@ Text @[1‥105) {
                 selbri: TaggedSelbri @[75‥86) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[75‥80) {
-                      number: Cmavo @[75‥77) "mu",
+                      number: NumberWords @[75‥77) {
+                        first_number: Cmavo @[75‥77) "mu",
+                      },
                       roi: Cmavo @[77‥80) "roĭ",
                     },
                   ],
@@ -132,7 +142,9 @@ Text @[1‥105) {
                 },
                 terms: [
                   DescriptorWithOuterQuantifierSumti @[87‥105) {
-                    outer_quantifier: Cmavo @[87‥89) "pa",
+                    outer_quantifier: NumberWords @[87‥89) {
+                      first_number: Cmavo @[87‥89) "pa",
+                    },
                     description: Cmavo @[90‥92) "le",
                     tail: DescriptionTail @[93‥105) {
                       leading_tail_elements: LeadingDescriptionTailElements {},

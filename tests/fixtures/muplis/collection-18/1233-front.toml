@@ -38,9 +38,11 @@ brackets = "(doĭ .sam. [do'u .e'u naĭ])"
 tree = """
 VocativeFreeModifier @[0‥21) {
   vocative_markers: Cmavo @[0‥3) "doĭ",
-  sumti: [
-    Cmevla @[4‥7) "sam",
-  ],
+  sumti: CmevlaVocativeSumti @[4‥7) {
+    names: [
+      Cmevla @[4‥7) "sam",
+    ],
+  },
   dohu: WithIndicator @[9‥21) {
     Cmavo @[9‥13) "do'u",
     indicator: Cmavo @[15‥18) "e'u",

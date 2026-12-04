@@ -43,7 +43,9 @@ brackets = "(.ŭi [{(le [{du'e va'e} gúnka]) (na ku)} {(pu co'a) mórsi}])"
 tree = """
 Text @[0‥41) {
   leading_indicators: [
-    Cmavo @[0‥2) "ŭi",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "ŭi",
+    },
   ],
   BridiWithLeadingTerms @[3‥41) {
     leading_terms: [
@@ -53,7 +55,9 @@ Text @[0‥41) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: TanruSelbri @[6‥21) {
             first_selbri: OrdinalTanruUnit @[6‥15) {
-              number: Cmavo @[6‥10) "du'e",
+              number: NumberWords @[6‥10) {
+                first_number: Cmavo @[6‥10) "du'e",
+              },
               moi: Cmavo @[11‥15) "va'e",
             },
             additional_selbri: [
@@ -70,10 +74,14 @@ Text @[0‥41) {
     bridi_tail: TaggedSelbri @[28‥41) {
       tense_modal: TimeTenseWithOffset @[28‥35) {
         offsets: [
-          Cmavo @[28‥30) "pu",
+          PuTimeOffsetTense @[28‥30) {
+            pu: Cmavo @[28‥30) "pu",
+          },
         ],
         properties: [
-          Cmavo @[31‥35) "co'a",
+          ZahoIntervalPropertyTense @[31‥35) {
+            zaho: Cmavo @[31‥35) "co'a",
+          },
         ],
       },
       inner_selbri: Gismu @[36‥41) "mórsi",

@@ -44,12 +44,16 @@ brackets = "(.i [{su'o da} zo'u {mi (djíca [le {nu (mi [sánga da])}])}])"
 tree = """
 Text @[1‥42) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   PrenexStatement @[3‥42) {
     prenex_terms: [
       QuantifiedSumti @[3‥10) {
-        quantifier: Cmavo @[3‥7) "su'o",
+        quantifier: NumberWords @[3‥7) {
+          first_number: Cmavo @[3‥7) "su'o",
+        },
         inner_sumti: Cmavo @[8‥10) "da",
       },
     ],

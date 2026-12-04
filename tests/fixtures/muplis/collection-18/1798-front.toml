@@ -65,18 +65,24 @@ brackets = "(.i [{(ma'i [le {ci moĭ}]) (ba ku) (le [za'u da])} {(ga naĭ) ([{du
 tree = """
 Text @[1‥129) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥129) {
     leading_terms: [
       TaggedSumtiTerm @[3‥17) {
-        tense_modal: Cmavo @[3‥7) "ma'i",
+        tense_modal: ModalTense @[3‥7) {
+          bai: Cmavo @[3‥7) "ma'i",
+        },
         sumti: DescriptorWithGadriSumti @[8‥17) {
           description: Cmavo @[8‥10) "le",
           tail: DescriptionTail @[11‥17) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: OrdinalTanruUnit @[11‥17) {
-              number: Cmavo @[11‥13) "ci",
+              number: NumberWords @[11‥13) {
+                first_number: Cmavo @[11‥13) "ci",
+              },
               moi: Cmavo @[14‥17) "moĭ",
             },
           },
@@ -84,7 +90,9 @@ Text @[1‥129) {
       },
       TaggedSumtiTerm @[18‥23) {
         tense_modal: [
-          Cmavo @[18‥20) "ba",
+          PuTimeOffsetTense @[18‥20) {
+            pu: Cmavo @[18‥20) "ba",
+          },
         ],
         sumti: Cmavo @[21‥23) "ku",
       },
@@ -93,7 +101,9 @@ Text @[1‥129) {
         tail: DescriptionTail @[27‥34) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[27‥34) {
-            quantifier: Cmavo @[27‥31) "za'u",
+            quantifier: NumberWords @[27‥31) {
+              first_number: Cmavo @[27‥31) "za'u",
+            },
             sumti: Cmavo @[32‥34) "da",
           },
         },
@@ -107,7 +117,9 @@ Text @[1‥129) {
       first: AfterthoughtBridiTail @[42‥78) {
         SelbriSimpleBridiTail @[42‥67) {
           selbri: OrdinalTanruUnit @[42‥51) {
-            number: Cmavo @[42‥46) "du'e",
+            number: NumberWords @[42‥46) {
+              first_number: Cmavo @[42‥46) "du'e",
+            },
             moi: Cmavo @[47‥51) "va'e",
           },
           terms: [

@@ -34,7 +34,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"a'o","span":[0,3]}}},{"PlainWord":
 tree = """
 Text @[0‥25) {
   leading_indicators: [
-    Cmavo @[0‥3) "a'o",
+    LeadingIndicator @[0‥3) {
+      indicator: Cmavo @[0‥3) "a'o",
+    },
   ],
   TanruSelbri @[4‥25) {
     first_selbri: Gismu @[4‥9) "xámgu",
@@ -44,9 +46,11 @@ Text @[0‥25) {
         free_modifiers: [
           VocativeFreeModifier @[16‥25) {
             vocative_markers: Cmavo @[16‥19) "doĭ",
-            sumti: [
-              Cmevla @[20‥25) "robin",
-            ],
+            sumti: CmevlaVocativeSumti @[20‥25) {
+              names: [
+                Cmevla @[20‥25) "robin",
+              ],
+            },
           },
         ],
       },

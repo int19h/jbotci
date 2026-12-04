@@ -36,9 +36,11 @@ Text @[0‥18) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "nynex",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "nynex",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥18) {
@@ -47,7 +49,9 @@ Text @[0‥18) {
     ],
     bridi_tail: TaggedSelbri @[13‥18) {
       tense_modal: [
-        Cmavo @[13‥15) "ca",
+        PuTimeOffsetTense @[13‥15) {
+          pu: Cmavo @[13‥15) "ca",
+        },
       ],
       inner_selbri: Cmavo @[16‥18) "mo",
     },

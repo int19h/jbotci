@@ -115,7 +115,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥310) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥310) {
     BridiWithLeadingTerms @[2‥180) {
@@ -146,7 +148,9 @@ Text @[0‥310) {
                 nu: Cmavo @[28‥30) "nu",
                 subbridi: SelbriSimpleBridiTail @[31‥180) {
                   selbri: TaggedSelbri @[31‥40) {
-                    tense_modal: Cmavo @[31‥34) "taĭ",
+                    tense_modal: ModalTense @[31‥34) {
+                      bai: Cmavo @[31‥34) "taĭ",
+                    },
                     inner_selbri: Gismu @[35‥40) "jíbni",
                   },
                   terms: [
@@ -156,14 +160,18 @@ Text @[0‥310) {
                         Cmavo @[44‥46) "ge",
                         free_modifiers: [
                           MaiFreeModifier @[46‥51) {
-                            number: Cmavo @[46‥48) "pa",
+                            number: NumberWords @[46‥48) {
+                              first_number: Cmavo @[46‥48) "pa",
+                            },
                             mai: Cmavo @[48‥51) "maĭ",
                           },
                         ],
                       },
                       operands: GikPairedTermsetOperands @[52‥180) {
                         leading_operand: NonabsTaggedSumtiTerm @[52‥100) {
-                          tense_modal: Cmavo @[52‥56) "ki'u",
+                          tense_modal: ModalTense @[52‥56) {
+                            bai: Cmavo @[52‥56) "ki'u",
+                          },
                           sumti: DescriptorWithGadriSumti @[57‥100) {
                             description: Cmavo @[57‥59) "le",
                             tail: DescriptionTail @[60‥100) {
@@ -205,13 +213,17 @@ Text @[0‥310) {
                           Cmavo @[101‥103) "gi",
                           free_modifiers: [
                             MaiFreeModifier @[103‥108) {
-                              number: Cmavo @[103‥105) "re",
+                              number: NumberWords @[103‥105) {
+                                first_number: Cmavo @[103‥105) "re",
+                              },
                               mai: Cmavo @[105‥108) "maĭ",
                             },
                           ],
                         },
                         trailing_operand: NonabsTaggedSumtiTerm @[109‥180) {
-                          tense_modal: Cmavo @[109‥113) "ki'u",
+                          tense_modal: ModalTense @[109‥113) {
+                            bai: Cmavo @[109‥113) "ki'u",
+                          },
                           sumti: DescriptorWithGadriSumti @[114‥180) {
                             description: Cmavo @[114‥116) "le",
                             tail: DescriptionTail @[117‥180) {

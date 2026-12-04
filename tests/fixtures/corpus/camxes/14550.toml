@@ -43,9 +43,11 @@ Text @[0‥49) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "robin",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "robin",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[11‥49) {
@@ -56,7 +58,9 @@ Text @[0‥49) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: RelationDescriptionTail @[14‥29) {
             selbri: TaggedSelbri @[14‥23) {
-              tense_modal: Cmavo @[14‥17) "taĭ",
+              tense_modal: ModalTense @[14‥17) {
+                bai: Cmavo @[14‥17) "taĭ",
+              },
               inner_selbri: Gismu @[18‥23) "dárlu",
             },
             relative_clauses: SumtiAssociationRelativeClause @[24‥29) {

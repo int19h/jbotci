@@ -40,9 +40,11 @@ brackets = "([.i .eĭ] [mi'aĭ {pénsi (leĭ [za'u péndo])}])"
 tree = """
 Text @[1‥33) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥6) "eĭ",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥6) "eĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥33) {
@@ -57,7 +59,9 @@ Text @[1‥33) {
           tail: DescriptionTail @[23‥33) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[23‥33) {
-              quantifier: Cmavo @[23‥27) "za'u",
+              quantifier: NumberWords @[23‥27) {
+                first_number: Cmavo @[23‥27) "za'u",
+              },
               selbri: Gismu @[28‥33) "péndo",
             },
           },

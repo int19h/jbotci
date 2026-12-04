@@ -235,7 +235,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥761) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥761) {
     BoStatementConnection @[3‥185) {
@@ -311,7 +313,9 @@ Text @[1‥761) {
       },
       connective: StandardBoStatementConnective @[77‥85) {
         i: Cmavo @[77‥78) "i",
-        stag: Cmavo @[79‥83) "ni'i",
+        stag: BareModalTense @[79‥83) {
+          bai: Cmavo @[79‥83) "ni'i",
+        },
         bo: Cmavo @[83‥85) "bo",
       },
       trailing_statement: BridiWithLeadingTerms @[86‥185) {
@@ -335,7 +339,9 @@ Text @[1‥761) {
           terms: [
             TaggedSumtiTerm @[110‥128) {
               tense_modal: [
-                Cmavo @[110‥112) "ca",
+                PuTimeOffsetTense @[110‥112) {
+                  pu: Cmavo @[110‥112) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[113‥128) {
                 description: Cmavo @[113‥115) "le",
@@ -413,7 +419,9 @@ Text @[1‥761) {
         i: Cmavo @[186‥187) "i",
         free_modifiers: [
           MaiFreeModifier @[188‥193) {
-            number: Cmavo @[188‥190) "pa",
+            number: NumberWords @[188‥190) {
+              first_number: Cmavo @[188‥190) "pa",
+            },
             mai: Cmavo @[190‥193) "maĭ",
           },
         ],
@@ -521,7 +529,9 @@ Text @[1‥761) {
         i: Cmavo @[306‥307) "i",
         free_modifiers: [
           MaiFreeModifier @[308‥313) {
-            number: Cmavo @[308‥310) "re",
+            number: NumberWords @[308‥310) {
+              first_number: Cmavo @[308‥310) "re",
+            },
             mai: Cmavo @[310‥313) "maĭ",
           },
         ],
@@ -700,7 +710,9 @@ Text @[1‥761) {
                 },
               },
               DescriptorWithOuterQuantifierSumti @[505‥516) {
-                outer_quantifier: Cmavo @[505‥507) "pa",
+                outer_quantifier: NumberWords @[505‥507) {
+                  first_number: Cmavo @[505‥507) "pa",
+                },
                 description: Cmavo @[508‥510) "le",
                 tail: DescriptionTail @[511‥516) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
@@ -709,7 +721,9 @@ Text @[1‥761) {
               },
               TaggedSumtiTerm @[517‥534) {
                 tense_modal: [
-                  Cmavo @[517‥519) "ca",
+                  PuTimeOffsetTense @[517‥519) {
+                    pu: Cmavo @[517‥519) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[520‥534) {
                   description: Cmavo @[520‥522) "le",
@@ -807,7 +821,9 @@ Text @[1‥761) {
                   },
                 },
                 TaggedSumtiTerm @[643‥674) {
-                  tense_modal: Cmavo @[643‥647) "mu'i",
+                  tense_modal: ModalTense @[643‥647) {
+                    bai: Cmavo @[643‥647) "mu'i",
+                  },
                   sumti: DescriptorWithGadriSumti @[648‥674) {
                     description: Cmavo @[648‥650) "le",
                     tail: DescriptionTail @[651‥674) {
@@ -893,7 +909,9 @@ Text @[1‥761) {
                           },
                           TaggedSumtiTerm @[731‥761) {
                             tense_modal: [
-                              Cmavo @[731‥733) "ca",
+                              PuTimeOffsetTense @[731‥733) {
+                                pu: Cmavo @[731‥733) "ca",
+                              },
                             ],
                             sumti: DescriptorWithGadriSumti @[734‥761) {
                               description: Cmavo @[734‥736) "le",

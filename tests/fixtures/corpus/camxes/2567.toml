@@ -119,7 +119,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥410) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥410) {
     BridiWithLeadingTerms @[2‥127) {
@@ -158,7 +160,9 @@ Text @[0‥410) {
                   linkargs: Linkargs @[59‥75) {
                     be: Cmavo @[59‥61) "be",
                     first_link: DescriptorWithOuterQuantifierSumti @[62‥75) {
-                      outer_quantifier: Cmavo @[62‥64) "pa",
+                      outer_quantifier: NumberWords @[62‥64) {
+                        first_number: Cmavo @[62‥64) "pa",
+                      },
                       description: Cmavo @[65‥67) "le",
                       tail: DescriptionTail @[68‥75) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
@@ -217,7 +221,9 @@ Text @[0‥410) {
         BridiWithLeadingTerms @[135‥195) {
           leading_terms: [
             TaggedSumtiTerm @[135‥161) {
-              tense_modal: Cmavo @[135‥139) "ze'a",
+              tense_modal: ZehaTimeIntervalTense @[135‥139) {
+                zeha: Cmavo @[135‥139) "ze'a",
+              },
               sumti: DescriptorWithGadriSumti @[140‥161) {
                 description: Cmavo @[140‥142) "lo",
                 tail: DescriptionTail @[143‥161) {
@@ -339,7 +345,9 @@ Text @[0‥410) {
             bridi_tail: SelbriSimpleBridiTail @[277‥324) {
               selbri: TaggedSelbri @[277‥287) {
                 tense_modal: [
-                  Cmavo @[277‥281) "co'a",
+                  ZahoIntervalPropertyTense @[277‥281) {
+                    zaho: Cmavo @[277‥281) "co'a",
+                  },
                 ],
                 inner_selbri: Gismu @[282‥287) "gúnka",
               },
@@ -426,7 +434,9 @@ Text @[0‥410) {
               Cmavo @[380‥384) "gi'e",
               TaggedSelbri @[385‥410) {
                 tense_modal: [
-                  Cmavo @[385‥389) "di'a",
+                  ZahoIntervalPropertyTense @[385‥389) {
+                    zaho: Cmavo @[385‥389) "di'a",
+                  },
                 ],
                 inner_selbri: TanruSelbri @[390‥410) {
                   first_selbri: Lujvo @[390‥398) "selkláku",

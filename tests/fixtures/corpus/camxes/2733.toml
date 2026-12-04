@@ -79,13 +79,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥212) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥212) {
     leading_terms: [
       TaggedSumtiTerm @[3‥7) {
         tense_modal: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         sumti: Cmavo @[5‥7) "ku",
       },
@@ -101,9 +105,13 @@ Text @[1‥212) {
                 selbri: TaggedSelbri @[25‥44) {
                   tense_modal: TimeTenseWithOffset @[25‥32) {
                     offsets: [
-                      Cmavo @[25‥27) "pu",
+                      PuTimeOffsetTense @[25‥27) {
+                        pu: Cmavo @[25‥27) "pu",
+                      },
                     ],
-                    zeha: Cmavo @[28‥32) "ze'a",
+                    zeha: ZehaTimeIntervalTense @[28‥32) {
+                      zeha: Cmavo @[28‥32) "ze'a",
+                    },
                   },
                   inner_selbri: TanruSelbri @[33‥44) {
                     first_selbri: Gismu @[33‥38) "zúkte",
@@ -194,7 +202,9 @@ Text @[1‥212) {
                 BridiWithLeadingTerms @[143‥207) {
                   leading_terms: [
                     DescriptorWithoutGadriSumti @[143‥177) {
-                      quantifier: Cmavo @[143‥145) "ro",
+                      quantifier: NumberWords @[143‥145) {
+                        first_number: Cmavo @[143‥145) "ro",
+                      },
                       Gismu @[146‥151) "prénu",
                       relative_clauses: RestrictiveBridiRelativeClause @[152‥177) {
                         poi: Cmavo @[152‥155) "poĭ",

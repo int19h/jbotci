@@ -44,7 +44,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥58) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥58) {
     BridiWithLeadingTerms @[3‥25) {
@@ -65,7 +67,9 @@ Text @[1‥58) {
                   distance: Cmavo @[19‥21) "zi",
                 },
               ],
-              zeha: Cmavo @[21‥25) "ze'i",
+              zeha: ZehaTimeIntervalTense @[21‥25) {
+                zeha: Cmavo @[21‥25) "ze'i",
+              },
             },
             sumti: TaggedElidedSumti {},
           },

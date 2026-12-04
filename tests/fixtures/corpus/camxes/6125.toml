@@ -49,7 +49,9 @@ BridiWithLeadingTerms @[0‥56) {
   bridi_tail: SelbriSimpleBridiTail @[3‥56) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "tcídu",
     },
@@ -61,7 +63,9 @@ BridiWithLeadingTerms @[0‥56) {
           tail: TaggedSelbri @[15‥56) {
             tense_modal: [
               NumberedIntervalPropertyTense @[15‥20) {
-                number: Cmavo @[15‥17) "pa",
+                number: NumberWords @[15‥17) {
+                  first_number: Cmavo @[15‥17) "pa",
+                },
                 roi: Cmavo @[17‥20) "roĭ",
               },
             ],
@@ -76,7 +80,9 @@ BridiWithLeadingTerms @[0‥56) {
                     tail: TaggedSelbri @[33‥56) {
                       tense_modal: [
                         NumberedIntervalPropertyTense @[33‥38) {
-                          number: Cmavo @[33‥35) "pa",
+                          number: NumberWords @[33‥35) {
+                            first_number: Cmavo @[33‥35) "pa",
+                          },
                           roi: Cmavo @[35‥38) "roĭ",
                         },
                       ],

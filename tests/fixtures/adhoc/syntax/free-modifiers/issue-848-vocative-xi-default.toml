@@ -16,10 +16,14 @@ diagnostics = []
 [expectations.output.gentufa]
 tree = """
 [
-  Cmavo @[0‥3) "coĭ",
+  CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   XiNumberFreeModifier @[4‥9) {
     xi: Cmavo @[4‥6) "xi",
-    expression: Cmavo @[7‥9) "pa",
+    expression: NumberWords @[7‥9) {
+      first_number: Cmavo @[7‥9) "pa",
+    },
   },
 ]"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}}}}}}},{"XiFreeModifier":{"XiNumberFreeModifier":{"xi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"xi","span":[4,6]}}}},"expression":{"number":{"first_number":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"pa","span":[7,9]}}}}}}}}}]}"""

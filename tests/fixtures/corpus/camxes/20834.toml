@@ -51,7 +51,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ca","span":[0,2]}}},{"PlainWord":{
 tree = """
 TaggedSumtiTerm @[0‥115) {
   tense_modal: [
-    Cmavo @[0‥2) "ca",
+    PuTimeOffsetTense @[0‥2) {
+      pu: Cmavo @[0‥2) "ca",
+    },
   ],
   sumti: DescriptorWithGadriSumti @[3‥115) {
     description: Cmavo @[3‥5) "le",
@@ -62,7 +64,9 @@ TaggedSumtiTerm @[0‥115) {
         subbridi: BridiWithLeadingTerms @[8‥115) {
           leading_terms: [
             DescriptorWithoutGadriSumti @[8‥21) {
-              quantifier: Cmavo @[8‥12) "mo'a",
+              quantifier: NumberWords @[8‥12) {
+                first_number: Cmavo @[8‥12) "mo'a",
+              },
               Lujvo @[13‥21) "pelpézli",
             },
           ],
@@ -84,7 +88,9 @@ TaggedSumtiTerm @[0‥115) {
                           TaggedSumtiTerm @[50‥115) {
                             tense_modal: MohiSpaceOffsetTense @[50‥58) {
                               mohi: Cmavo @[50‥54) "mo'i",
-                              offset: Cmavo @[54‥58) "ne'a",
+                              offset: FahaSpaceOffsetTense @[54‥58) {
+                                faha: Cmavo @[54‥58) "ne'a",
+                              },
                             },
                             sumti: DescriptorWithGadriSumti @[59‥115) {
                               description: Cmavo @[59‥61) "le",
@@ -109,7 +115,9 @@ TaggedSumtiTerm @[0‥115) {
                                       },
                                       terms: [
                                         TaggedSumtiTerm @[107‥115) {
-                                          tense_modal: Cmavo @[107‥111) "tu'i",
+                                          tense_modal: ModalTense @[107‥111) {
+                                            bai: Cmavo @[107‥111) "tu'i",
+                                          },
                                           sumti: Cmavo @[111‥115) "ke'a",
                                         },
                                       ],

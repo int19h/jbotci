@@ -40,9 +40,11 @@ brackets = "([.i pe'i] [mi {(co'a jímpe) (su'o dráni)}])"
 tree = """
 Text @[1‥32) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "pe'i",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "pe'i",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥32) {
@@ -52,13 +54,17 @@ Text @[1‥32) {
     bridi_tail: SelbriSimpleBridiTail @[11‥32) {
       selbri: TaggedSelbri @[11‥21) {
         tense_modal: [
-          Cmavo @[11‥15) "co'a",
+          ZahoIntervalPropertyTense @[11‥15) {
+            zaho: Cmavo @[11‥15) "co'a",
+          },
         ],
         inner_selbri: Gismu @[16‥21) "jímpe",
       },
       terms: [
         DescriptorWithoutGadriSumti @[22‥32) {
-          quantifier: Cmavo @[22‥26) "su'o",
+          quantifier: NumberWords @[22‥26) {
+            first_number: Cmavo @[22‥26) "su'o",
+          },
           Gismu @[27‥32) "dráni",
         },
       ],

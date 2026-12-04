@@ -59,7 +59,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥134) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥134) {
     lu: WithIndicator @[3‥8) {
@@ -92,7 +94,9 @@ Text @[1‥134) {
               },
               TaggedSumtiTerm @[40‥95) {
                 tense_modal: [
-                  Cmavo @[40‥44) "ni'a",
+                  FahaSpaceOffsetTense @[40‥44) {
+                    faha: Cmavo @[40‥44) "ni'a",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[45‥95) {
                   description: Cmavo @[45‥47) "le",
@@ -115,7 +119,9 @@ Text @[1‥134) {
                           cu: Cmavo @[70‥72) "cu",
                           selbri: TaggedSelbri @[73‥95) {
                             tense_modal: [
-                              Cmavo @[73‥77) "di'a",
+                              ZahoIntervalPropertyTense @[73‥77) {
+                                zaho: Cmavo @[73‥77) "di'a",
+                              },
                             ],
                             inner_selbri: TanruSelbri @[78‥95) {
                               first_selbri: Gismu @[78‥83) "cóndi",
@@ -152,12 +158,14 @@ Text @[1‥134) {
             },
           },
         },
-        WithIndicator @[120‥129) {
-          WithIndicator @[120‥126) {
-            Cmavo @[120‥121) "i",
-            indicator: Cmavo @[122‥126) "ka'u",
+        ParagraphStatement @[120‥129) {
+          i: WithIndicator @[120‥129) {
+            WithIndicator @[120‥126) {
+              Cmavo @[120‥121) "i",
+              indicator: Cmavo @[122‥126) "ka'u",
+            },
+            indicator: Cmavo @[126‥129) "daĭ",
           },
-          indicator: Cmavo @[126‥129) "daĭ",
         },
       ],
     },

@@ -44,9 +44,11 @@ ParentheticalText @[0‥40) {
   to: Cmavo @[0‥2) "to",
   text: Text @[4‥36) {
     leading_i_statements: [
-      WithIndicator @[4‥9) {
-        Cmavo @[4‥5) "i",
-        indicator: Cmavo @[5‥9) "ku'i",
+      LeadingIStatement @[4‥9) {
+        i: WithIndicator @[4‥9) {
+          Cmavo @[4‥5) "i",
+          indicator: Cmavo @[5‥9) "ku'i",
+        },
       },
     ],
     BridiWithLeadingTerms @[10‥36) {
@@ -61,7 +63,9 @@ ParentheticalText @[0‥40) {
         selbri: Gismu @[19‥24) "srána",
         terms: [
           DescriptorWithOuterQuantifierSumti @[25‥36) {
-            outer_quantifier: Cmavo @[25‥27) "re",
+            outer_quantifier: NumberWords @[25‥27) {
+              first_number: Cmavo @[25‥27) "re",
+            },
             description: Cmavo @[28‥30) "lo",
             tail: DescriptionTail @[31‥36) {
               leading_tail_elements: LeadingDescriptionTailElements {},

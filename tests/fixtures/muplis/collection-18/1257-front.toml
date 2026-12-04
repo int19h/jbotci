@@ -37,14 +37,18 @@ brackets = "([.i .eĭ] [co'u fásnu])"
 tree = """
 Text @[1‥16) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "eĭ",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "eĭ",
+      },
     },
   ],
   TaggedSelbri @[6‥16) {
     tense_modal: [
-      Cmavo @[6‥10) "co'u",
+      ZahoIntervalPropertyTense @[6‥10) {
+        zaho: Cmavo @[6‥10) "co'u",
+      },
     ],
     inner_selbri: Gismu @[11‥16) "fásnu",
   },

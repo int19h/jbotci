@@ -35,10 +35,14 @@ ParentheticalText @[0‥17) {
   to: Cmavo @[0‥2) "to",
   free_modifiers: [
     VocativeFreeModifier @[3‥13) {
-      vocative_markers: Cmavo @[3‥6) "coĭ",
-      sumti: [
-        Cmevla @[7‥13) "norpan",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+        first_coi: Cmavo @[3‥6) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[7‥13) {
+        names: [
+          Cmevla @[7‥13) "norpan",
+        ],
+      },
     },
   ],
   text: Text {},

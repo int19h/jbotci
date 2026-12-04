@@ -25,9 +25,13 @@ NumberSumti @[0‥17) {
       Cmavo @[3‥5) "je",
       gi: Cmavo @[6‥8) "gi",
     },
-    left_expression: Cmavo @[9‥11) "pa",
+    left_expression: NumberWords @[9‥11) {
+      first_number: Cmavo @[9‥11) "pa",
+    },
     gik: Cmavo @[12‥14) "gi",
-    right_expression: Cmavo @[15‥17) "re",
+    right_expression: NumberWords @[15‥17) {
+      first_number: Cmavo @[15‥17) "re",
+    },
   },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NumberSumti\":{\"li\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li\",\"span\":[0,2]}}}},\"expression\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"ForethoughtMeksoOperand\":{\"gek\":{\"ExpJaGiForethoughtConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[3,5]}}}},\"gi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"gi\",\"span\":[6,8]}}}}}},\"left_expression\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pa\",\"span\":[9,11]}}}}}}}}}},\"gik\":{\"gi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"gi\",\"span\":[12,14]}}}}},\"right_expression\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[15,17]}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

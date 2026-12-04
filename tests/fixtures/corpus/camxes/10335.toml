@@ -44,9 +44,11 @@ Text @[0‥65) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥11) "fractur",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥11) {
+        names: [
+          Cmevla @[4‥11) "fractur",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥65) {
@@ -56,7 +58,9 @@ Text @[0‥65) {
     bridi_tail: SelbriSimpleBridiTail @[15‥65) {
       selbri: TaggedSelbri @[15‥25) {
         tense_modal: [
-          Cmavo @[15‥19) "ba'o",
+          ZahoIntervalPropertyTense @[15‥19) {
+            zaho: Cmavo @[15‥19) "ba'o",
+          },
         ],
         inner_selbri: Gismu @[20‥25) "mrílu",
       },

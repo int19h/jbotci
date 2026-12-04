@@ -62,7 +62,9 @@ BridiWithLeadingTerms @[0‥72) {
     },
     terms: [
       TaggedSumtiTerm @[24‥72) {
-        tense_modal: Cmavo @[24‥28) "mu'i",
+        tense_modal: ModalTense @[24‥28) {
+          bai: Cmavo @[24‥28) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[29‥72) {
           description: Cmavo @[29‥31) "le",
           tail: DescriptionTail @[32‥72) {
@@ -72,7 +74,9 @@ BridiWithLeadingTerms @[0‥72) {
               subbridi: BridiWithLeadingTerms @[35‥72) {
                 leading_terms: [
                   QuantifiedSumti @[35‥39) {
-                    quantifier: Cmavo @[35‥37) "no",
+                    quantifier: NumberWords @[35‥37) {
+                      first_number: Cmavo @[35‥37) "no",
+                    },
                     inner_sumti: Cmavo @[37‥39) "da",
                   },
                 ],

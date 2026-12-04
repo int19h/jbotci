@@ -32,7 +32,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"su'o","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 QuantifiedSumti @[0‥15) {
-  quantifier: Cmavo @[0‥4) "su'o",
+  quantifier: NumberWords @[0‥4) {
+    first_number: Cmavo @[0‥4) "su'o",
+  },
   inner_sumti: NumberSumti @[5‥15) {
     li: Cmavo @[5‥7) "li",
     NumberWords @[8‥15) {

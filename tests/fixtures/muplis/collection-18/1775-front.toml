@@ -47,7 +47,9 @@ brackets = "(.i [zmádu {(le'e [nu {tádni vaŭ}]) (le [ka {([se la'u] [li {xo k
 tree = """
 Text @[1‥56) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   SelbriSimpleBridiTail @[3‥56) {
     selbri: Gismu @[3‥8) "zmádu",
@@ -80,9 +82,11 @@ Text @[1‥56) {
                   },
                   sumti: NumberSumti @[41‥50) {
                     li: Cmavo @[41‥43) "li",
-                    WithIndicator @[44‥50) {
-                      Cmavo @[44‥46) "xo",
-                      indicator: Cmavo @[47‥50) "kaŭ",
+                    NumberWords @[44‥50) {
+                      first_number: WithIndicator @[44‥50) {
+                        Cmavo @[44‥46) "xo",
+                        indicator: Cmavo @[47‥50) "kaŭ",
+                      },
                     },
                   },
                 },

@@ -32,7 +32,9 @@ tree = """
 CoiVocativeMarkerWords @[0‥6) {
   first_coi: Cmavo @[0‥3) "coĭ",
   additional_coi: [
-    Cmavo @[3‥6) "coĭ",
+    AdditionalCoiVocativeMarker @[3‥6) {
+      coi: Cmavo @[3‥6) "coĭ",
+    },
   ],
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}}},"additional_coi":[{"coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[3,6]}}}}}]}}}}]}"""

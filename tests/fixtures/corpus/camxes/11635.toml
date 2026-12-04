@@ -53,9 +53,11 @@ Text @[0‥90) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "elron",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "elron",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[11‥90) {
@@ -67,10 +69,14 @@ Text @[0‥90) {
         selbri: TaggedSelbri @[14‥27) {
           tense_modal: TimeTenseWithOffset @[14‥21) {
             offsets: [
-              Cmavo @[14‥16) "pu",
+              PuTimeOffsetTense @[14‥16) {
+                pu: Cmavo @[14‥16) "pu",
+              },
             ],
             properties: [
-              Cmavo @[17‥21) "di'i",
+              TaheIntervalPropertyTense @[17‥21) {
+                tahe: Cmavo @[17‥21) "di'i",
+              },
             ],
           },
           inner_selbri: Gismu @[22‥27) "zgána",

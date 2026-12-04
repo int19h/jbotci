@@ -33,16 +33,20 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ŭi","span":[1,3]}}},{"PlainWord":
 tree = """
 Text @[1‥15) {
   leading_indicators: [
-    WithIndicator @[1‥10) {
-      WithIndicator @[1‥7) {
-        Cmavo @[1‥3) "ŭi",
-        indicator: Cmavo @[5‥7) "ŭi",
+    LeadingIndicator @[1‥10) {
+      indicator: WithIndicator @[1‥10) {
+        WithIndicator @[1‥7) {
+          Cmavo @[1‥3) "ŭi",
+          indicator: Cmavo @[5‥7) "ŭi",
+        },
+        indicator: Cmavo @[7‥10) "daĭ",
       },
-      indicator: Cmavo @[7‥10) "daĭ",
     },
   ],
   leading_free_modifiers: [
-    Cmavo @[11‥15) "fi'i",
+    CoiVocativeMarkerWords @[11‥15) {
+      first_coi: Cmavo @[11‥15) "fi'i",
+    },
   ],
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"fi'i","span":[11,15]}}}}}}}}],"leading_indicators":[{"indicator":{"WithIndicator":{"base":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ŭi","span":[1,3]}}}},"indicator":{"Cmavo":{"phonemes":"ŭi","span":[5,7]}}}},"indicator":{"Cmavo":{"phonemes":"daĭ","span":[7,10]}}}}}]}"""

@@ -45,7 +45,9 @@ brackets = "(.i [{leĭ (za'u da)} {(pu dúnda) ([fi mi'a] [so'i {se (cítka .eĭ
 tree = """
 Text @[1‥49) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥49) {
     leading_terms: [
@@ -54,7 +56,9 @@ Text @[1‥49) {
         tail: DescriptionTail @[7‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[7‥14) {
-            quantifier: Cmavo @[7‥11) "za'u",
+            quantifier: NumberWords @[7‥11) {
+              first_number: Cmavo @[7‥11) "za'u",
+            },
             sumti: Cmavo @[12‥14) "da",
           },
         },
@@ -63,7 +67,9 @@ Text @[1‥49) {
     bridi_tail: SelbriSimpleBridiTail @[15‥49) {
       selbri: TaggedSelbri @[15‥23) {
         tense_modal: [
-          Cmavo @[15‥17) "pu",
+          PuTimeOffsetTense @[15‥17) {
+            pu: Cmavo @[15‥17) "pu",
+          },
         ],
         inner_selbri: Gismu @[18‥23) "dúnda",
       },
@@ -73,7 +79,9 @@ Text @[1‥49) {
           sumti: Cmavo @[27‥31) "mi'a",
         },
         DescriptorWithoutGadriSumti @[32‥49) {
-          quantifier: Cmavo @[32‥36) "so'i",
+          quantifier: NumberWords @[32‥36) {
+            first_number: Cmavo @[32‥36) "so'i",
+          },
           TanruUnitAtom @[37‥49) {
             conversions: [
               Cmavo @[37‥39) "se",
