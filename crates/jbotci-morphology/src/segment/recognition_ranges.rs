@@ -97,4 +97,12 @@ impl RangeFacts {
     pub(super) fn first_hyphen(&self, start: usize, end: usize) -> Option<usize> {
         self.hyphen[start].filter(|&at| at < end)
     }
+
+    #[requires(start <= end && end <= self.len())]
+    #[ensures(true)]
+    pub(super) fn hyphens(&self, start: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.first_hyphen(start, end), move |&at| {
+            self.first_hyphen(at + 1, end)
+        })
+    }
 }

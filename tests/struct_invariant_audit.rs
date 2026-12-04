@@ -1344,6 +1344,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the source query checks how positions relate to the input and to each other",
     ),
     (
+        "crates/jbotci-morphology/src/segment/heads.rs:Eligibility",
+        "each validated point accepts either head kind",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/heads.rs:HeadMemo",
+        "the tables store independent head results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:Continuation",
+        "the caller records which endpoint to use when the child returns",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:LujvoPaths",
+        "the arena owns the paths that the parse table can reference",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:ParseMemo",
+        "a subtree records its best failure even if it finds a path",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:PathId",
+        "the ID belongs to the arena that creates it",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
         "compiled dialect entry validity is enforced by CompiledDialectDefinition and other fields are independent parser options",
     ),

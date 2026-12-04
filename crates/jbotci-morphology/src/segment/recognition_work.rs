@@ -17,6 +17,9 @@ pub(crate) enum RecognizerKind {
     HyphenStressTail,
     ConsonantalChain,
     HeadEndpoints,
+    HeadEligibility,
+    HeadTail,
+    TwoSyllableLookahead,
     ExtendedRafsi,
     StressedInitialRafsi,
     RafsiPrefix,
@@ -46,6 +49,7 @@ pub(crate) enum Operation {
     VisitCandidate,
     CompareEndpoint,
     RetainEndpoint,
+    AllocatePath,
     Bond,
     Emit,
 }

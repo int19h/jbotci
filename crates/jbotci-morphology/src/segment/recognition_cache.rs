@@ -17,8 +17,8 @@ use std::rc::Rc;
 use bityzba::{ensures, invariant, new, requires};
 use jbotci_interrupt::CancellationToken;
 
+use super::FuhivlaHeadPolicy;
 use super::recognition_ranges::RangeFacts;
-use super::{FuhivlaHeadPolicy, LujvoParseFailure, LujvoPartRange};
 
 /// The letters and their nucleus index belong to the same immutable region.
 #[invariant(chars.len() < usize::MAX)]
@@ -242,9 +242,9 @@ pub(crate) struct RecognitionPos(pub(crate) usize);
 
 #[invariant(start <= end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct RecognitionSpan {
-    start: RecognitionPos,
-    end: RecognitionPos,
+pub(super) struct RecognitionSpan {
+    pub(super) start: RecognitionPos,
+    pub(super) end: RecognitionPos,
 }
 
 #[invariant(at <= lookahead_end)]
@@ -268,7 +268,7 @@ impl LookaheadPoint {
 impl RecognitionSpan {
     #[requires(start <= end)]
     #[ensures(ret.start == RecognitionPos(start) && ret.end == RecognitionPos(end))]
-    fn new(start: usize, end: usize) -> Self {
+    pub(super) fn new(start: usize, end: usize) -> Self {
         new!(RecognitionSpan {
             start: RecognitionPos(start),
             end: RecognitionPos(end),
@@ -278,7 +278,7 @@ impl RecognitionSpan {
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum InitialRafsiState {
+pub(super) enum InitialRafsiState {
     Absent,
     Present,
 }
@@ -293,9 +293,9 @@ impl InitialRafsiState {
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct LujvoQuery {
-    span: RecognitionSpan,
-    initial_state: InitialRafsiState,
+pub(super) struct LujvoQuery {
+    pub(super) span: RecognitionSpan,
+    pub(super) initial_state: InitialRafsiState,
 }
 
 #[invariant(true)]
@@ -348,18 +348,6 @@ struct StressQuery {
     context_end: RecognitionPos,
 }
 
-/// Ranges from one `lujvo_part_ranges_from_with_cache` call, plus the
-/// greatest-index failure that call recorded on its own.
-///
-/// The failure is the subtree's own maximum. A hit merges it into the caller.
-/// It does not include a failure the caller already held.
-#[invariant(ranges.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-#[derive(Debug, Clone)]
-pub(super) struct LujvoPartRangeMemo {
-    pub(super) ranges: Option<Rc<[LujvoPartRange]>>,
-    pub(super) failure: Option<LujvoParseFailure>,
-}
-
 /// Memoized results for every recognizer in the stressed-word cycle.
 ///
 /// Every table is a hash map. `new` stores no keys and allocates no square.
@@ -390,9 +378,9 @@ pub(super) struct LujvoPartRangeMemo {
 ///   maps are still `O(m^2)`.
 /// - Three-index keys are `O(m^3)`: `rafsi_string_from`, `rafsi_string_ending`,
 ///   `cmavo_post_word`, `nucleus_is_stressed`, `y_less_rafsi_unstressed`,
-///   `cvv_rafsi_unstressed`, `brivla_head_ends`, and `fuhivla_head_ends`.
-///   The two head maps store the span end and the lookahead end. A fu'ivla
-///   rafsi lookahead reads past its `y`.
+///   `cvv_rafsi_unstressed`, and `stressed_extended_rafsi`. Head folds also
+///   keep both the span end and the lookahead end. A fu'ivla rafsi lookahead
+///   reads past its `y`.
 ///
 /// Those sizes are the key domains: every index combination a map can store.
 /// A run stores the keys it reaches. In the measured families that reached
@@ -404,12 +392,9 @@ pub(super) struct LujvoPartRangeMemo {
 ///
 /// Each memoized body runs once per reached key.
 ///
-/// `lujvo_part_ranges_from_with_cache` is memoized on
-/// `(index, end, has_initial_rafsi)`. The stored value is the range list and
-/// the greatest-index failure that call recorded. A hit merges that failure
-/// into the caller with the same greater-index rule. The bound is the key
-/// space. One body runs per key, and that body reads the memoized initial
-/// rafsi list.
+/// Lujvo analysis stores a path and the highest-index failure for each span
+/// and initial-rafsi state. A caller merges the stored failure by index.
+/// Each path node stores its own ranges and a reference to the tail path.
 ///
 /// `greedy_rafsi_chain` stores the greedy y-less cursors for
 /// `(start, lookahead)`. `rafsi_string_from_with_cache` reads the cursor that
@@ -435,6 +420,8 @@ pub(super) struct LujvoPartRangeMemo {
 pub(crate) struct MorphologyRecognitionCache {
     text: Rc<RecognitionText>,
     pub(super) syllables: super::syllables::SyllableMemo,
+    pub(super) heads: super::heads::HeadMemo,
+    pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
     #[cfg(test)]
     accounted: CacheSlotAccount,
     lujvo_from: RefCell<HashMap<LujvoQuery, bool>>,
@@ -446,8 +433,6 @@ pub(crate) struct MorphologyRecognitionCache {
     fuhivla_shape: RefCell<HashMap<RecognitionSpan, bool>>,
     fuhivla_head_policy: RefCell<HashMap<FuhivlaHeadQuery, bool>>,
     experimental_cgv: RefCell<HashMap<RecognitionSpan, bool>>,
-    fuhivla_head_ends: RefCell<HashMap<BoundedRecognition, Rc<[usize]>>>,
-    brivla_head_ends: RefCell<HashMap<BoundedRecognition, Rc<[usize]>>>,
     slinkuhi: RefCell<HashMap<RecognitionSpan, bool>>,
     rafsi_string_starts: RefCell<HashMap<RecognitionSpan, bool>>,
     rafsi_string_from: RefCell<HashMap<BoundedRecognition, bool>>,
@@ -459,9 +444,9 @@ pub(crate) struct MorphologyRecognitionCache {
     any_extended_rafsi_starts: RefCell<HashMap<RecognitionSpan, bool>>,
     fuhivla_rafsi_base_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
     stressed_extended_rafsi_ends: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
+    stressed_extended_rafsi: RefCell<HashMap<BoundedRecognition, bool>>,
     stress_tail_reaches_boundary: RefCell<HashMap<LookaheadPoint, bool>>,
     greedy_rafsi_chain: RefCell<HashMap<RecognitionSpan, Rc<[usize]>>>,
-    lujvo_part_ranges: RefCell<HashMap<LujvoQuery, LujvoPartRangeMemo>>,
     nucleus_is_stressed: RefCell<HashMap<StressQuery, bool>>,
     y_less_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
     cvv_rafsi_unstressed: RefCell<HashMap<StressQuery, bool>>,
@@ -534,6 +519,8 @@ impl MorphologyRecognitionCache {
         let cache = Self {
             text: Rc::new(RecognitionText::new(chars)),
             syllables: super::syllables::SyllableMemo::new(),
+            heads: super::heads::HeadMemo::new(),
+            lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
             #[cfg(test)]
             accounted: CacheSlotAccount::new(chars.len()),
             cancellation: cancellation,
@@ -546,8 +533,6 @@ impl MorphologyRecognitionCache {
             fuhivla_shape: RefCell::new(HashMap::new()),
             fuhivla_head_policy: RefCell::new(HashMap::new()),
             experimental_cgv: RefCell::new(HashMap::new()),
-            fuhivla_head_ends: RefCell::new(HashMap::new()),
-            brivla_head_ends: RefCell::new(HashMap::new()),
             slinkuhi: RefCell::new(HashMap::new()),
             rafsi_string_starts: RefCell::new(HashMap::new()),
             rafsi_string_from: RefCell::new(HashMap::new()),
@@ -559,9 +544,9 @@ impl MorphologyRecognitionCache {
             any_extended_rafsi_starts: RefCell::new(HashMap::new()),
             fuhivla_rafsi_base_ends: RefCell::new(HashMap::new()),
             stressed_extended_rafsi_ends: RefCell::new(HashMap::new()),
+            stressed_extended_rafsi: RefCell::new(HashMap::new()),
             stress_tail_reaches_boundary: RefCell::new(HashMap::new()),
             greedy_rafsi_chain: RefCell::new(HashMap::new()),
-            lujvo_part_ranges: RefCell::new(HashMap::new()),
             nucleus_is_stressed: RefCell::new(HashMap::new()),
             y_less_rafsi_unstressed: RefCell::new(HashMap::new()),
             cvv_rafsi_unstressed: RefCell::new(HashMap::new()),
@@ -613,6 +598,7 @@ impl MorphologyRecognitionCache {
         }
         let syllable_slots = self.syllables.capacity();
         syllable_slots
+            .saturating_add(self.heads.capacity())
             .saturating_add(slots(&self.lujvo_from))
             .saturating_add(slots(&self.cmavo_word))
             .saturating_add(slots(&self.lojban_word))
@@ -622,8 +608,6 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.fuhivla_shape))
             .saturating_add(slots(&self.fuhivla_head_policy))
             .saturating_add(slots(&self.experimental_cgv))
-            .saturating_add(slots(&self.fuhivla_head_ends))
-            .saturating_add(slots(&self.brivla_head_ends))
             .saturating_add(slots(&self.slinkuhi))
             .saturating_add(slots(&self.rafsi_string_starts))
             .saturating_add(slots(&self.rafsi_string_from))
@@ -635,9 +619,10 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.any_extended_rafsi_starts))
             .saturating_add(slots(&self.fuhivla_rafsi_base_ends))
             .saturating_add(slots(&self.stressed_extended_rafsi_ends))
+            .saturating_add(slots(&self.stressed_extended_rafsi))
             .saturating_add(slots(&self.stress_tail_reaches_boundary))
             .saturating_add(slots(&self.greedy_rafsi_chain))
-            .saturating_add(slots(&self.lujvo_part_ranges))
+            .saturating_add(self.lujvo_paths.capacity())
             .saturating_add(slots(&self.nucleus_is_stressed))
             .saturating_add(slots(&self.y_less_rafsi_unstressed))
             .saturating_add(slots(&self.cvv_rafsi_unstressed))
@@ -884,99 +869,6 @@ impl MorphologyRecognitionCache {
         self.sync_accounted();
     }
 
-    #[requires(index <= end && end <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn fuhivla_head_ends(
-        &self,
-        index: usize,
-        end: usize,
-        lookahead_end: usize,
-    ) -> Option<Rc<[usize]>> {
-        lookahead_head_get(&self.fuhivla_head_ends, index, end, lookahead_end)
-    }
-
-    #[requires(index <= end && end <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.fuhivla_head_ends(index, end, lookahead_end).is_some_and(|ends| ends.len() == value.len()))]
-    pub(crate) fn record_fuhivla_head_ends(
-        &self,
-        index: usize,
-        end: usize,
-        lookahead_end: usize,
-        value: &[usize],
-    ) -> Rc<[usize]> {
-        if self.is_cancelled() {
-            // Do not store a head list for a cancelled recognition.
-            return Rc::from(value);
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
-        let stored = lookahead_head_set(&self.fuhivla_head_ends, index, end, lookahead_end, value);
-        self.sync_accounted();
-        stored
-    }
-
-    /// Store `ends` itself. The fu'ivla miss path that copies a brivla head
-    /// list uses this so both tables keep one allocation.
-    #[requires(index <= end && end <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(Rc::ptr_eq(&ret, &ends))]
-    #[ensures(self.is_cancelled() || self.fuhivla_head_ends(index, end, lookahead_end).is_some_and(|stored| Rc::ptr_eq(&stored, &ends)))]
-    pub(crate) fn record_fuhivla_head_ends_shared(
-        &self,
-        index: usize,
-        end: usize,
-        lookahead_end: usize,
-        ends: Rc<[usize]>,
-    ) -> Rc<[usize]> {
-        if self.is_cancelled() {
-            // Hand the list back without putting it in the table.
-            return Rc::clone(&ends);
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
-        let key = new!(BoundedRecognition {
-            span: RecognitionSpan::new(index, end),
-            lookahead_end: RecognitionPos(lookahead_end),
-        });
-        self.fuhivla_head_ends
-            .borrow_mut()
-            .insert(key, Rc::clone(&ends));
-        self.sync_accounted();
-        Rc::clone(&ends)
-    }
-
-    #[requires(index <= end && end <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn brivla_head_ends(
-        &self,
-        index: usize,
-        end: usize,
-        lookahead_end: usize,
-    ) -> Option<Rc<[usize]>> {
-        lookahead_head_get(&self.brivla_head_ends, index, end, lookahead_end)
-    }
-
-    #[requires(index <= end && end <= lookahead_end && lookahead_end <= self.char_count())]
-    #[ensures(self.is_cancelled() || self.brivla_head_ends(index, end, lookahead_end).is_some_and(|ends| ends.len() == value.len()))]
-    pub(crate) fn record_brivla_head_ends(
-        &self,
-        index: usize,
-        end: usize,
-        lookahead_end: usize,
-        value: &[usize],
-    ) -> Rc<[usize]> {
-        if self.is_cancelled() {
-            return Rc::from(value);
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, lookahead_end);
-        let stored = lookahead_head_set(&self.brivla_head_ends, index, end, lookahead_end, value);
-        self.sync_accounted();
-        stored
-    }
-
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
     pub(crate) fn slinkuhi(&self, start: usize, end: usize) -> Option<bool> {
@@ -1213,14 +1105,16 @@ impl MorphologyRecognitionCache {
 
     #[requires(index <= end && end <= self.char_count())]
     #[ensures(self.is_cancelled() || self.initial_rafsi_ends(index, end).is_some_and(|ends| ends.len() == value.len()))]
-    pub(crate) fn record_initial_rafsi_ends(&self, index: usize, end: usize, value: &[usize]) {
+    pub(crate) fn record_initial_rafsi_ends(&self, index: usize, end: usize, value: &Rc<[usize]>) {
         if self.is_cancelled() {
             return;
         }
         note_recognition_body();
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, index, end, end);
-        head_set(&self.initial_rafsi_ends, index, end, value);
+        self.initial_rafsi_ends
+            .borrow_mut()
+            .insert(RecognitionSpan::new(index, end), Rc::clone(value));
         self.sync_accounted();
     }
 
@@ -1232,14 +1126,16 @@ impl MorphologyRecognitionCache {
 
     #[requires(index <= end && end <= self.char_count())]
     #[ensures(self.is_cancelled() || self.extended_rafsi_ends(index, end).is_some_and(|ends| ends.len() == value.len()))]
-    pub(crate) fn record_extended_rafsi_ends(&self, index: usize, end: usize, value: &[usize]) {
+    pub(crate) fn record_extended_rafsi_ends(&self, index: usize, end: usize, value: &Rc<[usize]>) {
         if self.is_cancelled() {
             return;
         }
         note_recognition_body();
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, index, end, end);
-        head_set(&self.extended_rafsi_ends, index, end, value);
+        self.extended_rafsi_ends
+            .borrow_mut()
+            .insert(RecognitionSpan::new(index, end), Rc::clone(value));
         self.sync_accounted();
     }
 
@@ -1270,14 +1166,60 @@ impl MorphologyRecognitionCache {
 
     #[requires(index <= end && end <= self.char_count())]
     #[ensures(self.is_cancelled() || self.fuhivla_rafsi_base_ends(index, end).is_some_and(|ends| ends.len() == value.len()))]
-    pub(crate) fn record_fuhivla_rafsi_base_ends(&self, index: usize, end: usize, value: &[usize]) {
+    pub(crate) fn record_fuhivla_rafsi_base_ends(
+        &self,
+        index: usize,
+        end: usize,
+        value: &Rc<[usize]>,
+    ) {
         if self.is_cancelled() {
             return;
         }
         note_recognition_body();
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, index, end, end);
-        head_set(&self.fuhivla_rafsi_base_ends, index, end, value);
+        self.fuhivla_rafsi_base_ends
+            .borrow_mut()
+            .insert(RecognitionSpan::new(index, end), Rc::clone(value));
+        self.sync_accounted();
+    }
+
+    #[requires(start <= end && end <= limit && limit <= self.char_count())]
+    #[ensures(true)]
+    pub(super) fn stressed_extended_rafsi(
+        &self,
+        start: usize,
+        end: usize,
+        limit: usize,
+    ) -> Option<bool> {
+        let query = new!(BoundedRecognition {
+            span: RecognitionSpan::new(start, end),
+            lookahead_end: RecognitionPos(limit),
+        });
+        self.stressed_extended_rafsi.borrow().get(&query).copied()
+    }
+
+    #[requires(start <= end && end <= limit && limit <= self.char_count())]
+    #[ensures(self.is_cancelled() || self.stressed_extended_rafsi(start, end, limit) == Some(value))]
+    pub(super) fn record_stressed_extended_rafsi(
+        &self,
+        start: usize,
+        end: usize,
+        limit: usize,
+        value: bool,
+    ) {
+        if self.is_cancelled() {
+            return;
+        }
+        let query = new!(BoundedRecognition {
+            span: RecognitionSpan::new(start, end),
+            lookahead_end: RecognitionPos(limit),
+        });
+        #[cfg(test)]
+        self.note_context(start, end, limit);
+        self.stressed_extended_rafsi
+            .borrow_mut()
+            .insert(query, value);
         self.sync_accounted();
     }
 
@@ -1302,7 +1244,7 @@ impl MorphologyRecognitionCache {
         &self,
         index: usize,
         end: usize,
-        value: &[usize],
+        value: &Rc<[usize]>,
     ) {
         if self.is_cancelled() {
             return;
@@ -1310,7 +1252,9 @@ impl MorphologyRecognitionCache {
         note_recognition_body();
         #[cfg(test)]
         super::recognition_work::reach(self.accounted.owner, index, end, end);
-        head_set(&self.stressed_extended_rafsi_ends, index, end, value);
+        self.stressed_extended_rafsi_ends
+            .borrow_mut()
+            .insert(RecognitionSpan::new(index, end), Rc::clone(value));
         self.sync_accounted();
     }
 
@@ -1378,50 +1322,6 @@ impl MorphologyRecognitionCache {
         let stored = head_set(&self.greedy_rafsi_chain, start, lookahead_end, value);
         self.sync_accounted();
         stored
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(super) fn lujvo_part_ranges(
-        &self,
-        index: usize,
-        end: usize,
-        has_initial_rafsi: bool,
-    ) -> Option<LujvoPartRangeMemo> {
-        let key = LujvoQuery {
-            span: RecognitionSpan::new(index, end),
-            initial_state: InitialRafsiState::from_presence(has_initial_rafsi),
-        };
-        self.lujvo_part_ranges.borrow().get(&key).cloned()
-    }
-
-    #[requires(index <= end && end <= self.char_count())]
-    #[requires(ranges.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-    #[ensures(self.is_cancelled() || self.lujvo_part_ranges(index, end, has_initial_rafsi).is_some())]
-    pub(super) fn record_lujvo_part_ranges(
-        &self,
-        index: usize,
-        end: usize,
-        has_initial_rafsi: bool,
-        ranges: Option<Rc<[LujvoPartRange]>>,
-        failure: Option<LujvoParseFailure>,
-    ) {
-        if self.is_cancelled() {
-            return;
-        }
-        note_recognition_body();
-        #[cfg(test)]
-        super::recognition_work::reach(self.accounted.owner, index, end, end);
-        let key = LujvoQuery {
-            span: RecognitionSpan::new(index, end),
-            initial_state: InitialRafsiState::from_presence(has_initial_rafsi),
-        };
-        let memo = new!(LujvoPartRangeMemo {
-            ranges: ranges,
-            failure: failure,
-        });
-        self.lujvo_part_ranges.borrow_mut().insert(key, memo);
-        self.sync_accounted();
     }
 
     #[requires(start <= end && end <= context_end && context_end <= self.char_count())]
@@ -1629,39 +1529,6 @@ fn head_set(
 ) -> Rc<[usize]> {
     let stored = Rc::<[usize]>::from(value);
     let key = RecognitionSpan::new(start, end);
-    table.borrow_mut().insert(key, Rc::clone(&stored));
-    stored
-}
-
-#[requires(start <= end && end <= lookahead_end)]
-#[ensures(true)]
-fn lookahead_head_get(
-    table: &RefCell<HashMap<BoundedRecognition, Rc<[usize]>>>,
-    start: usize,
-    end: usize,
-    lookahead_end: usize,
-) -> Option<Rc<[usize]>> {
-    let key = new!(BoundedRecognition {
-        span: RecognitionSpan::new(start, end),
-        lookahead_end: RecognitionPos(lookahead_end),
-    });
-    table.borrow().get(&key).cloned()
-}
-
-#[requires(start <= end && end <= lookahead_end)]
-#[ensures(lookahead_head_get(table, start, end, lookahead_end).is_some_and(|ends| ends.len() == value.len()))]
-fn lookahead_head_set(
-    table: &RefCell<HashMap<BoundedRecognition, Rc<[usize]>>>,
-    start: usize,
-    end: usize,
-    lookahead_end: usize,
-    value: &[usize],
-) -> Rc<[usize]> {
-    let stored = Rc::<[usize]>::from(value);
-    let key = new!(BoundedRecognition {
-        span: RecognitionSpan::new(start, end),
-        lookahead_end: RecognitionPos(lookahead_end),
-    });
     table.borrow_mut().insert(key, Rc::clone(&stored));
     stored
 }

@@ -9,6 +9,8 @@ use crate::{
     MorphologyErrorKind, MorphologyOptions, Phonemes, WordKind,
 };
 
+mod heads;
+mod lujvo_paths;
 mod nucleus;
 mod phonotactics;
 pub mod rafsi;
@@ -1154,7 +1156,7 @@ impl LujvoParseFailure {
 }
 
 #[invariant(self.start < self.end, "lujvo part ranges must cover a non-empty span")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct LujvoPartRange {
     kind: LujvoPartRangeKind,
     start: usize,
@@ -1188,7 +1190,7 @@ impl LujvoPartRange {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LujvoPartRangeKind {
     Rafsi,
     Hyphen,
@@ -1235,8 +1237,7 @@ fn analyze_lujvo_part_ranges_chars_with_cache(
     }
     // Every length uses the same analysis. A stressed initial rafsi that
     // reaches the end records an incomplete short-final failure there.
-    if let Some(ranges) =
-        lujvo_part_ranges_from_with_cache(0, chars.len(), false, &mut failure, cache)
+    if let Some(ranges) = lujvo_paths::analyze(cache, 0, chars.len(), &mut failure)
         && let Ok(ranges) = Vec1::try_from_vec(ranges)
     {
         return Ok(ranges);
@@ -3208,47 +3209,19 @@ fn lujvo_from_until_with_cache(
         true
     } else {
         initial_rafsi_ends_until_with_cache(index, end, cache)
-            .into_iter()
+            .iter()
+            .copied()
             .any(|next| next > index && lujvo_from_until_with_cache(next, end, true, cache))
     };
     cache.record_lujvo_from(index, end, has_initial_rafsi, result);
     result
 }
 
+#[cfg(test)]
 #[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
-fn lujvo_part_ranges_from_with_cache(
-    index: usize,
-    end: usize,
-    has_initial_rafsi: bool,
-    failure: &mut Option<LujvoParseFailure>,
-    cache: &MorphologyRecognitionCache,
-) -> Option<Vec<LujvoPartRange>> {
-    count_recognition_work!(LujvoDecomposition, Evaluate);
-    if cache.is_cancelled() {
-        return None;
-    }
-
-    if let Some(memo) = cache.lujvo_part_ranges(index, end, has_initial_rafsi) {
-        merge_lujvo_failure(failure, memo.failure);
-        return memo.ranges.as_ref().map(|ranges| ranges.to_vec());
-    }
-    let mut local_failure = None;
-    let result =
-        lujvo_part_ranges_uncached(index, end, has_initial_rafsi, &mut local_failure, cache);
-    let ranges = result
-        .as_ref()
-        .map(|ranges| Rc::<[LujvoPartRange]>::from(ranges.as_slice()));
-    cache.record_lujvo_part_ranges(index, end, has_initial_rafsi, ranges, local_failure);
-    merge_lujvo_failure(failure, local_failure);
-    result
-}
-
-#[requires(index <= end && end <= cache.char_count())]
-#[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-#[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
-fn lujvo_part_ranges_uncached(
+fn fresh_lujvo_part_ranges(
     index: usize,
     end: usize,
     has_initial_rafsi: bool,
@@ -3274,7 +3247,10 @@ fn lujvo_part_ranges_uncached(
     if !has_initial_rafsi && is_lujvo_final_rafsi_alone_until(nuclei, index, end) {
         return Some(vec![LujvoPartRange::rafsi(index, end)]);
     }
-    for next in initial_rafsi_ends_until_with_cache(index, end, cache) {
+    for next in initial_rafsi_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         if next <= index {
             continue;
         }
@@ -3298,8 +3274,7 @@ fn lujvo_part_ranges_uncached(
             );
             continue;
         }
-        let Some(mut rest) = lujvo_part_ranges_from_with_cache(next, end, true, failure, cache)
-        else {
+        let Some(mut rest) = fresh_lujvo_part_ranges(next, end, true, failure, cache) else {
             continue;
         };
         let mut ranges = initial_rafsi_ranges(cache, index, next)?;
@@ -3323,7 +3298,7 @@ fn lujvo_ranges_to_parts(chars: &[char], ranges: Vec<LujvoPartRange>) -> Option<
         .collect()
 }
 
-#[requires(start < end && end <= nuclei.chars.len())]
+#[requires(start < end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
 fn initial_rafsi_ranges(
@@ -3476,7 +3451,8 @@ fn cvcy_initial_rafsi_star_core_before_end(
     }
     let result = cvcy_brivla_core_before_end(index, context_end, cache)
         || initial_rafsi_ends_until_with_cache(index, context_end, cache)
-            .into_iter()
+            .iter()
+            .copied()
             .any(|next| {
                 next > index
                     && next < context_end
@@ -3626,11 +3602,11 @@ fn cvcy_stressed_initial_short_final_before_end(
         context_end,
         cache,
     ));
-    splits.extend(stressed_extended_rafsi_ends_until_with_cache(
-        index,
-        context_end,
-        cache,
-    ));
+    splits.extend(
+        stressed_extended_rafsi_ends_until_with_cache(index, context_end, cache)
+            .iter()
+            .copied(),
+    );
     splits.into_iter().any(|split| {
         let core_end = split.saturating_add(3);
         split > index
@@ -3857,7 +3833,10 @@ fn stressed_initial_rafsi_failure_split(
             best = Some((split, ends_on_y));
         }
     };
-    for split in stressed_extended_rafsi_ends_until_with_cache(index, end, cache) {
+    for split in stressed_extended_rafsi_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         consider(split, true);
     }
     for split in stressed_y_rafsi_ends_in_context(index, end, cache) {
@@ -4094,14 +4073,14 @@ fn initial_rafsi_ends_until_with_cache(
     index: usize,
     end: usize,
     cache: &MorphologyRecognitionCache,
-) -> Vec<usize> {
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
     let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.initial_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
     let extended = extended_rafsi_ends_until_with_cache(index, end, cache);
@@ -4127,14 +4106,11 @@ fn initial_rafsi_ends_until_with_cache(
         }));
     }
 
-    let mut preferred_ends = Vec::new();
-    for end in ends {
-        if !preferred_ends.contains(&end) {
-            preferred_ends.push(end);
-        }
-    }
-    cache.record_initial_rafsi_ends(index, end, &preferred_ends);
-    preferred_ends
+    let mut seen = std::collections::HashSet::new();
+    ends.retain(|end| seen.insert(*end));
+    let ends = Rc::from(ends);
+    cache.record_initial_rafsi_ends(index, end, &ends);
+    ends
 }
 
 #[requires(index <= end && end <= cache.char_count())]
@@ -4165,17 +4141,22 @@ fn stressed_extended_rafsi_ends_until_with_cache(
     index: usize,
     end: usize,
     cache: &MorphologyRecognitionCache,
-) -> Vec<usize> {
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
 
     if let Some(ends) = cache.stressed_extended_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
-    let ends = ((index + 1)..=end)
+    let ends = cache
+        .ranges()
+        .hyphens(index, end)
+        .filter(|&at| is_y(cache.chars()[at]))
+        .map(|at| at + 1)
         .filter(|next| stressed_extended_rafsi_slice_with_cache(index, *next, end, cache))
         .collect::<Vec<_>>();
+    let ends = Rc::from(ends);
     cache.record_stressed_extended_rafsi_ends(index, end, &ends);
     ends
 }
@@ -4186,18 +4167,21 @@ fn extended_rafsi_ends_until_with_cache(
     index: usize,
     end: usize,
     cache: &MorphologyRecognitionCache,
-) -> Vec<usize> {
+) -> Rc<[usize]> {
     count_recognition_work!(ExtendedRafsi, Evaluate);
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
     let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.extended_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
-    for base_end in fuhivla_rafsi_base_ends_until_with_cache(index, end, cache) {
+    for base_end in fuhivla_rafsi_base_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         if let Some(next) = rafsi_hyphen_end(nuclei, base_end)
             && next <= end
             && rafsi::recognize_fuhivla_rafsi_at(
@@ -4214,11 +4198,9 @@ fn extended_rafsi_ends_until_with_cache(
     }
     // brivla_rafsi <- &(syllable consonantal_syllable* syllable) brivla_head h y h?
     // The `&` is at the rafsi start and reads to the classified end.
-    if brivla_rafsi_two_syllable_lookahead(cache, index, end) {
-        for base_end in brivla_head_ends_until_with_cache(index, end, end, cache)
-            .iter()
-            .copied()
-        {
+    if heads::two_syllables(cache, index, end) {
+        for base_end in cache.ranges().hyphens(index, end) {
+            count_recognition_work!(ExtendedRafsi, VisitCandidate);
             if let Some(next) = hy_rafsi_hyphen_end(nuclei, base_end)
                 && next <= end
                 && base_end > index
@@ -4235,40 +4217,9 @@ fn extended_rafsi_ends_until_with_cache(
             }
         }
     }
+    let ends = Rc::from(ends);
     cache.record_extended_rafsi_ends(index, end, &ends);
     ends
-}
-
-#[requires(index <= lookahead_end && lookahead_end <= cache.char_count())]
-#[ensures(true)]
-fn brivla_rafsi_two_syllable_lookahead(
-    cache: &MorphologyRecognitionCache,
-    index: usize,
-    lookahead_end: usize,
-) -> bool {
-    // &(syllable consonantal_syllable* syllable)
-    // `syllable` excludes a `y` nucleus. Try the second vowel syllable before
-    // a consonantal syllable, so the consonantal syllable cannot consume it.
-    if index >= lookahead_end {
-        return false;
-    }
-    syllables::ends(
-        cache,
-        index,
-        lookahead_end,
-        lookahead_end,
-        syllables::SyllableKind::Vowel,
-    )
-    .iter()
-    .any(|first_end| {
-        syllables::chain(
-            cache,
-            first_end,
-            lookahead_end,
-            lookahead_end,
-            syllables::ChainTerminal::VowelSyllable,
-        )
-    })
 }
 
 #[cfg(test)]
@@ -4304,10 +4255,11 @@ fn stressed_initial_rafsi_short_final_split_with_cache(
     }
     let nuclei = cache.nuclei();
 
-    (start + 1..end).rev().find(|split| {
-        is_unaccented_short_final_rafsi_slice(nuclei, *split, end)
-            && stressed_initial_rafsi_slice_with_cache(start, *split, end, cache)
-    })
+    let split = end.checked_sub(3)?;
+    (split > start
+        && is_unaccented_short_final_rafsi_slice(nuclei, split, end)
+        && stressed_initial_rafsi_slice_with_cache(start, split, end, cache))
+    .then_some(split)
 }
 
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
@@ -4340,8 +4292,14 @@ fn stressed_extended_rafsi_slice_with_cache(
         return false;
     }
 
-    stressed_brivla_rafsi_slice_with_cache(start, end, lookahead_end, cache)
-        || stressed_fuhivla_rafsi_slice_with_cache(start, end, lookahead_end, cache)
+    if let Some(value) = cache.stressed_extended_rafsi(start, end, lookahead_end) {
+        return value;
+    }
+    count_recognition_work!(StressedInitialRafsi, Evaluate);
+    let value = stressed_brivla_rafsi_slice_with_cache(start, end, lookahead_end, cache)
+        || stressed_fuhivla_rafsi_slice_with_cache(start, end, lookahead_end, cache);
+    cache.record_stressed_extended_rafsi(start, end, lookahead_end, value);
+    value
 }
 
 #[requires(start <= end && end <= nuclei.chars.len())]
@@ -4389,21 +4347,14 @@ fn stressed_brivla_rafsi_slice_with_cache(
         return false;
     }
     let stress_end = end - 2;
-    brivla_head_ends_until_with_cache(start, stress_end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end < stress_end)
-        .any(|head_end| {
-            syllables::ends(
-                cache,
-                head_end,
-                stress_end,
-                lookahead_end,
-                syllables::SyllableKind::Stressed,
-            )
-            .iter()
-            .any(|syllable_end| syllable_end == stress_end)
-        })
+    heads::accepts(
+        cache,
+        start,
+        stress_end,
+        lookahead_end,
+        heads::HeadKind::Brivla,
+        heads::HeadTailKind::StressedBrivlaRafsi,
+    )
 }
 
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
@@ -4426,29 +4377,14 @@ fn stressed_fuhivla_rafsi_slice_with_cache(
         return false;
     }
     let base_end = end - 1;
-    fuhivla_head_ends_until_with_cache(start, base_end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end < base_end)
-        .any(|head_end| {
-            syllables::ends(
-                cache,
-                head_end,
-                base_end,
-                lookahead_end,
-                syllables::SyllableKind::Stressed,
-            )
-            .iter()
-            .any(|stressed_end| {
-                syllables::chain(
-                    cache,
-                    stressed_end,
-                    base_end,
-                    lookahead_end,
-                    syllables::ChainTerminal::OnsetAtEnd,
-                )
-            })
-        })
+    heads::accepts(
+        cache,
+        start,
+        base_end,
+        lookahead_end,
+        heads::HeadKind::Fuhivla,
+        heads::HeadTailKind::StressedFuhivlaRafsi,
+    )
 }
 
 #[cfg(test)]
@@ -4478,17 +4414,20 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
     index: usize,
     lookahead_end: usize,
     cache: &MorphologyRecognitionCache,
-) -> Vec<usize> {
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
     let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.fuhivla_rafsi_base_ends(index, lookahead_end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
-    for base_end in (index + 1)..lookahead_end {
+    for base_end in cache
+        .ranges()
+        .hyphens((index + 1).min(lookahead_end), lookahead_end)
+    {
         count_recognition_work!(ExtendedRafsi, VisitCandidate);
         if rafsi_hyphen_end(nuclei, base_end).is_some()
             && fuhivla_rafsi_base_slice_with_cache(index, base_end, lookahead_end, cache)
@@ -4496,6 +4435,7 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
             ends.push(base_end);
         }
     }
+    let ends = Rc::from(ends);
     cache.record_fuhivla_rafsi_base_ends(index, lookahead_end, &ends);
     ends
 }
@@ -4572,11 +4512,9 @@ fn fuhivla_rafsi_base_slice_with_cache(
     lookahead_end: usize,
     cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
-    let nuclei = cache.nuclei();
 
     // fuhivla_rafsi <- &unstressed_syllable fuhivla_head !h onset y h?
     // `&unstressed_syllable` and `!rafsi_string` read to `lookahead_end`.
@@ -4594,18 +4532,20 @@ fn fuhivla_rafsi_base_slice_with_cache(
     {
         return false;
     }
-    fuhivla_head_ends_until_with_cache(start, end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end > start && *head_end < end)
-        .any(|head_end| {
-            chars.get(head_end) != Some(&'\'') && has_parse_onset_end(nuclei, head_end, end)
-        })
+    heads::accepts(
+        cache,
+        start,
+        end,
+        lookahead_end,
+        heads::HeadKind::Fuhivla,
+        heads::HeadTailKind::FuhivlaBaseOnset,
+    )
 }
 
+#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn brivla_head_ends_until_with_cache(
+fn fresh_brivla_head_ends(
     index: usize,
     span_end: usize,
     lookahead_end: usize,
@@ -4617,9 +4557,6 @@ fn brivla_head_ends_until_with_cache(
     }
     let nuclei = cache.nuclei();
 
-    if let Some(ends) = cache.brivla_head_ends(index, span_end, lookahead_end) {
-        return ends;
-    }
     // brivla_head <- !cmavo !slinkuhi !h &onset unstressed_syllable*
     // The three predicates are lookaheads. They read to `lookahead_end`.
     // The syllables themselves stop at `span_end`.
@@ -4631,14 +4568,15 @@ fn brivla_head_ends_until_with_cache(
     {
         Vec::new()
     } else {
-        brivla_head_ends_without_lookahead(cache, index, span_end, lookahead_end)
+        fresh_brivla_head_ends_without_lookahead(cache, index, span_end, lookahead_end)
     };
-    cache.record_brivla_head_ends(index, span_end, lookahead_end, &ends)
+    Rc::from(ends)
 }
 
+#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn fuhivla_head_ends_until_with_cache(
+fn fresh_fuhivla_head_ends(
     index: usize,
     span_end: usize,
     lookahead_end: usize,
@@ -4648,39 +4586,31 @@ fn fuhivla_head_ends_until_with_cache(
         return Rc::from([]);
     }
 
-    if let Some(ends) = cache.fuhivla_head_ends(index, span_end, lookahead_end) {
-        return ends;
-    }
     // fuhivla_head <- !rafsi_string brivla_head
     // `!rafsi_string` reads past the head, through a following `y`.
     if rafsi_string_starts_slice_with_cache(index, lookahead_end, cache) {
-        cache.record_fuhivla_head_ends(index, span_end, lookahead_end, &[])
+        Rc::from([])
     } else {
-        let shared = brivla_head_ends_until_with_cache(index, span_end, lookahead_end, cache);
-        cache.record_fuhivla_head_ends_shared(index, span_end, lookahead_end, shared)
+        fresh_brivla_head_ends(index, span_end, lookahead_end, cache)
     }
 }
 
+#[cfg(test)]
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn brivla_head_ends_without_lookahead(
+fn fresh_brivla_head_ends_without_lookahead(
     cache: &MorphologyRecognitionCache,
     index: usize,
     span_end: usize,
     lookahead_end: usize,
 ) -> Vec<usize> {
+    let nuclei = cache.nuclei();
     let mut ends = vec![index];
     let mut stack = vec![index];
     while let Some(start) = stack.pop() {
         count_recognition_work!(HeadEndpoints, Evaluate);
-        for syllable_end in syllables::ends(
-            cache,
-            start,
-            span_end,
-            lookahead_end,
-            syllables::SyllableKind::Unstressed,
-        )
-        .iter()
+        for syllable_end in
+            unstressed_syllable_ends_for_fuhivla(nuclei, start, span_end, lookahead_end)
         {
             count_recognition_work!(HeadEndpoints, Follow);
             if syllable_end > start
@@ -6122,22 +6052,18 @@ fn parse_fuhivla_shape_with_head_policy_with_cache(
     if let Some(result) = cache.fuhivla_head_policy(start, end, head_policy) {
         return result;
     }
-    let result = fuhivla_head_ends_for_fuhivla_with_cache(start, end, head_policy, cache)
-        .iter()
-        .copied()
-        .any(|head_end| {
-            syllables::ends(cache, head_end, end, end, syllables::SyllableKind::Stressed)
-                .iter()
-                .any(|stressed_end| {
-                    syllables::chain(
-                        cache,
-                        stressed_end,
-                        end,
-                        end,
-                        syllables::ChainTerminal::FinalSyllable,
-                    )
-                })
-        });
+    let head = match head_policy {
+        FuhivlaHeadPolicy::Standard => heads::HeadKind::Fuhivla,
+        FuhivlaHeadPolicy::ExperimentalCgv => heads::HeadKind::Brivla,
+    };
+    let result = heads::accepts(
+        cache,
+        start,
+        end,
+        end,
+        head,
+        heads::HeadTailKind::FuhivlaCore,
+    );
     cache.record_fuhivla_head_policy(start, end, head_policy, result);
     result
 }
@@ -6147,26 +6073,6 @@ fn parse_fuhivla_shape_with_head_policy_with_cache(
 pub(crate) enum FuhivlaHeadPolicy {
     Standard,
     ExperimentalCgv,
-}
-
-#[requires(start <= end && end <= cache.char_count())]
-#[ensures(ret.iter().all(|head_end| *head_end >= start && *head_end <= end))]
-fn fuhivla_head_ends_for_fuhivla_with_cache(
-    start: usize,
-    end: usize,
-    head_policy: FuhivlaHeadPolicy,
-    cache: &MorphologyRecognitionCache,
-) -> Rc<[usize]> {
-    if cache.is_cancelled() {
-        return Rc::from([]);
-    }
-
-    match head_policy {
-        FuhivlaHeadPolicy::Standard => fuhivla_head_ends_until_with_cache(start, end, end, cache),
-        FuhivlaHeadPolicy::ExperimentalCgv => {
-            brivla_head_ends_until_with_cache(start, end, end, cache)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -9474,23 +9380,6 @@ mod tests {
         handle
             .join()
             .unwrap_or_else(|_| panic!("small-stack thread panicked"))
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn fuhivla_head_miss_shares_the_brivla_allocation() {
-        let chars = ['z'];
-        let cache = MorphologyRecognitionCache::new(&chars);
-        let shared = fuhivla_head_ends_until_with_cache(0, chars.len(), chars.len(), &cache);
-        let brivla = cache
-            .brivla_head_ends(0, chars.len(), chars.len())
-            .unwrap_or_else(|| panic!("brivla head list is missing"));
-        let fuhivla = cache
-            .fuhivla_head_ends(0, chars.len(), chars.len())
-            .unwrap_or_else(|| panic!("fuhivla head list is missing"));
-        assert!(Rc::ptr_eq(&shared, &brivla));
-        assert!(Rc::ptr_eq(&fuhivla, &brivla));
     }
 
     /// The pre-scan recurrence, counted at each entry to `coda_ends`.

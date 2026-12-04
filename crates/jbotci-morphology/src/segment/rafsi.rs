@@ -311,14 +311,16 @@ pub(super) fn recognize_brivla_rafsi_at(
         RafsiStressEvidence::UnstressedRule => {
             hy_rafsi_hyphen_end(nuclei, body_end)
                 .is_some_and(|end| end == hyphen_end || hyphen_end == body_end + 2)
-                && brivla_rafsi_two_syllable_lookahead(cache, start, lookahead_end)
+                && heads::two_syllables(cache, start, lookahead_end)
                 && cache.ranges().y_count(start, body_end) == 0
-                && brivla_head_ends_until_with_cache(start,
-                    lookahead_end,
-                    lookahead_end,
+                && heads::accepts(
                     cache,
+                    start,
+                    body_end,
+                    lookahead_end,
+                    heads::HeadKind::Brivla,
+                    heads::HeadTailKind::ExactEnd,
                 )
-                .contains(&body_end)
         }
         RafsiStressEvidence::StressedRule => {
             hyphen_end == body_end + 2
