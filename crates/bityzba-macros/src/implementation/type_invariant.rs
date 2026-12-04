@@ -707,7 +707,10 @@ fn generated_builder_field_name_errors(field_idents: &[Ident]) -> Vec<TokenStrea
         .map(|ident| {
             syn::Error::new_spanned(
                 ident,
-                format!("field `{ident}` conflicts with a generated bityzba builder method name"),
+                format!(
+                    "field `{}` conflicts with a generated bityzba builder method name",
+                    unraw(ident)
+                ),
             )
             .to_compile_error()
         })

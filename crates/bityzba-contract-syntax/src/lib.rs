@@ -4,6 +4,7 @@
 
 use proc_macro2::{Group, Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
+use syn::parse::Parser;
 use syn::{Expr, ExprLit, Ident, Lit};
 
 /// Get the name for comparison, display, or use as part of a generated name.
@@ -16,14 +17,37 @@ pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|ident| unraw(ident) == name)
 }
 
-/// Turn an identifier's name back into a Rust token. Escape keywords when Rust permits it.
-pub fn ident_from_name(name: &str, span: Span) -> Ident {
-    if syn::parse_str::<Ident>(name).is_err()
-        && !matches!(name, "_" | "self" | "Self" | "super" | "crate")
-    {
-        Ident::new_raw(name, span)
+// Rust 2024 strict and reserved keywords.
+// https://doc.rust-lang.org/reference/keywords.html
+const RUST_2024_KEYWORDS: &[&str] = &[
+    "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "gen",
+    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// Turn a standalone name into a Rust 2024 identifier at the given span.
+pub fn ident_from_name(name: &str, span: Span) -> syn::Result<Ident> {
+    // Rust reserves these raw identifier spellings too.
+    // https://doc.rust-lang.org/reference/identifiers.html#raw-identifiers
+    if matches!(name, "_" | "crate" | "self" | "Self" | "super") {
+        return Err(syn::Error::new(
+            span,
+            format!("cannot generate an identifier named `{name}` because Rust reserves it"),
+        ));
+    }
+    if RUST_2024_KEYWORDS.contains(&name) {
+        Ok(Ident::new_raw(name, span))
     } else {
-        Ident::new(name, span)
+        let mut ident = Ident::parse_any.parse_str(name).map_err(|_| {
+            syn::Error::new(
+                span,
+                format!("`{name}` is not a valid generated identifier"),
+            )
+        })?;
+        ident.set_span(span);
+        Ok(ident)
     }
 }
 
@@ -187,8 +211,60 @@ fn top_level_fat_arrow_index(tokens: &[TokenTree]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
     use super::*;
     use quote::quote;
+
+    #[test]
+    fn rust_2024_keyword_identifiers_compile() {
+        let mut definitions = TokenStream::new();
+        for name in RUST_2024_KEYWORDS {
+            let result = ident_from_name(name, Span::call_site());
+            if matches!(*name, "_" | "crate" | "self" | "Self" | "super") {
+                let error = result.expect_err("Rust reserves this raw spelling too");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "cannot generate an identifier named `{name}` because Rust reserves it"
+                    )
+                );
+            } else {
+                let ident = result.expect("Rust accepts this raw spelling");
+                assert_eq!(unraw(&ident), *name);
+                definitions.extend(quote!(pub fn #ident() {}));
+            }
+        }
+        assert_eq!(
+            ident_from_name("union", Span::call_site()).unwrap(),
+            "union"
+        );
+        let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args([
+                "--edition=2024",
+                "--crate-type=lib",
+                "--emit=metadata=-",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start rustc");
+        rustc
+            .stdin
+            .take()
+            .expect("rustc source input")
+            .write_all(definitions.to_string().as_bytes())
+            .expect("write generated definitions");
+        let output = rustc.wait_with_output().expect("wait for rustc");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn true_marker_allows_trailing_description() {

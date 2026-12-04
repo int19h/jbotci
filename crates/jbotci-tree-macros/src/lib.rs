@@ -15,7 +15,7 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
     Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemStruct, PathArguments, Type,
-    parse_macro_input, parse_quote, punctuated::Punctuated,
+    parse_macro_input, parse_quote, punctuated::Punctuated, spanned::Spanned,
 };
 
 #[requires(true)]
@@ -51,7 +51,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
     let aliases = collect_type_aliases(&items);
     let atom_types = collect_atom_types(&items, &node_names, &aliases)?;
     let node_ref = node_ref_enum(&items)?;
-    let atom_ref = atom_ref_enum(&atom_types);
+    let atom_ref = atom_ref_enum(&atom_types)?;
     let walk_api = walk_api(
         &items,
         &atom_types,
@@ -59,7 +59,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
         options.generate_with_free_modifiers,
     )?;
     let trait_impls = tree_node_trait_impls(&items, &node_names)?;
-    let atom_impls = atom_trait_impls(&atom_types);
+    let atom_impls = atom_trait_impls(&atom_types)?;
     let wrapper_impls = wrapper_trait_impls(false, options.generate_with_free_modifiers);
     let valid_state_impls = valid_field_state_impls(&items)?;
     let valid_module = valid_module(&items);
@@ -248,7 +248,7 @@ fn recovered_module(
     let recovered_atom_types =
         collect_atom_types(&recovered_items, node_names, &recovered_aliases)?;
     let node_ref = node_ref_enum(&recovered_items)?;
-    let atom_ref = atom_ref_enum(&recovered_atom_types);
+    let atom_ref = atom_ref_enum(&recovered_atom_types)?;
     let has_with_free_modifiers = items_use_wrapper(items, "WithFreeModifiers");
     let walk_api = walk_api(
         &recovered_items,
@@ -257,7 +257,7 @@ fn recovered_module(
         has_with_free_modifiers,
     )?;
     let trait_impls = tree_node_trait_impls(&recovered_items, node_names)?;
-    let atom_impls = atom_trait_impls(&recovered_atom_types);
+    let atom_impls = atom_trait_impls(&recovered_atom_types)?;
     let wrapper_impls = wrapper_trait_impls(true, has_with_free_modifiers);
     let with_free_modifiers =
         recovered_with_free_modifiers(has_with_free_modifiers, generate_pretty_debug);
@@ -2459,23 +2459,36 @@ fn strip_tree_attrs_from_fields(fields: &mut Fields) -> syn::Result<()> {
 #[requires(true)]
 #[ensures(true)]
 fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
-    let variants = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_variant(item)],
-        Item::Enum(item) => node_ref_enum_variants(item),
-        _ => Vec::new(),
-    });
-    let constructor_arms = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_constructor_arm(item)],
-        Item::Enum(item) => node_ref_enum_constructor_arms(item),
-        _ => Vec::new(),
-    });
-    let is_variant_arms = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_is_variant_arm(item)],
-        Item::Enum(item) => node_ref_enum_is_variant_arms(item),
-        _ => Vec::new(),
-    });
-    let equality_arms = node_ref_equality_arms(items);
-    let hash_arms = node_ref_hash_arms(items);
+    let mut identifiers = Vec::new();
+    let mut variants = Vec::new();
+    let mut constructor_arms = Vec::new();
+    let mut is_variant_arms = Vec::new();
+    for item in items {
+        match item {
+            Item::Struct(item) => {
+                let ident = &item.ident;
+                let constructor = unraw(ident).to_string();
+                identifiers.push(ident.clone());
+                variants.push(quote!(#ident(&'tree #ident)));
+                constructor_arms.push(quote!(NodeRef::#ident(..) => #constructor));
+                is_variant_arms.push(quote!(NodeRef::#ident(..) => false));
+            }
+            Item::Enum(item) => {
+                let enum_ident = &item.ident;
+                for variant in &item.variants {
+                    let ident = node_ref_variant_ident(enum_ident, &variant.ident)?;
+                    let constructor = unraw(&variant.ident).to_string();
+                    variants.push(quote!(#ident(&'tree #enum_ident)));
+                    constructor_arms.push(quote!(NodeRef::#ident(..) => #constructor));
+                    is_variant_arms.push(quote!(NodeRef::#ident(..) => true));
+                    identifiers.push(ident);
+                }
+            }
+            _ => {}
+        }
+    }
+    let equality_arms = node_ref_equality_arms(&identifiers);
+    let hash_arms = node_ref_hash_arms(&identifiers);
     let from_impls = node_ref_from_impls(items)?;
     Ok(quote! {
         #[derive(Clone, Copy, Debug)]
@@ -2525,71 +2538,9 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_struct_variant(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    quote!(#ident(&'tree #ident))
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_variants(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
+fn node_ref_equality_arms(identifiers: &[Ident]) -> Vec<proc_macro2::TokenStream> {
+    identifiers
         .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            quote!(#variant_ident(&'tree #enum_ident))
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_struct_constructor_arm(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    let constructor = unraw(ident).to_string();
-    quote!(NodeRef::#ident(..) => #constructor)
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_constructor_arms(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
-        .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            let constructor = unraw(&variant.ident).to_string();
-            quote!(NodeRef::#variant_ident(..) => #constructor)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_struct_is_variant_arm(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    quote!(NodeRef::#ident(..) => false)
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_is_variant_arms(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
-        .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            quote!(NodeRef::#variant_ident(..) => true)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_equality_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
-    node_ref_variant_idents(items)
-        .into_iter()
         .map(|ident| {
             quote! {
                 (NodeRef::#ident(left), NodeRef::#ident(right)) => ::core::ptr::eq(left, right)
@@ -2600,9 +2551,9 @@ fn node_ref_equality_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_hash_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
-    node_ref_variant_idents(items)
-        .into_iter()
+fn node_ref_hash_arms(identifiers: &[Ident]) -> Vec<proc_macro2::TokenStream> {
+    identifiers
+        .iter()
         .enumerate()
         .map(|(tag, ident)| {
             quote! {
@@ -2651,7 +2602,7 @@ fn node_ref_enum_from_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStr
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
-            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident);
+            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
             let pattern = enum_variant_wildcard_pattern(
                 enum_ident,
                 variant_ident,
@@ -2716,50 +2667,35 @@ fn enum_variant_wildcard_pattern(
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_variant_idents(items: &[Item]) -> Vec<Ident> {
-    items
-        .iter()
-        .flat_map(|item| match item {
-            Item::Struct(item) => vec![item.ident.clone()],
-            Item::Enum(item) => {
-                let enum_ident = &item.ident;
-                item.variants
-                    .iter()
-                    .map(|variant| node_ref_variant_ident(enum_ident, &variant.ident))
-                    .collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(!ret.to_string().is_empty())]
-fn node_ref_variant_ident(enum_ident: &Ident, variant_ident: &Ident) -> Ident {
-    format_ident!("{}{}", unraw(enum_ident), unraw(variant_ident))
+fn node_ref_variant_ident(enum_ident: &Ident, variant_ident: &Ident) -> syn::Result<Ident> {
+    let name = format!("{}{}", unraw(enum_ident), unraw(variant_ident));
+    ident_from_name(&name, variant_ident.span())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_ref_enum(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenStream {
-    let variants = atom_types.values().map(|ty| {
-        let ident = atom_variant_ident(ty);
-        quote!(#ident(&'tree #ty))
-    });
-    quote! {
+fn atom_ref_enum(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_macro2::TokenStream> {
+    let variants = atom_types
+        .values()
+        .map(|ty| {
+            let ident = atom_variant_ident(ty)?;
+            Ok(quote!(#ident(&'tree #ty)))
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote! {
         #[derive(Clone, Copy, Debug)]
         pub enum AtomRef<'tree> {
             #(#variants,)*
         }
-    }
+    })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenStream {
+fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_macro2::TokenStream> {
     let impls = atom_types.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
+        let variant = atom_variant_ident(ty)?;
+        Ok(quote! {
             impl TreeNode for #ty {
                 fn visit_in_order<'tree, V>(&'tree self, visitor: &mut V)
                 where
@@ -2783,14 +2719,14 @@ fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenSt
                     None
                 }
             }
-        }
-    });
-    quote!(#(#impls)*)
+        })
+    }).collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote!(#(#impls)*))
 }
 
 #[requires(true)]
-#[ensures(!ret.to_string().is_empty())]
-fn atom_variant_ident(ty: &Type) -> Ident {
+#[ensures(true)]
+fn atom_variant_ident(ty: &Type) -> syn::Result<Ident> {
     let mut text = String::new();
     for ch in unraw_tokens(quote!(#ty)).to_string().chars() {
         if ch.is_ascii_alphanumeric() {
@@ -2806,6 +2742,7 @@ fn atom_variant_ident(ty: &Type) -> Ident {
         text.insert_str(0, "Atom");
     }
     ident_from_name(&text, proc_macro2::Span::call_site())
+        .map_err(|error| syn::Error::new(ty.span(), error))
 }
 
 #[requires(true)]
@@ -3398,7 +3335,7 @@ fn tree_walker_trait_methods(items: &[Item]) -> syn::Result<Vec<proc_macro2::Tok
             Item::Struct(item) => {
                 let ident = &item.ident;
                 let method = walk_method_ident_for_type(ident);
-                let function = walk_function_ident_for_type(ident);
+                let function = walk_function_ident_for_type(ident)?;
                 Ok(vec![quote! {
                     fn #method(&mut self, node: &'tree #ident) {
                         walk::#function(self, node);
@@ -3408,7 +3345,7 @@ fn tree_walker_trait_methods(items: &[Item]) -> syn::Result<Vec<proc_macro2::Tok
             Item::Enum(item) => {
                 let enum_ident = &item.ident;
                 let enum_method = walk_method_ident_for_type(enum_ident);
-                let enum_function = walk_function_ident_for_type(enum_ident);
+                let enum_function = walk_function_ident_for_type(enum_ident)?;
                 let mut methods = vec![quote! {
                     fn #enum_method(&mut self, node: &'tree #enum_ident) {
                         walk::#enum_function(self, node);
@@ -3638,7 +3575,7 @@ fn walk_wrapper_functions(
 #[ensures(true)]
 fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let ident = &item.ident;
-    let function = walk_function_ident_for_type(ident);
+    let function = walk_function_ident_for_type(ident)?;
     let walks = field_walks(&item.fields, |index, field| {
         field
             .ident
@@ -3663,7 +3600,7 @@ fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::Token
 #[ensures(true)]
 fn walk_enum_functions(item: &ItemEnum) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let enum_ident = &item.ident;
-    let enum_function = walk_function_ident_for_type(enum_ident);
+    let enum_function = walk_function_ident_for_type(enum_ident)?;
     let uses_data_patterns = uses_data_wrapper(&item.attrs);
     let enum_arms = item
         .variants
@@ -3843,19 +3780,22 @@ fn tree_walkable_impls(
             )),
         })
         .collect::<syn::Result<Vec<_>>>()?;
-    let atom_impls = atom_types.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
-            impl<'tree> TreeWalkable<'tree> for #ty {
-                fn walk_with<W>(&'tree self, walker: &mut W)
-                where
-                    W: TreeWalker<'tree> + ?Sized,
-                {
-                    walker.walk_atom(AtomRef::#variant(self));
+    let atom_impls = atom_types
+        .values()
+        .map(|ty| {
+            let variant = atom_variant_ident(ty)?;
+            Ok(quote! {
+                impl<'tree> TreeWalkable<'tree> for #ty {
+                    fn walk_with<W>(&'tree self, walker: &mut W)
+                    where
+                        W: TreeWalker<'tree> + ?Sized,
+                    {
+                        walker.walk_atom(AtomRef::#variant(self));
+                    }
                 }
-            }
-        }
-    });
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
     let wrapper_impls = tree_walkable_wrapper_impls(include_recovered, include_with_free_modifiers);
     Ok(quote! {
         #(#node_impls)*
@@ -4073,13 +4013,12 @@ where
 #[requires(true)]
 #[ensures(true)]
 fn walk_method_ident_for_type(ident: &Ident) -> Ident {
-    let function = walk_function_ident_for_type(ident);
-    format_ident!("walk_{}", unraw(&function))
+    format_ident!("walk_{}", walk_base_name(ident), span = ident.span())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn walk_function_ident_for_type(ident: &Ident) -> Ident {
+fn walk_function_ident_for_type(ident: &Ident) -> syn::Result<Ident> {
     ident_from_name(&walk_base_name(ident), ident.span())
 }
 
@@ -4243,7 +4182,7 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
-            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident);
+            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
             match &variant.fields {
                 Fields::Named(fields) => {
                     let bindings = fields

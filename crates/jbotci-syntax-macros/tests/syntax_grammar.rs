@@ -730,6 +730,38 @@ mod generated_model {
     }
 }
 
+#[allow(non_camel_case_types)]
+mod raw_keyword_model {
+    use crate::{Cmavo, Selmaho};
+
+    #[bityzba::invariant(true)]
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+    pub struct r#gen(pub usize);
+
+    jbotci_syntax_macros::syntax_grammar! {
+        tree_model {}
+        model;
+
+        recursive {
+            r#gen: r#gen;
+        }
+
+        /// A syntax node that contains a value from the raw parser argument.
+        rule "keyword" keyword(r#gen) -> enum {
+            /// The value from the argument.
+            r#gen,
+        }
+    }
+
+    #[test]
+    #[bityzba::requires(true)]
+    #[bityzba::ensures(true)]
+    fn raw_keyword_argument_generates_a_rust_variant() {
+        let KeywordSyntax::r#gen(value) = KeywordSyntax::r#gen(r#gen(7));
+        assert_eq!(value.0, 7);
+    }
+}
+
 mod shared_containment {
     use crate::Cmavo;
     use std::sync::Arc;

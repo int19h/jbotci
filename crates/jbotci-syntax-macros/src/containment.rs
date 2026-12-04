@@ -131,7 +131,7 @@ impl Action {
                 } else {
                     matches!(kind, BinaryWrapper::WithFreeModifiers)
                         && super::simple_type_ident(&second.source)
-                            .is_some_and(|name| name == "FreeModifierSyntax")
+                            .is_some_and(|name| unraw(name) == "FreeModifierSyntax")
                 };
                 first_matches && second_matches
             }

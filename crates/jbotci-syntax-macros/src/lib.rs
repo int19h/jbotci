@@ -521,13 +521,14 @@ fn validate_unique_rules<'a>(rule_names: impl Iterator<Item = &'a Ident>) -> Res
                 "duplicate grammar rule declaration",
             ));
         }
-        let syntax_type = syntax_type_ident_for_rule(name).to_string();
+        let syntax_type = syntax_type_ident_for_rule(&unraw(name).to_string()).to_string();
         if let Some(previous) = syntax_types.insert(syntax_type.clone(), unraw(name).to_string()) {
             return Err(syn::Error::new_spanned(
                 name,
                 format!(
-                    "grammar rule `{name}` denotes syntax type `{syntax_type}`, as does rule \
-                     `{previous}`; branch fields are named for the one rule of their output type"
+                    "grammar rule `{}` denotes syntax type `{syntax_type}`, as does rule \
+                     `{previous}`; branch fields are named for the one rule of their output type",
+                    unraw(name)
                 ),
             ));
         }
@@ -718,7 +719,7 @@ impl SyntaxGrammar {
                                 "enum branches must reference a known type-producing rule or recursive parser argument",
                             ));
                         };
-                        let variant = enum_variant_ident_for_output(branch_output, &branch.name);
+                        let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
                         let variant_constructor = unraw(&variant).to_string();
                         constructor_labels.insert(
                             variant_constructor.clone(),
@@ -731,6 +732,7 @@ impl SyntaxGrammar {
                                 unraw(&branch_output_ident).to_string(),
                             ));
                         }
+                        let field_name = branch.field_name(branch_output, type_env)?;
                         let field = new!(GeneratedFieldModel {
                             attrs: branch
                                 .attrs
@@ -738,7 +740,7 @@ impl SyntaxGrammar {
                                 .filter(|attr| path_is_ident(attr.path(), "doc"))
                                 .cloned()
                                 .collect(),
-                            name: branch.field_name(branch_output, type_env),
+                            name: field_name,
                             ty: branch.containment(branch_output, type_env).stored_type(),
                         });
                         push_generated_variant(
@@ -786,7 +788,8 @@ impl SyntaxGrammar {
                     &rule.name,
                     format!(
                         "cannot generate one struct `{key}` from both `{}` and `{}`; generated model ownership must be one rule per struct",
-                        existing.rule_name, rule.name
+                        unraw(&existing.rule_name),
+                        unraw(&rule.name)
                     ),
                 ));
             }
@@ -804,7 +807,7 @@ impl SyntaxGrammar {
         for output in enums.keys() {
             if structs.contains_key(output) {
                 return Err(syn::Error::new_spanned(
-                    ident_from_name(&output, proc_macro2::Span::call_site()),
+                    ident_from_name(output, proc_macro2::Span::call_site())?,
                     format!(
                         "cannot generate `{output}` as both a struct and an enum; use an explicit enum rule for alternatives"
                     ),
@@ -815,8 +818,8 @@ impl SyntaxGrammar {
 
         let mut items = Vec::new();
         items.extend(structs.values().map(GeneratedStructModel::expand));
-        items.extend(enums.iter().map(|(name, variants)| {
-            let ident = ident_from_name(&name, proc_macro2::Span::call_site());
+        for (name, variants) in &enums {
+            let ident = ident_from_name(name, proc_macro2::Span::call_site())?;
             let (attrs, _) = enum_declarations
                 .get(name)
                 .expect("every generated enum has its declaration metadata");
@@ -827,7 +830,7 @@ impl SyntaxGrammar {
                 .iter()
                 .filter(|attr| !path_is_ident(attr.path(), "doc"));
             let invariants = variants.iter().map(GeneratedVariantModel::invariant_attr);
-            quote! {
+            items.push(quote! {
                 #(#doc_attrs)*
                 #[bityzba::invariant(true)]
                 #(#invariants)*
@@ -836,21 +839,24 @@ impl SyntaxGrammar {
                 pub enum #ident {
                     #(#variants,)*
                 }
-            }
-        }));
+            });
+        }
         let chain_link_element_fields = chain_link_element_fields
             .iter()
             .map(|(constructor, field)| quote!((#constructor, #field)));
         let constructor_label_items = constructor_labels
             .iter()
             .map(|(constructor, label)| quote!((#constructor, #label)));
-        let elidable_terminator_items = elidable_terminator_fields.iter().map(|(field, cmavo)| {
-            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
-            quote!(GeneratedModelElidableTerminator {
-                field: #field,
-                cmavo: Cmavo::#cmavo,
+        let elidable_terminator_items = elidable_terminator_fields
+            .iter()
+            .map(|(field, cmavo)| {
+                let cmavo = ident_from_name(cmavo, proc_macro2::Span::call_site())?;
+                Ok(quote!(GeneratedModelElidableTerminator {
+                    field: #field,
+                    cmavo: Cmavo::#cmavo,
+                }))
             })
-        });
+            .collect::<Result<Vec<_>>>()?;
         let struct_field_order_items =
             structs
                 .values()
@@ -1213,8 +1219,8 @@ fn canonical_path_arguments(arguments: &PathArguments) -> Option<String> {
 }
 
 #[requires(name.chars().any(|ch| ch != '_' && ch != '-' && ch != ' '))]
-#[ensures(!ret.to_string().is_empty())]
-fn pascal_case_ident(name: &str) -> Ident {
+#[ensures(!ret.is_empty())]
+fn pascal_case_name(name: &str) -> String {
     let mut out = String::new();
     let mut uppercase_next = true;
     for ch in name.chars() {
@@ -1229,20 +1235,20 @@ fn pascal_case_ident(name: &str) -> Ident {
             out.push(ch);
         }
     }
-    format_ident!("{out}")
+    out
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn syntax_type_ident_for_rule(name: &Ident) -> Ident {
-    let base = pascal_case_ident(&unraw(name).to_string());
+fn syntax_type_ident_for_rule(name: &str) -> Ident {
+    let base = pascal_case_name(name);
     format_ident!("{base}Syntax")
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn syntax_type_for_rule(name: &Ident) -> Type {
-    let ident = syntax_type_ident_for_rule(name);
+    let ident = syntax_type_ident_for_rule(&unraw(name).to_string());
     parse_quote!(#ident)
 }
 
@@ -1343,13 +1349,15 @@ fn generated_constructor_name(output: &Ident) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_variant_ident_for_output(output: &Type, fallback: &Ident) -> Ident {
+fn enum_variant_ident_for_output(output: &Type, fallback: &Ident) -> Result<Ident> {
     let Some(output) = simple_type_ident(output) else {
-        return pascal_case_ident(&unraw(fallback).to_string());
+        let variant = pascal_case_name(&unraw(fallback).to_string());
+        return ident_from_name(&variant, fallback.span());
     };
+    let span = output.span();
     let output = unraw(output).to_string();
     let variant = output.strip_suffix("Syntax").unwrap_or(&output);
-    ident_from_name(&variant, proc_macro2::Span::call_site())
+    ident_from_name(variant, span)
 }
 
 #[invariant(true)]
@@ -2002,10 +2010,10 @@ impl ParserExpr {
 
     #[requires(true)]
     #[ensures(true)]
-    fn postfix(self, method: &str, args: Vec<Expr>) -> Self {
+    fn postfix(self, method: Ident, args: Vec<Expr>) -> Self {
         Self::Postfix {
             receiver: Box::new(self),
-            method: format_ident!("{method}"),
+            method,
             args,
         }
     }
@@ -2490,7 +2498,7 @@ impl AliasRule {
             .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>();
         let parser = self.parser.compact_tokens();
-        let recovery = classify_parser_expr(&self.parser, &argument_names, type_env)?.expand();
+        let recovery = classify_parser_expr(&self.parser, &argument_names, type_env)?.expand()?;
         Ok(quote! {
             SyntaxGrammarRule {
                 kind: #kind,
@@ -2921,7 +2929,7 @@ fn resolve_enum_splices(parsed: UniqueParsedRules) -> Result<Vec<Rule>> {
 #[expensive_invariant(
     rules
         .iter()
-        .map(|rule| syntax_type_ident_for_rule(rule.name()).to_string())
+        .map(|rule| syntax_type_ident_for_rule(&unraw(rule.name()).to_string()).to_string())
         .collect::<BTreeSet<_>>()
         .len()
         == rules.len(),
@@ -3076,7 +3084,7 @@ fn append_spliced_branches(
         .arguments
         .iter()
         .filter(|argument| !parent_arguments.contains(&unraw(&argument).to_string()))
-        .map(|argument| format!("`{argument}`"))
+        .map(|argument| format!("`{}`", unraw(argument)))
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -3084,7 +3092,7 @@ fn append_spliced_branches(
             format!(
                 "`{}` splices `{target_name}`, so it parses the spliced branches with its own \
                  parser arguments and must declare every argument of `{target_name}`; it lacks {}",
-                parent.name,
+                unraw(&parent.name),
                 missing.join(", "),
             ),
         ));
@@ -3106,7 +3114,7 @@ fn append_spliced_branches(
                     "the {} calls the rule `{branch_name}`, but `{}` declares a parser argument \
                      `{branch_name}`, which the spliced branch would use instead",
                     origin.describe(&branch_name),
-                    parent.name,
+                    unraw(&parent.name),
                 ),
             ));
         }
@@ -3144,7 +3152,7 @@ fn validate_spliced_variants(rules: &[Rule], type_env: &GrammarTypeEnv) -> Resul
                 // An unknown branch is reported where the enum rule is expanded.
                 continue;
             };
-            let variant = unraw(&enum_variant_ident_for_output(output, &branch.name)).to_string();
+            let variant = unraw(&enum_variant_ident_for_output(output, &branch.name)?).to_string();
             let Some(previous) = variants.get(&variant).copied() else {
                 variants.insert(variant, branch);
                 continue;
@@ -3163,7 +3171,7 @@ fn validate_spliced_variants(rules: &[Rule], type_env: &GrammarTypeEnv) -> Resul
                 spliced_site,
                 format!(
                     "enum rule `{}` gets variant `{variant}` from both the {} and the {}",
-                    rule.name,
+                    unraw(&rule.name),
                     previous.origin.describe(&unraw(&previous.name).to_string()),
                     branch.origin.describe(&branch_name),
                 ),
@@ -3184,25 +3192,28 @@ impl EnumBranch {
         simple_type_ident(output).is_none_or(|output| type_env
             .rules
             .keys()
-            .filter(|rule| &syntax_type_ident_for_rule(&ident_from_name(&rule, proc_macro2::Span::call_site())) == output)
+            .filter(|rule| unraw(&syntax_type_ident_for_rule(rule)) == unraw(output))
             .count()
             <= 1),
         "at most one rule denotes the branch's output type (see `validate_unique_rules`)"
     )]
-    #[ensures(self.field_override.as_ref().is_none_or(|field| &ret == field))]
-    fn field_name(&self, output: &Type, type_env: &GrammarTypeEnv) -> Ident {
+    #[ensures(ret.is_err() || self.field_override.as_ref().is_none_or(|field| ret.as_ref().ok() == Some(field)))]
+    fn field_name(&self, output: &Type, type_env: &GrammarTypeEnv) -> Result<Ident> {
         if let Some(field) = &self.field_override {
-            return field.clone();
+            return Ok(field.clone());
         }
         let Some(output) = simple_type_ident(output) else {
-            return self.name.clone();
+            return Ok(self.name.clone());
         };
-        type_env
+        if let Some(rule) = type_env
             .rules
             .keys()
-            .map(|rule| ident_from_name(&rule, proc_macro2::Span::call_site()))
-            .find(|rule| &syntax_type_ident_for_rule(rule) == output)
-            .unwrap_or_else(|| self.name.clone())
+            .find(|rule| unraw(&syntax_type_ident_for_rule(rule)) == unraw(output))
+        {
+            ident_from_name(rule, self.name.span())
+        } else {
+            Ok(self.name.clone())
+        }
     }
 
     #[requires(true)]
@@ -3221,7 +3232,7 @@ impl EnumRule {
     /// a rule, and the two can have different types, for example when the rule is an alias.
     #[requires(self.branches.iter().any(|candidate| unraw(&candidate.name) == unraw(&branch.name)))]
     #[ensures(
-        !self.arguments.contains(&branch.name)
+        !self.arguments.iter().any(|argument| unraw(argument) == unraw(&branch.name))
             || ret.is_none_or(|output| type_env.recursive.get(&unraw(&branch.name).to_string()) == Some(output))
     )]
     fn branch_output<'a>(
@@ -3230,7 +3241,11 @@ impl EnumRule {
         type_env: &'a GrammarTypeEnv,
     ) -> Option<&'a Type> {
         let name = unraw(&branch.name).to_string();
-        if self.arguments.contains(&branch.name) {
+        if self
+            .arguments
+            .iter()
+            .any(|argument| unraw(argument) == name)
+        {
             return type_env.recursive.get(&name);
         }
         type_env
@@ -3328,8 +3343,8 @@ impl EnumRule {
                         },
                     )
                 })?;
-                let variant = enum_variant_ident_for_output(branch_output, &branch.name);
-                let field = &branch.field_name(branch_output, type_env);
+                let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
+                let field = &branch.field_name(branch_output, type_env)?;
                 let branch_parser = if branch_is_argument {
                     strict_argument_parser_tokens(
                         &branch_name,
@@ -3453,8 +3468,8 @@ impl EnumRule {
                         },
                     )
                 })?;
-                let variant = enum_variant_ident_for_output(branch_output, &branch.name);
-                let field = &branch.field_name(branch_output, type_env);
+                let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
+                let field = &branch.field_name(branch_output, type_env)?;
                 let branch_parser = if branch_is_argument {
                     recovered_argument_parser_tokens(
                         &branch_name,
@@ -5414,7 +5429,7 @@ fn strict_chain_parser_expr_tokens(
 fn inline_warning_probe_tokens(inner: TokenStream2, construct: &Expr) -> Result<TokenStream2> {
     let construct =
         required_path_expr_last_segment(construct, "warn_if requires a construct path")?;
-    let construct = ident_from_name(&construct, proc_macro2::Span::call_site());
+    let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
     Ok(quote!(generated_runtime::inline_warn_if(#inner, ExperimentalConstruct::#construct)))
 }
 
@@ -5502,7 +5517,7 @@ fn strict_postfix_with_inner_tokens(
         ("warn_if", 2) => {
             let construct =
                 required_path_expr_last_segment(&args[0], "warn_if requires a construct path")?;
-            let construct = ident_from_name(&construct, proc_macro2::Span::call_site());
+            let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
             let gates = &args[1];
             Ok(
                 quote!(generated_runtime::warn_if(#inner, ExperimentalConstruct::#construct, #gates)),
@@ -5570,7 +5585,7 @@ fn strict_postfix_with_inner_tokens(
                 args.first().expect("length checked"),
                 "wf_when() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let free_modifier =
                 strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
             Ok(quote! {
@@ -5859,14 +5874,10 @@ fn recovered_postfix_parser_expr_tokens(
             &strict_free_modifier,
             StrictParserCallMode::Local,
         )?;
-        let bindings = arguments.iter().map(|argument| {
-            let argument_ident = ident_from_name(&argument, proc_macro2::Span::call_site());
-            let strict_argument = format_ident!("__strict_{argument}");
-            quote!(let #argument_ident = #strict_argument.clone();)
-        });
+        let bindings = strict_argument_bindings(arguments)?;
         let construct =
             required_path_expr_last_segment(&args[0], "warn_if requires a construct path")?;
-        let construct = ident_from_name(&construct, proc_macro2::Span::call_site());
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         let gates = &args[1];
         return Ok(quote!({ #(#bindings)* generated_runtime::warn_if(#inner,
             ExperimentalConstruct::#construct, #gates) }));
@@ -5972,7 +5983,7 @@ fn recovered_postfix_with_inner_tokens(
                 args.first().expect("length checked"),
                 "wf_when() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let free_modifier =
                 recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
             let recovered_module = generation.recovered_module;
@@ -6261,7 +6272,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "warn() requires a generated construct path",
         )?;
-        let construct = ident_from_name(&construct, proc_macro2::Span::call_site());
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner.map_with(
                 |value, extra: &mut MapExtra<'tokens, '_>| {
@@ -6282,7 +6293,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "not_next_selmaho() requires a selma'o path",
         )?;
-        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner
                 .then(generated_runtime::not_next_selmaho(Selmaho::#selmaho))
@@ -6318,7 +6329,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "complete_before_selmaho() requires a selma'o path",
         )?;
-        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote!(generated_runtime::complete_before_selmaho(
             #inner,
             Selmaho::#selmaho,
@@ -6446,7 +6457,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "wf_when() requires a feature path",
         )?;
-        let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+        let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
         let free_modifier =
             strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
         Ok(quote! {
@@ -6564,7 +6575,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "cmavo() requires a cmavo path",
             )?;
-            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(cmavo(Cmavo::#cmavo)))
         }
         ("selmaho", 1) => {
@@ -6572,7 +6583,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "selmaho() requires a selma'o path",
             )?;
-            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
             Ok(quote!(selmaho(Selmaho::#selmaho)))
         }
         ("word_category", 1) => {
@@ -6580,7 +6591,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "word_category() requires a word category path",
             )?;
-            let category = ident_from_name(&category, proc_macro2::Span::call_site());
+            let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::word_category(SyntaxWordCategory::#category)))
         }
         ("quote_marker", 1) => {
@@ -6588,7 +6599,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "quote_marker() requires a cmavo path",
             )?;
-            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::quote_marker(Cmavo::#cmavo)))
         }
         ("word_not_cmavo", _) if !call.args.is_empty() => {
@@ -6600,7 +6611,7 @@ fn strict_call_parser_expr_tokens(
                         argument,
                         "word_not_cmavo() requires cmavo paths",
                     )?;
-                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                     Ok(quote!(Cmavo::#cmavo))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -6611,7 +6622,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let inner = strict_rust_parser_expr_tokens(
                 call.args.iter().nth(1).expect("length checked"),
                 arguments,
@@ -6629,7 +6640,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::feature_gate(
                 ::jbotci_dialect::DialectFeature::#feature,
                 generated_runtime::empty(),
@@ -6643,7 +6654,7 @@ fn strict_call_parser_expr_tokens(
             Ok(quote!(generated_runtime::text_leading_cmevla_word()))
         }
         ("cmevla_word", 0) => {
-            let parser = ident_from_name(&function, proc_macro2::Span::call_site());
+            let parser = ident_from_name(&function, proc_macro2::Span::call_site())?;
             Ok(quote!(#parser()))
         }
         ("pa_word", 0) => Ok(quote!(pa_word())),
@@ -6811,11 +6822,7 @@ fn strict_rule_call_parser_tokens<'a>(
         argument_exprs
             .iter()
             .map(|argument| {
-                let bindings = arguments.iter().map(|argument| {
-                    let argument_ident = ident_from_name(&argument, proc_macro2::Span::call_site());
-                    let strict_argument = format_ident!("__strict_{argument}");
-                    quote!(let #argument_ident = #strict_argument.clone();)
-                });
+                let bindings = strict_argument_bindings(arguments)?;
                 let parser = strict_rust_parser_expr_tokens(
                     argument,
                     arguments,
@@ -6920,6 +6927,19 @@ fn strict_rule_call_tokens(
     ).map(generated_runtime::SharedSyntaxOutput::into_owned))
 }
 
+#[requires(true)]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bindings| bindings.len() == arguments.len()))]
+fn strict_argument_bindings(arguments: &BTreeSet<String>) -> Result<Vec<TokenStream2>> {
+    arguments
+        .iter()
+        .map(|argument| {
+            let binding = ident_from_name(argument, proc_macro2::Span::call_site())?;
+            let strict_argument = format_ident!("__strict_{argument}");
+            Ok(quote!(let #binding = #strict_argument.clone();))
+        })
+        .collect()
+}
+
 #[requires(!argument.is_empty())]
 #[ensures(true)]
 fn strict_argument_parser_tokens(
@@ -6934,7 +6954,7 @@ fn strict_argument_parser_tokens(
             format!("parser argument `{argument}` is not available in this strict parser"),
         ));
     }
-    let ident = ident_from_name(argument, proc_macro2::Span::call_site());
+    let ident = ident_from_name(argument, proc_macro2::Span::call_site())?;
     if mode == StrictParserCallMode::External && generation.recursive_has_local_parser(argument) {
         Ok(generation.external_recursive_parser(&ident))
     } else {
@@ -7194,11 +7214,7 @@ fn recovered_method_parser_expr_tokens(
             &strict_free_modifier,
             StrictParserCallMode::Local,
         )?;
-        let bindings = arguments.iter().map(|argument| {
-            let argument_ident = ident_from_name(&argument, proc_macro2::Span::call_site());
-            let strict_argument = format_ident!("__strict_{argument}");
-            quote!(let #argument_ident = #strict_argument.clone();)
-        });
+        let bindings = strict_argument_bindings(arguments)?;
         let probe =
             inline_warning_probe_tokens(inner, method.args.first().expect("length checked"))?;
         Ok(quote!({ #(#bindings)* #probe }))
@@ -7222,7 +7238,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "warn() requires a generated construct path",
         )?;
-        let construct = ident_from_name(&construct, proc_macro2::Span::call_site());
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         let recovered_module = generation.recovered_module;
         Ok(quote! {
             #inner.map_with(
@@ -7246,7 +7262,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "not_next_selmaho() requires a selma'o path",
         )?;
-        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner
                 .then(generated_runtime::not_next_selmaho(Selmaho::#selmaho))
@@ -7282,7 +7298,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "complete_before_selmaho() requires a selma'o path",
         )?;
-        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote!(generated_runtime::complete_before_selmaho(
             #inner,
             Selmaho::#selmaho,
@@ -7413,7 +7429,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "wf_when() requires a feature path",
         )?;
-        let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+        let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
         let free_modifier =
             recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
         let recovered_module = generation.recovered_module;
@@ -7494,7 +7510,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "cmavo() requires a cmavo path",
             )?;
-            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(cmavo(Cmavo::#cmavo).map(#recovered_module::Recovered::valid)))
         }
         ("selmaho", 1) => {
@@ -7502,7 +7518,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "selmaho() requires a selma'o path",
             )?;
-            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
             Ok(quote!(selmaho(Selmaho::#selmaho).map(#recovered_module::Recovered::valid)))
         }
         ("word_category", 1) => {
@@ -7510,7 +7526,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "word_category() requires a word category path",
             )?;
-            let category = ident_from_name(&category, proc_macro2::Span::call_site());
+            let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
             Ok(
                 quote!(generated_runtime::word_category(SyntaxWordCategory::#category).map(#recovered_module::Recovered::valid)),
             )
@@ -7520,7 +7536,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "quote_marker() requires a cmavo path",
             )?;
-            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(
                 quote!(generated_runtime::quote_marker(Cmavo::#cmavo).map(#recovered_module::Recovered::valid)),
             )
@@ -7534,7 +7550,7 @@ fn recovered_call_parser_expr_tokens(
                         argument,
                         "word_not_cmavo() requires cmavo paths",
                     )?;
-                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                     Ok(quote!(Cmavo::#cmavo))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -7547,7 +7563,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let inner = recovered_rust_parser_expr_tokens(
                 call.args.iter().nth(1).expect("length checked"),
                 arguments,
@@ -7565,7 +7581,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = ident_from_name(&feature, proc_macro2::Span::call_site());
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::feature_gate(
                 ::jbotci_dialect::DialectFeature::#feature,
                 generated_runtime::empty(),
@@ -7812,11 +7828,7 @@ fn recovered_rule_call_parser_tokens<'a>(
                 &strict_free_modifier_parser,
                 StrictParserCallMode::Local,
             )?;
-            let bindings = arguments.iter().map(|argument| {
-                let argument_ident = ident_from_name(&argument, proc_macro2::Span::call_site());
-                let strict_argument = format_ident!("__strict_{argument}");
-                quote!(let #argument_ident = #strict_argument.clone();)
-            });
+            let bindings = strict_argument_bindings(arguments)?;
             Ok(quote!({ #(#bindings)* (#parser).clone() }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -7934,7 +7946,7 @@ fn recovered_argument_parser_tokens(
             format!("parser argument `{argument}` is not available in this recovered parser"),
         ));
     }
-    let ident = ident_from_name(argument, proc_macro2::Span::call_site());
+    let ident = ident_from_name(argument, proc_macro2::Span::call_site())?;
     let parser = if mode == RecoveredParserCallMode::External
         && generation.recursive_has_local_parser(argument)
     {
@@ -9059,7 +9071,7 @@ fn parse_explicit_struct_field(input: ParseStream<'_>) -> Result<FieldItem> {
             kind: FieldKind::Require,
             name: None,
             ty: None,
-            parser: parser.postfix("warn_if", vec![construct, gates]),
+            parser: parser.postfix(parse_quote!(warn_if), vec![construct, gates]),
         })))
     } else if input.peek(kw::assert) {
         input.parse::<kw::assert>()?;
@@ -9070,11 +9082,11 @@ fn parse_explicit_struct_field(input: ParseStream<'_>) -> Result<FieldItem> {
         let parser: ParserExpr = input.parse()?;
         input.parse::<Token![;]>()?;
         let parser = if negated {
-            parser.postfix("not", Vec::new())
+            parser.postfix(parse_quote!(not), Vec::new())
         } else {
             parser
-                .postfix("lookahead", Vec::new())
-                .postfix("ignored", Vec::new())
+                .postfix(parse_quote!(lookahead), Vec::new())
+                .postfix(parse_quote!(ignored), Vec::new())
         };
         Ok(FieldItem::from_data(data!(FieldItem {
             attrs,
@@ -9127,7 +9139,7 @@ impl FieldItem {
             .as_ref()
             .map_or_else(String::new, |ident| unraw(ident).to_string());
         let parser = self.parser.compact_tokens();
-        let recovery = classify_parser_expr(&self.parser, arguments, type_env)?.expand();
+        let recovery = classify_parser_expr(&self.parser, arguments, type_env)?.expand()?;
         let recovery_boundary = self.recovery_boundary()?;
         let conditions = self.conditions.iter().map(Condition::expand);
         Ok(quote! {
@@ -9548,49 +9560,48 @@ enum RecoveryExpr {
 impl RecoveryExpr {
     #[requires(true)]
     #[ensures(true)]
-    fn expand(self) -> TokenStream2 {
-        match self {
+    fn expand(self) -> Result<TokenStream2> {
+        Ok(match self {
             RecoveryExpr::Cmavo(cmavo) => {
-                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::Cmavo(Cmavo::#cmavo))
             }
             RecoveryExpr::Selmaho(selmaho) => {
-                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::Selmaho(Selmaho::#selmaho))
             }
             RecoveryExpr::WordCategory(category) => {
-                let category = ident_from_name(&category, proc_macro2::Span::call_site());
+                let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::WordCategory(crate::SyntaxWordCategory::#category))
             }
             RecoveryExpr::Opt(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Opt(&#inner))
             }
             RecoveryExpr::Many(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Many(&#inner))
             }
             RecoveryExpr::Many1(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Many1(&#inner))
             }
             RecoveryExpr::Boxed(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Boxed(&#inner))
             }
             RecoveryExpr::Arc(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Arc(&#inner))
             }
             RecoveryExpr::WithFreeModifiers { inner, condition } => {
-                let inner = inner.expand();
-                let condition = condition.map_or_else(
-                    || quote!(None),
-                    |condition| {
-                        let condition = condition.expand();
-                        quote!(Some(#condition))
-                    },
-                );
+                let inner = inner.expand()?;
+                let condition = if let Some(condition) = condition {
+                    let condition = condition.expand()?;
+                    quote!(Some(#condition))
+                } else {
+                    quote!(None)
+                };
                 quote!(SyntaxGrammarRecoveryExpr::WithFreeModifiers {
                     inner: &#inner,
                     condition: #condition,
@@ -9598,35 +9609,41 @@ impl RecoveryExpr {
             }
 
             RecoveryExpr::Ignored(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Ignored(&#inner))
             }
             RecoveryExpr::NotNextSelmaho(selmaho) => {
-                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::NotNextSelmaho(Selmaho::#selmaho))
             }
 
             RecoveryExpr::Lookahead(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Lookahead(&#inner))
             }
             RecoveryExpr::Not(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Not(&#inner))
             }
             RecoveryExpr::Choice(alternatives) => {
-                let alternatives = alternatives.into_iter().map(RecoveryExpr::expand);
+                let alternatives = alternatives
+                    .into_iter()
+                    .map(RecoveryExpr::expand)
+                    .collect::<Result<Vec<_>>>()?;
                 quote!(SyntaxGrammarRecoveryExpr::Choice(&[#(#alternatives),*]))
             }
             RecoveryExpr::Sequence(parts) => {
-                let parts = parts.into_iter().map(RecoveryExpr::expand);
+                let parts = parts
+                    .into_iter()
+                    .map(RecoveryExpr::expand)
+                    .collect::<Result<Vec<_>>>()?;
                 quote!(SyntaxGrammarRecoveryExpr::Sequence(&[#(#parts),*]))
             }
 
             RecoveryExpr::RelationWord => quote!(SyntaxGrammarRecoveryExpr::RelationWord),
             RecoveryExpr::Rule(rule) => quote!(SyntaxGrammarRecoveryExpr::Rule(#rule)),
             RecoveryExpr::Opaque(text) => quote!(SyntaxGrammarRecoveryExpr::Opaque(#text)),
-        }
+        })
     }
 }
 
@@ -10047,17 +10064,17 @@ impl AnchorToken {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        match self.as_data() {
+    fn expand(&self) -> Result<TokenStream2> {
+        Ok(match self.as_data() {
             data!(AnchorToken::Cmavo(cmavo)) => {
-                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site());
+                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarAnchorToken::Cmavo(Cmavo::#cmavo))
             }
             data!(AnchorToken::Selmaho(selmaho)) => {
-                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site());
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarAnchorToken::Selmaho(Selmaho::#selmaho))
             }
-        }
+        })
     }
 }
 
@@ -10080,15 +10097,15 @@ impl AnchorCondition {
 
     #[requires(!self.feature.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let feature = ident_from_name(&self.feature, proc_macro2::Span::call_site());
+    fn expand(&self) -> Result<TokenStream2> {
+        let feature = ident_from_name(&self.feature, proc_macro2::Span::call_site())?;
         let negated = self.negated;
-        quote! {
+        Ok(quote! {
             SyntaxGrammarCondition {
                 feature: ::jbotci_dialect::DialectFeature::#feature,
                 negated: #negated,
             }
-        }
+        })
     }
 }
 
@@ -10118,15 +10135,15 @@ impl FirstEntry {
 
     #[requires(!self.tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let tokens = expand_anchor_token_slice(&self.tokens);
-        let conditions = expand_anchor_condition_slice(&self.conditions);
-        quote! {
+    fn expand(&self) -> Result<TokenStream2> {
+        let tokens = expand_anchor_token_slice(&self.tokens)?;
+        let conditions = expand_anchor_condition_slice(&self.conditions)?;
+        Ok(quote! {
             SyntaxGrammarAnchorTokenSet {
                 tokens: #tokens,
                 conditions: #conditions,
             }
-        }
+        })
     }
 }
 
@@ -10184,13 +10201,13 @@ impl AnchorRunSpec {
 
     #[requires(!self.start_tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let start_tokens = expand_anchor_token_slice(&self.start_tokens);
+    fn expand(&self) -> Result<TokenStream2> {
+        let start_tokens = expand_anchor_token_slice(&self.start_tokens)?;
         let resume_field = self.resume_field;
         let origin = self.origin.expand();
         let boundary_resync = self.boundary_resync;
-        let conditions = expand_anchor_condition_slice(&self.conditions);
-        quote! {
+        let conditions = expand_anchor_condition_slice(&self.conditions)?;
+        Ok(quote! {
             SyntaxGrammarAnchorRun {
                 start_tokens: #start_tokens,
                 resume_field: #resume_field,
@@ -10198,7 +10215,7 @@ impl AnchorRunSpec {
                 boundary_resync: #boundary_resync,
                 conditions: #conditions,
             }
-        }
+        })
     }
 }
 
@@ -10224,17 +10241,21 @@ impl FieldAnchorSpec {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
+    fn expand(&self) -> Result<TokenStream2> {
         let field_index = self.field_index;
         let field_name = &self.field_name;
-        let anchors = self.anchors.iter().map(AnchorRunSpec::expand);
-        quote! {
+        let anchors = self
+            .anchors
+            .iter()
+            .map(AnchorRunSpec::expand)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(quote! {
             SyntaxGrammarFieldAnchors {
                 field_index: #field_index,
                 field_name: #field_name,
                 anchors: &[#(#anchors),*],
             }
-        }
+        })
     }
 }
 
@@ -10278,14 +10299,14 @@ impl SubtextContainerSpec {
     #[requires(!self.opener_tokens.is_empty())]
     #[requires(!self.closer_tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
+    fn expand(&self) -> Result<TokenStream2> {
         let rule = &self.rule;
         let opener_field = self.opener_field;
-        let opener_tokens = expand_anchor_token_slice(&self.opener_tokens);
+        let opener_tokens = expand_anchor_token_slice(&self.opener_tokens)?;
         let text_field = self.text_field;
         let closer_field = self.closer_field;
-        let closer_tokens = expand_anchor_token_slice(&self.closer_tokens);
-        quote! {
+        let closer_tokens = expand_anchor_token_slice(&self.closer_tokens)?;
+        Ok(quote! {
             SyntaxGrammarSubtextContainer {
                 rule: #rule,
                 opener_field: #opener_field,
@@ -10294,7 +10315,7 @@ impl SubtextContainerSpec {
                 closer_field: #closer_field,
                 closer_tokens: #closer_tokens,
             }
-        }
+        })
     }
 }
 
@@ -10344,7 +10365,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             .subtext_containers()?
             .iter()
             .map(SubtextContainerSpec::expand)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         Ok(quote! {
             pub(crate) const SYNTAX_GRAMMAR_RECOVERY_ANCHORS: &[SyntaxGrammarRuleAnchorMetadata] = &[
                 #(#rule_items),*
@@ -10372,12 +10393,15 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
     fn expand_rule_metadata(&self, rule: &Rule) -> Result<TokenStream2> {
         let name = unraw(rule.name()).to_string();
         let first = self.rule_first_entries(&name)?;
-        let first_items = first.iter().map(FirstEntry::expand);
+        let first_items = first
+            .iter()
+            .map(FirstEntry::expand)
+            .collect::<Result<Vec<_>>>()?;
         let field_items = self
             .field_anchor_specs(rule)?
             .iter()
             .map(FieldAnchorSpec::expand)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         Ok(quote! {
             SyntaxGrammarRuleAnchorMetadata {
                 rule: #name,
@@ -11011,16 +11035,22 @@ fn next_literal_field(
 
 #[requires(true)]
 #[ensures(true)]
-fn expand_anchor_token_slice(tokens: &BTreeSet<AnchorToken>) -> TokenStream2 {
-    let tokens = tokens.iter().map(AnchorToken::expand);
-    quote!(&[#(#tokens),*])
+fn expand_anchor_token_slice(tokens: &BTreeSet<AnchorToken>) -> Result<TokenStream2> {
+    let tokens = tokens
+        .iter()
+        .map(AnchorToken::expand)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote!(&[#(#tokens),*]))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn expand_anchor_condition_slice(conditions: &[AnchorCondition]) -> TokenStream2 {
-    let conditions = conditions.iter().map(AnchorCondition::expand);
-    quote!(&[#(#conditions),*])
+fn expand_anchor_condition_slice(conditions: &[AnchorCondition]) -> Result<TokenStream2> {
+    let conditions = conditions
+        .iter()
+        .map(AnchorCondition::expand)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote!(&[#(#conditions),*]))
 }
 
 #[cfg(test)]

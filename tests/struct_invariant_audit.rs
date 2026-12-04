@@ -2911,6 +2911,110 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "xtask/src/main.rs:ServeWebReleaseArgs",
         "xtask release web server args delegate validation to clap defaults and command code",
     ),
+    (
+        "crates/bityzba/tests/contract_scanner/qualified/src/lib.rs:QualifiedType",
+        "The contract scanner fixture accepts any field value.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/tests/syntax_grammar.rs:ExternalSyntax",
+        "The test node contains one fixture token.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/tests/syntax_grammar.rs:ItemSyntax",
+        "The test node contains one fixture token.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/tests/syntax_grammar.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/tests/syntax_grammar.rs:WithFreeModifiers",
+        "The test type accepts any test value and sequence of modifiers.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/tests/syntax_grammar.rs:gen",
+        "The raw identifier fixture stores any usize.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/colliding_rule_syntax_types.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/colliding_rule_syntax_types.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/missing_argument_comma.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/missing_argument_comma.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/splice_of_struct_rule.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/splice_of_struct_rule.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/splice_variant_collision.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/splice_variant_collision.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/undocumented_generated_model.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/unknown_enum_branch_recovery_rule.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/unknown_enum_branch_recovery_rule.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/unknown_recovery_rule.rs:SyntaxGrammarEnv",
+        "The grammar compile-fail fixture needs a stateless environment type.",
+    ),
+    (
+        "crates/jbotci-syntax-macros/ui/syntax_grammar/fail/unknown_recovery_rule.rs:Token",
+        "The grammar test token uses its field types for validity.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:FirstGeneratedTokenVisitor",
+        "The visitor can hold no token or a borrow of one token.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:FirstRecoveredGeneratedTokenVisitor",
+        "The visitor can hold no token or a borrow of one token.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedParsedText",
+        "The parser result pairs a typed tree with the warnings it collected.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedParsedTextAttempt",
+        "A parse attempt can supply a trace with either result.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveredParsedText",
+        "The recovered result pairs a typed tree with the warnings it collected.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated.rs:GeneratedRecoveryParseSession",
+        "The session stores a typed parser and memo state with optional time and sentinel settings.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/replacement.rs:QuoteNode",
+        "The visitor can hold no quote or a borrow of one typed quote.",
+    ),
 ];
 
 #[test]
@@ -3030,9 +3134,20 @@ fn normalized_source_path(relative_path: &Path) -> String {
 #[ensures(true)]
 fn invariant_attribute(lines: &[&str], index: usize) -> Option<(bool, usize)> {
     let line = lines[index].trim();
-    let inner = line
-        .strip_prefix("#[invariant(")
-        .or_else(|| line.strip_prefix("#[r#invariant("))?;
+    let (path, inner) = line.strip_prefix("#[")?.split_once('(')?;
+    let path = path.trim();
+    let path = path.strip_prefix("::").unwrap_or(path);
+    let name = if let Some((qualifier, name)) = path.rsplit_once("::") {
+        if !matches!(qualifier.trim(), "bityzba" | "r#bityzba") {
+            return None;
+        }
+        name.trim()
+    } else {
+        path.trim()
+    };
+    if name.strip_prefix("r#").unwrap_or(name) != "invariant" {
+        return None;
+    }
     let mut attribute = String::from(inner);
     let mut end = index;
     while !attribute.contains(")]") && end + 1 < lines.len() {
@@ -3056,7 +3171,7 @@ fn struct_name(line: &str) -> Option<&str> {
                 .char_indices()
                 .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric()))
                 .map_or(name.len(), |(index, _)| index);
-            return Some(&name[..end]);
+            return (end > 0).then_some(&name[..end]);
         }
     }
     None
@@ -3066,8 +3181,23 @@ fn struct_name(line: &str) -> Option<&str> {
 #[requires(true)]
 #[ensures(true)]
 fn raw_struct_name_and_attribute_are_audited() {
-    let source = "#[r#invariant(true)]\nstruct r#struct { r#type: usize }";
+    for attribute in [
+        "#[r#invariant(true)]",
+        "#[bityzba::invariant(true)]",
+        "#[bityzba::r#invariant(true)]",
+        "#[::r#bityzba::r#invariant(true)]",
+    ] {
+        let source = format!("{attribute}\nstruct r#struct {{ r#type: usize }}");
+        let mut placeholders = BTreeSet::new();
+        scan_rust_source(Path::new("raw.rs"), &source, &mut placeholders);
+        assert_eq!(
+            placeholders,
+            BTreeSet::from(["raw.rs:struct".to_owned()]),
+            "{attribute}"
+        );
+    }
+    let source = "#[foo::invariant(true)]\nstruct Unrelated { value: usize }";
     let mut placeholders = BTreeSet::new();
     scan_rust_source(Path::new("raw.rs"), source, &mut placeholders);
-    assert_eq!(placeholders, BTreeSet::from(["raw.rs:struct".to_owned()]));
+    assert!(placeholders.is_empty());
 }

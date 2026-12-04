@@ -313,7 +313,7 @@ pub(super) fn expand(
         let reference = format_ident!("{}Ref", unraw(ident));
         let view = format_ident!("{}View", unraw(ident));
         let method = walk_method_ident_for_type(ident);
-        let function = walk_function_ident_for_type(ident);
+        let function = walk_function_ident_for_type(ident)?;
         let mut view_cases = Vec::new();
         let mut view_invariants = Vec::new();
         let mut strict_cases = Vec::new();
@@ -536,8 +536,8 @@ pub(super) fn expand(
         });
     }
     let atom_impls = atoms.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
+        let variant = atom_variant_ident(ty)?;
+        Ok(quote! {
             #[bityzba::contract_trait]
             impl<'tree> Inspect for &'tree #ty {
                 type View = Self;
@@ -550,8 +550,8 @@ pub(super) fn expand(
                 #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) { walker.walk_atom(super::AtomRef::#variant(self)); }
             }
-        }
-    });
+        })
+    }).collect::<syn::Result<Vec<_>>>()?;
     let projectors = projectors.iter().map(|(_, definition)| definition);
     Ok(quote! {
         /// Shallow read-only projections shared by strict and recovered nodes.
