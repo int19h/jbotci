@@ -2019,9 +2019,22 @@ pub(super) fn render_cll_inline(
                 }
             }
         }
-        CllInline::InlineMath { markup, .. } => rsx! {
-            span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
-        },
+        CllInline::InlineMath { text, markup, .. } => {
+            let math = rsx! {
+                span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
+            };
+            if text.is_empty() {
+                return math;
+            }
+            let key = page_find.text_key(text);
+            page_find
+                .matches_for_key(key)
+                .iter()
+                .rev()
+                .fold(math, |child, hit| {
+                    render_page_find_mark(page_find, hit.index, child)
+                })
+        }
         CllInline::Anchor { id } => rsx! { span { id: "{id}" } },
     }
 }

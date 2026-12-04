@@ -1099,6 +1099,163 @@ fn cll_reader_renders_phrase_role_classes() {
     assert!(html.contains("자모"), "{html}");
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn render_cll_find_probe(props: (Vec<CllInline>, String)) -> Element {
+    let pending = use_signal(|| None);
+    let (inlines, query) = props;
+    let block = CllBlock::Paragraph {
+        anchor_id: None,
+        role: None,
+        inlines,
+        text: String::new(),
+    };
+    let mut entries = Vec::new();
+    collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Latin);
+    let index = build_page_find_index(&query, &entries);
+    let state = new!(PageFindRouteState {
+        query,
+        active_index: (!index.matches.is_empty()).then_some(0),
+        result_signature: index.signature,
+        scroll_request: 0,
+    });
+    let page_find = PageFindContext::new(&index, &state);
+    rsx! {
+        div { "data-match-count": "{page_find.match_count}",
+            { render_cll_block(None, &block, pending, "", GentufaScript::Latin, &page_find) }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_probe(inlines: Vec<CllInline>, query: &str) -> String {
+    let mut dom = VirtualDom::new_with_props(render_cll_find_probe, (inlines, query.to_owned()));
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_marks_a_match_across_a_role_span() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("apostrophe, ".to_owned()),
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase,
+                language: None,
+                role: Some(CllPhraseRole::Ipa),
+                inlines: vec![CllInline::Text("[h]".to_owned())],
+            },
+            CllInline::Text(". But".to_owned()),
+        ],
+        "apostrophe, [h].",
+    );
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 3);
+    assert_eq!(html.matches("aria-current=\"true\"").count(), 3);
+    assert!(html.contains(">[h]</mark></span>"), "{html}");
+    assert!(html.contains(">.</mark> But"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_marks_across_emphasis_and_links() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("Only ".to_owned()),
+            CllInline::Emphasis {
+                language: None,
+                inlines: vec![CllInline::Text("describes".to_owned())],
+            },
+            CllInline::Text(" ".to_owned()),
+            CllInline::Link {
+                target: "https://example.org/".to_owned(),
+                inlines: vec![CllInline::Text("them".to_owned())],
+                kind: CllLinkKind::External,
+            },
+        ],
+        "only describes them",
+    );
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 4);
+    assert!(html.contains(">describes</mark></em>"), "{html}");
+    assert!(html.contains(">them</mark></a>"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_preserves_matches_inside_elements() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("a".to_owned()),
+            CllInline::Emphasis {
+                language: None,
+                inlines: vec![CllInline::Text("aa".to_owned())],
+            },
+            CllInline::Text(" aa".to_owned()),
+        ],
+        "aa",
+    );
+    // The crossing match starting at the first "a" overlaps the old match.
+    assert!(html.contains("data-match-count=\"2\""), "{html}");
+    assert!(
+        html.contains("data-page-find-match-index=\"0\" aria-current=\"true\">aa</mark></em>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("data-page-find-match-index=\"1\" aria-current=\"false\">aa</mark>"),
+        "{html}"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_keeps_inline_boundaries_within_their_block() {
+    let mut entries = Vec::new();
+    for text in ["one block ", "another block"] {
+        collect_cll_inlines_page_find_entries(
+            &mut entries,
+            &[CllInline::Text(text.to_owned())],
+            GentufaScript::Latin,
+            false,
+        );
+    }
+    assert!(
+        build_page_find_index("block another", &entries)
+            .matches
+            .is_empty()
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_marks_inline_math_as_one_object_in_a_crossing_match() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("the ".to_owned()),
+            CllInline::InlineMath {
+                text: "L".to_owned(),
+                latex: "L".to_owned(),
+                markup: "<math><mi>L</mi></math>".to_owned(),
+            },
+            CllInline::Text(" score".to_owned()),
+        ],
+        "L score",
+    );
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 2);
+    assert!(
+        html.contains("<math><mi>L</mi></math></span></mark>"),
+        "{html}"
+    );
+}
+
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
