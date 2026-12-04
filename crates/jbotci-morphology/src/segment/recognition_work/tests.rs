@@ -1,14 +1,15 @@
 use super::{Operation, RecognizerKind, RequestWorkGuard};
 use crate::segment::{
-    MorphologyRecognitionCache, brivla_head_ends_until_with_cache, coda_ends,
-    consonantal_chain_then_final, consonantal_chain_then_onset, consonantal_syllable_ends,
-    fuhivla_head_ends_until_with_cache, greedy_y_less_rafsi_end, parse_cmavo_form_with_lookahead,
+    MorphologyRecognitionCache, coda_ends, consonantal_chain_then_final,
+    consonantal_chain_then_onset, consonantal_syllable_ends, fresh_brivla_head_ends,
+    fresh_fuhivla_head_ends, greedy_y_less_rafsi_end, parse_cmavo_form_with_lookahead,
     rafsi_string_from_with_cache, rafsi_string_starts_slice_with_cache, stress_tail_through_hyphen,
     stressed_syllable_ends_for_fuhivla, syllable_ends, syllable_flags_at,
     unstressed_syllable_ends_for_fuhivla,
 };
 use crate::segment::{
-    nucleus_has_implicit_stress_uncached, syllable_after_consonantal_chain, syllables,
+    NucleusIndex, fresh_lujvo_part_ranges, has_parse_onset_end, heads,
+    lujvo_paths, nucleus_has_implicit_stress_uncached, syllable_after_consonantal_chain, syllables,
 };
 use bityzba::{invariant, requires};
 
@@ -345,6 +346,102 @@ fn segment(input: &str) {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn bacy_name_reader_visits_each_complete_partition_once() {
+    for k in [8, 16, 32, 64, 128] {
+        let spelling = format!("{}klam", "bacy".repeat(k));
+        let length = spelling.len() as u64;
+        let work = RequestWorkGuard::begin(32 * length * length);
+        let token = jbotci_interrupt::CancellationToken::never();
+        let mut finals = vec![false; k + 1];
+        let mut complete = 0;
+        let accepted = crate::find_name_rafsi_plan(&spelling, &token, |plan, _| {
+            let (final_piece, prefix) = plan.pieces.split_last().unwrap();
+            assert_eq!(final_piece.start, 4 * prefix.len());
+            for (index, piece) in prefix.iter().enumerate() {
+                let start = 4 * index;
+                assert_eq!(piece.start, start);
+                assert_eq!(piece.body_end, start + 3);
+                assert_eq!(piece.hyphen_end, start + 4);
+                assert_eq!(piece.kind, crate::RafsiFormKind::Cvc);
+            }
+            assert!(!std::mem::replace(&mut finals[prefix.len()], true));
+            complete += 1;
+            None::<()>
+        }).unwrap();
+        let visits = work.count(RecognizerKind::NameDecomposition, Operation::Evaluate);
+        let proposals = work.count(RecognizerKind::NameDecomposition, Operation::VisitCandidate);
+        assert_eq!(accepted, None);
+        assert!(complete <= k);
+        assert!(visits > 0 && visits <= length);
+        assert!(proposals <= 8 * (k as u64 + 1));
+        eprintln!("k={k} visits={visits} proposals={proposals} complete={complete}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn lujvo_witnesses_keep_part_order_and_subtree_failures() {
+    for text in [
+        "bácybla",
+        "bácyblá",
+        "gaskyxaspinigle",
+        "ku'arkyku'arkyklama",
+        "ku'arkyku'arkyklam",
+        "ba'irklama'y",
+        "klama'ybra",
+    ] {
+        let chars = text.chars().collect::<Vec<_>>();
+        let selected = MorphologyRecognitionCache::new(&chars);
+        let original = MorphologyRecognitionCache::new(&chars);
+        for end in 0..=chars.len() {
+            for start in 0..=end {
+                let seed = Some(crate::segment::LujvoParseFailure::new(
+                    start,
+                    crate::LujvoParseExpectation::InitialOrStandaloneFinalRafsi,
+                ));
+                for before in [None, seed] {
+                    let mut expected_failure = before;
+                    let expected = fresh_lujvo_part_ranges(
+                        start,
+                        end,
+                        false,
+                        &mut expected_failure,
+                        &original,
+                    );
+                    let mut failure = before;
+                    let actual = lujvo_paths::analyze(&selected, start, end, &mut failure);
+                    assert_eq!(actual, expected, "{text:?} {start}..{end}");
+                    assert_eq!(failure, expected_failure, "{text:?} {start}..{end}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn extended_rafsi_requests_share_head_continuations() {
+    for k in [8, 16, 32] {
+        let input = EXTENDED_LUJVO.input(k);
+        let length = input.encode_utf16().count() as u64;
+        let work = RequestWorkGuard::begin(1 << 25);
+        segment(&input);
+        let head_states = work.count(RecognizerKind::HeadTail, Operation::Evaluate);
+        let candidate_ends = work.count(RecognizerKind::ExtendedRafsi, Operation::VisitCandidate);
+        assert!(head_states > 0 && head_states <= 10 * (length + 1).pow(2));
+        assert!(candidate_ends > 0 && candidate_ends <= 4 * length * (length + 1));
+        work.assert_contexts(1);
+        eprintln!(
+            "extended lujvo k={k} length={length} head states={head_states} candidate ends={candidate_ends}"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn baseline_flag_probe_revisits_each_suffix() {
     let chars = "lm".repeat(32).chars().collect::<Vec<_>>();
     let index = crate::segment::NucleusIndex::new(&chars);
@@ -573,8 +670,8 @@ fn recognition_results(
         chain_then_final: consonantal_chain_then_final(nuclei, start, lookahead),
         chain_then_onset: consonantal_chain_then_onset(nuclei, start, end, lookahead),
         stress_tail: stress_tail_through_hyphen(nuclei, start, lookahead),
-        brivla_head: brivla_head_ends_until_with_cache(start, end, lookahead, cache),
-        fuhivla_head: fuhivla_head_ends_until_with_cache(start, end, lookahead, cache),
+        brivla_head: fresh_brivla_head_ends(start, end, lookahead, cache),
+        fuhivla_head: fresh_fuhivla_head_ends(start, end, lookahead, cache),
         rafsi_prefix: rafsi_string_starts_slice_with_cache(start, lookahead, cache),
         rafsi_exact: rafsi_string_from_with_cache(start, end, lookahead, cache),
         cmavo: parse_cmavo_form_with_lookahead(nuclei, start, end, lookahead),
@@ -642,7 +739,71 @@ fn recognition_results(
         ),
         nucleus_has_implicit_stress_uncached(start, lookahead, cache)
     );
+    assert_head_folds(cache, bounds, &result);
     result
+}
+
+#[requires(bounds.lookahead <= cache.char_count())]
+#[ensures(true)]
+fn assert_head_folds(
+    cache: &MorphologyRecognitionCache,
+    bounds: Bounds,
+    reference: &RecognitionResults,
+) {
+    use heads::{HeadKind, HeadTailKind};
+    let start = bounds.start;
+    let end = bounds.end;
+    let limit = bounds.lookahead;
+    let nuclei = cache.nuclei();
+    let chars = cache.chars();
+    for (kind, endpoints) in [
+        (HeadKind::Brivla, &reference.brivla_head),
+        (HeadKind::Fuhivla, &reference.fuhivla_head),
+    ] {
+        assert_eq!(
+            heads::accepts(cache, start, end, limit, kind, HeadTailKind::ExactEnd),
+            endpoints.contains(&end),
+            "{chars:?} {bounds:?} {kind:?}"
+        );
+        if end == limit {
+            let final_core = endpoints.iter().copied().any(|at| {
+                stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
+                    .into_iter()
+                    .any(|next| consonantal_chain_then_final(nuclei, next, end))
+            });
+            assert_eq!(
+                heads::accepts(cache, start, end, limit, kind, HeadTailKind::FuhivlaCore),
+                final_core,
+                "{chars:?} {bounds:?} {kind:?}"
+            );
+        }
+    }
+    let b = reference.brivla_head.iter().copied().any(|at| {
+        at < end && stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit).contains(&end)
+    });
+    let f = reference.fuhivla_head.iter().copied().any(|at| {
+        at < end
+            && stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
+                .into_iter()
+                .any(|next| consonantal_chain_then_onset(nuclei, next, end, limit))
+    });
+    let base = reference.fuhivla_head.iter().copied().any(|at| {
+        start < at
+            && at < end
+            && chars.get(at) != Some(&'\'')
+            && has_parse_onset_end(nuclei, at, end)
+    });
+    for (kind, tail, matching) in [
+        (HeadKind::Brivla, HeadTailKind::StressedBrivlaRafsi, b),
+        (HeadKind::Fuhivla, HeadTailKind::StressedFuhivlaRafsi, f),
+        (HeadKind::Fuhivla, HeadTailKind::FuhivlaBaseOnset, base),
+    ] {
+        assert_eq!(
+            heads::accepts(cache, start, end, limit, kind, tail),
+            matching,
+            "{chars:?} {bounds:?} {tail:?}"
+        );
+    }
 }
 
 #[requires(true)]

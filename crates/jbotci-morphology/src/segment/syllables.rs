@@ -81,6 +81,12 @@ pub(super) struct Ends {
 
 impl Ends {
     #[requires(true)]
+    #[ensures(ret.is_none_or(|end| end <= self.cap))]
+    pub(super) fn get(&self, offset: usize) -> Option<usize> {
+        self.all.get(offset).copied().filter(|end| *end <= self.cap)
+    }
+
+    #[requires(true)]
     #[ensures(true)]
     pub(super) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.all.iter().copied().take_while(|end| *end <= self.cap)
