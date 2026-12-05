@@ -779,12 +779,12 @@ trait SyntaxRenderModel {
 
     #[requires(true)]
     #[ensures(true)]
-    fn atom_tree_value<'tree>(
+    fn classified_atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<TreeValue, OutputError>;
+    ) -> Result<(TreeValue, FieldContents), OutputError>;
 
     #[requires(true)]
     #[ensures(true)]
@@ -833,15 +833,16 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         syntax_index.and_then(|index| index.id_of(node))
     }
 
-    fn atom_tree_value<'tree>(
+    fn classified_atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<TreeValue, OutputError> {
+    ) -> Result<(TreeValue, FieldContents), OutputError> {
         match atom {
             GeneratedSyntaxAtomRef::Token(word) => {
                 with_indicators_tree_value(word.as_indicators(), source, options, leaf_budget)
+                    .map(|value| (value, FieldContents::TerminalWords))
             }
         }
     }
@@ -945,13 +946,13 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
         syntax_index.and_then(|index| index.id_of(node))
     }
 
-    fn atom_tree_value<'tree>(
+    fn classified_atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<TreeValue, OutputError> {
-        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, leaf_budget)
+    ) -> Result<(TreeValue, FieldContents), OutputError> {
+        GeneratedSyntaxRenderModel::classified_atom_tree_value(atom, source, options, leaf_budget)
     }
 
     fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
@@ -1002,14 +1003,18 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
         None
     }
 
-    fn atom_tree_value<'tree>(
+    fn classified_atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<TreeValue, OutputError> {
-        let RecoveredSyntaxAtomRef::Token(token) = atom;
-        with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
+    ) -> Result<(TreeValue, FieldContents), OutputError> {
+        match atom {
+            RecoveredSyntaxAtomRef::Token(token) => {
+                with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
+                    .map(|value| (value, FieldContents::TerminalWords))
+            }
+        }
     }
 
     fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
@@ -1167,16 +1172,21 @@ enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
 #[invariant(true)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldContents {
-    RecoveryOnlyOrEmpty,
+    // Empty fields and fields with only recovery errors or scalar data.
+    NoWordsOrNodes,
     TerminalWords,
     Syntax,
 }
 
 impl FieldContents {
-    #[requires(child != Self::RecoveryOnlyOrEmpty)]
-    #[ensures(*self == if old(*self) == Self::Syntax { Self::Syntax } else { child })]
+    #[requires(true)]
+    #[ensures(*self == if child == Self::NoWordsOrNodes || old(*self) == Self::Syntax {
+        old(*self)
+    } else {
+        child
+    })]
     fn observe(&mut self, child: Self) {
-        if *self != Self::Syntax {
+        if child != Self::NoWordsOrNodes && *self != Self::Syntax {
             *self = child;
         }
     }
@@ -1365,7 +1375,7 @@ where
 
     // Collections keep their field's child type. A nested node or modifier
     // field owns its own visits. Recovery errors do not establish a child type.
-    #[requires(child != FieldContents::RecoveryOnlyOrEmpty)]
+    #[requires(true)]
     #[ensures(true)]
     fn observe_field_child(&mut self, child: FieldContents) {
         if let Some(SyntaxFrame::Field { contents, .. }) = self
@@ -1452,7 +1462,7 @@ where
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(SyntaxFrame::Field {
             field,
-            contents: FieldContents::RecoveryOnlyOrEmpty,
+            contents: FieldContents::NoWordsOrNodes,
             values: Vec::new(),
             nested_entries: Vec::new(),
         });
@@ -1480,9 +1490,6 @@ where
         if let Some(field) = TreeField::from_visit(field, contents) {
             self.push_labelled_field_value(field, values);
         } else {
-            if contents != FieldContents::RecoveryOnlyOrEmpty {
-                self.observe_field_child(contents);
-            }
             self.push_values_in_order(values);
         }
         self.push_entries_in_order(nested_entries);
@@ -1539,9 +1546,9 @@ where
         }
         self.last_position = M::atom_end_position(atom);
         self.recovery_projection.separate();
-        match M::atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
-            Ok(value) => {
-                self.observe_field_child(FieldContents::TerminalWords);
+        match M::classified_atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
+            Ok((value, contents)) => {
+                self.observe_field_child(contents);
                 self.push_value(value);
             }
             Err(error) => {
@@ -1791,6 +1798,32 @@ struct CollapseFrame {
 
 #[requires(true)]
 #[ensures(true)]
+fn singleton_nodes_retain_terminal_fields(value: &TreeValue) -> bool {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            TreeValue::Node(node) => {
+                if let [entry] = node.entries.as_slice()
+                    && !entry.field.is_some_and(|field| field.terminal_words)
+                {
+                    return false;
+                }
+                pending.extend(node.entries.iter().map(|entry| &entry.value));
+            }
+            TreeValue::Collection(items) => pending.extend(items),
+            TreeValue::Syntax { value, .. } => pending.push(value),
+            TreeValue::Word { .. }
+            | TreeValue::Verbatim { .. }
+            | TreeValue::Error { .. }
+            | TreeValue::Text(_)
+            | TreeValue::Span { .. } => {}
+        }
+    }
+    true
+}
+
+#[requires(true)]
+#[expensive_ensures(singleton_nodes_retain_terminal_fields(&ret))]
 pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
     let mut next = Some(TreeEntry { field: None, value });
     let mut frames = Vec::<CollapseFrame>::new();
@@ -2504,7 +2537,20 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
                 | NodeRef::WordLujvo(_)
                 | NodeRef::WordFuhivla(_)
                 | NodeRef::WordCmevla(_) => FieldContents::TerminalWords,
-                _ => FieldContents::Syntax,
+                NodeRef::LujvoPartRafsi(_)
+                | NodeRef::LujvoPartHyphen(_)
+                | NodeRef::Verbatim(_)
+                | NodeRef::ReplacementQuoteWord(_)
+                | NodeRef::ReplacementQuoteRun(_)
+                | NodeRef::WordLikePlainWord(_)
+                | NodeRef::WordLikeQuotedWord(_)
+                | NodeRef::WordLikeSelmahoQuotedWord(_)
+                | NodeRef::WordLikeDelimitedNonLojbanQuote(_)
+                | NodeRef::WordLikeQuotedWords(_)
+                | NodeRef::WordLikeReplacementQuote(_)
+                | NodeRef::WordLikeDelimitedWordQuote(_)
+                | NodeRef::WordLikeLerfuWord(_)
+                | NodeRef::WordLikeZeiCompound(_) => FieldContents::Syntax,
             };
             contents.observe(child);
         }
@@ -2516,7 +2562,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(MorphologyFrame::Field {
             field,
-            contents: FieldContents::RecoveryOnlyOrEmpty,
+            contents: FieldContents::NoWordsOrNodes,
             values: Vec::new(),
         });
     }
@@ -2914,6 +2960,84 @@ mod tests {
             paragraph["Paragraph"]["niho"],
             serde_json::json!([{ "Cmavo": { "phonemes": "ni'o", "span": [9, 13] } }]),
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_field_elided_vau_keeps_chain_continuation() {
+        let source = "mi klama gi'e cadzu";
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let parsed = parse_syntax_tree(&words).expect("syntax");
+        let tree = pretty_generated_model_tree_with_options(
+            &parsed.parse_tree,
+            source,
+            TreeRenderOptions {
+                show_elided: true,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        assert!(
+            tree.contains(concat!(
+                "    BridiTailContinuation @[19‥19) {\n",
+                "      vau: Cmavo @[19‥19) \"vau\",\n",
+                "    },",
+            )),
+            "{tree}",
+        );
+        assert!(!tree.contains("\n    Cmavo @[19‥19) \"vau\""), "{tree}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn terminal_field_word_and_recovery_error_keeps_vocative() {
+        let source = "coi toi";
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &jbotci_syntax::ParseOptions::default(),
+        )
+        .expect("recovered syntax");
+        assert_eq!(recovered.errors.len(), 1);
+        let tree = crate::pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions::default(),
+        )
+        .expect("recovered tree");
+        assert_eq!(
+            tree,
+            concat!(
+                "CoiVocativeMarkerWords {\n",
+                "  first_coi: [\n",
+                "    Cmavo \"coĭ\",\n",
+                "    Error \"toi\",\n",
+                "  ],\n",
+                "}",
+            ),
+        );
+
+        let json = crate::compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            crate::JsonRenderOptions::default(),
+        )
+        .expect("recovered JSON");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let field = value[0]["CoiVocativeMarkerWords"]["first_coi"]
+            .as_array()
+            .expect("terminal field");
+        assert_eq!(field.len(), 2);
+        assert_eq!(
+            field[0]["Cmavo"],
+            serde_json::json!({"phonemes": "coĭ", "span": [0, 3]})
+        );
+        assert_eq!(field[1]["Error"]["text"], "toi");
+        assert_eq!(field[1]["Error"]["span"], serde_json::json!([4, 7]));
     }
 
     #[test]
