@@ -403,8 +403,14 @@ mod tests {
         let token = CancellationToken::never();
         for (length, preflight, realized) in [(8, 3072, 2048), (9, 6912, 4608)] {
             let inputs = vec![ExpandedInput::DictionaryWord(source); length];
-            let choices =
-                build_candidate_lists(JvozbaMode::Lujvo, dictionary, &inputs, &token).unwrap();
+            let choices = build_candidate_lists(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &inputs,
+                &token,
+                &RafsiSpellingSession::new(&token),
+            )
+            .unwrap();
             assert!(!placements_exceed_limit(&choices, preflight));
             assert!(placements_exceed_limit(&choices, preflight - 1));
             let mut budget = new!(WorkBudget {

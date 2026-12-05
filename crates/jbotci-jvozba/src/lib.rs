@@ -369,6 +369,7 @@ fn build_best_jvozba_with_evaluator(
                     plans,
                     error,
                     cancellation,
+                    &recognition,
                 ));
             }
         };
@@ -393,7 +394,13 @@ fn build_best_jvozba_with_evaluator(
     for plan in plans {
         plan.append_to(&mut expanded_inputs);
     }
-    let candidate_lists = build_candidate_lists(mode, dictionary, &expanded_inputs, cancellation)?;
+    let candidate_lists = build_candidate_lists(
+        mode,
+        dictionary,
+        &expanded_inputs,
+        cancellation,
+        &recognition,
+    )?;
     // A short choice list can still carry long pieces, and every spelling is
     // assembled and scored in full, so the spelling's own size is bounded
     // apart from how many spellings there are.
@@ -482,6 +489,7 @@ fn input_can_enter_jvozba_pane(
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
 ) -> Result<bool, JvozbaError> {
+    let recognition = RafsiSpellingSession::new(cancellation);
     for is_last_input in [false, true] {
         if pane_candidate_available(candidate_list_for_input(
             JvozbaMode::Lujvo,
@@ -489,11 +497,12 @@ fn input_can_enter_jvozba_pane(
             is_last_input,
             input.clone(),
             cancellation,
+            &recognition,
         ))? {
             return Ok(true);
         }
     }
-    is_morphology_lujvo(word_text, cancellation)
+    is_morphology_lujvo(word_text, &recognition)
 }
 
 /// Whether the morphology reads `raw_word` as one lujvo.
@@ -505,13 +514,14 @@ fn input_can_enter_jvozba_pane(
 #[ensures(true)]
 fn is_morphology_lujvo(
     raw_word: &str,
-    cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<bool, JvozbaError> {
     let normalized = normalize_lujvo_like_input(raw_word);
     if normalized.is_empty() {
         return Ok(false);
     }
-    Ok(single_bare_word(&normalized, cancellation)
+    Ok(recognition
+        .single_bare_word(&normalized)
         .map_err(|_| JvozbaError::Interrupted)?
         .is_some_and(|word| word.lujvo_parts().is_some()))
 }
@@ -823,13 +833,16 @@ fn first_error_before_failed_plan(
     earlier: Vec<ExpansionPlan<'_>>,
     plan_error: JvozbaError,
     cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> JvozbaError {
     let mut expanded = Vec::new();
     for plan in earlier {
         plan.append_to(&mut expanded);
     }
     for input in expanded {
-        if let Err(error) = candidate_list_for_input(mode, dictionary, false, input, cancellation) {
+        if let Err(error) =
+            candidate_list_for_input(mode, dictionary, false, input, cancellation, recognition)
+        {
             return error;
         }
     }
@@ -1342,6 +1355,7 @@ fn build_candidate_lists(
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
     cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
     let total_count = inputs.len();
     inputs
@@ -1354,6 +1368,7 @@ fn build_candidate_lists(
                 index + 1 == total_count,
                 input.clone(),
                 cancellation,
+                recognition,
             )
         })
         .collect()
@@ -1367,6 +1382,7 @@ fn candidate_list_for_input(
     is_last_input: bool,
     input: ExpandedInput<'_>,
     cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
     let provenance = input_provenance(&input);
     let candidates = match input {
@@ -1535,7 +1551,7 @@ fn candidate_list_for_input(
                 dictionary,
                 is_last_input,
                 &canonical_word,
-                cancellation,
+                recognition,
             )?
             .ok_or(JvozbaError::NoDictionaryEntry { offending })
         }
@@ -1662,10 +1678,11 @@ fn non_dictionary_word_candidates(
     dictionary: &Dictionary<'_>,
     is_last_input: bool,
     canonical_word: &str,
-    cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<Vec<LujvoBuildPart>>, JvozbaError> {
-    let Some(word) =
-        single_bare_word(canonical_word, cancellation).map_err(|_| JvozbaError::Interrupted)?
+    let Some(word) = recognition
+        .single_bare_word(canonical_word)
+        .map_err(|_| JvozbaError::Interrupted)?
     else {
         return Ok(None);
     };
