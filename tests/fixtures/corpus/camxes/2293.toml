@@ -110,7 +110,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥365) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥365) {
     BridiWithLeadingTerms @[2‥47) {
@@ -129,7 +131,9 @@ Text @[0‥365) {
         terms: [
           TaggedSumtiTerm @[20‥33) {
             tense_modal: [
-              Cmavo @[20‥24) "ni'a",
+              FahaSpaceOffsetTense @[20‥24) {
+                faha: Cmavo @[20‥24) "ni'a",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[25‥33) {
               description: Cmavo @[25‥27) "lo",
@@ -141,7 +145,9 @@ Text @[0‥365) {
           },
           TaggedSumtiTerm @[34‥47) {
             tense_modal: [
-              Cmavo @[34‥38) "ca'u",
+              FahaSpaceOffsetTense @[34‥38) {
+                faha: Cmavo @[34‥38) "ca'u",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[39‥47) {
               description: Cmavo @[39‥41) "le",
@@ -228,7 +234,9 @@ Text @[0‥365) {
                   tail: DescriptionTail @[135‥140) {
                     leading_tail_elements: LeadingDescriptionTailElements {},
                     tail: OrdinalTanruUnit @[135‥140) {
-                      number: Cmavo @[135‥137) "re",
+                      number: NumberWords @[135‥137) {
+                        first_number: Cmavo @[135‥137) "re",
+                      },
                       moi: Cmavo @[137‥140) "meĭ",
                     },
                   },
@@ -254,7 +262,9 @@ Text @[0‥365) {
               tail: DescriptionTail @[163‥168) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: OrdinalTanruUnit @[163‥168) {
-                  number: Cmavo @[163‥165) "re",
+                  number: NumberWords @[163‥165) {
+                    first_number: Cmavo @[163‥165) "re",
+                  },
                   moi: Cmavo @[165‥168) "meĭ",
                 },
               },
@@ -304,7 +314,9 @@ Text @[0‥365) {
               terms: [
                 TaggedSumtiTerm @[242‥258) {
                   tense_modal: [
-                    Cmavo @[242‥246) "ga'u",
+                    FahaSpaceOffsetTense @[242‥246) {
+                      faha: Cmavo @[242‥246) "ga'u",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[247‥258) {
                     description: Cmavo @[247‥249) "le",
@@ -333,7 +345,9 @@ Text @[0‥365) {
               },
               terms: [
                 TaggedSumtiTerm @[279‥313) {
-                  tense_modal: Cmavo @[279‥283) "ri'i",
+                  tense_modal: ModalTense @[279‥283) {
+                    bai: Cmavo @[279‥283) "ri'i",
+                  },
                   sumti: DescriptorWithGadriSumti @[284‥313) {
                     description: Cmavo @[284‥286) "la",
                     tail: DescriptionTail @[287‥313) {
@@ -373,7 +387,9 @@ Text @[0‥365) {
                   leading_terms: [
                     Cmavo @[326‥328) "sy",
                     TaggedSumtiTerm @[329‥345) {
-                      tense_modal: Cmavo @[329‥333) "va'o",
+                      tense_modal: ModalTense @[329‥333) {
+                        bai: Cmavo @[329‥333) "va'o",
+                      },
                       sumti: DescriptorWithGadriSumti @[334‥345) {
                         description: Cmavo @[334‥336) "le",
                         tail: DescriptionTail @[337‥345) {

@@ -49,9 +49,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥84) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[2‥6) "ji'a",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[2‥6) "ji'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥84) {
@@ -65,7 +67,9 @@ Text @[1‥84) {
       },
       terms: [
         DescriptorWithoutGadriSumti @[21‥48) {
-          quantifier: Cmavo @[21‥23) "ro",
+          quantifier: NumberWords @[21‥23) {
+            first_number: Cmavo @[21‥23) "ro",
+          },
           LinkedTanruUnit @[24‥48) {
             base: Gismu @[24‥29) "flálu",
             linkargs: Linkargs @[30‥48) {
@@ -85,7 +89,9 @@ Text @[1‥84) {
           },
         },
         TaggedSumtiTerm @[49‥84) {
-          tense_modal: Cmavo @[49‥53) "ja'e",
+          tense_modal: ModalTense @[49‥53) {
+            bai: Cmavo @[49‥53) "ja'e",
+          },
           sumti: DescriptorWithGadriSumti @[54‥84) {
             description: Cmavo @[54‥56) "le",
             tail: DescriptionTail @[57‥84) {
@@ -103,7 +109,9 @@ Text @[1‥84) {
                     },
                     terms: [
                       DescriptorWithoutGadriSumti @[76‥84) {
-                        quantifier: Cmavo @[76‥78) "pa",
+                        quantifier: NumberWords @[76‥78) {
+                          first_number: Cmavo @[76‥78) "pa",
+                        },
                         Gismu @[79‥84) "flálu",
                       },
                     ],

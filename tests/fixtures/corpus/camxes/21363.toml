@@ -30,7 +30,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{
 [expectations.output.gentufa]
 tree = """
 DescriptorWithoutGadriSumti @[0‥7) {
-  quantifier: Cmavo @[0‥2) "no",
+  quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "no",
+  },
   Cmavo @[3‥7) "go'i",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithoutGadriSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"no\",\"span\":[0,2]}}}}}}},\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"GohaWordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"go'i\",\"span\":[3,7]}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

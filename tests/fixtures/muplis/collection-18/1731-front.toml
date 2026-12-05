@@ -40,19 +40,25 @@ brackets = "([.i xu] [{(va'o ku) (ro da)} gléki])"
 tree = """
 Text @[1‥25) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥25) {
     leading_terms: [
       TaggedSumtiTerm @[6‥13) {
-        tense_modal: Cmavo @[6‥10) "va'o",
+        tense_modal: ModalTense @[6‥10) {
+          bai: Cmavo @[6‥10) "va'o",
+        },
         sumti: Cmavo @[11‥13) "ku",
       },
       QuantifiedSumti @[14‥19) {
-        quantifier: Cmavo @[14‥16) "ro",
+        quantifier: NumberWords @[14‥16) {
+          first_number: Cmavo @[14‥16) "ro",
+        },
         inner_sumti: Cmavo @[17‥19) "da",
       },
     ],

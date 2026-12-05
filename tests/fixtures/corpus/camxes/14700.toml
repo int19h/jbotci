@@ -37,13 +37,15 @@ tree = """
 ParagraphStatementSequence @[0‥25) {
   TaggedSumtiTerm @[0‥13) {
     tense_modal: [
-      WithIndicator @[0‥13) {
-        WithIndicator @[0‥9) {
-          Cmavo @[0‥2) "pu",
-          indicator: Cmavo @[4‥6) "ŭa",
-          nai: Cmavo @[6‥9) "naĭ",
+      PuTimeOffsetTense @[0‥13) {
+        pu: WithIndicator @[0‥13) {
+          WithIndicator @[0‥9) {
+            Cmavo @[0‥2) "pu",
+            indicator: Cmavo @[4‥6) "ŭa",
+            nai: Cmavo @[6‥9) "naĭ",
+          },
+          indicator: Cmavo @[9‥13) "ru'e",
         },
-        indicator: Cmavo @[9‥13) "ru'e",
       },
     ],
     sumti: TaggedElidedSumti {},

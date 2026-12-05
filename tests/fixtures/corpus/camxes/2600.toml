@@ -51,12 +51,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥93) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥93) {
     lu: Cmavo @[3‥5) "lu",
     free_modifiers: [
-      Cmavo @[6‥10) "ki'e",
+      CoiVocativeMarkerWords @[6‥10) {
+        first_coi: Cmavo @[6‥10) "ki'e",
+      },
       SeiFreeModifier @[11‥28) {
         sei: Cmavo @[11‥14) "seĭ",
         terms: [
@@ -72,7 +76,9 @@ Text @[1‥93) {
     ],
     text: Text @[29‥88) {
       leading_i_statements: [
-        Cmavo @[29‥30) "i",
+        LeadingIStatement @[29‥30) {
+          i: Cmavo @[29‥30) "i",
+        },
       ],
       ParagraphStatementSequence @[31‥88) {
         TanruSelbri @[31‥42) {
@@ -92,11 +98,15 @@ Text @[1‥93) {
                 selbri: TaggedSelbri @[48‥62) {
                   tense_modal: TimeTenseWithOffset @[48‥56) {
                     offsets: [
-                      Cmavo @[48‥50) "pu",
+                      PuTimeOffsetTense @[48‥50) {
+                        pu: Cmavo @[48‥50) "pu",
+                      },
                     ],
                     properties: [
                       NumberedIntervalPropertyTense @[51‥56) {
-                        number: Cmavo @[51‥53) "no",
+                        number: NumberWords @[51‥53) {
+                          first_number: Cmavo @[51‥53) "no",
+                        },
                         roi: Cmavo @[53‥56) "roĭ",
                       },
                     ],
@@ -109,7 +119,9 @@ Text @[1‥93) {
                     tail: DescriptionTail @[66‥75) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: TaggedSelbri @[66‥75) {
-                        tense_modal: Cmavo @[66‥69) "taĭ",
+                        tense_modal: ModalTense @[66‥69) {
+                          bai: Cmavo @[66‥69) "taĭ",
+                        },
                         inner_selbri: Gismu @[70‥75) "mútce",
                       },
                     },

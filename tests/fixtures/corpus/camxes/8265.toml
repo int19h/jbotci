@@ -32,12 +32,16 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"gaŭ","span":[0,3]}}},{"PlainWord":{
 tree = """
 TaggedSumtiTerm @[0‥7) {
   tense_modal: ConnectedTenseModal @[0‥7) {
-    first: Cmavo @[0‥3) "gaŭ",
+    first: ModalTense @[0‥3) {
+      bai: Cmavo @[0‥3) "gaŭ",
+    },
     continuations: [
       ConnectedTenseModalContinuation @[3‥7) {
         connective: Cmavo @[3‥5) "je",
         tense_modal: [
-          Cmavo @[5‥7) "ca",
+          PuTimeOffsetTense @[5‥7) {
+            pu: Cmavo @[5‥7) "ca",
+          },
         ],
       },
     ],

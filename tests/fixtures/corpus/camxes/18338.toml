@@ -60,7 +60,9 @@ ParagraphStatementSequence @[0‥96) {
         tail: DescriptionTail @[3‥8) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: OrdinalTanruUnit @[3‥8) {
-            number: Cmavo @[3‥5) "pa",
+            number: NumberWords @[3‥5) {
+              first_number: Cmavo @[3‥5) "pa",
+            },
             moi: Cmavo @[5‥8) "moĭ",
           },
         },
@@ -82,7 +84,9 @@ ParagraphStatementSequence @[0‥96) {
             tail: DescriptionTail @[28‥33) {
               leading_tail_elements: LeadingDescriptionTailElements {},
               tail: OrdinalTanruUnit @[28‥33) {
-                number: Cmavo @[28‥30) "re",
+                number: NumberWords @[28‥30) {
+                  first_number: Cmavo @[28‥30) "re",
+                },
                 moi: Cmavo @[30‥33) "moĭ",
               },
             },
@@ -108,7 +112,9 @@ ParagraphStatementSequence @[0‥96) {
         ],
         bridi_tail: TaggedSelbri @[60‥68) {
           tense_modal: [
-            Cmavo @[60‥62) "pu",
+            PuTimeOffsetTense @[60‥62) {
+              pu: Cmavo @[60‥62) "pu",
+            },
           ],
           inner_selbri: Gismu @[63‥68) "sísti",
         },
@@ -127,7 +133,9 @@ ParagraphStatementSequence @[0‥96) {
           na: Cmavo @[79‥81) "na",
           inner_selbri: TaggedSelbri @[82‥96) {
             tense_modal: [
-              Cmavo @[82‥84) "ba",
+              PuTimeOffsetTense @[82‥84) {
+                pu: Cmavo @[82‥84) "ba",
+              },
             ],
             inner_selbri: TanruSelbri @[85‥96) {
               first_selbri: Gismu @[85‥90) "cfári",

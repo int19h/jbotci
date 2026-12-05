@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥177) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥177) {
     TextQuote @[3‥138) {
@@ -85,7 +87,9 @@ Text @[1‥177) {
           selbri: Gismu @[13‥18) "sréra",
           terms: [
             TaggedSumtiTerm @[19‥65) {
-              tense_modal: Cmavo @[19‥23) "la'u",
+              tense_modal: ModalTense @[19‥23) {
+                bai: Cmavo @[19‥23) "la'u",
+              },
               sumti: DescriptorWithGadriSumti @[24‥65) {
                 description: Cmavo @[24‥26) "lo",
                 tail: DescriptionTail @[27‥65) {
@@ -97,7 +101,9 @@ Text @[1‥177) {
                       first_link: NumberSumti @[36‥65) {
                         li: Cmavo @[36‥38) "li",
                         PaRunQuantifier @[39‥65) {
-                          number: Cmavo @[39‥41) "re",
+                          number: NumberWords @[39‥41) {
+                            first_number: Cmavo @[39‥41) "re",
+                          },
                           free_modifiers: [
                             SeiFreeModifier @[42‥65) {
                               sei: Cmavo @[42‥45) "seĭ",
@@ -134,7 +140,9 @@ Text @[1‥177) {
               bridi_tail: SelbriSimpleBridiTail @[74‥133) {
                 selbri: TaggedSelbri @[74‥83) {
                   tense_modal: [
-                    Cmavo @[74‥76) "pu",
+                    PuTimeOffsetTense @[74‥76) {
+                      pu: Cmavo @[74‥76) "pu",
+                    },
                   ],
                   inner_selbri: Lujvo @[77‥83) "júngaŭ",
                 },

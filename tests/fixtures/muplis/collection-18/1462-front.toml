@@ -41,13 +41,15 @@ brackets = "([{.i .aŭ naĭ} bu'o] [do {(ca'o pénsi) ra}])"
 tree = """
 Text @[0‥30) {
   leading_i_statements: [
-    WithIndicator @[0‥13) {
-      WithIndicator @[0‥8) {
-        Cmavo @[0‥1) "i",
-        indicator: Cmavo @[2‥4) "aŭ",
-        nai: Cmavo @[5‥8) "naĭ",
+    LeadingIStatement @[0‥13) {
+      i: WithIndicator @[0‥13) {
+        WithIndicator @[0‥8) {
+          Cmavo @[0‥1) "i",
+          indicator: Cmavo @[2‥4) "aŭ",
+          nai: Cmavo @[5‥8) "naĭ",
+        },
+        indicator: Cmavo @[9‥13) "bu'o",
       },
-      indicator: Cmavo @[9‥13) "bu'o",
     },
   ],
   BridiWithLeadingTerms @[14‥30) {
@@ -57,7 +59,9 @@ Text @[0‥30) {
     bridi_tail: SelbriSimpleBridiTail @[17‥30) {
       selbri: TaggedSelbri @[17‥27) {
         tense_modal: [
-          Cmavo @[17‥21) "ca'o",
+          ZahoIntervalPropertyTense @[17‥21) {
+            zaho: Cmavo @[17‥21) "ca'o",
+          },
         ],
         inner_selbri: Gismu @[22‥27) "pénsi",
       },

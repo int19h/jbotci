@@ -45,19 +45,25 @@ tree = """
 PrenexStatement @[0‥43) {
   prenex_terms: [
     QuantifiedSumti @[0‥7) {
-      quantifier: Cmavo @[0‥4) "su'o",
+      quantifier: NumberWords @[0‥4) {
+        first_number: Cmavo @[0‥4) "su'o",
+      },
       inner_sumti: Cmavo @[5‥7) "da",
     },
     TaggedSumtiTerm @[8‥13) {
       tense_modal: [
-        Cmavo @[8‥10) "ca",
+        PuTimeOffsetTense @[8‥10) {
+          pu: Cmavo @[8‥10) "ca",
+        },
       ],
       sumti: Cmavo @[11‥13) "da",
     },
     TaggedSumtiTerm @[14‥26) {
       tense_modal: [
         NumberedIntervalPropertyTense @[14‥23) {
-          number: Cmavo @[14‥18) "za'u",
+          number: NumberWords @[14‥18) {
+            first_number: Cmavo @[14‥18) "za'u",
+          },
           roi: Cmavo @[19‥23) "re'u",
         },
       ],

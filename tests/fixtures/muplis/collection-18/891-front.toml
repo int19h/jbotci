@@ -41,14 +41,18 @@ brackets = "(.a'o [{mi (ca da)} {([za'u re'u] pénmi) do}])"
 tree = """
 Text @[1‥32) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥32) {
     leading_terms: [
       Cmavo @[5‥7) "mi",
       TaggedSumtiTerm @[8‥13) {
         tense_modal: [
-          Cmavo @[8‥10) "ca",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ca",
+          },
         ],
         sumti: Cmavo @[11‥13) "da",
       },
@@ -57,7 +61,9 @@ Text @[1‥32) {
       selbri: TaggedSelbri @[14‥29) {
         tense_modal: [
           NumberedIntervalPropertyTense @[14‥23) {
-            number: Cmavo @[14‥18) "za'u",
+            number: NumberWords @[14‥18) {
+              first_number: Cmavo @[14‥18) "za'u",
+            },
             roi: Cmavo @[19‥23) "re'u",
           },
         ],

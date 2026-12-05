@@ -40,7 +40,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ri'a","span":[0,4]}}},{"PlainWord"
 tree = """
 DirectForethoughtBridiConnection @[0‥46) {
   gek: ModalGiForethoughtConnective @[0‥6) {
-    tense_modal: Cmavo @[0‥4) "ri'a",
+    tense_modal: ModalTense @[0‥4) {
+      bai: Cmavo @[0‥4) "ri'a",
+    },
     gi: Cmavo @[4‥6) "gi",
   },
   first: BridiWithLeadingTerms @[7‥24) {

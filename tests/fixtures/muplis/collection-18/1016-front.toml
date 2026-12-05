@@ -47,7 +47,9 @@ brackets = "(.i [{([le bi'u naĭ] fétsi) ([pu ze'a] [le {cácra (be [li so'i])}
 tree = """
 Text @[1‥59) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥59) {
     leading_terms: [
@@ -65,9 +67,13 @@ Text @[1‥59) {
       TaggedSumtiTerm @[21‥48) {
         tense_modal: TimeTenseWithOffset @[21‥28) {
           offsets: [
-            Cmavo @[21‥23) "pu",
+            PuTimeOffsetTense @[21‥23) {
+              pu: Cmavo @[21‥23) "pu",
+            },
           ],
-          zeha: Cmavo @[24‥28) "ze'a",
+          zeha: ZehaTimeIntervalTense @[24‥28) {
+            zeha: Cmavo @[24‥28) "ze'a",
+          },
         },
         sumti: DescriptorWithGadriSumti @[29‥48) {
           description: Cmavo @[29‥31) "le",
@@ -79,7 +85,9 @@ Text @[1‥59) {
                 be: Cmavo @[38‥40) "be",
                 first_link: NumberSumti @[41‥48) {
                   li: Cmavo @[41‥43) "li",
-                  Cmavo @[44‥48) "so'i",
+                  NumberWords @[44‥48) {
+                    first_number: Cmavo @[44‥48) "so'i",
+                  },
                 },
               },
             },
@@ -89,7 +97,9 @@ Text @[1‥59) {
     ],
     bridi_tail: TaggedSelbri @[49‥59) {
       tense_modal: [
-        Cmavo @[49‥53) "ru'i",
+        TaheIntervalPropertyTense @[49‥53) {
+          tahe: Cmavo @[49‥53) "ru'i",
+        },
       ],
       inner_selbri: Gismu @[54‥59) "kláku",
     },

@@ -52,12 +52,16 @@ brackets = "(.i [{pu símxu} {(le [ka {pénmi vaŭ}]) (ti'u [li {(cácra bu) (so
 tree = """
 Text @[1‥59) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   SelbriSimpleBridiTail @[3‥59) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "símxu",
     },
@@ -76,7 +80,9 @@ Text @[1‥59) {
         },
       },
       TaggedSumtiTerm @[28‥59) {
-        tense_modal: Cmavo @[28‥32) "ti'u",
+        tense_modal: ModalTense @[28‥32) {
+          bai: Cmavo @[28‥32) "ti'u",
+        },
         sumti: NumberSumti @[33‥59) {
           li: Cmavo @[33‥35) "li",
           LetterString @[36‥59) {

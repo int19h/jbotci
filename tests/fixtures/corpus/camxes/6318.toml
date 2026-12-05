@@ -54,7 +54,9 @@ Text @[1‥64) {
     leading_terms: [
       TaggedSumtiTerm @[5‥32) {
         tense_modal: [
-          Cmavo @[5‥7) "ca",
+          PuTimeOffsetTense @[5‥7) {
+            pu: Cmavo @[5‥7) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[8‥32) {
           description: Cmavo @[8‥10) "le",
@@ -68,7 +70,9 @@ Text @[1‥64) {
                 ],
                 bridi_tail: TaggedSelbri @[18‥28) {
                   tense_modal: [
-                    Cmavo @[18‥22) "ba'o",
+                    ZahoIntervalPropertyTense @[18‥22) {
+                      zaho: Cmavo @[18‥22) "ba'o",
+                    },
                   ],
                   inner_selbri: Gismu @[23‥28) "clíva",
                 },

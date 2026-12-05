@@ -41,21 +41,27 @@ brackets = "([.i xu] [{(pu ku) (gaŭ mi) do} térpa])"
 tree = """
 Text @[1‥27) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥27) {
     leading_terms: [
       TaggedSumtiTerm @[6‥11) {
         tense_modal: [
-          Cmavo @[6‥8) "pu",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "pu",
+          },
         ],
         sumti: Cmavo @[9‥11) "ku",
       },
       TaggedSumtiTerm @[12‥18) {
-        tense_modal: Cmavo @[12‥15) "gaŭ",
+        tense_modal: ModalTense @[12‥15) {
+          bai: Cmavo @[12‥15) "gaŭ",
+        },
         sumti: Cmavo @[16‥18) "mi",
       },
       Cmavo @[19‥21) "do",

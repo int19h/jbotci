@@ -105,13 +105,17 @@ Text @[0‥105) {
           prenex_terms: [
             TaggedSumtiTerm @[48‥53) {
               tense_modal: [
-                Cmavo @[48‥50) "pu",
+                PuTimeOffsetTense @[48‥50) {
+                  pu: Cmavo @[48‥50) "pu",
+                },
               ],
               sumti: Cmavo @[51‥53) "ku",
             },
             SimpleSumti @[54‥85) {
               base_sumti: QuantifiedSumti @[54‥59) {
-                quantifier: Cmavo @[54‥56) "pa",
+                quantifier: NumberWords @[54‥56) {
+                  first_number: Cmavo @[54‥56) "pa",
+                },
                 inner_sumti: Cmavo @[57‥59) "da",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[60‥85) {

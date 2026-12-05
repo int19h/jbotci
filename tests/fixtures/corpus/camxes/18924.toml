@@ -34,12 +34,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ki'e","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥23) {
   leading_free_modifiers: [
-    Cmavo @[0‥4) "ki'e",
+    CoiVocativeMarkerWords @[0‥4) {
+      first_coi: Cmavo @[0‥4) "ki'e",
+    },
   ],
   leading_i_statements: [
-    WithIndicator @[6‥11) {
-      Cmavo @[6‥7) "i",
-      indicator: Cmavo @[7‥11) "ku'i",
+    LeadingIStatement @[6‥11) {
+      i: WithIndicator @[6‥11) {
+        Cmavo @[6‥7) "i",
+        indicator: Cmavo @[7‥11) "ku'i",
+      },
     },
   ],
   TanruSelbri @[12‥23) {

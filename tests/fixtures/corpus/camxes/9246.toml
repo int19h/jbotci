@@ -46,7 +46,9 @@ ParagraphStatementSequence @[0‥53) {
     ],
     bridi_tail: TanruSelbri @[3‥21) {
       first_selbri: OrdinalTanruUnit @[3‥11) {
-        number: Cmavo @[3‥7) "du'e",
+        number: NumberWords @[3‥7) {
+          first_number: Cmavo @[3‥7) "du'e",
+        },
         moi: Cmavo @[7‥11) "va'e",
       },
       additional_selbri: [
@@ -64,10 +66,14 @@ ParagraphStatementSequence @[0‥53) {
         selbri: TaggedSelbri @[25‥37) {
           tense_modal: TimeTenseWithOffset @[25‥31) {
             offsets: [
-              Cmavo @[25‥27) "pu",
+              PuTimeOffsetTense @[25‥27) {
+                pu: Cmavo @[25‥27) "pu",
+              },
             ],
             properties: [
-              Cmavo @[27‥31) "de'a",
+              ZahoIntervalPropertyTense @[27‥31) {
+                zaho: Cmavo @[27‥31) "de'a",
+              },
             ],
           },
           inner_selbri: Gismu @[32‥37) "sípna",
@@ -75,7 +81,9 @@ ParagraphStatementSequence @[0‥53) {
         terms: [
           TaggedSumtiTerm @[38‥53) {
             tense_modal: [
-              Cmavo @[38‥40) "ca",
+              PuTimeOffsetTense @[38‥40) {
+                pu: Cmavo @[38‥40) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[41‥53) {
               description: Cmavo @[41‥43) "le",

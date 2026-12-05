@@ -52,7 +52,9 @@ BridiWithLeadingTerms @[0‥68) {
     terms: [
       TaggedSumtiTerm @[9‥24) {
         tense_modal: [
-          Cmavo @[9‥13) "ca'o",
+          ZahoIntervalPropertyTense @[9‥13) {
+            zaho: Cmavo @[9‥13) "ca'o",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[14‥24) {
           description: Cmavo @[14‥16) "le",
@@ -63,7 +65,9 @@ BridiWithLeadingTerms @[0‥68) {
         },
       },
       TaggedSumtiTerm @[25‥68) {
-        tense_modal: Cmavo @[25‥29) "mu'i",
+        tense_modal: ModalTense @[25‥29) {
+          bai: Cmavo @[25‥29) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[30‥68) {
           description: Cmavo @[30‥32) "le",
           tail: DescriptionTail @[33‥68) {

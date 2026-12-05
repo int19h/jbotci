@@ -44,10 +44,14 @@ BridiWithLeadingTerms @[0‥27) {
         lu: Cmavo @[9‥11) "lu",
         free_modifiers: [
           VocativeFreeModifier @[12‥21) {
-            vocative_markers: Cmavo @[12‥16) "mi'e",
-            sumti: [
-              Cmevla @[17‥21) "djan",
-            ],
+            vocative_markers: CoiVocativeMarkerWords @[12‥16) {
+              first_coi: Cmavo @[12‥16) "mi'e",
+            },
+            sumti: CmevlaVocativeSumti @[17‥21) {
+              names: [
+                Cmevla @[17‥21) "djan",
+              ],
+            },
           },
         ],
         text: Text {},

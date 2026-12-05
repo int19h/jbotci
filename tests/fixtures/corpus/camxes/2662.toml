@@ -48,7 +48,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥76) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥76) {
     lu: WithIndicator @[3‥8) {
@@ -63,10 +65,14 @@ Text @[1‥76) {
         bridi_tail: TaggedSelbri @[12‥50) {
           tense_modal: TimeTenseWithOffset @[12‥19) {
             offsets: [
-              Cmavo @[12‥14) "pu",
+              PuTimeOffsetTense @[12‥14) {
+                pu: Cmavo @[12‥14) "pu",
+              },
             ],
             properties: [
-              Cmavo @[15‥19) "mo'u",
+              ZahoIntervalPropertyTense @[15‥19) {
+                zaho: Cmavo @[15‥19) "mo'u",
+              },
             ],
           },
           inner_selbri: ProBridiTanruUnit @[20‥50) {
@@ -97,7 +103,9 @@ Text @[1‥76) {
             leading_terms: [
               TaggedSumtiTerm @[53‥58) {
                 tense_modal: [
-                  Cmavo @[53‥55) "ca",
+                  PuTimeOffsetTense @[53‥55) {
+                    pu: Cmavo @[53‥55) "ca",
+                  },
                 ],
                 sumti: Cmavo @[56‥58) "ma",
               },
@@ -105,7 +113,9 @@ Text @[1‥76) {
             ],
             bridi_tail: TaggedSelbri @[62‥71) {
               tense_modal: [
-                Cmavo @[62‥66) "co'a",
+                ZahoIntervalPropertyTense @[62‥66) {
+                  zaho: Cmavo @[62‥66) "co'a",
+                },
               ],
               inner_selbri: Cmavo @[67‥71) "go'i",
             },

@@ -39,7 +39,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥37) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥37) {
     leading_terms: [
@@ -48,7 +50,9 @@ Text @[0‥37) {
         tail: DescriptionTail @[5‥31) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[5‥31) {
-            quantifier: Cmavo @[5‥9) "so'i",
+            quantifier: NumberWords @[5‥9) {
+              first_number: Cmavo @[5‥9) "so'i",
+            },
             selbri: Gismu @[10‥15) "prénu",
             relative_clauses: RestrictiveBridiRelativeClause @[16‥31) {
               poi: Cmavo @[16‥19) "poĭ",
@@ -56,7 +60,9 @@ Text @[0‥37) {
                 na: Cmavo @[20‥22) "na",
                 inner_selbri: TaggedSelbri @[23‥31) {
                   tense_modal: [
-                    Cmavo @[23‥25) "pu",
+                    PuTimeOffsetTense @[23‥25) {
+                      pu: Cmavo @[23‥25) "pu",
+                    },
                   ],
                   inner_selbri: Gismu @[26‥31) "spúda",
                 },
@@ -68,7 +74,9 @@ Text @[0‥37) {
     ],
     bridi_tail: TaggedSelbri @[32‥37) {
       tense_modal: [
-        Cmavo @[32‥34) "ba",
+        PuTimeOffsetTense @[32‥34) {
+          pu: Cmavo @[32‥34) "ba",
+        },
       ],
       inner_selbri: Cmavo @[35‥37) "mo",
     },

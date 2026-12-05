@@ -45,7 +45,9 @@ TermsFragment @[0‥56) {
     Cmavo @[0‥2) "mi",
     free_modifiers: [
       VocativeFreeModifier @[3‥13) {
-        vocative_markers: Cmavo @[3‥7) "mu'o",
+        vocative_markers: CoiVocativeMarkerWords @[3‥7) {
+          first_coi: Cmavo @[3‥7) "mu'o",
+        },
         sumti: Gismu @[8‥13) "císka",
       },
     ],
@@ -72,7 +74,9 @@ TermsFragment @[0‥56) {
                   association_marker: Cmavo @[38‥40) "pe",
                   sumti: NonabsTaggedSumtiTerm @[41‥56) {
                     tense_modal: [
-                      Cmavo @[41‥43) "ca",
+                      PuTimeOffsetTense @[41‥43) {
+                        pu: Cmavo @[41‥43) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[44‥56) {
                       description: Cmavo @[44‥46) "le",

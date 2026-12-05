@@ -32,7 +32,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 QuantifiedSumti @[0‥11) {
-  quantifier: Cmavo @[0‥2) "no",
+  quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "no",
+  },
   inner_sumti: WithIndicator @[2‥11) {
     Cmavo @[2‥4) "da",
     indicator: Cmavo @[6‥8) "ŭe",

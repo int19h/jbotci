@@ -55,7 +55,9 @@ brackets = "(.a'o [do {([pu {(se ju) ([ba {(ro roĭ) ca'o}] [fe'e {su'o roĭ}])}
 tree = """
 Text @[1‥79) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥79) {
     leading_terms: [
@@ -65,7 +67,9 @@ Text @[1‥79) {
       selbri: TaggedSelbri @[8‥48) {
         tense_modal: ConnectedTenseModal @[8‥42) {
           first: [
-            Cmavo @[8‥10) "pu",
+            PuTimeOffsetTense @[8‥10) {
+              pu: Cmavo @[8‥10) "pu",
+            },
           ],
           continuations: [
             ConnectedTenseModalContinuation @[11‥42) {
@@ -76,20 +80,28 @@ Text @[1‥79) {
               tense_modal: TimeThenSpaceCahaTense @[16‥42) {
                 time: TimeTenseWithOffset @[16‥29) {
                   offsets: [
-                    Cmavo @[16‥18) "ba",
+                    PuTimeOffsetTense @[16‥18) {
+                      pu: Cmavo @[16‥18) "ba",
+                    },
                   ],
                   properties: [
                     NumberedIntervalPropertyTense @[19‥24) {
-                      number: Cmavo @[19‥21) "ro",
+                      number: NumberWords @[19‥21) {
+                        first_number: Cmavo @[19‥21) "ro",
+                      },
                       roi: Cmavo @[21‥24) "roĭ",
                     },
-                    Cmavo @[25‥29) "ca'o",
+                    ZahoIntervalPropertyTense @[25‥29) {
+                      zaho: Cmavo @[25‥29) "ca'o",
+                    },
                   ],
                 },
                 space: FeheIntervalPropertyTense @[30‥42) {
                   fehe: Cmavo @[30‥34) "fe'e",
                   property: NumberedIntervalPropertyTense @[35‥42) {
-                    number: Cmavo @[35‥39) "su'o",
+                    number: NumberWords @[35‥39) {
+                      first_number: Cmavo @[35‥39) "su'o",
+                    },
                     roi: Cmavo @[39‥42) "roĭ",
                   },
                 },

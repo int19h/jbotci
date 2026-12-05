@@ -81,11 +81,15 @@ ParagraphStatementSequence @[0‥57) {
           selbri: TaggedSelbri @[37‥54) {
             tense_modal: TimeTenseWithOffset @[37‥48) {
               offsets: [
-                Cmavo @[37‥39) "pu",
+                PuTimeOffsetTense @[37‥39) {
+                  pu: Cmavo @[37‥39) "pu",
+                },
               ],
-              zeha: WithIndicator @[40‥48) {
-                Cmavo @[40‥44) "ze'u",
-                indicator: Cmavo @[45‥48) "i'u",
+              zeha: ZehaTimeIntervalTense @[40‥48) {
+                zeha: WithIndicator @[40‥48) {
+                  Cmavo @[40‥44) "ze'u",
+                  indicator: Cmavo @[45‥48) "i'u",
+                },
               },
             },
             inner_selbri: Gismu @[49‥54) "zúkte",

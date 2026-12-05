@@ -38,15 +38,21 @@ tree = """
 Text @[0‥28) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
       sumti: QuantifiedSumti @[4‥8) {
-        quantifier: Cmavo @[4‥6) "ro",
+        quantifier: NumberWords @[4‥6) {
+          first_number: Cmavo @[4‥6) "ro",
+        },
         inner_sumti: Cmavo @[6‥8) "do",
       },
     },
   ],
   leading_i_statements: [
-    Cmavo @[10‥11) "i",
+    LeadingIStatement @[10‥11) {
+      i: Cmavo @[10‥11) "i",
+    },
   ],
   BridiWithLeadingTerms @[12‥28) {
     leading_terms: [
@@ -55,10 +61,14 @@ Text @[0‥28) {
     bridi_tail: TaggedSelbri @[15‥28) {
       tense_modal: TimeTenseWithOffset @[15‥22) {
         offsets: [
-          Cmavo @[15‥17) "ca",
+          PuTimeOffsetTense @[15‥17) {
+            pu: Cmavo @[15‥17) "ca",
+          },
         ],
         properties: [
-          Cmavo @[18‥22) "co'a",
+          ZahoIntervalPropertyTense @[18‥22) {
+            zaho: Cmavo @[18‥22) "co'a",
+          },
         ],
       },
       inner_selbri: Gismu @[23‥28) "cíkna",

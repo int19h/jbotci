@@ -76,7 +76,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥230) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥230) {
     lu: Cmavo @[3‥5) "lu",
@@ -84,7 +86,9 @@ Text @[1‥230) {
       TermsFragment @[6‥142) {
         TaggedSumtiTerm @[6‥133) {
           tense_modal: [
-            Cmavo @[6‥8) "ca",
+            PuTimeOffsetTense @[6‥8) {
+              pu: Cmavo @[6‥8) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[9‥133) {
             description: Cmavo @[9‥11) "le",
@@ -120,7 +124,9 @@ Text @[1‥230) {
                                       subbridi: AfterthoughtBridiTail @[53‥105) {
                                         TaggedSelbri @[53‥67) {
                                           tense_modal: [
-                                            Cmavo @[53‥55) "ca",
+                                            PuTimeOffsetTense @[53‥55) {
+                                              pu: Cmavo @[53‥55) "ca",
+                                            },
                                           ],
                                           inner_selbri: TanruSelbri @[56‥67) {
                                             first_selbri: Gismu @[56‥61) "súrla",
@@ -139,7 +145,9 @@ Text @[1‥230) {
                                               tahe: Cmavo @[78‥82) "ru'i",
                                               nai: Cmavo @[82‥85) "naĭ",
                                             },
-                                            Cmavo @[86‥90) "za'o",
+                                            ZahoIntervalPropertyTense @[86‥90) {
+                                              zaho: Cmavo @[86‥90) "za'o",
+                                            },
                                           ],
                                           inner_selbri: TanruSelbri @[91‥105) {
                                             first_selbri: Gismu @[91‥96) "mílxe",
@@ -157,7 +165,9 @@ Text @[1‥230) {
                             cu: Cmavo @[106‥108) "cu",
                             selbri: TaggedSelbri @[109‥119) {
                               tense_modal: [
-                                Cmavo @[109‥113) "di'a",
+                                ZahoIntervalPropertyTense @[109‥113) {
+                                  zaho: Cmavo @[109‥113) "di'a",
+                                },
                               ],
                               inner_selbri: Gismu @[114‥119) "cúsku",
                             },

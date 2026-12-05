@@ -46,7 +46,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥61) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BoStatementConnection @[2‥61) {
     leading_statement: BridiWithLeadingTerms @[2‥39) {
@@ -85,13 +87,17 @@ Text @[0‥61) {
     },
     connective: StandardBoStatementConnective @[40‥47) {
       i: Cmavo @[40‥41) "i",
-      stag: Cmavo @[41‥45) "ki'u",
+      stag: BareModalTense @[41‥45) {
+        bai: Cmavo @[41‥45) "ki'u",
+      },
       bo: Cmavo @[45‥47) "bo",
     },
     trailing_statement: BridiWithLeadingTerms @[48‥61) {
       leading_terms: [
         QuantifiedSumti @[48‥52) {
-          quantifier: Cmavo @[48‥50) "no",
+          quantifier: NumberWords @[48‥50) {
+            first_number: Cmavo @[48‥50) "no",
+          },
           inner_sumti: Cmavo @[50‥52) "da",
         },
       ],

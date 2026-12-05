@@ -36,9 +36,11 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cm
 tree = """
 Text @[0‥25) {
   leading_i_statements: [
-    WithIndicator @[0‥4) {
-      Cmavo @[0‥1) "i",
-      indicator: Cmavo @[2‥4) "xu",
+    LeadingIStatement @[0‥4) {
+      i: WithIndicator @[0‥4) {
+        Cmavo @[0‥1) "i",
+        indicator: Cmavo @[2‥4) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[5‥25) {
@@ -53,7 +55,9 @@ Text @[0‥25) {
     ],
     bridi_tail: TaggedSelbri @[14‥25) {
       tense_modal: [
-        Cmavo @[14‥16) "ba",
+        PuTimeOffsetTense @[14‥16) {
+          pu: Cmavo @[14‥16) "ba",
+        },
       ],
       inner_selbri: TanruUnitAtom @[17‥25) {
         conversions: [

@@ -32,12 +32,16 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 TermsFragment @[0‥7) {
   NumberedIntervalPropertyTense @[0‥5) {
-    number: Cmavo @[0‥2) "no",
+    number: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "no",
+    },
     roi: Cmavo @[2‥5) "roĭ",
   },
   TaggedSumtiTerm @[5‥7) {
     tense_modal: [
-      Cmavo @[5‥7) "pu",
+      PuTimeOffsetTense @[5‥7) {
+        pu: Cmavo @[5‥7) "pu",
+      },
     ],
     sumti: TaggedElidedSumti {},
   },

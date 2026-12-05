@@ -32,11 +32,15 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"so","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 ParagraphStatementSequence @[0‥7) {
   QuantifiedSumti @[0‥5) {
-    quantifier: Cmavo @[0‥2) "so",
+    quantifier: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "so",
+    },
     inner_sumti: Cmavo @[3‥5) "do",
   },
   following: [
-    Cmavo @[6‥7) "í",
+    ParagraphStatement @[6‥7) {
+      i: Cmavo @[6‥7) "í",
+    },
   ],
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"QuantifiedSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"so\",\"span\":[0,2]}}}}}}},\"inner_sumti\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[3,5]}}}}}}}}}}}}}}]}}},\"following\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"í\",\"span\":[6,7]}}}}}]}}}}"

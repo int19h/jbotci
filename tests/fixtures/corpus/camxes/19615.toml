@@ -40,15 +40,19 @@ Text @[0‥42) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥11) "palomer",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥11) {
+        names: [
+          Cmevla @[4‥11) "palomer",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[13‥42) {
     leading_terms: [
       TaggedSumtiTerm @[13‥20) {
-        tense_modal: Cmavo @[13‥17) "mu'i",
+        tense_modal: ModalTense @[13‥17) {
+          bai: Cmavo @[13‥17) "mu'i",
+        },
         sumti: Cmavo @[18‥20) "ma",
       },
       Cmavo @[21‥23) "do",

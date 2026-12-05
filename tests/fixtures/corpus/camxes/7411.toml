@@ -42,7 +42,9 @@ ParagraphStatementSequence @[0‥28) {
     bridi_tail: WordTanruUnit @[3‥13) {
       Gismu @[3‥8) "clíva",
       free_modifiers: [
-        Cmavo @[9‥13) "co'o",
+        CoiVocativeMarkerWords @[9‥13) {
+          first_coi: Cmavo @[9‥13) "co'o",
+        },
       ],
     },
   },
@@ -55,7 +57,9 @@ ParagraphStatementSequence @[0‥28) {
         ],
         bridi_tail: TaggedSelbri @[20‥28) {
           tense_modal: [
-            Cmavo @[20‥22) "ba",
+            PuTimeOffsetTense @[20‥22) {
+              pu: Cmavo @[20‥22) "ba",
+            },
           ],
           inner_selbri: Gismu @[23‥28) "xrúti",
         },

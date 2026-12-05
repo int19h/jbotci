@@ -40,12 +40,14 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥45) {
   leading_i_statements: [
-    WithIndicator @[0‥9) {
-      WithIndicator @[0‥6) {
-        Cmavo @[0‥1) "i",
-        indicator: Cmavo @[2‥6) "pe'i",
+    LeadingIStatement @[0‥9) {
+      i: WithIndicator @[0‥9) {
+        WithIndicator @[0‥6) {
+          Cmavo @[0‥1) "i",
+          indicator: Cmavo @[2‥6) "pe'i",
+        },
+        indicator: Cmavo @[6‥9) "peĭ",
       },
-      indicator: Cmavo @[6‥9) "peĭ",
     },
   ],
   BridiWithLeadingTerms @[10‥45) {
@@ -70,7 +72,9 @@ Text @[0‥45) {
                 selbri: Gismu @[32‥37) "pénmi",
                 terms: [
                   QuantifiedSumti @[38‥45) {
-                    quantifier: Cmavo @[38‥42) "so'i",
+                    quantifier: NumberWords @[38‥42) {
+                      first_number: Cmavo @[38‥42) "so'i",
+                    },
                     inner_sumti: Cmavo @[43‥45) "da",
                   },
                 ],

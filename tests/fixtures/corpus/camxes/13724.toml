@@ -38,5 +38,53 @@ tree = """
 json = '[{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[0,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"pa","span":[3,5]}}},{"PlainWord":{"Cmavo":{"phonemes":"roĭ","span":[5,8]}}},{"PlainWord":{"Gismu":{"phonemes":"sénva","span":[9,14]}}},{"PlainWord":{"Cmavo":{"phonemes":"baŭ","span":[15,18]}}},{"PlainWord":{"Cmavo":{"phonemes":"la","span":[19,21]}}},{"PlainWord":{"Cmevla":{"phonemes":"lojban","span":[22,28]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[31,32]}}},{"PlainWord":{"Cmavo":{"phonemes":"je","span":[32,34]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[35,37]}}},{"PlainWord":{"Cmavo":{"phonemes":"na","span":[38,40]}}},{"PlainWord":{"Gismu":{"phonemes":"mórji","span":[41,46]}}}]'
 
 [expectations.output.gentufa]
-tree = "IStatementConnection @[0‥46) {\n  leading_statement: BridiWithLeadingTerms @[0‥28) {\n    leading_terms: [\n      Cmavo @[0‥2) \"mi\",\n    ],\n    bridi_tail: SelbriSimpleBridiTail @[3‥28) {\n      selbri: TaggedSelbri @[3‥14) {\n        tense_modal: [\n          NumberedIntervalPropertyTense @[3‥8) {\n            number: Cmavo @[3‥5) \"pa\",\n            roi: Cmavo @[5‥8) \"roĭ\",\n          },\n        ],\n        inner_selbri: Gismu @[9‥14) \"sénva\",\n      },\n      terms: [\n        TaggedSumtiTerm @[15‥28) {\n          tense_modal: Cmavo @[15‥18) \"baŭ\",\n          sumti: NameSumti @[19‥28) {\n            la: Cmavo @[19‥21) \"la\",\n            names: [\n              Cmevla @[22‥28) \"lojban\",\n            ],\n          },\n        },\n      ],\n    },\n  },\n  continuations: [\n    StatementJoin @[31‥46) {\n      i: Cmavo @[31‥32) \"i\",\n      connective: Cmavo @[32‥34) \"je\",\n      trailing_statement: BridiWithLeadingTerms @[35‥46) {\n        leading_terms: [\n          Cmavo @[35‥37) \"mi\",\n        ],\n        bridi_tail: NegatedSelbri @[38‥46) {\n          na: Cmavo @[38‥40) \"na\",\n          inner_selbri: Gismu @[41‥46) \"mórji\",\n        },\n      },\n    },\n  ],\n}"
+tree = """
+IStatementConnection @[0‥46) {
+  leading_statement: BridiWithLeadingTerms @[0‥28) {
+    leading_terms: [
+      Cmavo @[0‥2) "mi",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[3‥28) {
+      selbri: TaggedSelbri @[3‥14) {
+        tense_modal: [
+          NumberedIntervalPropertyTense @[3‥8) {
+            number: NumberWords @[3‥5) {
+              first_number: Cmavo @[3‥5) "pa",
+            },
+            roi: Cmavo @[5‥8) "roĭ",
+          },
+        ],
+        inner_selbri: Gismu @[9‥14) "sénva",
+      },
+      terms: [
+        TaggedSumtiTerm @[15‥28) {
+          tense_modal: ModalTense @[15‥18) {
+            bai: Cmavo @[15‥18) "baŭ",
+          },
+          sumti: NameSumti @[19‥28) {
+            la: Cmavo @[19‥21) "la",
+            names: [
+              Cmevla @[22‥28) "lojban",
+            ],
+          },
+        },
+      ],
+    },
+  },
+  continuations: [
+    StatementJoin @[31‥46) {
+      i: Cmavo @[31‥32) "i",
+      connective: Cmavo @[32‥34) "je",
+      trailing_statement: BridiWithLeadingTerms @[35‥46) {
+        leading_terms: [
+          Cmavo @[35‥37) "mi",
+        ],
+        bridi_tail: NegatedSelbri @[38‥46) {
+          na: Cmavo @[38‥40) "na",
+          inner_selbri: Gismu @[41‥46) "mórji",
+        },
+      },
+    },
+  ],
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"IStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithProperties\":{\"properties\":[{\"NumberedIntervalPropertyTense\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pa\",\"span\":[3,5]}}}}},\"roi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"roĭ\",\"span\":[5,8]}}}}}}]}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"sénva\",\"span\":[9,14]}}}}}}}}}}}}}}}}},\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"baŭ\",\"span\":[15,18]}}}}}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[19,21]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"lojban\",\"span\":[22,28]}}}}]}}}}}}}}}}}}]}}}}}}}}},\"continuations\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[31,32]}}}},\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[32,34]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[35,37]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"NegatedSelbri\":{\"na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[38,40]}}}},\"inner_selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"mórji\",\"span\":[41,46]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

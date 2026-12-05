@@ -48,12 +48,16 @@ BridiWithLeadingTerms @[0‥34) {
     },
     terms: [
       QuantifiedSumti @[15‥22) {
-        quantifier: Cmavo @[15‥19) "za'u",
+        quantifier: NumberWords @[15‥19) {
+          first_number: Cmavo @[15‥19) "za'u",
+        },
         inner_sumti: Cmavo @[20‥22) "da",
       },
       TaggedSumtiTerm @[23‥34) {
         tense_modal: [
-          Cmavo @[23‥25) "ca",
+          PuTimeOffsetTense @[23‥25) {
+            pu: Cmavo @[23‥25) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[26‥34) {
           description: Cmavo @[26‥28) "le",

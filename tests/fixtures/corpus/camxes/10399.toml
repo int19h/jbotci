@@ -62,9 +62,11 @@ Text @[0‥120) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[9‥120) {
@@ -157,7 +159,9 @@ Text @[0‥120) {
                           },
                         },
                         TaggedSumtiTerm @[107‥120) {
-                          tense_modal: Cmavo @[107‥110) "baŭ",
+                          tense_modal: ModalTense @[107‥110) {
+                            bai: Cmavo @[107‥110) "baŭ",
+                          },
                           sumti: NameSumti @[111‥120) {
                             la: Cmavo @[111‥113) "la",
                             names: [

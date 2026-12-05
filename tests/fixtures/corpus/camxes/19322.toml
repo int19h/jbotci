@@ -36,7 +36,9 @@ tree = """
 BridiWithLeadingTerms @[0‥22) {
   leading_terms: [
     QuantifiedSumti @[0‥4) {
-      quantifier: Cmavo @[0‥2) "no",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "no",
+      },
       inner_sumti: Cmavo @[2‥4) "da",
     },
   ],
@@ -45,7 +47,9 @@ BridiWithLeadingTerms @[0‥22) {
     terms: [
       TaggedSumtiTerm @[11‥22) {
         tense_modal: [
-          Cmavo @[11‥15) "ni'a",
+          FahaSpaceOffsetTense @[11‥15) {
+            faha: Cmavo @[11‥15) "ni'a",
+          },
         ],
         sumti: NameSumti @[16‥22) {
           la: Cmavo @[16‥18) "la",

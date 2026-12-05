@@ -31,10 +31,14 @@ WordTanruUnit @[1‥17) {
   Gismu @[1‥6) "tsáli",
   free_modifiers: [
     VocativeFreeModifier @[8‥17) {
-      vocative_markers: Cmavo @[8‥11) "coĭ",
-      sumti: [
-        Cmevla @[12‥17) "robin",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[8‥11) {
+        first_coi: Cmavo @[8‥11) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[12‥17) {
+        names: [
+          Cmevla @[12‥17) "robin",
+        ],
+      },
     },
   ],
 }"""

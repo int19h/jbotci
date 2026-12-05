@@ -29,7 +29,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"de'i","span":[8,12]}}}]"""
 [expectations.output.gentufa]
 tree = """
 TaggedSumtiTerm @[8‥12) {
-  tense_modal: Cmavo @[8‥12) "de'i",
+  tense_modal: ModalTense @[8‥12) {
+    bai: Cmavo @[8‥12) "de'i",
+  },
   sumti: TaggedElidedSumti {},
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"de'i\",\"span\":[8,12]}}}}}}}},\"sumti\":{}}}]}}}}}}}"

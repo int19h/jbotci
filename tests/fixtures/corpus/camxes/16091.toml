@@ -41,12 +41,14 @@ Text @[0‥41) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥12) {
-          Cmevla @[4‥9) "robin",
-          indicator: Cmavo @[10‥12) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥12) {
+        names: [
+          WithIndicator @[4‥12) {
+            Cmevla @[4‥9) "robin",
+            indicator: Cmavo @[10‥12) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[13‥41) {
@@ -56,7 +58,9 @@ Text @[0‥41) {
     bridi_tail: SelbriSimpleBridiTail @[16‥41) {
       selbri: TaggedSelbri @[16‥29) {
         tense_modal: [
-          Cmavo @[16‥20) "ca'o",
+          ZahoIntervalPropertyTense @[16‥20) {
+            zaho: Cmavo @[16‥20) "ca'o",
+          },
         ],
         inner_selbri: TanruUnitAtom @[21‥29) {
           conversions: [

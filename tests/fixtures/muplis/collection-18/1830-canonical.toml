@@ -73,12 +73,16 @@ Text @[0‥53) {
           prenex_terms: [
             TaggedSumtiTerm @[24‥29) {
               tense_modal: [
-                Cmavo @[24‥26) "pu",
+                PuTimeOffsetTense @[24‥26) {
+                  pu: Cmavo @[24‥26) "pu",
+                },
               ],
               sumti: Cmavo @[27‥29) "ku",
             },
             TaggedSumtiTerm @[30‥36) {
-              tense_modal: Cmavo @[30‥33) "gaŭ",
+              tense_modal: ModalTense @[30‥33) {
+                bai: Cmavo @[30‥33) "gaŭ",
+              },
               sumti: Cmavo @[34‥36) "mi",
             },
           ],

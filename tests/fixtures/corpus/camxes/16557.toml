@@ -48,7 +48,9 @@ BridiWithLeadingTerms @[0‥59) {
   bridi_tail: SelbriSimpleBridiTail @[3‥59) {
     selbri: TaggedSelbri @[3‥13) {
       tense_modal: [
-        Cmavo @[3‥7) "ba'o",
+        ZahoIntervalPropertyTense @[3‥7) {
+          zaho: Cmavo @[3‥7) "ba'o",
+        },
       ],
       inner_selbri: Gismu @[8‥13) "mrílu",
     },
@@ -59,7 +61,9 @@ BridiWithLeadingTerms @[0‥59) {
           leading_tail_elements: Cmavo @[17‥19) "mi",
           tail: LinkedTanruUnit @[20‥49) {
             base: OrdinalTanruUnit @[20‥25) {
-              number: Cmavo @[20‥22) "pa",
+              number: NumberWords @[20‥22) {
+                first_number: Cmavo @[20‥22) "pa",
+              },
               moi: Cmavo @[22‥25) "moĭ",
             },
             linkargs: Linkargs @[26‥49) {

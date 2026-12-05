@@ -61,7 +61,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥118) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥118) {
     BridiWithLeadingTerms @[3‥33) {
@@ -119,7 +121,9 @@ Text @[1‥118) {
                     subbridi: BridiWithLeadingTerms @[58‥118) {
                       leading_terms: [
                         QuantifiedSumti @[58‥62) {
-                          quantifier: Cmavo @[58‥60) "no",
+                          quantifier: NumberWords @[58‥60) {
+                            first_number: Cmavo @[58‥60) "no",
+                          },
                           inner_sumti: Cmavo @[60‥62) "da",
                         },
                       ],
@@ -142,7 +146,9 @@ Text @[1‥118) {
                                   terms: [
                                     TaggedSumtiTerm @[87‥118) {
                                       tense_modal: [
-                                        Cmavo @[87‥89) "pu",
+                                        PuTimeOffsetTense @[87‥89) {
+                                          pu: Cmavo @[87‥89) "pu",
+                                        },
                                       ],
                                       sumti: DescriptorWithGadriSumti @[90‥118) {
                                         description: Cmavo @[90‥92) "le",
@@ -163,7 +169,9 @@ Text @[1‥118) {
                                               cu: Cmavo @[105‥107) "cu",
                                               bridi_tail: TaggedSelbri @[108‥118) {
                                                 tense_modal: [
-                                                  Cmavo @[108‥112) "mo'u",
+                                                  ZahoIntervalPropertyTense @[108‥112) {
+                                                    zaho: Cmavo @[108‥112) "mo'u",
+                                                  },
                                                 ],
                                                 inner_selbri: Gismu @[113‥118) "távla",
                                               },

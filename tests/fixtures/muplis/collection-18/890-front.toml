@@ -41,7 +41,9 @@ brackets = "(.a'o [mi {xábju ([lo {bárda zdáni}] [de'i da])}])"
 tree = """
 Text @[1‥36) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥36) {
     leading_terms: [
@@ -63,7 +65,9 @@ Text @[1‥36) {
           },
         },
         TaggedSumtiTerm @[29‥36) {
-          tense_modal: Cmavo @[29‥33) "de'i",
+          tense_modal: ModalTense @[29‥33) {
+            bai: Cmavo @[29‥33) "de'i",
+          },
           sumti: Cmavo @[34‥36) "da",
         },
       ],

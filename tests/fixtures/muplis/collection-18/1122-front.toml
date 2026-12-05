@@ -45,10 +45,14 @@ TermsFragment @[0‥38) {
     lu: Cmavo @[0‥2) "lu",
     free_modifiers: [
       VocativeFreeModifier @[3‥11) {
-        vocative_markers: Cmavo @[3‥6) "coĭ",
-        sumti: [
-          Cmevla @[7‥11) "djan",
-        ],
+        vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+          first_coi: Cmavo @[3‥6) "coĭ",
+        },
+        sumti: CmevlaVocativeSumti @[7‥11) {
+          names: [
+            Cmevla @[7‥11) "djan",
+          ],
+        },
       },
     ],
     text: Text {},
@@ -62,9 +66,11 @@ TermsFragment @[0‥38) {
           first_coi: Cmavo @[20‥24) "mi'e",
           first_nai: Cmavo @[25‥28) "naĭ",
         },
-        sumti: [
-          Cmevla @[29‥33) "djan",
-        ],
+        sumti: CmevlaVocativeSumti @[29‥33) {
+          names: [
+            Cmevla @[29‥33) "djan",
+          ],
+        },
       },
     ],
     text: Text {},

@@ -57,7 +57,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥98) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥98) {
     leading_terms: [
@@ -82,7 +84,9 @@ Text @[1‥98) {
         selbri: TaggedSelbri @[18‥32) {
           tense_modal: MohiSpaceOffsetTense @[18‥26) {
             mohi: Cmavo @[18‥22) "mo'i",
-            offset: Cmavo @[22‥26) "ne'i",
+            offset: FahaSpaceOffsetTense @[22‥26) {
+              faha: Cmavo @[22‥26) "ne'i",
+            },
           },
           inner_selbri: Gismu @[27‥32) "jérsi",
         },
@@ -95,7 +99,9 @@ Text @[1‥98) {
         selbri: TaggedSelbri @[41‥52) {
           tense_modal: [
             NumberedIntervalPropertyTense @[41‥46) {
-              number: Cmavo @[41‥43) "no",
+              number: NumberWords @[41‥43) {
+                first_number: Cmavo @[41‥43) "no",
+              },
               roi: Cmavo @[43‥46) "roĭ",
             },
           ],
@@ -111,7 +117,9 @@ Text @[1‥98) {
                 subbridi: BridiWithLeadingTerms @[61‥98) {
                   leading_terms: [
                     TaggedSumtiTerm @[61‥76) {
-                      tense_modal: Cmavo @[61‥65) "ta'i",
+                      tense_modal: ModalTense @[61‥65) {
+                        bai: Cmavo @[61‥65) "ta'i",
+                      },
                       sumti: WithIndicator @[66‥76) {
                         Emphasized @[66‥73) {
                           bahe: Cmavo @[66‥70) "ba'e",
@@ -128,11 +136,15 @@ Text @[1‥98) {
                   bridi_tail: TaggedSelbri @[81‥98) {
                     tense_modal: TimeTenseWithOffset @[81‥92) {
                       offsets: [
-                        Cmavo @[81‥83) "ba",
+                        PuTimeOffsetTense @[81‥83) {
+                          pu: Cmavo @[81‥83) "ba",
+                        },
                       ],
                       properties: [
                         NumberedIntervalPropertyTense @[84‥92) {
-                          number: Cmavo @[84‥88) "za'u",
+                          number: NumberWords @[84‥88) {
+                            first_number: Cmavo @[84‥88) "za'u",
+                          },
                           roi: Cmavo @[88‥92) "re'u",
                         },
                       ],

@@ -72,7 +72,9 @@ BridiWithLeadingTerms @[0‥66) {
         },
       },
       TaggedSumtiTerm @[29‥66) {
-        tense_modal: Cmavo @[29‥33) "mu'i",
+        tense_modal: ModalTense @[29‥33) {
+          bai: Cmavo @[29‥33) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[34‥66) {
           description: Cmavo @[34‥36) "le",
           tail: DescriptionTail @[36‥66) {
@@ -97,7 +99,9 @@ BridiWithLeadingTerms @[0‥66) {
                           nu: Cmavo @[55‥57) "nu",
                           subbridi: TaggedSelbri @[58‥66) {
                             tense_modal: [
-                              Cmavo @[58‥60) "ca",
+                              PuTimeOffsetTense @[58‥60) {
+                                pu: Cmavo @[58‥60) "ca",
+                              },
                             ],
                             inner_selbri: Gismu @[61‥66) "pénsi",
                           },

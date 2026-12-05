@@ -41,7 +41,9 @@ tree = """
 BridiWithLeadingTerms @[0‥31) {
   leading_terms: [
     DescriptorWithoutGadriSumti @[0‥14) {
-      quantifier: Cmavo @[0‥2) "xo",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "xo",
+      },
       TanruSelbri @[3‥14) {
         first_selbri: Gismu @[3‥8) "nóbli",
         additional_selbri: [
@@ -58,7 +60,9 @@ BridiWithLeadingTerms @[0‥31) {
     },
     terms: [
       TaggedSumtiTerm @[27‥31) {
-        tense_modal: Cmavo @[27‥31) "ze'e",
+        tense_modal: ZehaTimeIntervalTense @[27‥31) {
+          zeha: Cmavo @[27‥31) "ze'e",
+        },
         sumti: TaggedElidedSumti {},
       },
     ],

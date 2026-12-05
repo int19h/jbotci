@@ -60,7 +60,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥128) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥128) {
     BridiWithLeadingTerms @[3‥23) {
@@ -98,7 +100,9 @@ Text @[1‥128) {
               fa: Cmavo @[44‥46) "fi",
               sumti: SimpleSumti @[47‥72) {
                 base_sumti: QuantifiedSumti @[47‥52) {
-                  quantifier: Cmavo @[47‥49) "ro",
+                  quantifier: NumberWords @[47‥49) {
+                    first_number: Cmavo @[47‥49) "ro",
+                  },
                   inner_sumti: Cmavo @[50‥52) "da",
                 },
                 relative_clauses: RestrictiveBridiRelativeClause @[53‥72) {
@@ -138,7 +142,9 @@ Text @[1‥128) {
             Cmavo @[89‥91) "do",
             free_modifiers: [
               VocativeFreeModifier @[92‥105) {
-                vocative_markers: Cmavo @[92‥96) "mu'o",
+                vocative_markers: CoiVocativeMarkerWords @[92‥96) {
+                  first_coi: Cmavo @[92‥96) "mu'o",
+                },
                 sumti: TanruUnitAtom @[97‥105) {
                   conversions: [
                     Cmavo @[97‥99) "se",
@@ -158,7 +164,9 @@ Text @[1‥128) {
         BridiWithLeadingTerms @[112‥128) {
           leading_terms: [
             TaggedSumtiTerm @[112‥119) {
-              tense_modal: Cmavo @[112‥116) "ta'i",
+              tense_modal: ModalTense @[112‥116) {
+                bai: Cmavo @[112‥116) "ta'i",
+              },
               sumti: Cmavo @[117‥119) "ma",
             },
             Cmavo @[120‥122) "do",

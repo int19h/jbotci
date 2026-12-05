@@ -40,7 +40,9 @@ brackets = "(.i [{leĭ (za'u da)} {djíca (la'e do'i)}])"
 tree = """
 Text @[1‥30) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥30) {
     leading_terms: [
@@ -49,7 +51,9 @@ Text @[1‥30) {
         tail: DescriptionTail @[7‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[7‥14) {
-            quantifier: Cmavo @[7‥11) "za'u",
+            quantifier: NumberWords @[7‥11) {
+              first_number: Cmavo @[7‥11) "za'u",
+            },
             sumti: Cmavo @[12‥14) "da",
           },
         },

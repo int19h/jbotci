@@ -39,7 +39,9 @@ brackets = "(.a'o [do {([ba zi] co'a) kánro}])"
 tree = """
 Text @[1‥23) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥23) {
     leading_terms: [
@@ -54,7 +56,9 @@ Text @[1‥23) {
           },
         ],
         properties: [
-          Cmavo @[13‥17) "co'a",
+          ZahoIntervalPropertyTense @[13‥17) {
+            zaho: Cmavo @[13‥17) "co'a",
+          },
         ],
       },
       inner_selbri: Gismu @[18‥23) "kánro",

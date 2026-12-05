@@ -40,7 +40,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥51) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   SelbriSimpleBridiTail @[2‥51) {
     selbri: Gismu @[2‥7) "pónse",
@@ -64,7 +66,9 @@ Text @[0‥51) {
             relative_clauses: SumtiAssociationRelativeClause @[28‥51) {
               association_marker: Cmavo @[28‥30) "pe",
               sumti: DescriptorWithOuterQuantifierSumti @[31‥51) {
-                outer_quantifier: Cmavo @[31‥32) "ze",
+                outer_quantifier: NumberWords @[31‥32) {
+                  first_number: Cmavo @[31‥32) "ze",
+                },
                 description: Cmavo @[33‥35) "le",
                 tail: DescriptionTail @[36‥51) {
                   leading_tail_elements: LeadingDescriptionTailElements {},

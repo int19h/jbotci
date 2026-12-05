@@ -93,7 +93,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥226) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥226) {
     SelbriSimpleBridiTail @[3‥83) {
@@ -139,7 +141,9 @@ Text @[1‥226) {
                   bridi_tail: SelbriSimpleBridiTail @[52‥83) {
                     selbri: TaggedSelbri @[52‥60) {
                       tense_modal: [
-                        Cmavo @[52‥54) "ca",
+                        PuTimeOffsetTense @[52‥54) {
+                          pu: Cmavo @[52‥54) "ca",
+                        },
                       ],
                       inner_selbri: Gismu @[55‥60) "múlno",
                     },
@@ -186,7 +190,9 @@ Text @[1‥226) {
             SelbriSimpleBridiTail @[90‥111) {
               selbri: TaggedSelbri @[90‥101) {
                 tense_modal: [
-                  Cmavo @[90‥92) "ca",
+                  PuTimeOffsetTense @[90‥92) {
+                    pu: Cmavo @[90‥92) "ca",
+                  },
                 ],
                 inner_selbri: NegatedSelbri @[93‥101) {
                   na: Cmavo @[93‥95) "na",
@@ -259,7 +265,9 @@ Text @[1‥226) {
                           selbri: TaggedSelbri @[176‥190) {
                             tense_modal: [
                               NumberedIntervalPropertyTense @[176‥184) {
-                                number: Cmavo @[176‥180) "za'u",
+                                number: NumberWords @[176‥180) {
+                                  first_number: Cmavo @[176‥180) "za'u",
+                                },
                                 roi: Cmavo @[180‥184) "re'u",
                               },
                             ],

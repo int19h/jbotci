@@ -41,7 +41,9 @@ tree = """
 Text @[0‥43) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -52,7 +54,9 @@ Text @[0‥43) {
         tail: DescriptionTail @[9‥17) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[9‥17) {
-            quantifier: Cmavo @[9‥11) "ro",
+            quantifier: NumberWords @[9‥11) {
+              first_number: Cmavo @[9‥11) "ro",
+            },
             selbri: Gismu @[12‥17) "prénu",
           },
         },
@@ -67,7 +71,9 @@ Text @[0‥43) {
         TextQuote @[27‥43) {
           lu: Cmavo @[27‥29) "lu",
           text: DescriptorWithoutGadriSumti @[30‥38) {
-            quantifier: Cmavo @[30‥32) "ro",
+            quantifier: NumberWords @[30‥32) {
+              first_number: Cmavo @[30‥32) "ro",
+            },
             Gismu @[33‥38) "prénu",
           },
           lihu: Cmavo @[39‥43) "li'u",

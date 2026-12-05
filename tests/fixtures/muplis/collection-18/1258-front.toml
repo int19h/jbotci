@@ -41,7 +41,9 @@ brackets = "(.eĭ [do {(na'o mórji) (fi [ti {voĭ júfra}])}])"
 tree = """
 Text @[0‥32) {
   leading_indicators: [
-    Cmavo @[0‥2) "eĭ",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "eĭ",
+    },
   ],
   BridiWithLeadingTerms @[3‥32) {
     leading_terms: [
@@ -50,7 +52,9 @@ Text @[0‥32) {
     bridi_tail: SelbriSimpleBridiTail @[6‥32) {
       selbri: TaggedSelbri @[6‥16) {
         tense_modal: [
-          Cmavo @[6‥10) "na'o",
+          TaheIntervalPropertyTense @[6‥10) {
+            tahe: Cmavo @[6‥10) "na'o",
+          },
         ],
         inner_selbri: Gismu @[11‥16) "mórji",
       },

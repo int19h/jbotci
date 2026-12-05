@@ -92,13 +92,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥282) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥282) {
     BridiWithLeadingTerms @[3‥215) {
       leading_terms: [
         TaggedSumtiTerm @[3‥17) {
-          tense_modal: Cmavo @[3‥7) "ze'a",
+          tense_modal: ZehaTimeIntervalTense @[3‥7) {
+            zeha: Cmavo @[3‥7) "ze'a",
+          },
           sumti: LaheSumti @[8‥17) {
             lahe: Cmavo @[8‥12) "la'e",
             Cmavo @[13‥17) "di'u",
@@ -117,7 +121,9 @@ Text @[1‥282) {
           selbri: TaggedSelbri @[32‥43) {
             tense_modal: [
               NumberedIntervalPropertyTense @[32‥37) {
-                number: Cmavo @[32‥34) "no",
+                number: NumberWords @[32‥34) {
+                  first_number: Cmavo @[32‥34) "no",
+                },
                 roi: Cmavo @[34‥37) "roĭ",
               },
             ],
@@ -154,7 +160,9 @@ Text @[1‥282) {
           terms: [
             TaggedSumtiTerm @[82‥124) {
               tense_modal: [
-                Cmavo @[82‥84) "ca",
+                PuTimeOffsetTense @[82‥84) {
+                  pu: Cmavo @[82‥84) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[85‥124) {
                 description: Cmavo @[85‥87) "le",
@@ -194,7 +202,9 @@ Text @[1‥282) {
             PlaceTaggedSumtiTerm @[125‥146) {
               fa: Cmavo @[125‥127) "fi",
               sumti: DescriptorWithOuterQuantifierSumti @[128‥146) {
-                outer_quantifier: Cmavo @[128‥130) "pa",
+                outer_quantifier: NumberWords @[128‥130) {
+                  first_number: Cmavo @[128‥130) "pa",
+                },
                 description: Cmavo @[131‥133) "le",
                 tail: DescriptionTail @[134‥146) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
@@ -238,7 +248,9 @@ Text @[1‥282) {
                                         leading_tail_elements: LeadingDescriptionTailElements {},
                                         tail: TanruSelbri @[187‥210) {
                                           first_selbri: OrdinalTanruUnit @[187‥192) {
-                                            number: Cmavo @[187‥189) "ro",
+                                            number: NumberWords @[187‥189) {
+                                              first_number: Cmavo @[187‥189) "ro",
+                                            },
                                             moi: Cmavo @[189‥192) "moĭ",
                                           },
                                           additional_selbri: [
@@ -293,12 +305,16 @@ Text @[1‥282) {
           cu: Cmavo @[229‥231) "cu",
           bridi_tail: SelbriSimpleBridiTail @[232‥282) {
             selbri: TaggedSelbri @[232‥241) {
-              tense_modal: Cmavo @[232‥235) "taĭ",
+              tense_modal: ModalTense @[232‥235) {
+                bai: Cmavo @[232‥235) "taĭ",
+              },
               inner_selbri: Gismu @[236‥241) "désku",
             },
             terms: [
               TaggedSumtiTerm @[242‥282) {
-                tense_modal: Cmavo @[242‥246) "ja'e",
+                tense_modal: ModalTense @[242‥246) {
+                  bai: Cmavo @[242‥246) "ja'e",
+                },
                 sumti: DescriptorWithGadriSumti @[247‥282) {
                   description: Cmavo @[247‥249) "le",
                   tail: DescriptionTail @[250‥282) {
@@ -312,7 +328,9 @@ Text @[1‥282) {
                             tail: DescriptionTail @[256‥264) {
                               leading_tail_elements: LeadingDescriptionTailElements {},
                               tail: QuantifierRelationDescriptionTail @[256‥264) {
-                                quantifier: Cmavo @[256‥258) "re",
+                                quantifier: NumberWords @[256‥258) {
+                                  first_number: Cmavo @[256‥258) "re",
+                                },
                                 selbri: Gismu @[259‥264) "cútci",
                               },
                             },

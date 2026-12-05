@@ -139,7 +139,9 @@ Text @[0‥265) {
         PrenexStatement @[36‥104) {
           prenex_terms: [
             QuantifiedSumti @[36‥41) {
-              quantifier: Cmavo @[36‥38) "ro",
+              quantifier: NumberWords @[36‥38) {
+                first_number: Cmavo @[36‥38) "ro",
+              },
               inner_sumti: Cmavo @[39‥41) "da",
             },
           ],
@@ -206,7 +208,9 @@ Text @[0‥265) {
         PrenexStatement @[117‥205) {
           prenex_terms: [
             QuantifiedSumti @[117‥122) {
-              quantifier: Cmavo @[117‥119) "ro",
+              quantifier: NumberWords @[117‥119) {
+                first_number: Cmavo @[117‥119) "ro",
+              },
               inner_sumti: Cmavo @[120‥122) "da",
             },
           ],
@@ -270,7 +274,9 @@ Text @[0‥265) {
                   },
                 ],
                 bridi_tail: OrdinalTanruUnit @[197‥205) {
-                  number: Cmavo @[197‥201) "za'u",
+                  number: NumberWords @[197‥201) {
+                    first_number: Cmavo @[197‥201) "za'u",
+                  },
                   moi: Cmavo @[202‥205) "meĭ",
                 },
               },
@@ -283,12 +289,16 @@ Text @[0‥265) {
         PrenexStatement @[209‥265) {
           prenex_terms: [
             QuantifiedSumti @[209‥216) {
-              quantifier: Cmavo @[209‥213) "su'o",
+              quantifier: NumberWords @[209‥213) {
+                first_number: Cmavo @[209‥213) "su'o",
+              },
               inner_sumti: Cmavo @[214‥216) "da",
             },
             TaggedSumtiTerm @[217‥222) {
               tense_modal: [
-                Cmavo @[217‥219) "pu",
+                PuTimeOffsetTense @[217‥219) {
+                  pu: Cmavo @[217‥219) "pu",
+                },
               ],
               sumti: Cmavo @[220‥222) "ku",
             },

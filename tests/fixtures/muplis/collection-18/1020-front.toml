@@ -41,7 +41,9 @@ brackets = "(.i [mi {([ca ca'o] tcídu) (fi [pa cúkta])}])"
 tree = """
 Text @[1‥31) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥31) {
     leading_terms: [
@@ -51,10 +53,14 @@ Text @[1‥31) {
       selbri: TaggedSelbri @[6‥19) {
         tense_modal: TimeTenseWithOffset @[6‥13) {
           offsets: [
-            Cmavo @[6‥8) "ca",
+            PuTimeOffsetTense @[6‥8) {
+              pu: Cmavo @[6‥8) "ca",
+            },
           ],
           properties: [
-            Cmavo @[9‥13) "ca'o",
+            ZahoIntervalPropertyTense @[9‥13) {
+              zaho: Cmavo @[9‥13) "ca'o",
+            },
           ],
         },
         inner_selbri: Gismu @[14‥19) "tcídu",
@@ -63,7 +69,9 @@ Text @[1‥31) {
         PlaceTaggedSumtiTerm @[20‥31) {
           fa: Cmavo @[20‥22) "fi",
           sumti: DescriptorWithoutGadriSumti @[23‥31) {
-            quantifier: Cmavo @[23‥25) "pa",
+            quantifier: NumberWords @[23‥25) {
+              first_number: Cmavo @[23‥25) "pa",
+            },
             Gismu @[26‥31) "cúkta",
           },
         },

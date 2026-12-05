@@ -32,7 +32,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"e'a","span":[1,4]}}},{"PlainWord":
 tree = """
 Text @[1‥13) {
   leading_indicators: [
-    Cmavo @[1‥4) "e'a",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "e'a",
+    },
   ],
   TaggedSelbri @[5‥13) {
     tense_modal: Cmavo @[5‥7) "vi",

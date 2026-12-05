@@ -16,12 +16,16 @@ diagnostics = [{ severity = "warning", code = "syntax.warning.cll-prohibited-fre
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥14) {
-  vocative_markers: Cmavo @[0‥3) "coĭ",
+  vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   dohu: Cmavo @[4‥8) "do'u",
   free_modifiers: [
     XiNumberFreeModifier @[9‥14) {
       xi: Cmavo @[9‥11) "xi",
-      expression: Cmavo @[12‥14) "pa",
+      expression: NumberWords @[12‥14) {
+        first_number: Cmavo @[12‥14) "pa",
+      },
     },
   ],
 }"""

@@ -50,12 +50,16 @@ Text @[0‥78) {
     VocativeFreeModifier @[0‥16) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
       sumti: QuantifiedSumti @[4‥16) {
-        quantifier: Cmavo @[4‥6) "ro",
+        quantifier: NumberWords @[4‥6) {
+          first_number: Cmavo @[4‥6) "ro",
+        },
         inner_sumti: ProSumti @[6‥16) {
           Cmavo @[6‥8) "do",
           free_modifiers: [
             VocativeFreeModifier @[9‥16) {
-              vocative_markers: Cmavo @[9‥13) "pe'u",
+              vocative_markers: CoiVocativeMarkerWords @[9‥13) {
+                first_coi: Cmavo @[9‥13) "pe'u",
+              },
               sumti: Cmavo @[14‥16) "ko",
             },
           ],
@@ -68,9 +72,11 @@ Text @[0‥78) {
       selbri: Gismu @[17‥22) "távla",
       terms: [
         TaggedSumtiTerm @[23‥41) {
-          tense_modal: Emphasized @[23‥31) {
-            bahe: Cmavo @[23‥27) "ba'e",
-            Cmavo @[28‥31) "baŭ",
+          tense_modal: ModalTense @[23‥31) {
+            bai: Emphasized @[23‥31) {
+              bahe: Cmavo @[23‥27) "ba'e",
+              Cmavo @[28‥31) "baŭ",
+            },
           },
           sumti: NameSumti @[32‥41) {
             la: Cmavo @[32‥34) "la",

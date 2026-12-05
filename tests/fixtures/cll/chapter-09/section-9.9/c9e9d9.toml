@@ -47,7 +47,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"baĭ","span":[0,3]}}},{"PlainWord"
 brackets = "(baĭ tu'e [{mi (kláma [lo zárci])} {.i (mi [cádzu {lo bísli}])}] tu'u)"
 tree = """
 TextGroupStatement @[0‥52) {
-  tense_modal: Cmavo @[0‥3) "baĭ",
+  tense_modal: ModalTense @[0‥3) {
+    bai: Cmavo @[0‥3) "baĭ",
+  },
   tuhe: Cmavo @[4‥8) "tu'e",
   ParagraphStatementSequence @[9‥47) {
     BridiWithLeadingTerms @[9‥26) {

@@ -42,14 +42,20 @@ brackets = "(.i [{([ga'u re'o] [le júbme]) (pa plíse)} cu zváti])"
 tree = """
 Text @[1‥39) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥39) {
     leading_terms: [
       TaggedSumtiTerm @[3‥21) {
         tense_modal: [
-          Cmavo @[3‥7) "ga'u",
-          Cmavo @[8‥12) "re'o",
+          FahaSpaceOffsetTense @[3‥7) {
+            faha: Cmavo @[3‥7) "ga'u",
+          },
+          FahaSpaceOffsetTense @[8‥12) {
+            faha: Cmavo @[8‥12) "re'o",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[13‥21) {
           description: Cmavo @[13‥15) "le",
@@ -60,7 +66,9 @@ Text @[1‥39) {
         },
       },
       DescriptorWithoutGadriSumti @[22‥30) {
-        quantifier: Cmavo @[22‥24) "pa",
+        quantifier: NumberWords @[22‥24) {
+          first_number: Cmavo @[22‥24) "pa",
+        },
         Gismu @[25‥30) "plíse",
       },
     ],

@@ -20,16 +20,22 @@ tree = """
 Text @[0‥29) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
-      sumti: [
-        Cmevla @[4‥12) "talĭesin",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[4‥12) {
+        names: [
+          Cmevla @[4‥12) "talĭesin",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[15‥20) {
-      Cmavo @[15‥16) "i",
-      indicator: Cmavo @[18‥20) "oĭ",
+    LeadingIStatement @[15‥20) {
+      i: WithIndicator @[15‥20) {
+        Cmavo @[15‥16) "i",
+        indicator: Cmavo @[18‥20) "oĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[21‥29) {

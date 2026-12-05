@@ -50,7 +50,9 @@ ParentheticalText @[0‥45) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: LinkedTanruUnit @[6‥32) {
             base: OrdinalTanruUnit @[6‥11) {
-              number: Cmavo @[6‥8) "ro",
+              number: NumberWords @[6‥8) {
+                first_number: Cmavo @[6‥8) "ro",
+              },
               moi: Cmavo @[8‥11) "moĭ",
             },
             linkargs: Linkargs @[12‥32) {
@@ -67,7 +69,9 @@ ParentheticalText @[0‥45) {
                       ],
                       bridi_tail: TaggedSelbri @[24‥32) {
                         tense_modal: [
-                          Cmavo @[24‥26) "pu",
+                          PuTimeOffsetTense @[24‥26) {
+                            pu: Cmavo @[24‥26) "pu",
+                          },
                         ],
                         inner_selbri: Gismu @[27‥32) "zúkte",
                       },

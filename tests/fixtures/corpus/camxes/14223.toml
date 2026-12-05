@@ -41,7 +41,9 @@ BridiWithLeadingTerms @[0‥28) {
   bridi_tail: SelbriSimpleBridiTail @[3‥28) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: [
-        Cmavo @[3‥7) "ta'e",
+        TaheIntervalPropertyTense @[3‥7) {
+          tahe: Cmavo @[3‥7) "ta'e",
+        },
       ],
       inner_selbri: NegatedSelbri @[8‥16) {
         na: Cmavo @[8‥10) "na",

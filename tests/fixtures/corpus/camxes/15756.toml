@@ -43,7 +43,9 @@ tree = """
 BridiWithLeadingTerms @[0‥55) {
   leading_terms: [
     QuantifiedSumti @[0‥5) {
-      quantifier: Cmavo @[0‥2) "no",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "no",
+      },
       inner_sumti: Cmavo @[3‥5) "da",
     },
   ],
@@ -51,13 +53,17 @@ BridiWithLeadingTerms @[0‥55) {
     selbri: TaggedSelbri @[6‥18) {
       tense_modal: ConnectedTenseModal @[6‥12) {
         first: [
-          Cmavo @[6‥8) "pu",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "pu",
+          },
         ],
         continuations: [
           ConnectedTenseModalContinuation @[8‥12) {
             connective: Cmavo @[8‥10) "je",
             tense_modal: [
-              Cmavo @[10‥12) "ca",
+              PuTimeOffsetTense @[10‥12) {
+                pu: Cmavo @[10‥12) "ca",
+              },
             ],
           },
         ],

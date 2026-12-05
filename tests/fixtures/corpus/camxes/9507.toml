@@ -48,7 +48,9 @@ ParagraphStatementSequence @[0‥54) {
     ],
     bridi_tail: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "djíca",
     },
@@ -65,14 +67,18 @@ ParagraphStatementSequence @[0‥54) {
             na: Cmavo @[18‥20) "na",
             inner_selbri: TaggedSelbri @[21‥29) {
               tense_modal: [
-                Cmavo @[21‥23) "ca",
+                PuTimeOffsetTense @[21‥23) {
+                  pu: Cmavo @[21‥23) "ca",
+                },
               ],
               inner_selbri: Gismu @[24‥29) "djíca",
             },
           },
           terms: [
             TaggedSumtiTerm @[30‥54) {
-              tense_modal: Cmavo @[30‥34) "ri'a",
+              tense_modal: ModalTense @[30‥34) {
+                bai: Cmavo @[30‥34) "ri'a",
+              },
               sumti: DescriptorWithGadriSumti @[35‥54) {
                 description: Cmavo @[35‥37) "le",
                 tail: DescriptionTail @[38‥54) {
@@ -85,7 +91,9 @@ ParagraphStatementSequence @[0‥54) {
                       ],
                       bridi_tail: TaggedSelbri @[46‥54) {
                         tense_modal: [
-                          Cmavo @[46‥48) "ca",
+                          PuTimeOffsetTense @[46‥48) {
+                            pu: Cmavo @[46‥48) "ca",
+                          },
                         ],
                         inner_selbri: Gismu @[49‥54) "bírti",
                       },

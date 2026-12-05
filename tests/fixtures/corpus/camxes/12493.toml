@@ -41,16 +41,20 @@ Text @[0‥45) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "mibin",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "mibin",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[11‥45) {
     BridiWithLeadingTerms @[11‥30) {
       leading_terms: [
         DescriptorWithoutGadriSumti @[11‥21) {
-          quantifier: Cmavo @[11‥15) "so'u",
+          quantifier: NumberWords @[11‥15) {
+            first_number: Cmavo @[11‥15) "so'u",
+          },
           Gismu @[16‥21) "prénu",
         },
       ],

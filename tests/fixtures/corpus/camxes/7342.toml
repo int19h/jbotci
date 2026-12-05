@@ -34,18 +34,24 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"vu'e","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥22) {
   leading_indicators: [
-    Cmavo @[0‥4) "vu'e",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "vu'e",
+    },
   ],
   BridiWithLeadingTerms @[5‥22) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[5‥13) {
-        quantifier: Cmavo @[5‥7) "no",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "no",
+        },
         Gismu @[8‥13) "níxli",
       },
     ],
     bridi_tail: TaggedSelbri @[14‥22) {
       tense_modal: [
-        Cmavo @[14‥16) "ca",
+        PuTimeOffsetTense @[14‥16) {
+          pu: Cmavo @[14‥16) "ca",
+        },
       ],
       inner_selbri: Gismu @[17‥22) "pánte",
     },

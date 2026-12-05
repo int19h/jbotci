@@ -41,17 +41,21 @@ Text @[0‥40) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥12) {
-          Cmevla @[4‥9) "elron",
-          indicator: Cmavo @[10‥12) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥12) {
+        names: [
+          WithIndicator @[4‥12) {
+            Cmevla @[4‥9) "elron",
+            indicator: Cmavo @[10‥12) "xu",
+          },
+        ],
+      },
     },
   ],
   TaggedSelbri @[13‥40) {
     tense_modal: [
-      Cmavo @[13‥15) "ba",
+      PuTimeOffsetTense @[13‥15) {
+        pu: Cmavo @[13‥15) "ba",
+      },
     ],
     inner_selbri: TanruSelbri @[16‥40) {
       first_selbri: Gismu @[16‥21) "cátni",

@@ -112,7 +112,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"LerfuWord":{"
 tree = """
 Text @[1‥322) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BoStatementConnection @[3‥322) {
     leading_statement: BridiWithLeadingTerms @[3‥246) {
@@ -125,7 +127,9 @@ Text @[1‥322) {
       bridi_tail: SelbriSimpleBridiTail @[7‥246) {
         selbri: TaggedSelbri @[7‥131) {
           tense_modal: [
-            Cmavo @[7‥11) "ca'o",
+            ZahoIntervalPropertyTense @[7‥11) {
+              zaho: Cmavo @[7‥11) "ca'o",
+            },
           ],
           inner_selbri: TanruSelbri @[12‥131) {
             first_selbri: Gismu @[12‥17) "ménli",
@@ -154,7 +158,9 @@ Text @[1‥322) {
                             relative_clauses: SumtiAssociationRelativeClause @[51‥127) {
                               association_marker: Cmavo @[51‥53) "pe",
                               sumti: NonabsTaggedSumtiTerm @[54‥127) {
-                                tense_modal: Cmavo @[54‥58) "va'o",
+                                tense_modal: ModalTense @[54‥58) {
+                                  bai: Cmavo @[54‥58) "va'o",
+                                },
                                 sumti: DescriptorWithGadriSumti @[59‥127) {
                                   description: Cmavo @[59‥61) "le",
                                   tail: DescriptionTail @[62‥127) {
@@ -350,7 +356,9 @@ Text @[1‥322) {
     connective: StandardBoStatementConnective @[247‥252) {
       i: Cmavo @[247‥248) "i",
       stag: [
-        Cmavo @[248‥250) "ca",
+        BarePuTimeOffsetTense @[248‥250) {
+          pu: Cmavo @[248‥250) "ca",
+        },
       ],
       bo: Cmavo @[250‥252) "bo",
     },
@@ -402,7 +410,9 @@ Text @[1‥322) {
                     terms: [
                       TaggedSumtiTerm @[314‥322) {
                         tense_modal: [
-                          Cmavo @[314‥318) "zo'a",
+                          FahaSpaceOffsetTense @[314‥318) {
+                            faha: Cmavo @[314‥318) "zo'a",
+                          },
                         ],
                         sumti: LerfuWord @[319‥322) {
                           Cmavo @[319‥320) "a",

@@ -87,7 +87,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥250) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥250) {
     lu: WithIndicator @[3‥8) {
@@ -169,7 +171,9 @@ Text @[1‥250) {
           BridiWithLeadingTerms @[98‥124) {
             leading_terms: [
               QuantifiedSumti @[98‥102) {
-                quantifier: Cmavo @[98‥100) "no",
+                quantifier: NumberWords @[98‥100) {
+                  first_number: Cmavo @[98‥100) "no",
+                },
                 inner_sumti: Cmavo @[100‥102) "da",
               },
             ],
@@ -196,7 +200,9 @@ Text @[1‥250) {
             lu: Cmavo @[132‥134) "lu",
             text: TaggedSumtiTerm @[135‥167) {
               tense_modal: [
-                Cmavo @[135‥137) "pu",
+                PuTimeOffsetTense @[135‥137) {
+                  pu: Cmavo @[135‥137) "pu",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[138‥167) {
                 description: Cmavo @[138‥140) "le",
@@ -245,7 +251,9 @@ Text @[1‥250) {
             bridi_tail: TaggedSelbri @[178‥245) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[178‥183) {
-                  number: Cmavo @[178‥180) "no",
+                  number: NumberWords @[178‥180) {
+                    first_number: Cmavo @[178‥180) "no",
+                  },
                   roi: Cmavo @[180‥183) "roĭ",
                 },
               ],

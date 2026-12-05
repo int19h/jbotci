@@ -10,9 +10,11 @@ diagnostics = []
 tree = """
 Text @[0‥17) {
   leading_indicators: [
-    WithIndicator @[0‥8) {
-      Cmavo @[0‥4) "fu'e",
-      indicator: Cmavo @[5‥8) "caĭ",
+    LeadingIndicator @[0‥8) {
+      indicator: WithIndicator @[0‥8) {
+        Cmavo @[0‥4) "fu'e",
+        indicator: Cmavo @[5‥8) "caĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[9‥17) {

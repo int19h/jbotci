@@ -39,13 +39,17 @@ BridiWithLeadingTerms @[0‥21) {
   bridi_tail: SelbriSimpleBridiTail @[3‥21) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "pínxe",
     },
     terms: [
       DescriptorWithoutGadriSumti @[12‥21) {
-        quantifier: Cmavo @[12‥15) "raŭ",
+        quantifier: NumberWords @[12‥15) {
+          first_number: Cmavo @[12‥15) "raŭ",
+        },
         Gismu @[16‥21) "xálka",
       },
     ],

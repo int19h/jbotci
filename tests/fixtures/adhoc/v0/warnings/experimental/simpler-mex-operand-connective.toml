@@ -15,11 +15,15 @@ tree = """
 NumberSumti @[0‥11) {
   li: Cmavo @[0‥2) "li",
   InfixMekso @[3‥11) {
-    first_expression: Cmavo @[3‥5) "pa",
+    first_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     continuations: [
       InfixMeksoContinuation @[6‥11) {
         operator: Cmavo @[6‥8) "je",
-        right_expression: Cmavo @[9‥11) "re",
+        right_expression: NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "re",
+        },
       },
     ],
   },

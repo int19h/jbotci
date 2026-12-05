@@ -35,12 +35,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ru'a","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥22) {
   leading_indicators: [
-    Cmavo @[0‥4) "ru'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ru'a",
+    },
   ],
   ParagraphStatementSequence @[5‥22) {
     NumberSumti @[5‥10) {
       li: Cmavo @[5‥7) "li",
-      Cmavo @[8‥10) "xa",
+      NumberWords @[8‥10) {
+        first_number: Cmavo @[8‥10) "xa",
+      },
     },
     following: [
       ParagraphStatement @[12‥22) {

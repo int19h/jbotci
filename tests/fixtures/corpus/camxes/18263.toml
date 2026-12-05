@@ -70,9 +70,11 @@ ParentheticalText @[0‥139) {
   to: Cmavo @[0‥2) "to",
   text: Text @[4‥134) {
     leading_i_statements: [
-      WithIndicator @[4‥9) {
-        Cmavo @[4‥5) "i",
-        indicator: Cmavo @[5‥9) "ji'a",
+      LeadingIStatement @[4‥9) {
+        i: WithIndicator @[4‥9) {
+          Cmavo @[4‥5) "i",
+          indicator: Cmavo @[5‥9) "ji'a",
+        },
       },
     ],
     ParagraphStatementSequence @[10‥134) {
@@ -83,9 +85,11 @@ ParentheticalText @[0‥139) {
         bridi_tail: SelbriSimpleBridiTail @[13‥69) {
           selbri: TaggedSelbri @[13‥26) {
             tense_modal: [
-              WithIndicator @[13‥20) {
-                Cmavo @[13‥15) "ca",
-                indicator: Cmavo @[16‥20) "ji'a",
+              PuTimeOffsetTense @[13‥20) {
+                pu: WithIndicator @[13‥20) {
+                  Cmavo @[13‥15) "ca",
+                  indicator: Cmavo @[16‥20) "ji'a",
+                },
               },
             ],
             inner_selbri: Gismu @[21‥26) "djíca",
@@ -110,7 +114,9 @@ ParentheticalText @[0‥139) {
                           selbri: Gismu @[50‥55) "sítna",
                           terms: [
                             DescriptorWithoutGadriSumti @[56‥69) {
-                              quantifier: Cmavo @[56‥58) "pa",
+                              quantifier: NumberWords @[56‥58) {
+                                first_number: Cmavo @[56‥58) "pa",
+                              },
                               WithIndicator @[59‥69) {
                                 Gismu @[59‥64) "válsi",
                                 indicator: Cmavo @[65‥69) "po'o",
@@ -140,9 +146,11 @@ ParentheticalText @[0‥139) {
             bridi_tail: SelbriSimpleBridiTail @[80‥134) {
               selbri: TaggedSelbri @[80‥93) {
                 tense_modal: [
-                  WithIndicator @[80‥87) {
-                    Cmavo @[80‥82) "ca",
-                    indicator: Cmavo @[83‥87) "ji'a",
+                  PuTimeOffsetTense @[80‥87) {
+                    pu: WithIndicator @[80‥87) {
+                      Cmavo @[80‥82) "ca",
+                      indicator: Cmavo @[83‥87) "ji'a",
+                    },
                   },
                 ],
                 inner_selbri: Gismu @[88‥93) "djíca",

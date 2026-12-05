@@ -33,13 +33,17 @@ tree = """
 SelbriSimpleBridiTail @[0‥12) {
   selbri: TaggedSelbri @[0‥8) {
     tense_modal: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     inner_selbri: Gismu @[3‥8) "fárvi",
   },
   terms: [
     TaggedSumtiTerm @[9‥12) {
-      tense_modal: Cmavo @[9‥12) "gaŭ",
+      tense_modal: ModalTense @[9‥12) {
+        bai: Cmavo @[9‥12) "gaŭ",
+      },
       sumti: TaggedElidedSumti {},
     },
   ],

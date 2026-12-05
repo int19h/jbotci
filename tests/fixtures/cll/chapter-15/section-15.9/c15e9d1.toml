@@ -39,7 +39,9 @@ brackets = "(xu [na go'i])"
 tree = """
 Text @[0‥10) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   NegatedSelbri @[3‥10) {
     na: Cmavo @[3‥5) "na",

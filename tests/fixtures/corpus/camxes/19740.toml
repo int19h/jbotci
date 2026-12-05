@@ -47,25 +47,33 @@ tree = """
 Text @[0‥81) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
-      sumti: [
-        Cmevla @[4‥9) "jilks",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "jilks",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[12‥20) {
-      WithIndicator @[12‥17) {
-        Cmavo @[12‥13) "i",
-        indicator: Cmavo @[15‥17) "oĭ",
+    LeadingIStatement @[12‥20) {
+      i: WithIndicator @[12‥20) {
+        WithIndicator @[12‥17) {
+          Cmavo @[12‥13) "i",
+          indicator: Cmavo @[15‥17) "oĭ",
+        },
+        indicator: Cmavo @[17‥20) "saĭ",
       },
-      indicator: Cmavo @[17‥20) "saĭ",
     },
   ],
   BridiWithLeadingTerms @[21‥81) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[21‥60) {
-        quantifier: Cmavo @[21‥25) "su'o",
+        quantifier: NumberWords @[21‥25) {
+          first_number: Cmavo @[21‥25) "su'o",
+        },
         LinkedTanruUnit @[26‥60) {
           base: Gismu @[26‥31) "págbu",
           linkargs: Linkargs @[32‥60) {

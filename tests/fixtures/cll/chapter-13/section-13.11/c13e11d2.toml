@@ -45,9 +45,11 @@ brackets = "([ba'a cu'i] [{lo (túple [be mi])} cu {se córtu}])"
 tree = """
 Text @[0‥36) {
   leading_indicators: [
-    WithIndicator @[0‥8) {
-      Cmavo @[0‥4) "ba'a",
-      indicator: Cmavo @[4‥8) "cu'i",
+    LeadingIndicator @[0‥8) {
+      indicator: WithIndicator @[0‥8) {
+        Cmavo @[0‥4) "ba'a",
+        indicator: Cmavo @[4‥8) "cu'i",
+      },
     },
   ],
   BridiWithLeadingTerms @[9‥36) {

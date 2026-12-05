@@ -57,12 +57,14 @@ Text @[1‥95) {
       free_modifiers: [
         VocativeFreeModifier @[3‥14) {
           vocative_markers: Cmavo @[3‥6) "doĭ",
-          sumti: [
-            WithIndicator @[7‥14) {
-              Cmevla @[7‥11) "frac",
-              indicator: Cmavo @[12‥14) "xu",
-            },
-          ],
+          sumti: CmevlaVocativeSumti @[7‥14) {
+            names: [
+              WithIndicator @[7‥14) {
+                Cmevla @[7‥11) "frac",
+                indicator: Cmavo @[12‥14) "xu",
+              },
+            ],
+          },
         },
       ],
     },
@@ -113,7 +115,9 @@ Text @[1‥95) {
                       },
                     },
                     TaggedSumtiTerm @[70‥95) {
-                      tense_modal: Cmavo @[70‥74) "ki'u",
+                      tense_modal: ModalTense @[70‥74) {
+                        bai: Cmavo @[70‥74) "ki'u",
+                      },
                       sumti: DescriptorWithGadriSumti @[75‥95) {
                         description: Cmavo @[75‥77) "le",
                         tail: DescriptionTail @[78‥95) {

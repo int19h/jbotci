@@ -41,13 +41,17 @@ BridiWithLeadingTerms @[0‥29) {
   bridi_tail: SelbriSimpleBridiTail @[3‥29) {
     selbri: TaggedSelbri @[3‥13) {
       tense_modal: [
-        Cmavo @[3‥7) "co'a",
+        ZahoIntervalPropertyTense @[3‥7) {
+          zaho: Cmavo @[3‥7) "co'a",
+        },
       ],
       inner_selbri: Gismu @[8‥13) "djúno",
     },
     terms: [
       TaggedSumtiTerm @[14‥29) {
-        tense_modal: Cmavo @[14‥17) "gaŭ",
+        tense_modal: ModalTense @[14‥17) {
+          bai: Cmavo @[14‥17) "gaŭ",
+        },
         sumti: DescriptorWithGadriSumti @[18‥29) {
           description: Cmavo @[18‥20) "lo",
           tail: DescriptionTail @[21‥29) {

@@ -17,14 +17,20 @@ tree = """
 NumberSumti @[0‥30) {
   li: Cmavo @[0‥2) "li",
   MeksoOperand @[3‥25) {
-    connected_expression: Cmavo @[3‥5) "pa",
+    connected_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     grouped_continuation: GroupedMeksoOperandContinuation @[7‥25) {
       operand_connective: Cmavo @[7‥8) "a",
       ke: Cmavo @[9‥11) "ke",
       inner_expression: AfterthoughtMeksoOperand @[12‥20) {
-        Cmavo @[12‥14) "re",
+        NumberWords @[12‥14) {
+          first_number: Cmavo @[12‥14) "re",
+        },
         Cmavo @[16‥17) "e",
-        Cmavo @[18‥20) "ci",
+        NumberWords @[18‥20) {
+          first_number: Cmavo @[18‥20) "ci",
+        },
       },
       kehe: Cmavo @[21‥25) "ke'e",
     },

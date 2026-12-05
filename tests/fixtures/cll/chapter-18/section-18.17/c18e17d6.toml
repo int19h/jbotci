@@ -119,7 +119,9 @@ DirectForethoughtBridiConnection @[0‥224) {
                   continuations: [
                     InfixMeksoContinuation @[28‥35) {
                       operator: Cmavo @[28‥32) "te'a",
-                      right_expression: Cmavo @[33‥35) "re",
+                      right_expression: NumberWords @[33‥35) {
+                        first_number: Cmavo @[33‥35) "re",
+                      },
                     },
                   ],
                 },
@@ -152,7 +154,9 @@ DirectForethoughtBridiConnection @[0‥224) {
       terms: [
         NumberSumti @[75‥80) {
           li: Cmavo @[75‥77) "li",
-          Cmavo @[78‥80) "no",
+          NumberWords @[78‥80) {
+            first_number: Cmavo @[78‥80) "no",
+          },
         },
       ],
     },
@@ -204,14 +208,18 @@ DirectForethoughtBridiConnection @[0‥224) {
                                 tail: MeksoPrecedenceTail @[141‥152) {
                                   bihe: Cmavo @[141‥145) "bi'e",
                                   operator: Cmavo @[145‥149) "te'a",
-                                  right_expression: Cmavo @[150‥152) "re",
+                                  right_expression: NumberWords @[150‥152) {
+                                    first_number: Cmavo @[150‥152) "re",
+                                  },
                                 },
                               },
                               continuations: [
                                 InfixMeksoContinuation @[153‥186) {
                                   operator: Cmavo @[153‥157) "vu'u",
                                   right_expression: MeksoPrecedence @[158‥186) {
-                                    left_expression: Cmavo @[158‥160) "vo",
+                                    left_expression: NumberWords @[158‥160) {
+                                      first_number: Cmavo @[158‥160) "vo",
+                                    },
                                     tail: MeksoPrecedenceTail @[161‥186) {
                                       bihe: Cmavo @[161‥165) "bi'e",
                                       operator: Cmavo @[165‥169) "pi'i",
@@ -245,7 +253,9 @@ DirectForethoughtBridiConnection @[0‥224) {
                 InfixMeksoContinuation @[203‥224) {
                   operator: Cmavo @[203‥207) "fe'i",
                   right_expression: MeksoPrecedence @[208‥224) {
-                    left_expression: Cmavo @[208‥210) "re",
+                    left_expression: NumberWords @[208‥210) {
+                      first_number: Cmavo @[208‥210) "re",
+                    },
                     tail: MeksoPrecedenceTail @[211‥224) {
                       bihe: Cmavo @[211‥215) "bi'e",
                       operator: Cmavo @[215‥219) "pi'i",

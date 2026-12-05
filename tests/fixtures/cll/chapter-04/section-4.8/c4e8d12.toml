@@ -34,5 +34,10 @@ json = '[{"PlainWord":{"Cmevla":{"phonemes":"sol","span":[1,4]}}}]'
 
 [expectations.output.gentufa]
 brackets = ".sol."
-tree = 'Cmevla @[1‥4) "sol"'
+tree = """
+Text @[1‥4) {
+  leading_cmevla: [
+    Cmevla @[1‥4) "sol",
+  ],
+}"""
 json = """{"leading_cmevla":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"sol","span":[1,4]}}}}]}"""

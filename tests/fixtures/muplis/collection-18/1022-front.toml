@@ -38,7 +38,9 @@ brackets = "(ba'a [ra {(ba ca'o) mípri}])"
 tree = """
 Text @[0‥21) {
   leading_indicators: [
-    Cmavo @[0‥4) "ba'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ba'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥21) {
     leading_terms: [
@@ -47,10 +49,14 @@ Text @[0‥21) {
     bridi_tail: TaggedSelbri @[8‥21) {
       tense_modal: TimeTenseWithOffset @[8‥15) {
         offsets: [
-          Cmavo @[8‥10) "ba",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ba",
+          },
         ],
         properties: [
-          Cmavo @[11‥15) "ca'o",
+          ZahoIntervalPropertyTense @[11‥15) {
+            zaho: Cmavo @[11‥15) "ca'o",
+          },
         ],
       },
       inner_selbri: Gismu @[16‥21) "mípri",

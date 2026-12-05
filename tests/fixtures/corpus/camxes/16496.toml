@@ -50,9 +50,13 @@ BridiWithLeadingTerms @[0‥61) {
     selbri: TaggedSelbri @[3‥21) {
       tense_modal: TimeTenseWithOffset @[3‥9) {
         offsets: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
-        zeha: Cmavo @[5‥9) "ze'u",
+        zeha: ZehaTimeIntervalTense @[5‥9) {
+          zeha: Cmavo @[5‥9) "ze'u",
+        },
       },
       inner_selbri: TanruSelbri @[10‥21) {
         first_selbri: Gismu @[10‥15) "fónxa",
@@ -79,7 +83,9 @@ BridiWithLeadingTerms @[0‥61) {
         },
       },
       TaggedSumtiTerm @[46‥61) {
-        tense_modal: Cmavo @[46‥50) "ze'u",
+        tense_modal: ZehaTimeIntervalTense @[46‥50) {
+          zeha: Cmavo @[46‥50) "ze'u",
+        },
         sumti: DescriptorWithoutGadriSumti @[51‥61) {
           quantifier: NumberWords @[51‥55) {
             first_number: Cmavo @[51‥53) "pa",

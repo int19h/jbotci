@@ -65,7 +65,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥169) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥169) {
     TextQuote @[3‥65) {
@@ -79,7 +81,9 @@ Text @[1‥169) {
         ],
         bridi_tail: TaggedSelbri @[15‥60) {
           tense_modal: [
-            Cmavo @[15‥19) "di'a",
+            ZahoIntervalPropertyTense @[15‥19) {
+              zaho: Cmavo @[15‥19) "di'a",
+            },
           ],
           inner_selbri: WordTanruUnit @[20‥60) {
             Gismu @[20‥25) "kélci",
@@ -147,7 +151,9 @@ Text @[1‥169) {
               selbri: Gismu @[106‥111) "cúsku",
               terms: [
                 DescriptorWithoutGadriSumti @[112‥120) {
-                  quantifier: Cmavo @[112‥114) "no",
+                  quantifier: NumberWords @[112‥114) {
+                    first_number: Cmavo @[112‥114) "no",
+                  },
                   Gismu @[115‥120) "válsi",
                 },
               ],
@@ -167,7 +173,9 @@ Text @[1‥169) {
                 Cmavo @[142‥144) "ny",
                 TaggedSumtiTerm @[145‥169) {
                   tense_modal: [
-                    Cmavo @[145‥149) "fa'a",
+                    FahaSpaceOffsetTense @[145‥149) {
+                      faha: Cmavo @[145‥149) "fa'a",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[150‥169) {
                     description: Cmavo @[150‥152) "le",

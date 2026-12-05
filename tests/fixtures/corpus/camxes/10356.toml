@@ -42,14 +42,20 @@ Text @[1‥44) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         VocativeFreeModifier @[3‥13) {
-          vocative_markers: Cmavo @[3‥6) "coĭ",
-          sumti: [
-            Cmevla @[7‥13) "slobin",
-          ],
+          vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+            first_coi: Cmavo @[3‥6) "coĭ",
+          },
+          sumti: CmevlaVocativeSumti @[7‥13) {
+            names: [
+              Cmevla @[7‥13) "slobin",
+            ],
+          },
         },
       ],
     },
-    Cmavo @[16‥17) "i",
+    LeadingIStatement @[16‥17) {
+      i: Cmavo @[16‥17) "i",
+    },
   ],
   BridiWithLeadingTerms @[18‥44) {
     leading_terms: [

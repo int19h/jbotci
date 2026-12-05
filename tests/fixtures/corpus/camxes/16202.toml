@@ -52,9 +52,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥89) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ku'i",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ku'i",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥89) {
@@ -72,7 +74,9 @@ Text @[1‥89) {
               bridi_tail: SelbriSimpleBridiTail @[16‥36) {
                 selbri: TaggedSelbri @[16‥26) {
                   tense_modal: [
-                    Cmavo @[16‥20) "di'a",
+                    ZahoIntervalPropertyTense @[16‥20) {
+                      zaho: Cmavo @[16‥20) "di'a",
+                    },
                   ],
                   inner_selbri: Gismu @[21‥26) "gúnka",
                 },
@@ -97,7 +101,9 @@ Text @[1‥89) {
       terms: [
         SumtiAfterthought @[46‥89) {
           leading_sumti: QuantifiedSumti @[46‥52) {
-            quantifier: Cmavo @[46‥50) "so'u",
+            quantifier: NumberWords @[46‥50) {
+              first_number: Cmavo @[46‥50) "so'u",
+            },
             inner_sumti: Cmavo @[50‥52) "da",
           },
           continuations: [
@@ -120,7 +126,9 @@ Text @[1‥89) {
                             leading_tail_elements: LeadingDescriptionTailElements {},
                             tail: TanruSelbri @[69‥80) {
                               first_selbri: OrdinalTanruUnit @[69‥74) {
-                                number: Cmavo @[69‥71) "no",
+                                number: NumberWords @[69‥71) {
+                                  first_number: Cmavo @[69‥71) "no",
+                                },
                                 moi: Cmavo @[71‥74) "moĭ",
                               },
                               additional_selbri: [

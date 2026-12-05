@@ -41,15 +41,19 @@ brackets = "([.aĭ daĭ] [{(ze'a ma) do} {zváti (le zdáni)}])"
 tree = """
 Text @[0‥32) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "aĭ",
-      indicator: Cmavo @[3‥6) "daĭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "aĭ",
+        indicator: Cmavo @[3‥6) "daĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥32) {
     leading_terms: [
       TaggedSumtiTerm @[7‥14) {
-        tense_modal: Cmavo @[7‥11) "ze'a",
+        tense_modal: ZehaTimeIntervalTense @[7‥11) {
+          zeha: Cmavo @[7‥11) "ze'a",
+        },
         sumti: Cmavo @[12‥14) "ma",
       },
       Cmavo @[15‥17) "do",

@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"mo'a","span":[0,4]}}},{"PlainWord"
 tree = """
 ParagraphStatementSequence @[0‥26) {
   DescriptorWithoutGadriSumti @[0‥10) {
-    quantifier: Cmavo @[0‥4) "mo'a",
+    quantifier: NumberWords @[0‥4) {
+      first_number: Cmavo @[0‥4) "mo'a",
+    },
     Gismu @[5‥10) "dárno",
   },
   following: [

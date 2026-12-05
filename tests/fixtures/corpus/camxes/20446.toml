@@ -43,13 +43,17 @@ tree = """
 Text @[0‥62) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
-      vocative_markers: Cmavo @[0‥3) "coĭ",
-      sumti: [
-        WithIndicator @[4‥10) {
-          Cmevla @[4‥7) "rlp",
-          indicator: Cmavo @[8‥10) "xu",
-        },
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+        first_coi: Cmavo @[0‥3) "coĭ",
+      },
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          WithIndicator @[4‥10) {
+            Cmevla @[4‥7) "rlp",
+            indicator: Cmavo @[8‥10) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[11‥62) {
@@ -79,7 +83,9 @@ Text @[0‥62) {
         },
         TaggedSumtiTerm @[48‥62) {
           tense_modal: [
-            Cmavo @[48‥50) "ca",
+            PuTimeOffsetTense @[48‥50) {
+              pu: Cmavo @[48‥50) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[51‥62) {
             description: Cmavo @[51‥53) "le",

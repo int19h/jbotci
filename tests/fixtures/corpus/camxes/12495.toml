@@ -36,7 +36,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"DelimitedNonLoj
 tree = """
 Text @[1‥42) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   DelimitedNonLojbanQuote @[3‥42) {
     zoi: Cmavo @[3‥6) "zoĭ",

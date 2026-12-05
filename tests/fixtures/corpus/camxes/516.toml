@@ -33,12 +33,16 @@ tree = """
 BridiWithLeadingTerms @[0‥25) {
   leading_terms: [
     DescriptorWithOuterQuantifierSumti @[0‥16) {
-      outer_quantifier: Cmavo @[0‥2) "ci",
+      outer_quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "ci",
+      },
       description: Cmavo @[3‥5) "lo",
       tail: DescriptionTail @[7‥16) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: QuantifierRelationDescriptionTail @[7‥16) {
-          quantifier: Cmavo @[7‥9) "ro",
+          quantifier: NumberWords @[7‥9) {
+            first_number: Cmavo @[7‥9) "ro",
+          },
           selbri: Gismu @[11‥16) "gérku",
         },
       },

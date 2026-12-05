@@ -73,9 +73,13 @@ ParagraphStatementSequence @[0‥68) {
       BridiWithLeadingTerms @[26‥68) {
         leading_terms: [
           TaggedSumtiTerm @[26‥35) {
-            tense_modal: Cmavo @[26‥30) "mu'i",
+            tense_modal: ModalTense @[26‥30) {
+              bai: Cmavo @[26‥30) "mu'i",
+            },
             sumti: QuantifiedSumti @[31‥35) {
-              quantifier: Cmavo @[31‥33) "no",
+              quantifier: NumberWords @[31‥33) {
+                first_number: Cmavo @[31‥33) "no",
+              },
               inner_sumti: Cmavo @[33‥35) "da",
             },
           },
@@ -91,7 +95,9 @@ ParagraphStatementSequence @[0‥68) {
               },
             },
             TaggedSumtiTerm @[56‥68) {
-              tense_modal: Cmavo @[56‥59) "baŭ",
+              tense_modal: ModalTense @[56‥59) {
+                bai: Cmavo @[56‥59) "baŭ",
+              },
               sumti: DescriptorWithGadriSumti @[60‥68) {
                 description: Cmavo @[60‥62) "le",
                 tail: DescriptionTail @[63‥68) {

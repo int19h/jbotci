@@ -38,7 +38,9 @@ brackets = "(.a'o [da {(ba zgána) ti}])"
 tree = """
 Text @[1‥19) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥19) {
     leading_terms: [
@@ -47,7 +49,9 @@ Text @[1‥19) {
     bridi_tail: SelbriSimpleBridiTail @[8‥19) {
       selbri: TaggedSelbri @[8‥16) {
         tense_modal: [
-          Cmavo @[8‥10) "ba",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ba",
+          },
         ],
         inner_selbri: Gismu @[11‥16) "zgána",
       },

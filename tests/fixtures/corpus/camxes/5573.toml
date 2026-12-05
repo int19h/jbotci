@@ -38,15 +38,21 @@ tree = """
 Text @[0‥28) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
-      vocative_markers: Cmavo @[0‥4) "co'o",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "co'o",
+      },
       sumti: QuantifiedSumti @[5‥9) {
-        quantifier: Cmavo @[5‥7) "ro",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "ro",
+        },
         inner_sumti: Cmavo @[7‥9) "do",
       },
     },
   ],
   leading_i_statements: [
-    Cmavo @[11‥12) "i",
+    LeadingIStatement @[11‥12) {
+      i: Cmavo @[11‥12) "i",
+    },
   ],
   BridiWithLeadingTerms @[13‥28) {
     leading_terms: [
@@ -57,9 +63,11 @@ Text @[0‥28) {
       terms: [
         TaggedSumtiTerm @[22‥28) {
           tense_modal: [
-            WithIndicator @[22‥28) {
-              Cmavo @[22‥24) "ca",
-              indicator: Cmavo @[26‥28) "eĭ",
+            PuTimeOffsetTense @[22‥28) {
+              pu: WithIndicator @[22‥28) {
+                Cmavo @[22‥24) "ca",
+                indicator: Cmavo @[26‥28) "eĭ",
+              },
             },
           ],
           sumti: TaggedElidedSumti {},

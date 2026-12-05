@@ -47,14 +47,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"je'e","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥68) {
   leading_free_modifiers: [
-    WithIndicator @[0‥11) {
-      Cmavo @[0‥4) "je'e",
-      indicator: Cmavo @[6‥8) "ŭe",
-      nai: Cmavo @[8‥11) "naĭ",
+    CoiVocativeMarkerWords @[0‥11) {
+      first_coi: WithIndicator @[0‥11) {
+        Cmavo @[0‥4) "je'e",
+        indicator: Cmavo @[6‥8) "ŭe",
+        nai: Cmavo @[8‥11) "naĭ",
+      },
     },
   ],
   leading_i_statements: [
-    Cmavo @[13‥14) "i",
+    LeadingIStatement @[13‥14) {
+      i: Cmavo @[13‥14) "i",
+    },
   ],
   SelbriSimpleBridiTail @[15‥68) {
     selbri: Gismu @[15‥20) "xámgu",
@@ -71,7 +75,9 @@ Text @[0‥68) {
                 subbridi: SelbriSimpleBridiTail @[29‥40) {
                   selbri: TaggedSelbri @[29‥37) {
                     tense_modal: [
-                      Cmavo @[29‥31) "ca",
+                      PuTimeOffsetTense @[29‥31) {
+                        pu: Cmavo @[29‥31) "ca",
+                      },
                     ],
                     inner_selbri: Gismu @[32‥37) "pénmi",
                   },
@@ -98,7 +104,9 @@ Text @[0‥68) {
                       ],
                       bridi_tail: TaggedSelbri @[58‥68) {
                         tense_modal: [
-                          Cmavo @[58‥62) "co'a",
+                          ZahoIntervalPropertyTense @[58‥62) {
+                            zaho: Cmavo @[58‥62) "co'a",
+                          },
                         ],
                         inner_selbri: Gismu @[63‥68) "cílre",
                       },

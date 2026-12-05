@@ -40,7 +40,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"DelimitedNon
 tree = """
 Text @[0‥36) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥36) {
     leading_terms: [
@@ -55,7 +57,9 @@ Text @[0‥36) {
       selbri: TaggedSelbri @[22‥33) {
         tense_modal: TimeThenSpaceCahaTense @[22‥27) {
           time: [
-            Cmavo @[22‥24) "pu",
+            PuTimeOffsetTense @[22‥24) {
+              pu: Cmavo @[22‥24) "pu",
+            },
           ],
           space: Cmavo @[25‥27) "vi",
         },

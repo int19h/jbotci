@@ -163,7 +163,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥481) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥481) {
     BridiWithLeadingTerms @[2‥67) {
@@ -276,7 +278,9 @@ Text @[1‥481) {
           bridi_tail: SelbriSimpleBridiTail @[121‥179) {
             selbri: TanruSelbri @[121‥132) {
               first_selbri: OrdinalTanruUnit @[121‥126) {
-                number: Cmavo @[121‥123) "pa",
+                number: NumberWords @[121‥123) {
+                  first_number: Cmavo @[121‥123) "pa",
+                },
                 moi: Cmavo @[123‥126) "moĭ",
               },
               additional_selbri: [
@@ -298,7 +302,9 @@ Text @[1‥481) {
                         selbri: Gismu @[144‥149) "ckíku",
                         terms: [
                           DescriptorWithOuterQuantifierSumti @[150‥179) {
-                            outer_quantifier: Cmavo @[150‥152) "pa",
+                            outer_quantifier: NumberWords @[150‥152) {
+                              first_number: Cmavo @[150‥152) "pa",
+                            },
                             description: Cmavo @[153‥155) "le",
                             tail: DescriptionTail @[156‥179) {
                               leading_tail_elements: LeadingDescriptionTailElements {},
@@ -424,7 +430,9 @@ Text @[1‥481) {
                   terms: [
                     QuantifiedSumti @[283‥291) {
                       quantifier: PaRunQuantifier @[283‥288) {
-                        number: Cmavo @[283‥285) "no",
+                        number: NumberWords @[283‥285) {
+                          first_number: Cmavo @[283‥285) "no",
+                        },
                         boi: Cmavo @[285‥288) "boĭ",
                       },
                       inner_sumti: Cmavo @[289‥291) "sy",
@@ -445,14 +453,18 @@ Text @[1‥481) {
           leading_terms: [
             TaggedSumtiTerm @[299‥310) {
               tense_modal: [
-                Cmavo @[299‥301) "ca",
+                PuTimeOffsetTense @[299‥301) {
+                  pu: Cmavo @[299‥301) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[302‥310) {
                 description: Cmavo @[302‥304) "le",
                 tail: DescriptionTail @[305‥310) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: OrdinalTanruUnit @[305‥310) {
-                    number: Cmavo @[305‥307) "re",
+                    number: NumberWords @[305‥307) {
+                      first_number: Cmavo @[305‥307) "re",
+                    },
                     moi: Cmavo @[307‥310) "moĭ",
                   },
                 },
@@ -491,7 +503,9 @@ Text @[1‥481) {
                             na: Cmavo @[344‥346) "na",
                             inner_selbri: TaggedSelbri @[347‥355) {
                               tense_modal: [
-                                Cmavo @[347‥349) "pu",
+                                PuTimeOffsetTense @[347‥349) {
+                                  pu: Cmavo @[347‥349) "pu",
+                                },
                               ],
                               inner_selbri: Gismu @[350‥355) "sánji",
                             },

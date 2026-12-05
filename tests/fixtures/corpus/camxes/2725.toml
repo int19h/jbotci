@@ -113,7 +113,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥359) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥359) {
     BridiWithLeadingTerms @[3‥186) {
@@ -127,7 +129,9 @@ Text @[1‥359) {
         },
         TaggedSumtiTerm @[16‥141) {
           tense_modal: [
-            Cmavo @[16‥18) "ca",
+            PuTimeOffsetTense @[16‥18) {
+              pu: Cmavo @[16‥18) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[19‥141) {
             description: Cmavo @[19‥21) "le",
@@ -144,9 +148,11 @@ Text @[1‥359) {
                     bridi_tail: SelbriSimpleBridiTail @[31‥77) {
                       selbri: TaggedSelbri @[31‥45) {
                         tense_modal: [
-                          WithIndicator @[31‥39) {
-                            Cmavo @[31‥35) "ba'o",
-                            indicator: Cmavo @[35‥39) "ru'e",
+                          ZahoIntervalPropertyTense @[31‥39) {
+                            zaho: WithIndicator @[31‥39) {
+                              Cmavo @[31‥35) "ba'o",
+                              indicator: Cmavo @[35‥39) "ru'e",
+                            },
                           },
                         ],
                         inner_selbri: Gismu @[40‥45) "xrúti",
@@ -191,7 +197,9 @@ Text @[1‥359) {
                       leading_terms: [
                         SumtiAfterthought @[81‥106) {
                           leading_sumti: DescriptorWithOuterQuantifierSumti @[81‥92) {
-                            outer_quantifier: Cmavo @[81‥83) "ro",
+                            outer_quantifier: NumberWords @[81‥83) {
+                              first_number: Cmavo @[81‥83) "ro",
+                            },
                             description: Cmavo @[84‥86) "le",
                             tail: DescriptionTail @[87‥92) {
                               leading_tail_elements: LeadingDescriptionTailElements {},
@@ -202,7 +210,9 @@ Text @[1‥359) {
                             SumtiAfterthoughtTail @[93‥106) {
                               connective: Cmavo @[93‥94) "e",
                               sumti: DescriptorWithOuterQuantifierSumti @[95‥106) {
-                                outer_quantifier: Cmavo @[95‥97) "ro",
+                                outer_quantifier: NumberWords @[95‥97) {
+                                  first_number: Cmavo @[95‥97) "ro",
+                                },
                                 description: Cmavo @[98‥100) "le",
                                 tail: DescriptionTail @[101‥106) {
                                   leading_tail_elements: LeadingDescriptionTailElements {},
@@ -249,7 +259,9 @@ Text @[1‥359) {
       bridi_tail: SelbriSimpleBridiTail @[145‥186) {
         selbri: TaggedSelbri @[145‥165) {
           tense_modal: [
-            Cmavo @[145‥149) "co'a",
+            ZahoIntervalPropertyTense @[145‥149) {
+              zaho: Cmavo @[145‥149) "co'a",
+            },
           ],
           inner_selbri: TanruSelbri @[150‥165) {
             first_selbri: Lujvo @[150‥159) "tolylázni",
@@ -292,7 +304,9 @@ Text @[1‥359) {
               sumti: SimpleSumti @[197‥359) {
                 base_sumti: QuantifiedSumti @[197‥206) {
                   quantifier: PaRunQuantifier @[197‥203) {
-                    number: Cmavo @[197‥199) "ro",
+                    number: NumberWords @[197‥199) {
+                      first_number: Cmavo @[197‥199) "ro",
+                    },
                     boi: Cmavo @[200‥203) "boĭ",
                   },
                   inner_sumti: Cmavo @[204‥206) "py",

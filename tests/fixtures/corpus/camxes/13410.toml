@@ -24,5 +24,8 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"so'u","span":[3,7]}}}]"""
 
 [expectations.output.gentufa]
-tree = """Cmavo @[3‥7) "so'u""""
+tree = """
+NumberWords @[3‥7) {
+  first_number: Cmavo @[3‥7) "so'u",
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"MeksoFragment\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"so'u\",\"span\":[3,7]}}}}}}}}}}}}}"

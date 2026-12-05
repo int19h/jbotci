@@ -31,6 +31,10 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"to","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 ParentheticalText @[0‥9) {
   to: Cmavo @[0‥2) "to",
-  text: Cmevla @[3‥9) "depart",
+  text: Text @[3‥9) {
+    leading_cmevla: [
+      Cmevla @[3‥9) "depart",
+    ],
+  },
 }"""
 json = """{"leading_free_modifiers":[{"ParentheticalText":{"to":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"to","span":[0,2]}}}},"text":{"leading_cmevla":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"depart","span":[3,9]}}}}]}}}]}"""

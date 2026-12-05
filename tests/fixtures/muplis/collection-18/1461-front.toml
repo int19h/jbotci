@@ -43,10 +43,12 @@ brackets = "([.i .aŭ naĭ] [mi {távla (le [pa {pánzi (be mi)}])}])"
 tree = """
 Text @[1‥36) {
   leading_i_statements: [
-    WithIndicator @[1‥9) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "aŭ",
-      nai: Cmavo @[6‥9) "naĭ",
+    LeadingIStatement @[1‥9) {
+      i: WithIndicator @[1‥9) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "aŭ",
+        nai: Cmavo @[6‥9) "naĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥36) {
@@ -61,7 +63,9 @@ Text @[1‥36) {
           tail: DescriptionTail @[22‥36) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[22‥36) {
-              quantifier: Cmavo @[22‥24) "pa",
+              quantifier: NumberWords @[22‥24) {
+                first_number: Cmavo @[22‥24) "pa",
+              },
               selbri: LinkedTanruUnit @[25‥36) {
                 base: Gismu @[25‥30) "pánzi",
                 linkargs: Linkargs @[31‥36) {

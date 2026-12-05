@@ -45,7 +45,9 @@ tree = """
 ParagraphStatementSequence @[0‥61) {
   TaggedSelbri @[0‥8) {
     tense_modal: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     inner_selbri: Gismu @[3‥8) "sípna",
   },
@@ -72,7 +74,9 @@ ParagraphStatementSequence @[0‥61) {
         bridi_tail: SelbriSimpleBridiTail @[31‥61) {
           selbri: TaggedSelbri @[31‥41) {
             tense_modal: [
-              Cmavo @[31‥35) "co'a",
+              ZahoIntervalPropertyTense @[31‥35) {
+                zaho: Cmavo @[31‥35) "co'a",
+              },
             ],
             inner_selbri: Gismu @[36‥41) "zmádu",
           },

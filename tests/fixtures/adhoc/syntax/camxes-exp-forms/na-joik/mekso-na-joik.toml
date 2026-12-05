@@ -22,12 +22,16 @@ tree = """
 NumberSumti @[0‥15) {
   li: Cmavo @[0‥2) "li",
   AfterthoughtMeksoOperand @[3‥15) {
-    Cmavo @[3‥5) "pa",
+    NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     NonLogical @[6‥12) {
       na: Cmavo @[6‥8) "na",
       Cmavo @[9‥12) "joĭ",
     },
-    Cmavo @[13‥15) "re",
+    NumberWords @[13‥15) {
+      first_number: Cmavo @[13‥15) "re",
+    },
   },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NumberSumti\":{\"li\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li\",\"span\":[0,2]}}}},\"expression\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pa\",\"span\":[3,5]}}}}}}}},\"links\":[{\"operand_connective\":{\"JoikConnective\":{\"ExpNaJoiConnective\":{\"na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[6,8]}}}},\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"joĭ\",\"span\":[9,12]}}}}}}},\"trailing_expression\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[13,15]}}}}}}}}}]}}}}}}}}}}}}}}}}]}}}}}}}"

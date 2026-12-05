@@ -110,7 +110,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥349) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥349) {
     BridiWithLeadingTerms @[3‥72) {
@@ -127,7 +129,9 @@ Text @[1‥349) {
         SelbriSimpleBridiTail @[15‥51) {
           selbri: TaggedSelbri @[15‥28) {
             tense_modal: [
-              Cmavo @[15‥19) "ba'o",
+              ZahoIntervalPropertyTense @[15‥19) {
+                zaho: Cmavo @[15‥19) "ba'o",
+              },
             ],
             inner_selbri: Lujvo @[20‥28) "ga'órgaŭ",
           },
@@ -141,7 +145,9 @@ Text @[1‥349) {
             },
             TaggedSumtiTerm @[39‥51) {
               tense_modal: [
-                Cmavo @[39‥41) "ca",
+                PuTimeOffsetTense @[39‥41) {
+                  pu: Cmavo @[39‥41) "ca",
+                },
               ],
               sumti: LaheSumti @[42‥51) {
                 lahe: Cmavo @[42‥46) "la'e",
@@ -153,8 +159,12 @@ Text @[1‥349) {
         Cmavo @[52‥56) "gi'e",
         TaggedSelbri @[57‥72) {
           tense_modal: [
-            Cmavo @[57‥61) "ca'o",
-            Cmavo @[62‥66) "co'a",
+            ZahoIntervalPropertyTense @[57‥61) {
+              zaho: Cmavo @[57‥61) "ca'o",
+            },
+            ZahoIntervalPropertyTense @[62‥66) {
+              zaho: Cmavo @[62‥66) "co'a",
+            },
           ],
           inner_selbri: Gismu @[67‥72) "sípna",
         },
@@ -171,7 +181,9 @@ Text @[1‥349) {
             Cmavo @[80‥82) "sy",
             TaggedSumtiTerm @[83‥111) {
               tense_modal: [
-                Cmavo @[83‥85) "ca",
+                PuTimeOffsetTense @[83‥85) {
+                  pu: Cmavo @[83‥85) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[86‥111) {
                 description: Cmavo @[86‥88) "le",
@@ -206,7 +218,9 @@ Text @[1‥349) {
             TaggedSelbri @[115‥132) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[115‥123) {
-                  number: Cmavo @[115‥119) "za'u",
+                  number: NumberWords @[115‥119) {
+                    first_number: Cmavo @[115‥119) "za'u",
+                  },
                   roi: Cmavo @[119‥123) "re'u",
                 },
               ],
@@ -223,7 +237,9 @@ Text @[1‥349) {
             SelbriSimpleBridiTail @[155‥349) {
               selbri: TaggedSelbri @[155‥165) {
                 tense_modal: [
-                  Cmavo @[155‥159) "di'a",
+                  ZahoIntervalPropertyTense @[155‥159) {
+                    zaho: Cmavo @[155‥159) "di'a",
+                  },
                 ],
                 inner_selbri: Gismu @[160‥165) "cúsku",
               },
@@ -236,7 +252,9 @@ Text @[1‥349) {
                   text: ParagraphStatementSequence @[174‥344) {
                     SimpleSumti @[174‥219) {
                       base_sumti: QuantifiedSumti @[174‥179) {
-                        quantifier: Cmavo @[174‥176) "ro",
+                        quantifier: NumberWords @[174‥176) {
+                          first_number: Cmavo @[174‥176) "ro",
+                        },
                         inner_sumti: Cmavo @[177‥179) "da",
                       },
                       relative_clauses: RestrictiveBridiRelativeClause @[180‥219) {
@@ -250,7 +268,9 @@ Text @[1‥349) {
                           ],
                           bridi_tail: SelbriSimpleBridiTail @[190‥219) {
                             selbri: OrdinalTanruUnit @[190‥195) {
-                              number: Cmavo @[190‥192) "pa",
+                              number: NumberWords @[190‥192) {
+                                first_number: Cmavo @[190‥192) "pa",
+                              },
                               moi: Cmavo @[192‥195) "moĭ",
                             },
                             terms: [
@@ -358,7 +378,9 @@ Text @[1‥349) {
                             selbri: TaggedSelbri @[310‥323) {
                               tense_modal: [
                                 NumberedIntervalPropertyTense @[310‥317) {
-                                  number: Cmavo @[310‥314) "su'o",
+                                  number: NumberWords @[310‥314) {
+                                    first_number: Cmavo @[310‥314) "su'o",
+                                  },
                                   roi: Cmavo @[314‥317) "roĭ",
                                 },
                               ],

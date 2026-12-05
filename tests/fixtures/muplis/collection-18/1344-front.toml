@@ -40,7 +40,9 @@ brackets = "(.i [{la (bárda brúna)} {(ru'i zgána) do}])"
 tree = """
 Text @[0‥30) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥30) {
     leading_terms: [
@@ -60,7 +62,9 @@ Text @[0‥30) {
     bridi_tail: SelbriSimpleBridiTail @[17‥30) {
       selbri: TaggedSelbri @[17‥27) {
         tense_modal: [
-          Cmavo @[17‥21) "ru'i",
+          TaheIntervalPropertyTense @[17‥21) {
+            tahe: Cmavo @[17‥21) "ru'i",
+          },
         ],
         inner_selbri: Gismu @[22‥27) "zgána",
       },

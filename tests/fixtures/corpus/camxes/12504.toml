@@ -56,7 +56,9 @@ tree = """
 Text @[0‥98) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -98,7 +100,9 @@ Text @[0‥98) {
                     subbridi: BridiWithLeadingTerms @[52‥98) {
                       leading_terms: [
                         TaggedSumtiTerm @[52‥62) {
-                          tense_modal: Cmavo @[52‥56) "ta'i",
+                          tense_modal: ModalTense @[52‥56) {
+                            bai: Cmavo @[52‥56) "ta'i",
+                          },
                           sumti: WithIndicator @[57‥62) {
                             Cmavo @[57‥59) "ma",
                             indicator: Cmavo @[59‥62) "kaŭ",

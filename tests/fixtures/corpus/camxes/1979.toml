@@ -109,7 +109,9 @@ Paragraph @[0‥269) {
       bridi_tail: SelbriSimpleBridiTail @[13‥83) {
         selbri: TaggedSelbri @[13‥23) {
           tense_modal: [
-            Cmavo @[13‥17) "co'a",
+            ZahoIntervalPropertyTense @[13‥17) {
+              zaho: Cmavo @[13‥17) "co'a",
+            },
           ],
           inner_selbri: Gismu @[18‥23) "tátpi",
         },
@@ -138,7 +140,9 @@ Paragraph @[0‥269) {
                       },
                       TaggedSumtiTerm @[51‥64) {
                         tense_modal: [
-                          Cmavo @[51‥55) "re'o",
+                          FahaSpaceOffsetTense @[51‥55) {
+                            faha: Cmavo @[51‥55) "re'o",
+                          },
                         ],
                         sumti: DescriptorWithGadriSumti @[56‥64) {
                           description: Cmavo @[56‥58) "le",
@@ -157,7 +161,9 @@ Paragraph @[0‥269) {
                       PlaceTaggedSumtiTerm @[76‥83) {
                         fa: Cmavo @[76‥78) "fi",
                         sumti: QuantifiedSumti @[79‥83) {
-                          quantifier: Cmavo @[79‥81) "no",
+                          quantifier: NumberWords @[79‥81) {
+                            first_number: Cmavo @[79‥81) "no",
+                          },
                           inner_sumti: Cmavo @[81‥83) "da",
                         },
                       },
@@ -247,7 +253,9 @@ Paragraph @[0‥269) {
             selbri: Gismu @[158‥163) "vásru",
             terms: [
               DescriptorWithoutGadriSumti @[164‥184) {
-                quantifier: Cmavo @[164‥166) "no",
+                quantifier: NumberWords @[164‥166) {
+                  first_number: Cmavo @[164‥166) "no",
+                },
                 ConnectedSelbri @[167‥184) {
                   leading_selbri: Gismu @[167‥172) "píxra",
                   continuations: [
@@ -306,7 +314,9 @@ Paragraph @[0‥269) {
                             selbri: Gismu @[238‥243) "vásru",
                             terms: [
                               DescriptorWithoutGadriSumti @[244‥264) {
-                                quantifier: Cmavo @[244‥246) "no",
+                                quantifier: NumberWords @[244‥246) {
+                                  first_number: Cmavo @[244‥246) "no",
+                                },
                                 ConnectedSelbri @[247‥264) {
                                   leading_selbri: Gismu @[247‥252) "píxra",
                                   continuations: [

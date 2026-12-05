@@ -34,12 +34,16 @@ tree = """
 TaggedSelbri @[0‥13) {
   tense_modal: ConnectedTenseModal @[0‥7) {
     first: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     continuations: [
       ConnectedTenseModalContinuation @[2‥7) {
         connective: Cmavo @[2‥4) "je",
-        tense_modal: Cmavo @[4‥7) "gaŭ",
+        tense_modal: ModalTense @[4‥7) {
+          bai: Cmavo @[4‥7) "gaŭ",
+        },
       },
     ],
   },

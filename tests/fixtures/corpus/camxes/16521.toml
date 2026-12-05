@@ -29,8 +29,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ni'o","span":[0,4]}}},{"PlainWord"
 
 [expectations.output.gentufa]
 tree = """
-[
-  Cmavo @[0‥4) "ni'o",
-  Cmavo @[4‥8) "ni'o",
-]"""
+Paragraph @[0‥8) {
+  niho: [
+    Cmavo @[0‥4) "ni'o",
+    Cmavo @[4‥8) "ni'o",
+  ],
+}"""
 json = """{"paragraphs":{"TextNihoParagraphs":[{"niho":[{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ni'o","span":[0,4]}}}},{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ni'o","span":[4,8]}}}}]}]}}"""

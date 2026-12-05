@@ -37,7 +37,9 @@ brackets = "(ko'oĭ [mi'aĭ {mo'u gúnka}])"
 tree = """
 Text @[0‥22) {
   leading_indicators: [
-    Cmavo @[0‥5) "ko'oĭ",
+    LeadingIndicator @[0‥5) {
+      indicator: Cmavo @[0‥5) "ko'oĭ",
+    },
   ],
   BridiWithLeadingTerms @[6‥22) {
     leading_terms: [
@@ -45,7 +47,9 @@ Text @[0‥22) {
     ],
     bridi_tail: TaggedSelbri @[12‥22) {
       tense_modal: [
-        Cmavo @[12‥16) "mo'u",
+        ZahoIntervalPropertyTense @[12‥16) {
+          zaho: Cmavo @[12‥16) "mo'u",
+        },
       ],
       inner_selbri: Gismu @[17‥22) "gúnka",
     },

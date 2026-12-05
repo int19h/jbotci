@@ -51,7 +51,9 @@ PrenexStatement @[0‥61) {
   prenex_terms: [
     SimpleSumti @[0‥15) {
       base_sumti: QuantifiedSumti @[0‥5) {
-        quantifier: Cmavo @[0‥2) "ro",
+        quantifier: NumberWords @[0‥2) {
+          first_number: Cmavo @[0‥2) "ro",
+        },
         inner_sumti: Cmavo @[3‥5) "da",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[6‥15) {
@@ -65,7 +67,9 @@ PrenexStatement @[0‥61) {
     leading_terms: [
       TaggedSumtiTerm @[21‥26) {
         tense_modal: [
-          Cmavo @[21‥23) "ca",
+          PuTimeOffsetTense @[21‥23) {
+            pu: Cmavo @[21‥23) "ca",
+          },
         ],
         sumti: Cmavo @[24‥26) "da",
       },

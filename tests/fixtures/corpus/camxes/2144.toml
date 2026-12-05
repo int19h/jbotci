@@ -106,7 +106,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥313) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥313) {
     BridiWithLeadingTerms @[3‥121) {
@@ -133,7 +135,9 @@ Text @[1‥313) {
             },
           },
           TaggedSumtiTerm @[35‥121) {
-            tense_modal: Cmavo @[35‥39) "ki'u",
+            tense_modal: ModalTense @[35‥39) {
+              bai: Cmavo @[35‥39) "ki'u",
+            },
             sumti: DescriptorWithGadriSumti @[40‥121) {
               description: Cmavo @[40‥42) "le",
               tail: DescriptionTail @[43‥121) {
@@ -145,7 +149,9 @@ Text @[1‥313) {
                     first: BridiWithLeadingTerms @[49‥62) {
                       leading_terms: [
                         QuantifiedSumti @[49‥53) {
-                          quantifier: Cmavo @[49‥51) "no",
+                          quantifier: NumberWords @[49‥51) {
+                            first_number: Cmavo @[49‥51) "no",
+                          },
                           inner_sumti: Cmavo @[51‥53) "da",
                         },
                       ],
@@ -232,7 +238,9 @@ Text @[1‥313) {
           leading_terms: [
             Cmavo @[124‥126) "cy",
             TaggedSumtiTerm @[127‥151) {
-              tense_modal: Cmavo @[127‥131) "ze'a",
+              tense_modal: ZehaTimeIntervalTense @[127‥131) {
+                zeha: Cmavo @[127‥131) "ze'a",
+              },
               sumti: DescriptorWithGadriSumti @[132‥151) {
                 description: Cmavo @[132‥134) "lo",
                 tail: DescriptionTail @[135‥151) {
@@ -243,7 +251,9 @@ Text @[1‥313) {
                       be: Cmavo @[141‥143) "be",
                       first_link: NumberSumti @[144‥151) {
                         li: Cmavo @[144‥146) "li",
-                        Cmavo @[147‥151) "so'o",
+                        NumberWords @[147‥151) {
+                          first_number: Cmavo @[147‥151) "so'o",
+                        },
                       },
                     },
                   },
@@ -254,7 +264,9 @@ Text @[1‥313) {
           bridi_tail: AfterthoughtBridiTail @[152‥178) {
             TaggedSelbri @[152‥164) {
               tense_modal: [
-                Cmavo @[152‥156) "ca'o",
+                ZahoIntervalPropertyTense @[152‥156) {
+                  zaho: Cmavo @[152‥156) "ca'o",
+                },
               ],
               inner_selbri: Lujvo @[157‥164) "damvá'u",
             },
@@ -270,7 +282,9 @@ Text @[1‥313) {
         i: Cmavo @[179‥180) "i",
         free_modifiers: [
           MaiFreeModifier @[181‥186) {
-            number: Cmavo @[181‥183) "ro",
+            number: NumberWords @[181‥183) {
+              first_number: Cmavo @[181‥183) "ro",
+            },
             mai: Cmavo @[183‥186) "maĭ",
           },
         ],
@@ -296,7 +310,9 @@ Text @[1‥313) {
               selbri: TaggedSelbri @[214‥228) {
                 tense_modal: [
                   NumberedIntervalPropertyTense @[214‥222) {
-                    number: Cmavo @[214‥218) "za'u",
+                    number: NumberWords @[214‥218) {
+                      first_number: Cmavo @[214‥218) "za'u",
+                    },
                     roi: Cmavo @[218‥222) "re'u",
                   },
                 ],
@@ -348,7 +364,9 @@ Text @[1‥313) {
                                   ],
                                   bridi_tail: TaggedSelbri @[288‥298) {
                                     tense_modal: [
-                                      Cmavo @[288‥292) "ba'o",
+                                      ZahoIntervalPropertyTense @[288‥292) {
+                                        zaho: Cmavo @[288‥292) "ba'o",
+                                      },
                                     ],
                                     inner_selbri: Gismu @[293‥298) "cénba",
                                   },

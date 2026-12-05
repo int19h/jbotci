@@ -40,7 +40,9 @@ Text @[0‥26) {
       i: Cmavo @[0‥1) "i",
       free_modifiers: [
         VocativeFreeModifier @[2‥14) {
-          vocative_markers: Cmavo @[2‥6) "vi'o",
+          vocative_markers: CoiVocativeMarkerWords @[2‥6) {
+            first_coi: Cmavo @[2‥6) "vi'o",
+          },
           dohu: WithIndicator @[7‥14) {
             Cmavo @[7‥11) "do'u",
             indicator: Cmavo @[12‥14) "aĭ",
@@ -55,7 +57,9 @@ Text @[0‥26) {
     ],
     bridi_tail: TaggedSelbri @[18‥26) {
       tense_modal: [
-        Cmavo @[18‥20) "ba",
+        PuTimeOffsetTense @[18‥20) {
+          pu: Cmavo @[18‥20) "ba",
+        },
       ],
       inner_selbri: Gismu @[21‥26) "fánva",
     },

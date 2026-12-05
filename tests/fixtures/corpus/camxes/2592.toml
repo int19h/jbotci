@@ -101,7 +101,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥281) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥281) {
     SelbriSimpleBridiTail @[3‥48) {
@@ -131,7 +133,9 @@ Text @[1‥281) {
                       },
                     ],
                     selbri: TaggedSelbri @[38‥48) {
-                      tense_modal: Cmavo @[38‥42) "ze'i",
+                      tense_modal: ZehaTimeIntervalTense @[38‥42) {
+                        zeha: Cmavo @[38‥42) "ze'i",
+                      },
                       inner_selbri: Gismu @[43‥48) "fráti",
                     },
                   },
@@ -250,7 +254,9 @@ Text @[1‥281) {
           ],
           bridi_tail: TaggedSelbri @[174‥188) {
             tense_modal: [
-              Cmavo @[174‥176) "ba",
+              PuTimeOffsetTense @[174‥176) {
+                pu: Cmavo @[174‥176) "ba",
+              },
             ],
             inner_selbri: TanruSelbri @[177‥188) {
               first_selbri: Gismu @[177‥182) "kánsa",
@@ -295,7 +301,9 @@ Text @[1‥281) {
           ],
           bridi_tail: TaggedSelbri @[226‥234) {
             tense_modal: [
-              Cmavo @[226‥228) "ba",
+              PuTimeOffsetTense @[226‥228) {
+                pu: Cmavo @[226‥228) "ba",
+              },
             ],
             inner_selbri: Gismu @[229‥234) "dánsu",
           },
@@ -333,7 +341,9 @@ Text @[1‥281) {
           ],
           bridi_tail: TaggedSelbri @[273‥281) {
             tense_modal: [
-              Cmavo @[273‥275) "ba",
+              PuTimeOffsetTense @[273‥275) {
+                pu: Cmavo @[273‥275) "ba",
+              },
             ],
             inner_selbri: Gismu @[276‥281) "dánsu",
           },

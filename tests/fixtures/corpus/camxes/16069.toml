@@ -45,9 +45,11 @@ BridiWithLeadingTerms @[0‥50) {
   bridi_tail: SelbriSimpleBridiTail @[3‥50) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: [
-        WithIndicator @[3‥10) {
-          Cmavo @[3‥7) "pu'o",
-          indicator: Cmavo @[8‥10) "ŭi",
+        ZahoIntervalPropertyTense @[3‥10) {
+          zaho: WithIndicator @[3‥10) {
+            Cmavo @[3‥7) "pu'o",
+            indicator: Cmavo @[8‥10) "ŭi",
+          },
         },
       ],
       inner_selbri: Gismu @[11‥16) "clíva",
@@ -66,7 +68,9 @@ BridiWithLeadingTerms @[0‥50) {
         },
       },
       TaggedSumtiTerm @[32‥50) {
-        tense_modal: Cmavo @[32‥36) "mu'i",
+        tense_modal: ModalTense @[32‥36) {
+          bai: Cmavo @[32‥36) "mu'i",
+        },
         sumti: LaheSumti @[37‥50) {
           lahe: Cmavo @[37‥41) "tu'a",
           DescriptorWithGadriSumti @[42‥50) {

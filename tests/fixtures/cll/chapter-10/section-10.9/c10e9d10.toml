@@ -48,10 +48,14 @@ BridiWithLeadingTerms @[0‥28) {
   bridi_tail: SelbriSimpleBridiTail @[3‥28) {
     selbri: TaggedSelbri @[3‥19) {
       tense_modal: TimeTenseWithInterval @[3‥13) {
-        zeha: Cmavo @[3‥7) "ze'e",
+        zeha: ZehaTimeIntervalTense @[3‥7) {
+          zeha: Cmavo @[3‥7) "ze'e",
+        },
         properties: [
           NumberedIntervalPropertyTense @[8‥13) {
-            number: Cmavo @[8‥10) "pa",
+            number: NumberWords @[8‥10) {
+              first_number: Cmavo @[8‥10) "pa",
+            },
             roi: Cmavo @[10‥13) "roĭ",
           },
         ],

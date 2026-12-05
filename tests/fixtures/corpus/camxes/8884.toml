@@ -51,9 +51,11 @@ Text @[0‥86) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥8) "frac",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥8) {
+        names: [
+          Cmevla @[4‥8) "frac",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[10‥86) {
@@ -72,7 +74,9 @@ Text @[0‥86) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: TaggedSelbri @[24‥32) {
                   tense_modal: [
-                    Cmavo @[24‥26) "pu",
+                    PuTimeOffsetTense @[24‥26) {
+                      pu: Cmavo @[24‥26) "pu",
+                    },
                   ],
                   inner_selbri: Gismu @[27‥32) "dámba",
                 },
@@ -104,7 +108,9 @@ Text @[0‥86) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: TaggedSelbri @[63‥71) {
                   tense_modal: [
-                    Cmavo @[63‥65) "ca",
+                    PuTimeOffsetTense @[63‥65) {
+                      pu: Cmavo @[63‥65) "ca",
+                    },
                   ],
                   inner_selbri: Gismu @[66‥71) "dámba",
                 },

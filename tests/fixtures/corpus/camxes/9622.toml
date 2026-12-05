@@ -28,8 +28,10 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"doĭ","span":[3,6]}}},{"PlainWord":{
 tree = """
 VocativeFreeModifier @[3‥13) {
   vocative_markers: Cmavo @[3‥6) "doĭ",
-  sumti: [
-    Cmevla @[7‥13) "lojbab",
-  ],
+  sumti: CmevlaVocativeSumti @[7‥13) {
+    names: [
+      Cmevla @[7‥13) "lojbab",
+    ],
+  },
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"DoiVocativeMarkerWords":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"doĭ","span":[3,6]}}}}},"sumti":{"CmevlaVocativeSumti":{"names":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"lojbab","span":[7,13]}}}}]}}}}]}"""

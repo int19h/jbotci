@@ -55,7 +55,9 @@ Text @[1‥79) {
     LeadingIStatement @[1‥8) {
       i: Cmavo @[1‥2) "i",
       connective: StandardParagraphBoConnective @[2‥8) {
-        stag: Cmavo @[2‥6) "ja'e",
+        stag: BareModalTense @[2‥6) {
+          bai: Cmavo @[2‥6) "ja'e",
+        },
         bo: Cmavo @[6‥8) "bo",
       },
     },
@@ -69,11 +71,15 @@ Text @[1‥79) {
             NumberSumti @[12‥25) {
               li: Cmavo @[12‥14) "li",
               InfixMekso @[15‥25) {
-                first_expression: Cmavo @[15‥17) "pa",
+                first_expression: NumberWords @[15‥17) {
+                  first_number: Cmavo @[15‥17) "pa",
+                },
                 continuations: [
                   InfixMeksoContinuation @[18‥25) {
                     operator: Cmavo @[18‥22) "su'i",
-                    right_expression: Cmavo @[23‥25) "pa",
+                    right_expression: NumberWords @[23‥25) {
+                      first_number: Cmavo @[23‥25) "pa",
+                    },
                   },
                 ],
               },
@@ -84,7 +90,9 @@ Text @[1‥79) {
             terms: [
               NumberSumti @[29‥34) {
                 li: Cmavo @[29‥31) "li",
-                Cmavo @[32‥34) "re",
+                NumberWords @[32‥34) {
+                  first_number: Cmavo @[32‥34) "re",
+                },
               },
             ],
           },
@@ -102,21 +110,27 @@ Text @[1‥79) {
             SumtiAfterthought @[52‥68) {
               leading_sumti: NumberSumti @[52‥57) {
                 li: Cmavo @[52‥54) "li",
-                Cmavo @[55‥57) "re",
+                NumberWords @[55‥57) {
+                  first_number: Cmavo @[55‥57) "re",
+                },
               },
               continuations: [
                 SumtiAfterthoughtTail @[58‥68) {
                   connective: Cmavo @[58‥62) "su'i",
                   sumti: NumberSumti @[63‥68) {
                     li: Cmavo @[63‥65) "li",
-                    Cmavo @[66‥68) "pa",
+                    NumberWords @[66‥68) {
+                      first_number: Cmavo @[66‥68) "pa",
+                    },
                   },
                 },
               ],
             },
             NumberSumti @[69‥74) {
               li: Cmavo @[69‥71) "li",
-              Cmavo @[72‥74) "pa",
+              NumberWords @[72‥74) {
+                first_number: Cmavo @[72‥74) "pa",
+              },
             },
           },
           lihu: Cmavo @[75‥79) "li'u",

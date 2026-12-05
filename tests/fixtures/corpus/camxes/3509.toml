@@ -44,7 +44,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"a'u","span":[0,3]}}},{"PlainWord":
 tree = """
 Text @[0‥61) {
   leading_indicators: [
-    Cmavo @[0‥3) "a'u",
+    LeadingIndicator @[0‥3) {
+      indicator: Cmavo @[0‥3) "a'u",
+    },
   ],
   DirectForethoughtBridiConnection @[4‥61) {
     gek: Forethought @[4‥9) {
@@ -65,7 +67,9 @@ Text @[0‥61) {
         inner_selbri: TaggedSelbri @[26‥37) {
           tense_modal: TimeThenSpaceCahaTense @[26‥31) {
             time: [
-              Cmavo @[26‥28) "pu",
+              PuTimeOffsetTense @[26‥28) {
+                pu: Cmavo @[26‥28) "pu",
+              },
             ],
             space: Cmavo @[29‥31) "vi",
           },
@@ -82,7 +86,9 @@ Text @[0‥61) {
         bridi_tail: SelbriSimpleBridiTail @[44‥61) {
           selbri: TaggedSelbri @[44‥52) {
             tense_modal: [
-              Cmavo @[44‥46) "pu",
+              PuTimeOffsetTense @[44‥46) {
+                pu: Cmavo @[44‥46) "pu",
+              },
             ],
             inner_selbri: Gismu @[47‥52) "zbásu",
           },

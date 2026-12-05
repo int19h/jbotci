@@ -35,7 +35,9 @@ tree = """
 SelbriSimpleBridiTail @[0‥17) {
   selbri: TaggedSelbri @[0‥8) {
     tense_modal: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     inner_selbri: Gismu @[3‥8) "cítka",
   },
@@ -45,7 +47,9 @@ SelbriSimpleBridiTail @[0‥17) {
       tail: DescriptionTail @[12‥17) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: OrdinalTanruUnit @[12‥17) {
-          number: Cmavo @[12‥14) "ci",
+          number: NumberWords @[12‥14) {
+            first_number: Cmavo @[12‥14) "ci",
+          },
           moi: Cmavo @[14‥17) "moĭ",
         },
       },

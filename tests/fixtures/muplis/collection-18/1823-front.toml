@@ -47,7 +47,9 @@ brackets = "(.i [mi {(jaĭ gaŭ cítka) ([faĭ {le (gérku [pe mi])}] [{re roĭ}
 tree = """
 Text @[0‥55) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥55) {
     leading_terms: [
@@ -56,7 +58,9 @@ Text @[0‥55) {
     bridi_tail: SelbriSimpleBridiTail @[5‥55) {
       selbri: JaiModalTanruUnit @[5‥18) {
         jai: Cmavo @[5‥8) "jaĭ",
-        tense_modal: Cmavo @[9‥12) "gaŭ",
+        tense_modal: ModalTense @[9‥12) {
+          bai: Cmavo @[9‥12) "gaŭ",
+        },
         inner_unit: Gismu @[13‥18) "cítka",
       },
       terms: [
@@ -79,12 +83,16 @@ Text @[0‥55) {
         TaggedSumtiTerm @[38‥55) {
           tense_modal: [
             NumberedIntervalPropertyTense @[38‥44) {
-              number: Cmavo @[38‥40) "re",
+              number: NumberWords @[38‥40) {
+                first_number: Cmavo @[38‥40) "re",
+              },
               roi: Cmavo @[41‥44) "roĭ",
             },
           ],
           sumti: DescriptorWithoutGadriSumti @[45‥55) {
-            quantifier: Cmavo @[45‥47) "ro",
+            quantifier: NumberWords @[45‥47) {
+              first_number: Cmavo @[45‥47) "ro",
+            },
             Lujvo @[48‥55) "détydeĭ",
           },
         },

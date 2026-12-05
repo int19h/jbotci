@@ -38,7 +38,9 @@ brackets = "(.e'u brídi)"
 tree = """
 Text @[0‥9) {
   leading_indicators: [
-    Cmavo @[0‥3) "e'u",
+    LeadingIndicator @[0‥3) {
+      indicator: Cmavo @[0‥3) "e'u",
+    },
   ],
   Gismu @[4‥9) "brídi",
 }"""

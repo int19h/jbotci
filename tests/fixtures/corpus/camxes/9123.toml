@@ -31,5 +31,18 @@ tree = """
 json = """[{"PlainWord":{"Lujvo":{"parts":[{"Rafsi":"zer"},{"Rafsi":"lé'a"}],"span":[0,7]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[9,10]}}},{"PlainWord":{"Cmavo":{"phonemes":"ba","span":[10,12]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[12,14]}}},{"PlainWord":{"Gismu":{"phonemes":"cítka","span":[15,20]}}}]"""
 
 [expectations.output.gentufa]
-tree = "BoStatementConnection @[0‥20) {\n  leading_statement: Lujvo @[0‥7) \"zerlé'a\",\n  connective: StandardBoStatementConnective @[9‥14) {\n    i: Cmavo @[9‥10) \"i\",\n    stag: [\n      Cmavo @[10‥12) \"ba\",\n    ],\n    bo: Cmavo @[12‥14) \"bo\",\n  },\n  trailing_statement: Gismu @[15‥20) \"cítka\",\n}"
+tree = """
+BoStatementConnection @[0‥20) {
+  leading_statement: Lujvo @[0‥7) "zerlé'a",
+  connective: StandardBoStatementConnective @[9‥14) {
+    i: Cmavo @[9‥10) "i",
+    stag: [
+      BarePuTimeOffsetTense @[10‥12) {
+        pu: Cmavo @[10‥12) "ba",
+      },
+    ],
+    bo: Cmavo @[12‥14) "bo",
+  },
+  trailing_statement: Gismu @[15‥20) "cítka",
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"BoStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"zer\"},{\"Rafsi\":\"lé'a\"}],\"span\":[0,7]}}}}}}}}}}}}}}}}}}}}}}}},\"connective\":{\"StandardBoStatementConnective\":{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[9,10]}}}},\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareCompositeTense\":{\"BareTimeSpaceCahaKiTense\":{\"tense\":{\"BareTimeThenSpaceCahaTense\":{\"time\":{\"BareTimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ba\",\"span\":[10,12]}}}}}]}}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[12,14]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cítka\",\"span\":[15,20]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

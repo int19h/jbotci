@@ -19,12 +19,16 @@ raw = '{"frames":[{"index":0,"node":{"offset":56,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[1‥399) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥399) {
     lu: Cmavo @[3‥5) "lu",
     free_modifiers: [
-      Cmavo @[6‥10) "ta'a",
+      CoiVocativeMarkerWords @[6‥10) {
+        first_coi: Cmavo @[6‥10) "ta'a",
+      },
       SeiFreeModifier @[11‥44) {
         sei: Cmavo @[11‥14) "seĭ",
         terms: [
@@ -48,16 +52,20 @@ Text @[1‥399) {
     ],
     text: Text @[45‥394) {
       leading_i_statements: [
-        WithIndicator @[45‥49) {
-          Cmavo @[45‥46) "i",
-          indicator: Cmavo @[47‥49) "xu",
+        LeadingIStatement @[45‥49) {
+          i: WithIndicator @[45‥49) {
+            Cmavo @[45‥46) "i",
+            indicator: Cmavo @[47‥49) "xu",
+          },
         },
       ],
       ParagraphStatementSequence @[50‥394) {
         BridiWithLeadingTerms @[50‥61) {
           leading_terms: [
             QuantifiedSumti @[50‥55) {
-              quantifier: Cmavo @[50‥52) "ro",
+              quantifier: NumberWords @[50‥52) {
+                first_number: Cmavo @[50‥52) "ro",
+              },
               inner_sumti: Cmavo @[53‥55) "do",
             },
           ],
@@ -110,7 +118,9 @@ Text @[1‥399) {
             BridiWithLeadingTerms @[109‥124) {
               leading_terms: [
                 QuantifiedSumti @[109‥114) {
-                  quantifier: Cmavo @[109‥111) "ro",
+                  quantifier: NumberWords @[109‥111) {
+                    first_number: Cmavo @[109‥111) "ro",
+                  },
                   inner_sumti: Cmavo @[112‥114) "ko",
                 },
               ],
@@ -196,7 +206,9 @@ Text @[1‥399) {
                   cu: Cmavo @[212‥214) "cu",
                   bridi_tail: SelbriSimpleBridiTail @[215‥311) {
                     selbri: TaggedSelbri @[215‥227) {
-                      tense_modal: Cmavo @[215‥219) "ze'i",
+                      tense_modal: ZehaTimeIntervalTense @[215‥219) {
+                        zeha: Cmavo @[215‥219) "ze'i",
+                      },
                       inner_selbri: Lujvo @[220‥227) "trubí'o",
                     },
                     terms: [
@@ -223,7 +235,9 @@ Text @[1‥399) {
                                   SelbriSimpleBridiTail @[265‥311) {
                                     selbri: TaggedSelbri @[265‥285) {
                                       tense_modal: [
-                                        Cmavo @[265‥267) "pu",
+                                        PuTimeOffsetTense @[265‥267) {
+                                          pu: Cmavo @[265‥267) "pu",
+                                        },
                                       ],
                                       inner_selbri: CoSelbri @[268‥285) {
                                         leading_selbri: Gismu @[268‥273) "mútce",

@@ -74,7 +74,9 @@ SelbriSimpleBridiTail @[0‥57) {
                           subbridi: SelbriSimpleBridiTail @[41‥57) {
                             selbri: TaggedSelbri @[41‥52) {
                               tense_modal: [
-                                Cmavo @[41‥43) "ca",
+                                PuTimeOffsetTense @[41‥43) {
+                                  pu: Cmavo @[41‥43) "ca",
+                                },
                               ],
                               inner_selbri: TanruUnitAtom @[44‥52) {
                                 conversions: [
@@ -85,7 +87,9 @@ SelbriSimpleBridiTail @[0‥57) {
                             },
                             terms: [
                               QuantifiedSumti @[53‥57) {
-                                quantifier: Cmavo @[53‥55) "re",
+                                quantifier: NumberWords @[53‥55) {
+                                  first_number: Cmavo @[53‥55) "re",
+                                },
                                 inner_sumti: Cmavo @[55‥57) "do",
                               },
                             ],

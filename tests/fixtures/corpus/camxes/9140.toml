@@ -40,7 +40,9 @@ ParagraphStatementSequence @[0‥44) {
   BridiWithLeadingTerms @[0‥36) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[0‥10) {
-        quantifier: Cmavo @[0‥4) "so'i",
+        quantifier: NumberWords @[0‥4) {
+          first_number: Cmavo @[0‥4) "so'i",
+        },
         Gismu @[5‥10) "prénu",
       },
     ],
@@ -61,9 +63,11 @@ ParagraphStatementSequence @[0‥44) {
     },
   },
   following: [
-    WithIndicator @[39‥44) {
-      Cmavo @[39‥40) "i",
-      indicator: Cmavo @[42‥44) "ŭi",
+    ParagraphStatement @[39‥44) {
+      i: WithIndicator @[39‥44) {
+        Cmavo @[39‥40) "i",
+        indicator: Cmavo @[42‥44) "ŭi",
+      },
     },
   ],
 }"""

@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"so'u","span":[0,4]}}},{"PlainWord"
 tree = """
 ParagraphStatementSequence @[0‥21) {
   QuantifiedSumti @[0‥6) {
-    quantifier: Cmavo @[0‥4) "so'u",
+    quantifier: NumberWords @[0‥4) {
+      first_number: Cmavo @[0‥4) "so'u",
+    },
     inner_sumti: Cmavo @[4‥6) "da",
   },
   following: [
@@ -47,7 +49,9 @@ ParagraphStatementSequence @[0‥21) {
         ],
         bridi_tail: TaggedSelbri @[13‥21) {
           tense_modal: [
-            Cmavo @[13‥15) "ca",
+            PuTimeOffsetTense @[13‥15) {
+              pu: Cmavo @[13‥15) "ca",
+            },
           ],
           inner_selbri: Gismu @[16‥21) "gúnka",
         },

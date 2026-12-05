@@ -37,9 +37,11 @@ tree = """
 Text @[0‥45) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥36) {
-      vocative_markers: WithIndicator @[0‥9) {
-        Cmavo @[0‥4) "je'e",
-        indicator: Cmavo @[5‥9) "ku'i",
+      vocative_markers: CoiVocativeMarkerWords @[0‥9) {
+        first_coi: WithIndicator @[0‥9) {
+          Cmavo @[0‥4) "je'e",
+          indicator: Cmavo @[5‥9) "ku'i",
+        },
       },
       sumti: DescriptorWithGadriSumti @[10‥36) {
         description: Cmavo @[10‥12) "le",

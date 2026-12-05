@@ -101,7 +101,9 @@ ParagraphStatementSequence @[0‥92) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: LinkedTanruUnit @[55‥81) {
                           base: OrdinalTanruUnit @[55‥60) {
-                            number: Cmavo @[55‥57) "ro",
+                            number: NumberWords @[55‥57) {
+                              first_number: Cmavo @[55‥57) "ro",
+                            },
                             moi: Cmavo @[57‥60) "moĭ",
                           },
                           linkargs: Linkargs @[61‥81) {
@@ -118,7 +120,9 @@ ParagraphStatementSequence @[0‥92) {
                                     ],
                                     bridi_tail: TaggedSelbri @[73‥81) {
                                       tense_modal: [
-                                        Cmavo @[73‥75) "pu",
+                                        PuTimeOffsetTense @[73‥75) {
+                                          pu: Cmavo @[73‥75) "pu",
+                                        },
                                       ],
                                       inner_selbri: Gismu @[76‥81) "zúkte",
                                     },
@@ -140,12 +144,14 @@ ParagraphStatementSequence @[0‥92) {
     },
   },
   following: [
-    WithIndicator @[83‥92) {
-      WithIndicator @[83‥89) {
-        Cmavo @[83‥84) "i",
-        indicator: Cmavo @[86‥89) "u'u",
+    ParagraphStatement @[83‥92) {
+      i: WithIndicator @[83‥92) {
+        WithIndicator @[83‥89) {
+          Cmavo @[83‥84) "i",
+          indicator: Cmavo @[86‥89) "u'u",
+        },
+        indicator: Cmavo @[89‥92) "saĭ",
       },
-      indicator: Cmavo @[89‥92) "saĭ",
     },
   ],
 }"""

@@ -57,14 +57,18 @@ BridiWithLeadingTerms @[0‥43) {
   bridi_tail: SelbriSimpleBridiTail @[22‥43) {
     selbri: TaggedSelbri @[22‥30) {
       tense_modal: [
-        Cmavo @[22‥24) "ba",
+        PuTimeOffsetTense @[22‥24) {
+          pu: Cmavo @[22‥24) "ba",
+        },
       ],
       inner_selbri: Gismu @[25‥30) "ctúca",
     },
     terms: [
       Cmavo @[31‥33) "do",
       QuantifiedSumti @[34‥43) {
-        quantifier: Cmavo @[34‥38) "du'e",
+        quantifier: NumberWords @[34‥38) {
+          first_number: Cmavo @[34‥38) "du'e",
+        },
         inner_sumti: Cmavo @[39‥43) "zo'e",
       },
     ],

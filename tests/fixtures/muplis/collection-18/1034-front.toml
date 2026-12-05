@@ -43,7 +43,9 @@ brackets = "(.u'a [{la'e di'u} {(se jétnu) (le [{se xúsra} {be mi}])}])"
 tree = """
 Text @[1‥41) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'a",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥41) {
     leading_terms: [

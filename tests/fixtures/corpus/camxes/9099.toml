@@ -48,7 +48,9 @@ BridiWithLeadingTerms @[0‥50) {
     selbri: Gismu @[3‥8) "clíva",
     terms: [
       TaggedSumtiTerm @[9‥50) {
-        tense_modal: Cmavo @[9‥13) "mu'i",
+        tense_modal: ModalTense @[9‥13) {
+          bai: Cmavo @[9‥13) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[14‥50) {
           description: Cmavo @[14‥16) "le",
           tail: DescriptionTail @[17‥50) {
@@ -76,7 +78,9 @@ BridiWithLeadingTerms @[0‥50) {
                           terms: [
                             NumberSumti @[45‥50) {
                               li: Cmavo @[45‥47) "li",
-                              Cmavo @[48‥50) "no",
+                              NumberWords @[48‥50) {
+                                first_number: Cmavo @[48‥50) "no",
+                              },
                             },
                           ],
                         },

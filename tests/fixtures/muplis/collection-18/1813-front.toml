@@ -40,7 +40,9 @@ brackets = "(da'i [zábna {fa (le [nu {do clíva}])}])"
 tree = """
 Text @[0‥28) {
   leading_indicators: [
-    Cmavo @[0‥4) "da'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "da'i",
+    },
   ],
   SelbriSimpleBridiTail @[5‥28) {
     selbri: Gismu @[5‥10) "zábna",

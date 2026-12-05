@@ -42,7 +42,9 @@ Text @[1‥32) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         MaiFreeModifier @[3‥8) {
-          number: Cmavo @[3‥5) "re",
+          number: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "re",
+          },
           mai: Cmavo @[5‥8) "maĭ",
         },
       ],
@@ -51,7 +53,9 @@ Text @[1‥32) {
   DirectForethoughtBridiConnection @[9‥32) {
     gek: ModalGiForethoughtConnective @[9‥13) {
       tense_modal: [
-        Cmavo @[9‥11) "pu",
+        PuTimeOffsetTense @[9‥11) {
+          pu: Cmavo @[9‥11) "pu",
+        },
       ],
       gi: Cmavo @[11‥13) "gi",
     },

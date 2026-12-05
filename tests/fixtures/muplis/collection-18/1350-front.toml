@@ -61,5 +61,122 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"la","span":[0,2]}}},{"PlainWord":{
 
 [expectations.output.gentufa]
 brackets = "([{la .obamas.} {(pu xúsra) (lo [du'u {(la rómni) cu (tolmó'i [tu'a {le ([se jínvi] [be ri])}])}])}] [.i je {([cu'u {(.o bu) boĭ}] ry) (kánpe [lo {nu ([do'o si'a] tolmó'i)}])}])"
-tree = "IStatementConnection @[0‥120) {\n  leading_statement: BridiWithLeadingTerms @[0‥69) {\n    leading_terms: [\n      NameSumti @[0‥9) {\n        la: Cmavo @[0‥2) \"la\",\n        names: [\n          Cmevla @[3‥9) \"obamas\",\n        ],\n      },\n    ],\n    bridi_tail: SelbriSimpleBridiTail @[10‥69) {\n      selbri: TaggedSelbri @[10‥18) {\n        tense_modal: [\n          Cmavo @[10‥12) \"pu\",\n        ],\n        inner_selbri: Gismu @[13‥18) \"xúsra\",\n      },\n      terms: [\n        DescriptorWithGadriSumti @[19‥69) {\n          description: Cmavo @[19‥21) \"lo\",\n          tail: DescriptionTail @[22‥69) {\n            leading_tail_elements: LeadingDescriptionTailElements {},\n            tail: AbstractionTanruUnit @[22‥69) {\n              nu: Cmavo @[22‥26) \"du'u\",\n              subbridi: BridiWithLeadingTerms @[27‥69) {\n                leading_terms: [\n                  DescriptorWithGadriSumti @[27‥35) {\n                    description: Cmavo @[27‥29) \"la\",\n                    tail: DescriptionTail @[30‥35) {\n                      leading_tail_elements: LeadingDescriptionTailElements {},\n                      tail: Gismu @[30‥35) \"rómni\",\n                    },\n                  },\n                ],\n                cu: Cmavo @[36‥38) \"cu\",\n                bridi_tail: SelbriSimpleBridiTail @[39‥69) {\n                  selbri: Lujvo @[39‥46) \"tolmó'i\",\n                  terms: [\n                    LaheSumti @[47‥69) {\n                      lahe: Cmavo @[47‥51) \"tu'a\",\n                      DescriptorWithGadriSumti @[52‥69) {\n                        description: Cmavo @[52‥54) \"le\",\n                        tail: DescriptionTail @[55‥69) {\n                          leading_tail_elements: LeadingDescriptionTailElements {},\n                          tail: LinkedTanruUnit @[55‥69) {\n                            base: TanruUnitAtom @[55‥63) {\n                              conversions: [\n                                Cmavo @[55‥57) \"se\",\n                              ],\n                              base: Gismu @[58‥63) \"jínvi\",\n                            },\n                            linkargs: Linkargs @[64‥69) {\n                              be: Cmavo @[64‥66) \"be\",\n                              first_link: Cmavo @[67‥69) \"ri\",\n                            },\n                          },\n                        },\n                      },\n                    },\n                  ],\n                },\n              },\n            },\n          },\n        },\n      ],\n    },\n  },\n  continuations: [\n    StatementJoin @[70‥120) {\n      i: Cmavo @[70‥71) \"i\",\n      connective: Cmavo @[72‥74) \"je\",\n      trailing_statement: BridiWithLeadingTerms @[75‥120) {\n        leading_terms: [\n          TaggedSumtiTerm @[75‥87) {\n            tense_modal: Cmavo @[75‥79) \"cu'u\",\n            sumti: LerfuStringSumti @[80‥87) {\n              words: LerfuWord @[80‥83) {\n                Cmavo @[80‥81) \"o\",\n                bu: Cmavo @[81‥83) \"bu\",\n              },\n              boi: Cmavo @[84‥87) \"boĭ\",\n            },\n          },\n          Cmavo @[88‥90) \"ry\",\n        ],\n        bridi_tail: SelbriSimpleBridiTail @[91‥120) {\n          selbri: Gismu @[91‥96) \"kánpe\",\n          terms: [\n            DescriptorWithGadriSumti @[97‥120) {\n              description: Cmavo @[97‥99) \"lo\",\n              tail: DescriptionTail @[100‥120) {\n                leading_tail_elements: LeadingDescriptionTailElements {},\n                tail: AbstractionTanruUnit @[100‥120) {\n                  nu: Cmavo @[100‥102) \"nu\",\n                  subbridi: BridiWithLeadingTerms @[103‥120) {\n                    leading_terms: [\n                      WithIndicator @[103‥112) {\n                        Cmavo @[103‥107) \"do'o\",\n                        indicator: Cmavo @[108‥112) \"si'a\",\n                      },\n                    ],\n                    bridi_tail: Lujvo @[113‥120) \"tolmó'i\",\n                  },\n                },\n              },\n            },\n          ],\n        },\n      },\n    },\n  ],\n}"
+tree = """
+IStatementConnection @[0‥120) {
+  leading_statement: BridiWithLeadingTerms @[0‥69) {
+    leading_terms: [
+      NameSumti @[0‥9) {
+        la: Cmavo @[0‥2) "la",
+        names: [
+          Cmevla @[3‥9) "obamas",
+        ],
+      },
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[10‥69) {
+      selbri: TaggedSelbri @[10‥18) {
+        tense_modal: [
+          PuTimeOffsetTense @[10‥12) {
+            pu: Cmavo @[10‥12) "pu",
+          },
+        ],
+        inner_selbri: Gismu @[13‥18) "xúsra",
+      },
+      terms: [
+        DescriptorWithGadriSumti @[19‥69) {
+          description: Cmavo @[19‥21) "lo",
+          tail: DescriptionTail @[22‥69) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: AbstractionTanruUnit @[22‥69) {
+              nu: Cmavo @[22‥26) "du'u",
+              subbridi: BridiWithLeadingTerms @[27‥69) {
+                leading_terms: [
+                  DescriptorWithGadriSumti @[27‥35) {
+                    description: Cmavo @[27‥29) "la",
+                    tail: DescriptionTail @[30‥35) {
+                      leading_tail_elements: LeadingDescriptionTailElements {},
+                      tail: Gismu @[30‥35) "rómni",
+                    },
+                  },
+                ],
+                cu: Cmavo @[36‥38) "cu",
+                bridi_tail: SelbriSimpleBridiTail @[39‥69) {
+                  selbri: Lujvo @[39‥46) "tolmó'i",
+                  terms: [
+                    LaheSumti @[47‥69) {
+                      lahe: Cmavo @[47‥51) "tu'a",
+                      DescriptorWithGadriSumti @[52‥69) {
+                        description: Cmavo @[52‥54) "le",
+                        tail: DescriptionTail @[55‥69) {
+                          leading_tail_elements: LeadingDescriptionTailElements {},
+                          tail: LinkedTanruUnit @[55‥69) {
+                            base: TanruUnitAtom @[55‥63) {
+                              conversions: [
+                                Cmavo @[55‥57) "se",
+                              ],
+                              base: Gismu @[58‥63) "jínvi",
+                            },
+                            linkargs: Linkargs @[64‥69) {
+                              be: Cmavo @[64‥66) "be",
+                              first_link: Cmavo @[67‥69) "ri",
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  },
+  continuations: [
+    StatementJoin @[70‥120) {
+      i: Cmavo @[70‥71) "i",
+      connective: Cmavo @[72‥74) "je",
+      trailing_statement: BridiWithLeadingTerms @[75‥120) {
+        leading_terms: [
+          TaggedSumtiTerm @[75‥87) {
+            tense_modal: ModalTense @[75‥79) {
+              bai: Cmavo @[75‥79) "cu'u",
+            },
+            sumti: LerfuStringSumti @[80‥87) {
+              words: LerfuWord @[80‥83) {
+                Cmavo @[80‥81) "o",
+                bu: Cmavo @[81‥83) "bu",
+              },
+              boi: Cmavo @[84‥87) "boĭ",
+            },
+          },
+          Cmavo @[88‥90) "ry",
+        ],
+        bridi_tail: SelbriSimpleBridiTail @[91‥120) {
+          selbri: Gismu @[91‥96) "kánpe",
+          terms: [
+            DescriptorWithGadriSumti @[97‥120) {
+              description: Cmavo @[97‥99) "lo",
+              tail: DescriptionTail @[100‥120) {
+                leading_tail_elements: LeadingDescriptionTailElements {},
+                tail: AbstractionTanruUnit @[100‥120) {
+                  nu: Cmavo @[100‥102) "nu",
+                  subbridi: BridiWithLeadingTerms @[103‥120) {
+                    leading_terms: [
+                      WithIndicator @[103‥112) {
+                        Cmavo @[103‥107) "do'o",
+                        indicator: Cmavo @[108‥112) "si'a",
+                      },
+                    ],
+                    bridi_tail: Lujvo @[113‥120) "tolmó'i",
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  ],
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"IStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[0,2]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"obamas\",\"span\":[3,9]}}}}]}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pu\",\"span\":[10,12]}}}}}]}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"xúsra\",\"span\":[13,18]}}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo\",\"span\":[19,21]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"AbstractionTanruUnit\":{\"nu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"du'u\",\"span\":[22,26]}}}},\"subbridi\":{\"BridiSubbridi\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[27,29]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"rómni\",\"span\":[30,35]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[36,38]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"tol\"},{\"Rafsi\":\"mó'i\"}],\"span\":[39,46]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"LaheSumti\":{\"lahe\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"tu'a\",\"span\":[47,51]}}}},\"inner_sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[52,54]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"conversions\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[55,57]}}}}],\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"jínvi\",\"span\":[58,63]}}}}}},\"linkargs\":{\"be\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"be\",\"span\":[64,66]}}}},\"first_link\":{\"PlainLinkedSumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ri\",\"span\":[67,69]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}}},\"continuations\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[70,71]}}}},\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[72,74]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu'u\",\"span\":[75,79]}}}}}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"LerfuStringSumti\":{\"words\":{\"first_letter\":{\"SimpleLerfuWord\":{\"Plain\":{\"LerfuWord\":{\"base\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"o\",\"span\":[80,81]}}},\"bu\":{\"Cmavo\":{\"phonemes\":\"bu\",\"span\":[81,83]}}}}}}},\"boi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"boĭ\",\"span\":[84,87]}}}}}}}}}}}}}}}},{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"LerfuStringSumti\":{\"words\":{\"first_letter\":{\"SimpleLerfuWord\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ry\",\"span\":[88,90]}}}}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kánpe\",\"span\":[91,96]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lo\",\"span\":[97,99]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"AbstractionTanruUnit\":{\"nu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"nu\",\"span\":[100,102]}}}},\"subbridi\":{\"BridiSubbridi\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do'o\",\"span\":[103,107]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"si'a\",\"span\":[108,112]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"tol\"},{\"Rafsi\":\"mó'i\"}],\"span\":[113,120]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}}}}]}}}}}}}"

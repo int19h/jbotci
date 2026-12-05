@@ -83,7 +83,9 @@ Text @[0‥103) {
           NumberSumti @[21‥37) {
             li: Cmavo @[21‥23) "li",
             PaRunQuantifier @[24‥32) {
-              number: Cmavo @[24‥28) "so'i",
+              number: NumberWords @[24‥28) {
+                first_number: Cmavo @[24‥28) "so'i",
+              },
               boi: Cmavo @[29‥32) "boĭ",
             },
             loho: Cmavo @[33‥37) "lo'o",
@@ -117,9 +119,13 @@ Text @[0‥103) {
             TaggedSumtiTerm @[65‥78) {
               tense_modal: TimeTenseWithOffset @[65‥72) {
                 offsets: [
-                  Cmavo @[65‥67) "pu",
+                  PuTimeOffsetTense @[65‥67) {
+                    pu: Cmavo @[65‥67) "pu",
+                  },
                 ],
-                zeha: Cmavo @[68‥72) "ze'a",
+                zeha: ZehaTimeIntervalTense @[68‥72) {
+                  zeha: Cmavo @[68‥72) "ze'a",
+                },
               },
               sumti: LetterString @[73‥78) {
                 first_letter: Cmavo @[73‥75) "cy",
@@ -130,7 +136,9 @@ Text @[0‥103) {
             },
             TaggedSumtiTerm @[79‥86) {
               tense_modal: [
-                Cmavo @[79‥83) "ru'i",
+                TaheIntervalPropertyTense @[79‥83) {
+                  tahe: Cmavo @[79‥83) "ru'i",
+                },
               ],
               sumti: Cmavo @[84‥86) "ku",
             },

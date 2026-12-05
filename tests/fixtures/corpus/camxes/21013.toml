@@ -61,10 +61,14 @@ BridiWithLeadingTerms @[0‥37) {
   bridi_tail: TaggedSelbri @[24‥37) {
     tense_modal: TimeTenseWithOffset @[24‥31) {
       offsets: [
-        Cmavo @[24‥26) "pu",
+        PuTimeOffsetTense @[24‥26) {
+          pu: Cmavo @[24‥26) "pu",
+        },
       ],
       properties: [
-        Cmavo @[27‥31) "ba'o",
+        ZahoIntervalPropertyTense @[27‥31) {
+          zaho: Cmavo @[27‥31) "ba'o",
+        },
       ],
     },
     inner_selbri: Gismu @[32‥37) "zásti",

@@ -43,13 +43,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"pe'i","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥58) {
   leading_indicators: [
-    Cmavo @[0‥4) "pe'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "pe'i",
+    },
   ],
   ParagraphStatementSequence @[5‥58) {
     BridiWithLeadingTerms @[5‥48) {
       leading_terms: [
         DescriptorWithoutGadriSumti @[5‥39) {
-          quantifier: Cmavo @[5‥7) "ro",
+          quantifier: NumberWords @[5‥7) {
+            first_number: Cmavo @[5‥7) "ro",
+          },
           Lujvo @[8‥16) "seldárlu",
           relative_clauses: RestrictiveBridiRelativeClause @[17‥39) {
             poi: Cmavo @[17‥20) "poĭ",
@@ -69,10 +73,12 @@ Text @[0‥58) {
       bridi_tail: Gismu @[43‥48) "spófu",
     },
     following: [
-      WithIndicator @[50‥58) {
-        Cmavo @[50‥51) "i",
-        indicator: Cmavo @[52‥55) "a'u",
-        nai: Cmavo @[55‥58) "naĭ",
+      ParagraphStatement @[50‥58) {
+        i: WithIndicator @[50‥58) {
+          Cmavo @[50‥51) "i",
+          indicator: Cmavo @[52‥55) "a'u",
+          nai: Cmavo @[55‥58) "naĭ",
+        },
       },
     ],
   },

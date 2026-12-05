@@ -39,7 +39,9 @@ brackets = "(xu [{le (za'u du)} cu .ákti])"
 tree = """
 Text @[0‥21) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥21) {
     leading_terms: [
@@ -48,7 +50,9 @@ Text @[0‥21) {
         tail: DescriptionTail @[6‥13) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[6‥13) {
-            quantifier: Cmavo @[6‥10) "za'u",
+            quantifier: NumberWords @[6‥10) {
+              first_number: Cmavo @[6‥10) "za'u",
+            },
             selbri: Cmavo @[11‥13) "du",
           },
         },

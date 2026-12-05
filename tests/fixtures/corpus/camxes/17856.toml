@@ -39,10 +39,14 @@ BridiWithLeadingTerms @[0‥18) {
   ],
   cu: Cmavo @[8‥10) "cu",
   bridi_tail: SelbriSimpleBridiTail @[11‥18) {
-    selbri: Cmavo @[11‥13) "du",
+    selbri: ProBridiTanruUnit @[11‥13) {
+      goha: Cmavo @[11‥13) "du",
+    },
     terms: [
       QuantifiedSumti @[14‥18) {
-        quantifier: Cmavo @[14‥16) "ro",
+        quantifier: NumberWords @[14‥16) {
+          first_number: Cmavo @[14‥16) "ro",
+        },
         inner_sumti: Cmavo @[16‥18) "da",
       },
     ],

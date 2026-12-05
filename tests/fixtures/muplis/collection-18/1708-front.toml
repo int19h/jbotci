@@ -42,9 +42,11 @@ brackets = "([.i xu] [{lo'e (mlátu [po {la .rom.}])} {ta'e látcmo}])"
 tree = """
 Text @[1‥39) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥39) {
@@ -70,7 +72,9 @@ Text @[1‥39) {
     ],
     bridi_tail: TaggedSelbri @[28‥39) {
       tense_modal: [
-        Cmavo @[28‥32) "ta'e",
+        TaheIntervalPropertyTense @[28‥32) {
+          tahe: Cmavo @[28‥32) "ta'e",
+        },
       ],
       inner_selbri: Lujvo @[33‥39) "látcmo",
     },

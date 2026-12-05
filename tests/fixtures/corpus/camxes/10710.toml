@@ -27,7 +27,9 @@ Text @[0‥42) {
         ],
         free_modifiers: [
           VocativeFreeModifier @[14‥21) {
-            vocative_markers: Cmavo @[14‥18) "pe'u",
+            vocative_markers: CoiVocativeMarkerWords @[14‥18) {
+              first_coi: Cmavo @[14‥18) "pe'u",
+            },
             sumti: Cmavo @[19‥21) "ko",
           },
         ],
@@ -37,7 +39,9 @@ Text @[0‥42) {
   SelbriSimpleBridiTail @[22‥42) {
     selbri: TaggedSelbri @[22‥30) {
       tense_modal: [
-        Cmavo @[22‥24) "ca",
+        PuTimeOffsetTense @[22‥24) {
+          pu: Cmavo @[22‥24) "ca",
+        },
       ],
       inner_selbri: Gismu @[25‥30) "tcídu",
     },

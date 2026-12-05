@@ -45,7 +45,9 @@ brackets = "(.i [{(le [pa ctúca]) (.e [le {za'u tádni}])} {(ca zváti) (le mú
 tree = """
 Text @[1‥49) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥49) {
     leading_terms: [
@@ -55,7 +57,9 @@ Text @[1‥49) {
           tail: DescriptionTail @[6‥14) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[6‥14) {
-              quantifier: Cmavo @[6‥8) "pa",
+              quantifier: NumberWords @[6‥8) {
+                first_number: Cmavo @[6‥8) "pa",
+              },
               selbri: Gismu @[9‥14) "ctúca",
             },
           },
@@ -68,7 +72,9 @@ Text @[1‥49) {
               tail: DescriptionTail @[21‥31) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: QuantifierRelationDescriptionTail @[21‥31) {
-                  quantifier: Cmavo @[21‥25) "za'u",
+                  quantifier: NumberWords @[21‥25) {
+                    first_number: Cmavo @[21‥25) "za'u",
+                  },
                   selbri: Gismu @[26‥31) "tádni",
                 },
               },
@@ -80,7 +86,9 @@ Text @[1‥49) {
     bridi_tail: SelbriSimpleBridiTail @[32‥49) {
       selbri: TaggedSelbri @[32‥40) {
         tense_modal: [
-          Cmavo @[32‥34) "ca",
+          PuTimeOffsetTense @[32‥34) {
+            pu: Cmavo @[32‥34) "ca",
+          },
         ],
         inner_selbri: Gismu @[35‥40) "zváti",
       },

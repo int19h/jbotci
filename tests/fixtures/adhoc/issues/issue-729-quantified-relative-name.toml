@@ -19,7 +19,9 @@ raw = '{"frames":[{"index":0,"node":{"offset":10,"length":5},"kind":"tanru-unit"
 [expectations.output.gentufa]
 tree = """
 QuantifiedSumti @[0‥26) {
-  quantifier: Cmavo @[0‥2) "re",
+  quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "re",
+  },
   inner_sumti: NameSumti @[3‥26) {
     la: Cmavo @[3‥5) "la",
     relative_clauses: IncidentalBridiRelativeClause @[6‥20) {

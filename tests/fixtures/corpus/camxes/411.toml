@@ -60,13 +60,17 @@ Text @[1‥72) {
           sehu: Cmavo @[21‥25) "se'u",
           free_modifiers: [
             VocativeFreeModifier @[26‥41) {
-              vocative_markers: Cmavo @[26‥30) "pe'u",
-              sumti: [
-                WithIndicator @[32‥41) {
-                  Cmevla @[32‥36) "alis",
-                  indicator: Cmavo @[39‥41) "xu",
-                },
-              ],
+              vocative_markers: CoiVocativeMarkerWords @[26‥30) {
+                first_coi: Cmavo @[26‥30) "pe'u",
+              },
+              sumti: CmevlaVocativeSumti @[32‥41) {
+                names: [
+                  WithIndicator @[32‥41) {
+                    Cmevla @[32‥36) "alis",
+                    indicator: Cmavo @[39‥41) "xu",
+                  },
+                ],
+              },
             },
           ],
         },
@@ -80,7 +84,9 @@ Text @[1‥72) {
     bridi_tail: SelbriSimpleBridiTail @[45‥72) {
       selbri: TaggedSelbri @[45‥56) {
         tense_modal: [
-          Cmavo @[45‥47) "ba",
+          PuTimeOffsetTense @[45‥47) {
+            pu: Cmavo @[45‥47) "ba",
+          },
         ],
         inner_selbri: Lujvo @[48‥56) "terfríti",
       },

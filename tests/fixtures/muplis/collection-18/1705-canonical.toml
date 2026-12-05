@@ -85,13 +85,17 @@ Text @[0‥115) {
           prenex_terms: [
             TaggedSumtiTerm @[18‥25) {
               tense_modal: [
-                Cmavo @[18‥22) "ta'e",
+                TaheIntervalPropertyTense @[18‥22) {
+                  tahe: Cmavo @[18‥22) "ta'e",
+                },
               ],
               sumti: Cmavo @[23‥25) "ku",
             },
             SimpleSumti @[26‥53) {
               base_sumti: QuantifiedSumti @[26‥33) {
-                quantifier: Cmavo @[26‥30) "su'o",
+                quantifier: NumberWords @[26‥30) {
+                  first_number: Cmavo @[26‥30) "su'o",
+                },
                 inner_sumti: Cmavo @[31‥33) "da",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[34‥53) {

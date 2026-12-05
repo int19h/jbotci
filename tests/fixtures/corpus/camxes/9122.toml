@@ -40,7 +40,9 @@ BridiWithLeadingTerms @[0‥19) {
   bridi_tail: SelbriSimpleBridiTail @[3‥19) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "ca",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "ca",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "zúkte",
     },
@@ -48,7 +50,9 @@ BridiWithLeadingTerms @[0‥19) {
       PlaceTaggedSumtiTerm @[12‥19) {
         fa: Cmavo @[12‥14) "fi",
         sumti: QuantifiedSumti @[15‥19) {
-          quantifier: Cmavo @[15‥17) "no",
+          quantifier: NumberWords @[15‥17) {
+            first_number: Cmavo @[15‥17) "no",
+          },
           inner_sumti: Cmavo @[17‥19) "da",
         },
       },

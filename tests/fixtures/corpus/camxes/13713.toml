@@ -44,9 +44,11 @@ Text @[1‥40) {
       free_modifiers: [
         VocativeFreeModifier @[3‥12) {
           vocative_markers: Cmavo @[3‥6) "doĭ",
-          sumti: [
-            Cmevla @[7‥12) "daltn",
-          ],
+          sumti: CmevlaVocativeSumti @[7‥12) {
+            names: [
+              Cmevla @[7‥12) "daltn",
+            ],
+          },
         },
       ],
     },
@@ -65,7 +67,9 @@ Text @[1‥40) {
     bridi_tail: TaggedSelbri @[29‥40) {
       tense_modal: [
         NumberedIntervalPropertyTense @[29‥34) {
-          number: Cmavo @[29‥31) "ro",
+          number: NumberWords @[29‥31) {
+            first_number: Cmavo @[29‥31) "ro",
+          },
           roi: Cmavo @[31‥34) "roĭ",
         },
       ],

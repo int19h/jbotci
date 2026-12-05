@@ -44,7 +44,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥58) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥58) {
     BridiWithLeadingTerms @[2‥22) {
@@ -56,9 +58,11 @@ Text @[0‥58) {
         free_modifiers: [
           VocativeFreeModifier @[11‥22) {
             vocative_markers: Cmavo @[11‥14) "doĭ",
-            sumti: [
-              Cmevla @[15‥22) "djorden",
-            ],
+            sumti: CmevlaVocativeSumti @[15‥22) {
+              names: [
+                Cmevla @[15‥22) "djorden",
+              ],
+            },
           },
         ],
       },
@@ -82,7 +86,9 @@ Text @[0‥58) {
                     subbridi: SelbriSimpleBridiTail @[40‥51) {
                       selbri: TaggedSelbri @[40‥48) {
                         tense_modal: [
-                          Cmavo @[40‥42) "pu",
+                          PuTimeOffsetTense @[40‥42) {
+                            pu: Cmavo @[40‥42) "pu",
+                          },
                         ],
                         inner_selbri: Gismu @[43‥48) "távla",
                       },
@@ -100,7 +106,9 @@ Text @[0‥58) {
       ParagraphStatement @[52‥58) {
         i: Cmavo @[52‥53) "i",
         free_modifiers: [
-          Cmavo @[54‥58) "co'o",
+          CoiVocativeMarkerWords @[54‥58) {
+            first_coi: Cmavo @[54‥58) "co'o",
+          },
         ],
       },
     ],

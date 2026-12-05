@@ -44,12 +44,14 @@ brackets = "([{.i .aĭ} peĭ] [do {kánsa (mi [lo {ka (kláma [le zárci])}])}])
 tree = """
 Text @[0‥40) {
   leading_i_statements: [
-    WithIndicator @[0‥7) {
-      WithIndicator @[0‥4) {
-        Cmavo @[0‥1) "i",
-        indicator: Cmavo @[2‥4) "aĭ",
+    LeadingIStatement @[0‥7) {
+      i: WithIndicator @[0‥7) {
+        WithIndicator @[0‥4) {
+          Cmavo @[0‥1) "i",
+          indicator: Cmavo @[2‥4) "aĭ",
+        },
+        indicator: Cmavo @[4‥7) "peĭ",
       },
-      indicator: Cmavo @[4‥7) "peĭ",
     },
   ],
   BridiWithLeadingTerms @[8‥40) {

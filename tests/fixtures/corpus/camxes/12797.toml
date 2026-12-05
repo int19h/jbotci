@@ -64,9 +64,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥143) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "pe'i",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "pe'i",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥143) {
@@ -96,7 +98,9 @@ Text @[1‥143) {
         PrenexStatement @[34‥143) {
           prenex_terms: [
             QuantifiedSumti @[34‥39) {
-              quantifier: Cmavo @[34‥36) "ro",
+              quantifier: NumberWords @[34‥36) {
+                first_number: Cmavo @[34‥36) "ro",
+              },
               inner_sumti: Cmavo @[37‥39) "da",
             },
           ],
@@ -123,7 +127,9 @@ Text @[1‥143) {
                 gek: ModalGiForethoughtConnective @[69‥79) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[69‥76) {
-                      number: Cmavo @[69‥71) "ro",
+                      number: NumberWords @[69‥71) {
+                        first_number: Cmavo @[69‥71) "ro",
+                      },
                       roi: Cmavo @[71‥76) "mu'eĭ",
                     },
                   ],

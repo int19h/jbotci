@@ -63,7 +63,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ru'a","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥136) {
   leading_indicators: [
-    Cmavo @[0‥4) "ru'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ru'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥136) {
     leading_terms: [
@@ -87,7 +89,9 @@ Text @[0‥136) {
       gek: ModalGiForethoughtConnective @[23‥33) {
         tense_modal: [
           NumberedIntervalPropertyTense @[23‥30) {
-            number: Cmavo @[23‥25) "ro",
+            number: NumberWords @[23‥25) {
+              first_number: Cmavo @[23‥25) "ro",
+            },
             roi: Cmavo @[25‥30) "mu'eĭ",
           },
         ],
@@ -112,7 +116,9 @@ Text @[0‥136) {
                 bai: Cmavo @[54‥57) "caŭ",
               },
               sumti: DescriptorWithoutGadriSumti @[58‥84) {
-                quantifier: Cmavo @[58‥60) "ro",
+                quantifier: NumberWords @[58‥60) {
+                  first_number: Cmavo @[58‥60) "ro",
+                },
                 AbstractionTanruUnit @[61‥84) {
                   nu: Cmavo @[61‥63) "nu",
                   subbridi: BridiWithLeadingTerms @[64‥84) {
@@ -150,7 +156,9 @@ Text @[0‥136) {
           bridi_tail: SelbriSimpleBridiTail @[91‥136) {
             selbri: TaggedSelbri @[91‥104) {
               tense_modal: [
-                Cmavo @[91‥93) "ba",
+                PuTimeOffsetTense @[91‥93) {
+                  pu: Cmavo @[91‥93) "ba",
+                },
               ],
               inner_selbri: TanruUnitAtom @[94‥104) {
                 conversions: [
@@ -162,7 +170,9 @@ Text @[0‥136) {
             terms: [
               TaggedSumtiTerm @[105‥136) {
                 tense_modal: [
-                  Cmavo @[105‥107) "ca",
+                  PuTimeOffsetTense @[105‥107) {
+                    pu: Cmavo @[105‥107) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[108‥136) {
                   description: Cmavo @[108‥110) "le",

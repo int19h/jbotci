@@ -40,7 +40,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"fi'i","span":[0,4]}}},{"PlainWord"
 brackets = "(fi'i [le {vítke (be [le {zdáni (be mi'a)}])}])"
 tree = """
 VocativeFreeModifier @[0‥33) {
-  vocative_markers: Cmavo @[0‥4) "fi'i",
+  vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+    first_coi: Cmavo @[0‥4) "fi'i",
+  },
   sumti: DescriptorWithGadriSumti @[5‥33) {
     description: Cmavo @[5‥7) "le",
     tail: DescriptionTail @[8‥33) {

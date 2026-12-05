@@ -73,7 +73,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥177) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥177) {
     BridiWithLeadingTerms @[3‥20) {
@@ -163,7 +165,9 @@ Text @[1‥177) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: TanruSelbri @[101‥112) {
                         first_selbri: OrdinalTanruUnit @[101‥106) {
-                          number: Cmavo @[101‥103) "pa",
+                          number: NumberWords @[101‥103) {
+                            first_number: Cmavo @[101‥103) "pa",
+                          },
                           moi: Cmavo @[103‥106) "moĭ",
                         },
                         additional_selbri: [
@@ -182,7 +186,9 @@ Text @[1‥177) {
                           tail: RelationDescriptionTail @[119‥148) {
                             selbri: TanruSelbri @[119‥130) {
                               first_selbri: OrdinalTanruUnit @[119‥124) {
-                                number: Cmavo @[119‥121) "pa",
+                                number: NumberWords @[119‥121) {
+                                  first_number: Cmavo @[119‥121) "pa",
+                                },
                                 moi: Cmavo @[121‥124) "moĭ",
                               },
                               additional_selbri: [
@@ -197,7 +203,9 @@ Text @[1‥177) {
                                   leading_tail_elements: LeadingDescriptionTailElements {},
                                   tail: TanruSelbri @[137‥148) {
                                     first_selbri: OrdinalTanruUnit @[137‥142) {
-                                      number: Cmavo @[137‥139) "ro",
+                                      number: NumberWords @[137‥139) {
+                                        first_number: Cmavo @[137‥139) "ro",
+                                      },
                                       moi: Cmavo @[139‥142) "moĭ",
                                     },
                                     additional_selbri: [

@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"mi'e","span":[0,4]}}},{"PlainWord"
 brackets = "(mi'e [la .tom.])"
 tree = """
 VocativeFreeModifier @[0‥12) {
-  vocative_markers: Cmavo @[0‥4) "mi'e",
+  vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+    first_coi: Cmavo @[0‥4) "mi'e",
+  },
   sumti: NameSumti @[5‥12) {
     la: Cmavo @[5‥7) "la",
     names: [

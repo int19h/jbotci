@@ -41,7 +41,9 @@ brackets = "(.eĭ [mi {skícu ([fi do] [fe {no cníno}])}])"
 tree = """
 Text @[0‥29) {
   leading_indicators: [
-    Cmavo @[0‥2) "eĭ",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "eĭ",
+    },
   ],
   BridiWithLeadingTerms @[3‥29) {
     leading_terms: [
@@ -57,7 +59,9 @@ Text @[0‥29) {
         PlaceTaggedSumtiTerm @[18‥29) {
           fa: Cmavo @[18‥20) "fe",
           sumti: DescriptorWithoutGadriSumti @[21‥29) {
-            quantifier: Cmavo @[21‥23) "no",
+            quantifier: NumberWords @[21‥23) {
+              first_number: Cmavo @[21‥23) "no",
+            },
             Gismu @[24‥29) "cníno",
           },
         },

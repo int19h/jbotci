@@ -77,7 +77,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥201) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥201) {
     BridiWithLeadingTerms @[3‥65) {
@@ -98,7 +100,9 @@ Text @[1‥201) {
       cu: Cmavo @[18‥20) "cu",
       bridi_tail: AfterthoughtBridiTail @[21‥65) {
         TaggedSelbri @[21‥37) {
-          tense_modal: Cmavo @[21‥25) "ve'a",
+          tense_modal: VehaSpaceIntervalTense @[21‥25) {
+            veha: Cmavo @[21‥25) "ve'a",
+          },
           inner_selbri: TanruSelbri @[26‥37) {
             first_selbri: Gismu @[26‥31) "túbnu",
             additional_selbri: [
@@ -133,12 +137,16 @@ Text @[1‥201) {
         i: Cmavo @[66‥67) "i",
         SelbriSimpleBridiTail @[68‥201) {
           selbri: TaggedSelbri @[68‥77) {
-            tense_modal: Cmavo @[68‥71) "taĭ",
+            tense_modal: ModalTense @[68‥71) {
+              bai: Cmavo @[68‥71) "taĭ",
+            },
             inner_selbri: Gismu @[72‥77) "súksa",
           },
           terms: [
             TaggedSumtiTerm @[78‥201) {
-              tense_modal: Cmavo @[78‥82) "ja'e",
+              tense_modal: ModalTense @[78‥82) {
+                bai: Cmavo @[78‥82) "ja'e",
+              },
               sumti: DescriptorWithGadriSumti @[83‥201) {
                 description: Cmavo @[83‥85) "le",
                 tail: DescriptionTail @[86‥201) {
@@ -168,12 +176,14 @@ Text @[1‥201) {
                                 nu: Cmavo @[109‥111) "nu",
                                 subbridi: SelbriSimpleBridiTail @[112‥201) {
                                   selbri: TaggedSelbri @[112‥129) {
-                                    tense_modal: WithIndicator @[112‥123) {
-                                      WithIndicator @[112‥120) {
-                                        Cmavo @[112‥116) "ze'i",
-                                        indicator: Cmavo @[116‥120) "ji'a",
+                                    tense_modal: ZehaTimeIntervalTense @[112‥123) {
+                                      zeha: WithIndicator @[112‥123) {
+                                        WithIndicator @[112‥120) {
+                                          Cmavo @[112‥116) "ze'i",
+                                          indicator: Cmavo @[116‥120) "ji'a",
+                                        },
+                                        indicator: Cmavo @[120‥123) "saĭ",
                                       },
-                                      indicator: Cmavo @[120‥123) "saĭ",
                                     },
                                     inner_selbri: Gismu @[124‥129) "pénsi",
                                   },
@@ -191,7 +201,9 @@ Text @[1‥201) {
                                     },
                                     TaggedSumtiTerm @[150‥201) {
                                       tense_modal: [
-                                        Cmavo @[150‥152) "pu",
+                                        PuTimeOffsetTense @[150‥152) {
+                                          pu: Cmavo @[150‥152) "pu",
+                                        },
                                       ],
                                       sumti: DescriptorWithGadriSumti @[153‥201) {
                                         description: Cmavo @[153‥155) "le",
@@ -209,7 +221,9 @@ Text @[1‥201) {
                                               bridi_tail: SelbriSimpleBridiTail @[163‥201) {
                                                 selbri: TaggedSelbri @[163‥173) {
                                                   tense_modal: [
-                                                    Cmavo @[163‥167) "ca'o",
+                                                    ZahoIntervalPropertyTense @[163‥167) {
+                                                      zaho: Cmavo @[163‥167) "ca'o",
+                                                    },
                                                   ],
                                                   inner_selbri: Gismu @[168‥173) "fárlu",
                                                 },

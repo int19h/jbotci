@@ -54,7 +54,9 @@ BridiWithLeadingTerms @[3‥55) {
   cu: Cmavo @[13‥15) "cu",
   bridi_tail: SelbriSimpleBridiTail @[16‥55) {
     selbri: OrdinalTanruUnit @[16‥21) {
-      number: Cmavo @[16‥18) "ro",
+      number: NumberWords @[16‥18) {
+        first_number: Cmavo @[16‥18) "ro",
+      },
       moi: Cmavo @[18‥21) "moĭ",
     },
     terms: [
@@ -66,13 +68,17 @@ BridiWithLeadingTerms @[3‥55) {
             selbri: TaggedSelbri @[27‥39) {
               tense_modal: ConnectedTenseModal @[27‥33) {
                 first: [
-                  Cmavo @[27‥29) "pu",
+                  PuTimeOffsetTense @[27‥29) {
+                    pu: Cmavo @[27‥29) "pu",
+                  },
                 ],
                 continuations: [
                   ConnectedTenseModalContinuation @[29‥33) {
                     connective: Cmavo @[29‥31) "je",
                     tense_modal: [
-                      Cmavo @[31‥33) "ca",
+                      PuTimeOffsetTense @[31‥33) {
+                        pu: Cmavo @[31‥33) "ca",
+                      },
                     ],
                   },
                 ],

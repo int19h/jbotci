@@ -43,13 +43,17 @@ brackets = "(.i [{(ca [le prulámdeĭ]) (le cúkta)} {mo'u (jaĭ [se vécnu])}])
 tree = """
 Text @[1‥45) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥45) {
     leading_terms: [
       TaggedSumtiTerm @[3‥18) {
         tense_modal: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[6‥18) {
           description: Cmavo @[6‥8) "le",
@@ -69,7 +73,9 @@ Text @[1‥45) {
     ],
     bridi_tail: TaggedSelbri @[28‥45) {
       tense_modal: [
-        Cmavo @[28‥32) "mo'u",
+        ZahoIntervalPropertyTense @[28‥32) {
+          zaho: Cmavo @[28‥32) "mo'u",
+        },
       ],
       inner_selbri: JaiModalTanruUnit @[33‥45) {
         jai: Cmavo @[33‥36) "jaĭ",

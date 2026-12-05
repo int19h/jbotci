@@ -46,7 +46,9 @@ BridiWithLeadingTerms @[0‥60) {
   leading_terms: [
     NumberSumti @[0‥5) {
       li: Cmavo @[0‥2) "li",
-      Cmavo @[3‥5) "re",
+      NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "re",
+      },
     },
   ],
   bridi_tail: SelbriSimpleBridiTail @[6‥60) {
@@ -70,7 +72,9 @@ BridiWithLeadingTerms @[0‥60) {
                 selbri: Lujvo @[37‥44) "lamlí'e",
                 terms: [
                   DescriptorWithoutGadriSumti @[45‥60) {
-                    quantifier: Cmavo @[45‥49) "su'o",
+                    quantifier: NumberWords @[45‥49) {
+                      first_number: Cmavo @[45‥49) "su'o",
+                    },
                     Fuhivla @[50‥60) "namcrprímu",
                   },
                 ],

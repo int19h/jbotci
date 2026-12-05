@@ -56,7 +56,9 @@ BridiWithLeadingTerms @[0‥72) {
     selbri: Gismu @[3‥8) "pónsi",
     terms: [
       DescriptorWithoutGadriSumti @[9‥72) {
-        quantifier: Cmavo @[9‥11) "pa",
+        quantifier: NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "pa",
+        },
         LinkedTanruUnit @[12‥72) {
           base: SumtiSelbriTanruUnit @[12‥62) {
             me: Cmavo @[12‥14) "me",
@@ -101,7 +103,9 @@ BridiWithLeadingTerms @[0‥72) {
           linkargs: Linkargs @[63‥72) {
             be: Cmavo @[63‥65) "be",
             first_link: TenseTaggedLinkedSumti @[65‥72) {
-              tense_modal: Cmavo @[65‥69) "cu'u",
+              tense_modal: ModalTense @[65‥69) {
+                bai: Cmavo @[65‥69) "cu'u",
+              },
               sumti: Cmavo @[70‥72) "do",
             },
           },

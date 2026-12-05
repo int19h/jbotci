@@ -1435,7 +1435,9 @@ mod tests {
             tree.starts_with(concat!(
                 "Text @[0‥10) {\n",
                 "  leading_i_statements: [\n",
-                "    Cmavo @[0‥1) \"i\",\n",
+                "    LeadingIStatement @[0‥1) {\n",
+                "      i: Cmavo @[0‥1) \"i\",\n",
+                "    },\n",
                 "  ],\n",
             )),
             "{tree}",

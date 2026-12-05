@@ -47,10 +47,14 @@ Text @[1‥65) {
     LeadingIStatement @[1‥7) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
-        Cmavo @[3‥7) "co'o",
+        CoiVocativeMarkerWords @[3‥7) {
+          first_coi: Cmavo @[3‥7) "co'o",
+        },
       ],
     },
-    Cmavo @[9‥10) "i",
+    LeadingIStatement @[9‥10) {
+      i: Cmavo @[9‥10) "i",
+    },
   ],
   BridiWithLeadingTerms @[11‥65) {
     leading_terms: [
@@ -59,7 +63,9 @@ Text @[1‥65) {
     bridi_tail: SelbriSimpleBridiTail @[14‥65) {
       selbri: TaggedSelbri @[14‥22) {
         tense_modal: [
-          Cmavo @[14‥16) "ca",
+          PuTimeOffsetTense @[14‥16) {
+            pu: Cmavo @[14‥16) "ca",
+          },
         ],
         inner_selbri: Gismu @[17‥22) "víska",
       },

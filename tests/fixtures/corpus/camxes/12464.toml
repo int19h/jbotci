@@ -33,16 +33,22 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"xa","span":[0,2]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 PaRunQuantifier @[0‥14) {
-  number: Cmavo @[0‥2) "xa",
+  number: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "xa",
+  },
   free_modifiers: [
     XiNumberFreeModifier @[3‥14) {
       xi: Cmavo @[3‥5) "xi",
       expression: PaRunQuantifier @[6‥14) {
-        number: Cmavo @[6‥8) "xa",
+        number: NumberWords @[6‥8) {
+          first_number: Cmavo @[6‥8) "xa",
+        },
         free_modifiers: [
           XiNumberFreeModifier @[9‥14) {
             xi: Cmavo @[9‥11) "xi",
-            expression: Cmavo @[12‥14) "xa",
+            expression: NumberWords @[12‥14) {
+              first_number: Cmavo @[12‥14) "xa",
+            },
           },
         ],
       },

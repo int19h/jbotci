@@ -55,7 +55,9 @@ brackets = "(xu [do {(ka'e zváti) (ti'u [li {(cácra bu) (pa no [másti bu] mu 
 tree = """
 Text @[0‥63) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥63) {
     leading_terms: [
@@ -68,7 +70,9 @@ Text @[0‥63) {
       },
       terms: [
         TaggedSumtiTerm @[17‥63) {
-          tense_modal: Cmavo @[17‥21) "ti'u",
+          tense_modal: ModalTense @[17‥21) {
+            bai: Cmavo @[17‥21) "ti'u",
+          },
           sumti: NumberSumti @[22‥63) {
             li: Cmavo @[22‥24) "li",
             LetterString @[25‥63) {

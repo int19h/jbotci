@@ -47,9 +47,11 @@ brackets = "([.i zu'u] [{(le stúzi) cu (jaĭ tolkárgu)} {(.i zu'u naĭ) (ri [{
 tree = """
 Text @[1‥63) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "zu'u",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "zu'u",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥63) {
@@ -82,7 +84,9 @@ Text @[1‥63) {
           ],
           bridi_tail: TanruSelbri @[48‥63) {
             first_selbri: OrdinalTanruUnit @[48‥57) {
-              number: Cmavo @[48‥52) "du'e",
+              number: NumberWords @[48‥52) {
+                first_number: Cmavo @[48‥52) "du'e",
+              },
               moi: Cmavo @[53‥57) "va'e",
             },
             additional_selbri: [

@@ -20,11 +20,15 @@ raw = '{"frames":[],"assignments":[],"selbri-places":[],"references":[]}'
 [expectations.output.gentufa]
 tree = """
 InfixMekso @[0‥12) {
-  first_expression: Cmavo @[0‥4) "ci'i",
+  first_expression: NumberWords @[0‥4) {
+    first_number: Cmavo @[0‥4) "ci'i",
+  },
   continuations: [
     InfixMeksoContinuation @[5‥12) {
       operator: Cmavo @[5‥9) "su'i",
-      right_expression: Cmavo @[10‥12) "pa",
+      right_expression: NumberWords @[10‥12) {
+        first_number: Cmavo @[10‥12) "pa",
+      },
     },
   ],
 }"""

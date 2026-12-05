@@ -34,7 +34,9 @@ tree = """
 ParagraphStatementSequence @[0‥16) {
   TaggedSelbri @[0‥9) {
     tense_modal: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     inner_selbri: Lujvo @[3‥9) "xrúkla",
   },
@@ -42,7 +44,9 @@ ParagraphStatementSequence @[0‥16) {
     ParagraphStatement @[11‥16) {
       i: Cmavo @[11‥12) "i",
       free_modifiers: [
-        Cmavo @[13‥16) "coĭ",
+        CoiVocativeMarkerWords @[13‥16) {
+          first_coi: Cmavo @[13‥16) "coĭ",
+        },
       ],
     },
   ],

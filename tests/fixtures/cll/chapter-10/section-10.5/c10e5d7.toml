@@ -50,7 +50,9 @@ BridiWithLeadingTerms @[0‥30) {
     selbri: TaggedSelbri @[3‥18) {
       tense_modal: TimeTenseWithOffset @[3‥12) {
         offsets: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         zeha: ZehaTimeIntervalTense @[6‥12) {
           zeha: Cmavo @[6‥10) "ze'a",

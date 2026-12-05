@@ -92,7 +92,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥241) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥241) {
     TextQuote @[3‥131) {
@@ -167,7 +169,9 @@ Text @[1‥241) {
             BridiWithLeadingTerms @[87‥126) {
               leading_terms: [
                 TaggedSumtiTerm @[87‥94) {
-                  tense_modal: Cmavo @[87‥91) "ki'u",
+                  tense_modal: ModalTense @[87‥91) {
+                    bai: Cmavo @[87‥91) "ki'u",
+                  },
                   sumti: Cmavo @[92‥94) "ma",
                 },
                 Cmavo @[95‥97) "do",
@@ -213,7 +217,9 @@ Text @[1‥241) {
           bridi_tail: SelbriSimpleBridiTail @[138‥241) {
             selbri: TaggedSelbri @[138‥148) {
               tense_modal: [
-                Cmavo @[138‥142) "ca'o",
+                ZahoIntervalPropertyTense @[138‥142) {
+                  zaho: Cmavo @[138‥142) "ca'o",
+                },
               ],
               inner_selbri: Gismu @[143‥148) "mánci",
             },
@@ -224,7 +230,9 @@ Text @[1‥241) {
               },
               TaggedSumtiTerm @[159‥241) {
                 tense_modal: [
-                  Cmavo @[159‥161) "ca",
+                  PuTimeOffsetTense @[159‥161) {
+                    pu: Cmavo @[159‥161) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[162‥241) {
                   description: Cmavo @[162‥164) "le",
@@ -247,7 +255,9 @@ Text @[1‥241) {
                           selbri: Gismu @[180‥185) "cúsku",
                           terms: [
                             TaggedSumtiTerm @[186‥241) {
-                              tense_modal: Cmavo @[186‥190) "ja'e",
+                              tense_modal: ModalTense @[186‥190) {
+                                bai: Cmavo @[186‥190) "ja'e",
+                              },
                               sumti: DescriptorWithGadriSumti @[191‥241) {
                                 description: Cmavo @[191‥193) "le",
                                 tail: DescriptionTail @[194‥241) {

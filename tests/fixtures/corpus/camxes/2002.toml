@@ -43,7 +43,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"LerfuWord":{"
 tree = """
 Text @[1‥49) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥49) {
     leading_terms: [
@@ -55,7 +57,9 @@ Text @[1‥49) {
     bridi_tail: AfterthoughtBridiTail @[7‥49) {
       TaggedSelbri @[7‥16) {
         tense_modal: [
-          Cmavo @[7‥11) "co'a",
+          ZahoIntervalPropertyTense @[7‥11) {
+            zaho: Cmavo @[7‥11) "co'a",
+          },
         ],
         inner_selbri: Cmavo @[12‥16) "co'e",
       },
@@ -70,7 +74,9 @@ Text @[1‥49) {
               },
             ],
             properties: [
-              Cmavo @[27‥31) "mo'u",
+              ZahoIntervalPropertyTense @[27‥31) {
+                zaho: Cmavo @[27‥31) "mo'u",
+              },
             ],
           },
           inner_selbri: Gismu @[32‥37) "cítka",

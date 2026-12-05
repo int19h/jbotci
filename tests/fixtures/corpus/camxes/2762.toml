@@ -54,7 +54,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥82) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥82) {
     SelbriSimpleBridiTail @[3‥23) {
@@ -65,7 +67,9 @@ Text @[1‥82) {
           sumti: Cmavo @[12‥14) "mi",
         },
         QuantifiedSumti @[15‥20) {
-          quantifier: Cmavo @[15‥17) "pa",
+          quantifier: NumberWords @[15‥17) {
+            first_number: Cmavo @[15‥17) "pa",
+          },
           inner_sumti: Cmavo @[18‥20) "da",
         },
         Cmavo @[21‥23) "ta",
@@ -75,10 +79,14 @@ Text @[1‥82) {
       ParagraphStatement @[24‥39) {
         i: Cmavo @[24‥25) "i",
         SelbriSimpleBridiTail @[26‥39) {
-          selbri: Cmavo @[26‥30) "go'i",
+          selbri: ProBridiTanruUnit @[26‥30) {
+            goha: Cmavo @[26‥30) "go'i",
+          },
           terms: [
             QuantifiedSumti @[31‥36) {
-              quantifier: Cmavo @[31‥33) "re",
+              quantifier: NumberWords @[31‥33) {
+                first_number: Cmavo @[31‥33) "re",
+              },
               inner_sumti: Cmavo @[34‥36) "da",
             },
             Cmavo @[37‥39) "tu",
@@ -104,7 +112,9 @@ Text @[1‥82) {
                 tail: DescriptionTail @[57‥82) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: QuantifierSumtiDescriptionTail @[57‥82) {
-                    quantifier: Cmavo @[57‥59) "ro",
+                    quantifier: NumberWords @[57‥59) {
+                      first_number: Cmavo @[57‥59) "ro",
+                    },
                     sumti: SimpleSumti @[60‥82) {
                       base_sumti: Cmavo @[60‥62) "da",
                       relative_clauses: IncidentalBridiRelativeClause @[63‥82) {
@@ -120,7 +130,9 @@ Text @[1‥82) {
                               tense_modal: TimeTenseWithZi @[77‥82) {
                                 zi: Cmavo @[77‥79) "za",
                                 offsets: [
-                                  Cmavo @[80‥82) "pu",
+                                  PuTimeOffsetTense @[80‥82) {
+                                    pu: Cmavo @[80‥82) "pu",
+                                  },
                                 ],
                               },
                               sumti: TaggedElidedSumti {},

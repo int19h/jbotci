@@ -53,12 +53,16 @@ PrenexStatement @[0‥44) {
     },
     TaggedSumtiTerm @[12‥17) {
       tense_modal: [
-        Cmavo @[12‥14) "pu",
+        PuTimeOffsetTense @[12‥14) {
+          pu: Cmavo @[12‥14) "pu",
+        },
       ],
       sumti: Cmavo @[15‥17) "ku",
     },
     TaggedSumtiTerm @[18‥27) {
-      tense_modal: Cmavo @[18‥22) "ze'a",
+      tense_modal: ZehaTimeIntervalTense @[18‥22) {
+        zeha: Cmavo @[18‥22) "ze'a",
+      },
       sumti: Cmavo @[23‥27) "ko'a",
     },
   ],

@@ -45,12 +45,16 @@ brackets = "(xu [{su'o da} {ckáji (lo [ka {do (djíca [le {nu (cúsku ce'u)}])}
 tree = """
 Text @[0‥48) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥48) {
     leading_terms: [
       QuantifiedSumti @[3‥10) {
-        quantifier: Cmavo @[3‥7) "su'o",
+        quantifier: NumberWords @[3‥7) {
+          first_number: Cmavo @[3‥7) "su'o",
+        },
         inner_sumti: Cmavo @[8‥10) "da",
       },
     ],

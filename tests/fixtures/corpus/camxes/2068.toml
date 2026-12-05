@@ -52,7 +52,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥94) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥94) {
     lu: WithIndicator @[3‥19) {
@@ -85,7 +87,9 @@ Text @[1‥94) {
     ],
     text: Text @[47‥89) {
       leading_i_statements: [
-        Cmavo @[47‥48) "i",
+        LeadingIStatement @[47‥48) {
+          i: Cmavo @[47‥48) "i",
+        },
       ],
       BridiWithLeadingTerms @[49‥89) {
         leading_terms: [
@@ -94,7 +98,9 @@ Text @[1‥94) {
         bridi_tail: SelbriSimpleBridiTail @[52‥89) {
           selbri: TaggedSelbri @[52‥62) {
             tense_modal: [
-              Cmavo @[52‥56) "co'a",
+              ZahoIntervalPropertyTense @[52‥56) {
+                zaho: Cmavo @[52‥56) "co'a",
+              },
             ],
             inner_selbri: Gismu @[57‥62) "cúsku",
           },
@@ -105,7 +111,9 @@ Text @[1‥94) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: LinkedTanruUnit @[66‥89) {
                   base: OrdinalTanruUnit @[66‥71) {
-                    number: Cmavo @[66‥68) "mu",
+                    number: NumberWords @[66‥68) {
+                      first_number: Cmavo @[66‥68) "mu",
+                    },
                     moi: Cmavo @[68‥71) "moĭ",
                   },
                   linkargs: Linkargs @[72‥89) {

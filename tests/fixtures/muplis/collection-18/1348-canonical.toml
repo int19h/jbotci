@@ -48,13 +48,17 @@ PrenexStatement @[0‥57) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥7) {
       tense_modal: [
-        Cmavo @[0‥4) "ta'e",
+        TaheIntervalPropertyTense @[0‥4) {
+          tahe: Cmavo @[0‥4) "ta'e",
+        },
       ],
       sumti: Cmavo @[5‥7) "ku",
     },
     SimpleSumti @[8‥33) {
       base_sumti: QuantifiedSumti @[8‥13) {
-        quantifier: Cmavo @[8‥10) "ro",
+        quantifier: NumberWords @[8‥10) {
+          first_number: Cmavo @[8‥10) "ro",
+        },
         inner_sumti: Cmavo @[11‥13) "da",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[14‥33) {

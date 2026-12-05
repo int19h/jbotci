@@ -35,5 +35,36 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[0,2]}}},{"PlainWord":{"Gismu":{"phonemes":"nélci","span":[3,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"do","span":[9,11]}}},{"PlainWord":{"Cmavo":{"phonemes":"gi'e","span":[12,16]}}},{"PlainWord":{"Cmavo":{"phonemes":"ki'u","span":[16,20]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[20,22]}}},{"PlainWord":{"Gismu":{"phonemes":"nélci","span":[23,28]}}},{"PlainWord":{"Cmavo":{"phonemes":"la","span":[29,31]}}},{"PlainWord":{"Cmevla":{"phonemes":"djeĭn","span":[32,37]}}}]"""
 
 [expectations.output.gentufa]
-tree = """BridiWithLeadingTerms @[0‥37) {\n  leading_terms: [\n    Cmavo @[0‥2) "mi",\n  ],\n  bridi_tail: BoGroupedBridiTail @[3‥37) {\n    first: SelbriSimpleBridiTail @[3‥11) {\n      selbri: Gismu @[3‥8) "nélci",\n      terms: [\n        Cmavo @[9‥11) "do",\n      ],\n    },\n    bo_continuation: BridiTailBoJoint @[12‥37) {\n      connective: Cmavo @[12‥16) "gi'e",\n      tense_modal: Cmavo @[16‥20) "ki'u",\n      bo: Cmavo @[20‥22) "bo",\n      bridi_tail: SelbriSimpleBridiTail @[23‥37) {\n        selbri: Gismu @[23‥28) "nélci",\n        terms: [\n          NameSumti @[29‥37) {\n            la: Cmavo @[29‥31) "la",\n            names: [\n              Cmevla @[32‥37) "djeĭn",\n            ],\n          },\n        ],\n      },\n    },\n  },\n}"""
+tree = """
+BridiWithLeadingTerms @[0‥37) {
+  leading_terms: [
+    Cmavo @[0‥2) "mi",
+  ],
+  bridi_tail: BoGroupedBridiTail @[3‥37) {
+    first: SelbriSimpleBridiTail @[3‥11) {
+      selbri: Gismu @[3‥8) "nélci",
+      terms: [
+        Cmavo @[9‥11) "do",
+      ],
+    },
+    bo_continuation: BridiTailBoJoint @[12‥37) {
+      connective: Cmavo @[12‥16) "gi'e",
+      tense_modal: ModalTense @[16‥20) {
+        bai: Cmavo @[16‥20) "ki'u",
+      },
+      bo: Cmavo @[20‥22) "bo",
+      bridi_tail: SelbriSimpleBridiTail @[23‥37) {
+        selbri: Gismu @[23‥28) "nélci",
+        terms: [
+          NameSumti @[29‥37) {
+            la: Cmavo @[29‥31) "la",
+            names: [
+              Cmevla @[32‥37) "djeĭn",
+            ],
+          },
+        ],
+      },
+    },
+  },
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"nélci\",\"span\":[3,8]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[9,11]}}}}}}}}}}}}}]}},\"bo_continuation\":{\"connective\":{\"GihekConnective\":{\"giha\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"gi'e\",\"span\":[12,16]}}}}}},\"tense_modal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ki'u\",\"span\":[16,20]}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[20,22]}}}},\"bridi_tail\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"nélci\",\"span\":[23,28]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[29,31]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"djeĭn\",\"span\":[32,37]}}}}]}}}}}}}}}}]}}}}}}}}}}}}}}}}}"

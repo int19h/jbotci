@@ -42,9 +42,11 @@ Text @[0‥46) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥10) "xorxes",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          Cmevla @[4‥10) "xorxes",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥46) {
@@ -54,7 +56,9 @@ Text @[0‥46) {
     bridi_tail: SelbriSimpleBridiTail @[15‥46) {
       selbri: TaggedSelbri @[15‥23) {
         tense_modal: [
-          Cmavo @[15‥17) "pu",
+          PuTimeOffsetTense @[15‥17) {
+            pu: Cmavo @[15‥17) "pu",
+          },
         ],
         inner_selbri: Gismu @[18‥23) "tcídu",
       },
@@ -65,7 +69,9 @@ Text @[0‥46) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TanruSelbri @[27‥46) {
               first_selbri: OrdinalTanruUnit @[27‥37) {
-                number: Cmavo @[27‥29) "pa",
+                number: NumberWords @[27‥29) {
+                  first_number: Cmavo @[27‥29) "pa",
+                },
                 moi: WithIndicator @[29‥37) {
                   Cmavo @[29‥32) "moĭ",
                   indicator: Cmavo @[33‥37) "po'o",

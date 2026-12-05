@@ -61,14 +61,18 @@ Text @[1‥68) {
           sehu: Cmavo @[21‥25) "se'u",
           free_modifiers: [
             VocativeFreeModifier @[26‥48) {
-              vocative_markers: Cmavo @[26‥30) "ju'i",
-              sumti: [
-                WithIndicator @[32‥48) {
-                  Cmevla @[32‥38) "djordj",
-                  indicator: Cmavo @[42‥45) "e'u",
-                  nai: Cmavo @[45‥48) "naĭ",
-                },
-              ],
+              vocative_markers: CoiVocativeMarkerWords @[26‥30) {
+                first_coi: Cmavo @[26‥30) "ju'i",
+              },
+              sumti: CmevlaVocativeSumti @[32‥48) {
+                names: [
+                  WithIndicator @[32‥48) {
+                    Cmevla @[32‥38) "djordj",
+                    indicator: Cmavo @[42‥45) "e'u",
+                    nai: Cmavo @[45‥48) "naĭ",
+                  },
+                ],
+              },
             },
           ],
         },

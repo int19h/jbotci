@@ -45,7 +45,9 @@ BridiWithLeadingTerms @[0‥61) {
   leading_terms: [
     SimpleSumti @[0‥30) {
       base_sumti: QuantifiedSumti @[0‥5) {
-        quantifier: Cmavo @[0‥2) "no",
+        quantifier: NumberWords @[0‥2) {
+          first_number: Cmavo @[0‥2) "no",
+        },
         inner_sumti: Cmavo @[3‥5) "da",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[6‥30) {
@@ -78,7 +80,9 @@ BridiWithLeadingTerms @[0‥61) {
               selbri: Gismu @[42‥47) "dárlu",
               terms: [
                 TaggedSumtiTerm @[48‥61) {
-                  tense_modal: Cmavo @[48‥51) "baŭ",
+                  tense_modal: ModalTense @[48‥51) {
+                    bai: Cmavo @[48‥51) "baŭ",
+                  },
                   sumti: NameSumti @[52‥61) {
                     la: Cmavo @[52‥54) "la",
                     names: [

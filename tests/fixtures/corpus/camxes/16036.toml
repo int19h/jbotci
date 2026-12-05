@@ -45,12 +45,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥64) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥64) {
     leading_terms: [
       DescriptorWithOuterQuantifierSumti @[3‥14) {
-        outer_quantifier: Cmavo @[3‥5) "ro",
+        outer_quantifier: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "ro",
+        },
         description: Cmavo @[6‥8) "le",
         tail: DescriptionTail @[9‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
@@ -63,7 +67,9 @@ Text @[1‥64) {
       selbri: TaggedSelbri @[18‥38) {
         tense_modal: [
           NumberedIntervalPropertyTense @[18‥23) {
-            number: Cmavo @[18‥20) "ro",
+            number: NumberWords @[18‥20) {
+              first_number: Cmavo @[18‥20) "ro",
+            },
             roi: Cmavo @[20‥23) "roĭ",
           },
         ],
@@ -77,13 +83,17 @@ Text @[1‥64) {
       },
       terms: [
         DescriptorWithOuterQuantifierSumti @[39‥64) {
-          outer_quantifier: Cmavo @[39‥41) "ro",
+          outer_quantifier: NumberWords @[39‥41) {
+            first_number: Cmavo @[39‥41) "ro",
+          },
           description: Cmavo @[42‥44) "le",
           tail: DescriptionTail @[45‥64) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TaggedSelbri @[45‥64) {
               tense_modal: [
-                Cmavo @[45‥47) "ca",
+                PuTimeOffsetTense @[45‥47) {
+                  pu: Cmavo @[45‥47) "ca",
+                },
               ],
               inner_selbri: TanruSelbri @[48‥64) {
                 first_selbri: ScalarNegatedTanruUnit @[48‥58) {

@@ -34,10 +34,14 @@ WordTanruUnit @[0‥15) {
   Gismu @[0‥5) "xámgu",
   free_modifiers: [
     VocativeFreeModifier @[6‥15) {
-      vocative_markers: Cmavo @[6‥10) "ki'e",
-      sumti: [
-        Cmevla @[11‥15) "rabn",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[6‥10) {
+        first_coi: Cmavo @[6‥10) "ki'e",
+      },
+      sumti: CmevlaVocativeSumti @[11‥15) {
+        names: [
+          Cmevla @[11‥15) "rabn",
+        ],
+      },
     },
   ],
 }"""

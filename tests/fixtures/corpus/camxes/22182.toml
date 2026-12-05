@@ -38,13 +38,17 @@ BridiWithLeadingTerms @[0‥19) {
   ],
   bridi_tail: TaggedSelbri @[3‥19) {
     tense_modal: [
-      Cmavo @[3‥5) "ca",
+      PuTimeOffsetTense @[3‥5) {
+        pu: Cmavo @[3‥5) "ca",
+      },
     ],
     inner_selbri: WordTanruUnit @[6‥19) {
       Gismu @[6‥11) "jímpe",
       free_modifiers: [
         VocativeFreeModifier @[12‥19) {
-          vocative_markers: Cmavo @[12‥16) "ki'e",
+          vocative_markers: CoiVocativeMarkerWords @[12‥16) {
+            first_coi: Cmavo @[12‥16) "ki'e",
+          },
           sumti: Cmavo @[17‥19) "do",
         },
       ],

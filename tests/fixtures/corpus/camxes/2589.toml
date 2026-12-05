@@ -75,13 +75,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥194) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥194) {
     SelbriSimpleBridiTail @[3‥32) {
       selbri: TaggedSelbri @[3‥19) {
         tense_modal: [
-          Cmavo @[3‥7) "co'a",
+          ZahoIntervalPropertyTense @[3‥7) {
+            zaho: Cmavo @[3‥7) "co'a",
+          },
         ],
         inner_selbri: TanruSelbri @[8‥19) {
           first_selbri: Gismu @[8‥13) "júnri",
@@ -93,7 +97,9 @@ Text @[1‥194) {
       terms: [
         TaggedSumtiTerm @[20‥32) {
           tense_modal: [
-            Cmavo @[20‥24) "ru'u",
+            FahaSpaceOffsetTense @[20‥24) {
+              faha: Cmavo @[20‥24) "ru'u",
+            },
           ],
           sumti: NameSumti @[25‥32) {
             la: Cmavo @[25‥27) "la",
@@ -130,7 +136,9 @@ Text @[1‥194) {
             },
             TaggedSumtiTerm @[66‥87) {
               tense_modal: [
-                Cmavo @[66‥68) "ca",
+                PuTimeOffsetTense @[66‥68) {
+                  pu: Cmavo @[66‥68) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[69‥87) {
                 description: Cmavo @[69‥71) "le",
@@ -195,7 +203,9 @@ Text @[1‥194) {
           },
           connective: StandardBoStatementConnective @[135‥142) {
             i: Cmavo @[135‥136) "i",
-            stag: Cmavo @[136‥140) "ze'a",
+            stag: BareZehaTimeIntervalTense @[136‥140) {
+              zeha: Cmavo @[136‥140) "ze'a",
+            },
             bo: Cmavo @[140‥142) "bo",
           },
           trailing_statement: BridiWithLeadingTerms @[143‥194) {

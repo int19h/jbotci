@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}},{"DelimitedN
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥26) {
-  vocative_markers: Cmavo @[0‥3) "coĭ",
+  vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   sumti: DelimitedNonLojbanQuote @[4‥26) {
     zoi: Cmavo @[4‥8) "la'o",
     opening_delimiter: Cmavo @[9‥12) "zoĭ",

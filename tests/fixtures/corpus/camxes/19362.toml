@@ -51,16 +51,20 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥107) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[2‥6) "ku'i",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[2‥6) "ku'i",
+      },
     },
   ],
   BoStatementConnection @[7‥107) {
     leading_statement: BridiWithLeadingTerms @[7‥62) {
       leading_terms: [
         TaggedSumtiTerm @[7‥28) {
-          tense_modal: Cmavo @[7‥11) "du'o",
+          tense_modal: ModalTense @[7‥11) {
+            bai: Cmavo @[7‥11) "du'o",
+          },
           sumti: DescriptorWithGadriSumti @[12‥28) {
             description: Cmavo @[12‥14) "le",
             tail: DescriptionTail @[15‥28) {
@@ -83,7 +87,9 @@ Text @[1‥107) {
         terms: [
           TaggedSumtiTerm @[47‥62) {
             tense_modal: [
-              Cmavo @[47‥49) "ca",
+              PuTimeOffsetTense @[47‥49) {
+                pu: Cmavo @[47‥49) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[50‥62) {
               description: Cmavo @[50‥52) "le",
@@ -98,7 +104,9 @@ Text @[1‥107) {
     },
     connective: StandardBoStatementConnective @[64‥71) {
       i: Cmavo @[64‥65) "i",
-      stag: Cmavo @[65‥69) "ja'e",
+      stag: BareModalTense @[65‥69) {
+        bai: Cmavo @[65‥69) "ja'e",
+      },
       bo: Cmavo @[69‥71) "bo",
     },
     trailing_statement: BridiWithLeadingTerms @[72‥107) {
@@ -119,9 +127,11 @@ Text @[1‥107) {
             free_modifiers: [
               VocativeFreeModifier @[100‥107) {
                 vocative_markers: Cmavo @[100‥103) "doĭ",
-                sumti: [
-                  Cmevla @[104‥107) "xod",
-                ],
+                sumti: CmevlaVocativeSumti @[104‥107) {
+                  names: [
+                    Cmevla @[104‥107) "xod",
+                  ],
+                },
               },
             ],
           },

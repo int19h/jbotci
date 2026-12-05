@@ -40,7 +40,9 @@ BridiWithLeadingTerms @[0‥25) {
   bridi_tail: SelbriSimpleBridiTail @[3‥25) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "smádi",
     },
@@ -48,7 +50,9 @@ BridiWithLeadingTerms @[0‥25) {
       LaheSumti @[12‥25) {
         lahe: Cmavo @[12‥16) "tu'a",
         DescriptorWithoutGadriSumti @[17‥25) {
-          quantifier: Cmavo @[17‥19) "xo",
+          quantifier: NumberWords @[17‥19) {
+            first_number: Cmavo @[17‥19) "xo",
+          },
           Gismu @[20‥25) "prénu",
         },
       },

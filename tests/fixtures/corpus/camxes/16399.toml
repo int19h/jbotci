@@ -54,7 +54,9 @@ tree = """
 Text @[0‥97) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -106,7 +108,9 @@ Text @[0‥97) {
               subbridi: BridiWithLeadingTerms @[56‥97) {
                 leading_terms: [
                   DescriptorWithoutGadriSumti @[56‥64) {
-                    quantifier: Cmavo @[56‥58) "ro",
+                    quantifier: NumberWords @[56‥58) {
+                      first_number: Cmavo @[56‥58) "ro",
+                    },
                     Gismu @[59‥64) "kélci",
                   },
                 ],

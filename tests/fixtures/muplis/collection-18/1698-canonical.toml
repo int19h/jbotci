@@ -41,15 +41,19 @@ brackets = "([xu kaŭ] [{su'o da} zo'u {da (tárbi do)}])"
 tree = """
 Text @[0‥31) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "xu",
-      indicator: Cmavo @[3‥6) "kaŭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "xu",
+        indicator: Cmavo @[3‥6) "kaŭ",
+      },
     },
   ],
   PrenexStatement @[7‥31) {
     prenex_terms: [
       QuantifiedSumti @[7‥14) {
-        quantifier: Cmavo @[7‥11) "su'o",
+        quantifier: NumberWords @[7‥11) {
+          first_number: Cmavo @[7‥11) "su'o",
+        },
         inner_sumti: Cmavo @[12‥14) "da",
       },
     ],

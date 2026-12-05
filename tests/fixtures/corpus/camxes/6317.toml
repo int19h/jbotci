@@ -65,7 +65,9 @@ ParagraphStatementSequence @[0‥64) {
         bridi_tail: SelbriSimpleBridiTail @[27‥64) {
           selbri: TaggedSelbri @[27‥35) {
             tense_modal: [
-              Cmavo @[27‥29) "ba",
+              PuTimeOffsetTense @[27‥29) {
+                pu: Cmavo @[27‥29) "ba",
+              },
             ],
             inner_selbri: Gismu @[30‥35) "cúrmi",
           },

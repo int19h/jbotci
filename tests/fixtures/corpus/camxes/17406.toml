@@ -61,7 +61,9 @@ ParagraphStatementSequence @[0‥60) {
         bridi_tail: SelbriSimpleBridiTail @[22‥60) {
           selbri: TaggedSelbri @[22‥32) {
             tense_modal: [
-              Cmavo @[22‥26) "za'o",
+              ZahoIntervalPropertyTense @[22‥26) {
+                zaho: Cmavo @[22‥26) "za'o",
+              },
             ],
             inner_selbri: Gismu @[27‥32) "mílxe",
           },
@@ -87,7 +89,9 @@ ParagraphStatementSequence @[0‥60) {
                       },
                       TaggedSumtiTerm @[58‥60) {
                         tense_modal: [
-                          Cmavo @[58‥60) "ca",
+                          PuTimeOffsetTense @[58‥60) {
+                            pu: Cmavo @[58‥60) "ca",
+                          },
                         ],
                         sumti: TaggedElidedSumti {},
                       },

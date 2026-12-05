@@ -47,8 +47,12 @@ ParagraphStatementSequence @[0‥38) {
       i: Cmavo @[13‥14) "i",
       TaggedSelbri @[15‥30) {
         tense_modal: [
-          Cmavo @[15‥19) "za'o",
-          Cmavo @[20‥24) "co'u",
+          ZahoIntervalPropertyTense @[15‥19) {
+            zaho: Cmavo @[15‥19) "za'o",
+          },
+          ZahoIntervalPropertyTense @[20‥24) {
+            zaho: Cmavo @[20‥24) "co'u",
+          },
         ],
         inner_selbri: Gismu @[25‥30) "gúnka",
       },
@@ -56,7 +60,9 @@ ParagraphStatementSequence @[0‥38) {
     ParagraphStatement @[32‥38) {
       i: Cmavo @[32‥33) "i",
       free_modifiers: [
-        Cmavo @[34‥38) "co'o",
+        CoiVocativeMarkerWords @[34‥38) {
+          first_coi: Cmavo @[34‥38) "co'o",
+        },
       ],
     },
   ],

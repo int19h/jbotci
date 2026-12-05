@@ -44,15 +44,19 @@ Text @[0‥44) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥10) "xorxes",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          Cmevla @[4‥10) "xorxes",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[11‥17) {
-      Cmavo @[11‥12) "i",
-      indicator: Cmavo @[13‥17) "la'a",
+    LeadingIStatement @[11‥17) {
+      i: WithIndicator @[11‥17) {
+        Cmavo @[11‥12) "i",
+        indicator: Cmavo @[13‥17) "la'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[18‥44) {

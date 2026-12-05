@@ -41,7 +41,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥56) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥56) {
     BridiWithLeadingTerms @[3‥28) {
@@ -52,7 +54,9 @@ Text @[1‥56) {
         selbri: Gismu @[6‥11) "rénro",
         terms: [
           DescriptorWithoutGadriSumti @[12‥25) {
-            quantifier: Cmavo @[12‥16) "so'o",
+            quantifier: NumberWords @[12‥16) {
+              first_number: Cmavo @[12‥16) "so'o",
+            },
             Fuhivla @[17‥25) "sperlánu",
           },
           Cmavo @[26‥28) "ra",

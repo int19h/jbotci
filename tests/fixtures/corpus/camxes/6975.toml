@@ -32,7 +32,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ru'i","span":[0,4]}}},{"PlainWord"
 tree = """
 TaggedSelbri @[0‥16) {
   tense_modal: [
-    Cmavo @[0‥4) "ru'i",
+    TaheIntervalPropertyTense @[0‥4) {
+      tahe: Cmavo @[0‥4) "ru'i",
+    },
   ],
   inner_selbri: TanruSelbri @[5‥16) {
     first_selbri: Gismu @[5‥10) "nánba",

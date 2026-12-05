@@ -42,13 +42,17 @@ PrenexStatement @[0‥27) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥5) {
       tense_modal: [
-        Cmavo @[0‥2) "ca",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "ca",
+        },
       ],
       sumti: Cmavo @[3‥5) "ku",
     },
     TaggedSumtiTerm @[6‥13) {
       tense_modal: [
-        Cmavo @[6‥10) "di'a",
+        ZahoIntervalPropertyTense @[6‥10) {
+          zaho: Cmavo @[6‥10) "di'a",
+        },
       ],
       sumti: Cmavo @[11‥13) "ku",
     },

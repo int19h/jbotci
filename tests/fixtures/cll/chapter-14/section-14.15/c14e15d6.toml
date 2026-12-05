@@ -49,5 +49,59 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[0,2]}}},{"PlainWord":{"C
 
 [expectations.output.gentufa]
 brackets = "([{mi (joĭ bo do)} {ce ([la .djan.] [joĭ bo {la .djeĭn.}])}] cu [gúnma {se (re meĭ)}])"
-tree = """BridiWithLeadingTerms @[0‥57) {\n  leading_terms: [\n    SumtiAfterthought @[0‥38) {\n      leading_sumti: SumtiBound @[0‥11) {\n        leading_sumti: Cmavo @[0‥2) "mi",\n        bound_tail: SumtiBoundTail @[3‥11) {\n          connective: Cmavo @[3‥6) "joĭ",\n          bo: Cmavo @[6‥8) "bo",\n          trailing_sumti: Cmavo @[9‥11) "do",\n        },\n      },\n      continuations: [\n        SumtiAfterthoughtTail @[12‥38) {\n          connective: Cmavo @[12‥14) "ce",\n          sumti: SumtiBound @[15‥38) {\n            leading_sumti: NameSumti @[15‥22) {\n              la: Cmavo @[15‥17) "la",\n              names: [\n                Cmevla @[18‥22) "djan",\n              ],\n            },\n            bound_tail: SumtiBoundTail @[24‥38) {\n              connective: Cmavo @[24‥27) "joĭ",\n              bo: Cmavo @[27‥29) "bo",\n              trailing_sumti: NameSumti @[30‥38) {\n                la: Cmavo @[30‥32) "la",\n                names: [\n                  Cmevla @[33‥38) "djeĭn",\n                ],\n              },\n            },\n          },\n        },\n      ],\n    },\n  ],\n  cu: Cmavo @[40‥42) "cu",\n  bridi_tail: TanruSelbri @[43‥57) {\n    first_selbri: Gismu @[43‥48) "gúnma",\n    additional_selbri: [\n      TanruUnitAtom @[49‥57) {\n        conversions: [\n          Cmavo @[49‥51) "se",\n        ],\n        base: OrdinalTanruUnit @[52‥57) {\n          number: Cmavo @[52‥54) "re",\n          moi: Cmavo @[54‥57) "meĭ",\n        },\n      },\n    ],\n  },\n}"""
+tree = """
+BridiWithLeadingTerms @[0‥57) {
+  leading_terms: [
+    SumtiAfterthought @[0‥38) {
+      leading_sumti: SumtiBound @[0‥11) {
+        leading_sumti: Cmavo @[0‥2) "mi",
+        bound_tail: SumtiBoundTail @[3‥11) {
+          connective: Cmavo @[3‥6) "joĭ",
+          bo: Cmavo @[6‥8) "bo",
+          trailing_sumti: Cmavo @[9‥11) "do",
+        },
+      },
+      continuations: [
+        SumtiAfterthoughtTail @[12‥38) {
+          connective: Cmavo @[12‥14) "ce",
+          sumti: SumtiBound @[15‥38) {
+            leading_sumti: NameSumti @[15‥22) {
+              la: Cmavo @[15‥17) "la",
+              names: [
+                Cmevla @[18‥22) "djan",
+              ],
+            },
+            bound_tail: SumtiBoundTail @[24‥38) {
+              connective: Cmavo @[24‥27) "joĭ",
+              bo: Cmavo @[27‥29) "bo",
+              trailing_sumti: NameSumti @[30‥38) {
+                la: Cmavo @[30‥32) "la",
+                names: [
+                  Cmevla @[33‥38) "djeĭn",
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  ],
+  cu: Cmavo @[40‥42) "cu",
+  bridi_tail: TanruSelbri @[43‥57) {
+    first_selbri: Gismu @[43‥48) "gúnma",
+    additional_selbri: [
+      TanruUnitAtom @[49‥57) {
+        conversions: [
+          Cmavo @[49‥51) "se",
+        ],
+        base: OrdinalTanruUnit @[52‥57) {
+          number: NumberWords @[52‥54) {
+            first_number: Cmavo @[52‥54) "re",
+          },
+          moi: Cmavo @[54‥57) "meĭ",
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[0,2]}}}}}}}},\"bound_tail\":{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"joĭ\",\"span\":[3,6]}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[6,8]}}}},\"trailing_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[9,11]}}}}}}}}}}},\"continuations\":[{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ce\",\"span\":[12,14]}}}}}}},\"sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[15,17]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"djan\",\"span\":[18,22]}}}}]}}}}},\"bound_tail\":{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"joĭ\",\"span\":[24,27]}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[27,29]}}}},\"trailing_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[30,32]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"djeĭn\",\"span\":[33,38]}}}}]}}}}}}}}}]}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[40,42]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"gúnma\",\"span\":[43,48]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"conversions\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[49,51]}}}}],\"base\":{\"OrdinalTanruUnit\":{\"number\":{\"NumberWords\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[52,54]}}}}}},\"moi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"meĭ\",\"span\":[54,57]}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}}"

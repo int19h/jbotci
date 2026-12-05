@@ -40,7 +40,9 @@ brackets = "(.aŭ [mi {kláma ([la pongú'e] [ca da])}])"
 tree = """
 Text @[1‥29) {
   leading_indicators: [
-    Cmavo @[1‥3) "aŭ",
+    LeadingIndicator @[1‥3) {
+      indicator: Cmavo @[1‥3) "aŭ",
+    },
   ],
   BridiWithLeadingTerms @[4‥29) {
     leading_terms: [
@@ -58,7 +60,9 @@ Text @[1‥29) {
         },
         TaggedSumtiTerm @[24‥29) {
           tense_modal: [
-            Cmavo @[24‥26) "ca",
+            PuTimeOffsetTense @[24‥26) {
+              pu: Cmavo @[24‥26) "ca",
+            },
           ],
           sumti: Cmavo @[27‥29) "da",
         },

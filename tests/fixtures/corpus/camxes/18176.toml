@@ -51,7 +51,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"mu'i","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 TaggedSumtiTerm @[0‥82) {
-  tense_modal: Cmavo @[0‥4) "mu'i",
+  tense_modal: ModalTense @[0‥4) {
+    bai: Cmavo @[0‥4) "mu'i",
+  },
   sumti: SumtiAfterthought @[5‥82) {
     leading_sumti: DescriptorWithGadriSumti @[5‥51) {
       description: Cmavo @[5‥7) "le",
@@ -62,7 +64,9 @@ TaggedSumtiTerm @[0‥82) {
           subbridi: BridiWithLeadingTerms @[10‥47) {
             leading_terms: [
               QuantifiedSumti @[10‥14) {
-                quantifier: Cmavo @[10‥12) "pa",
+                quantifier: NumberWords @[10‥12) {
+                  first_number: Cmavo @[10‥12) "pa",
+                },
                 inner_sumti: Cmavo @[12‥14) "da",
               },
             ],
@@ -108,7 +112,9 @@ TaggedSumtiTerm @[0‥82) {
               subbridi: BridiWithLeadingTerms @[60‥82) {
                 leading_terms: [
                   QuantifiedSumti @[60‥64) {
-                    quantifier: Cmavo @[60‥62) "pa",
+                    quantifier: NumberWords @[60‥62) {
+                      first_number: Cmavo @[60‥62) "pa",
+                    },
                     inner_sumti: Cmavo @[62‥64) "da",
                   },
                 ],

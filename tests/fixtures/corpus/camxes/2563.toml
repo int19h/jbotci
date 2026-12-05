@@ -68,7 +68,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥139) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥139) {
     BridiWithLeadingTerms @[3‥34) {
@@ -111,13 +113,17 @@ Text @[1‥139) {
           ],
           bridi_tail: SelbriSimpleBridiTail @[41‥139) {
             selbri: TaggedSelbri @[41‥51) {
-              tense_modal: Cmavo @[41‥45) "ze'a",
+              tense_modal: ZehaTimeIntervalTense @[41‥45) {
+                zeha: Cmavo @[41‥45) "ze'a",
+              },
               inner_selbri: Gismu @[46‥51) "pénsi",
             },
             terms: [
               TaggedSumtiTerm @[52‥139) {
                 tense_modal: [
-                  Cmavo @[52‥54) "pu",
+                  PuTimeOffsetTense @[52‥54) {
+                    pu: Cmavo @[52‥54) "pu",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[55‥139) {
                   description: Cmavo @[55‥57) "le",
@@ -150,7 +156,9 @@ Text @[1‥139) {
                                 leading_terms: [
                                   TaggedSumtiTerm @[89‥125) {
                                     tense_modal: [
-                                      Cmavo @[89‥91) "ca",
+                                      PuTimeOffsetTense @[89‥91) {
+                                        pu: Cmavo @[89‥91) "ca",
+                                      },
                                     ],
                                     sumti: SumtiAfterthought @[92‥125) {
                                       leading_sumti: DescriptorWithGadriSumti @[92‥106) {
@@ -159,7 +167,9 @@ Text @[1‥139) {
                                           leading_tail_elements: LeadingDescriptionTailElements {},
                                           tail: TanruSelbri @[95‥106) {
                                             first_selbri: OrdinalTanruUnit @[95‥100) {
-                                              number: Cmavo @[95‥97) "so",
+                                              number: NumberWords @[95‥97) {
+                                                first_number: Cmavo @[95‥97) "so",
+                                              },
                                               moi: Cmavo @[97‥100) "moĭ",
                                             },
                                             additional_selbri: [

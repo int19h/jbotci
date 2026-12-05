@@ -48,7 +48,9 @@ Text @[1‥59) {
       indicator: Cmavo @[1‥3) "ŭi",
       nai: Cmavo @[3‥6) "naĭ",
     },
-    Cmavo @[7‥9) "oĭ",
+    LeadingIndicator @[7‥9) {
+      indicator: Cmavo @[7‥9) "oĭ",
+    },
   ],
   BridiWithLeadingTerms @[10‥59) {
     leading_terms: [
@@ -79,7 +81,9 @@ Text @[1‥59) {
         },
         TaggedSumtiTerm @[42‥59) {
           tense_modal: [
-            Cmavo @[42‥44) "ca",
+            PuTimeOffsetTense @[42‥44) {
+              pu: Cmavo @[42‥44) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[45‥59) {
             description: Cmavo @[45‥47) "le",

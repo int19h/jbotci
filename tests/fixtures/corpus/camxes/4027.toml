@@ -30,9 +30,13 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"ci","span":[0,2]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 PaRunQuantifier @[0‥5) {
-  number: Cmavo @[0‥2) "ci",
+  number: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "ci",
+  },
   free_modifiers: [
-    Cmavo @[2‥5) "coĭ",
+    CoiVocativeMarkerWords @[2‥5) {
+      first_coi: Cmavo @[2‥5) "coĭ",
+    },
   ],
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"MeksoFragment\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ci\",\"span\":[0,2]}}}}},\"free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"coĭ\",\"span\":[2,5]}}}}}}}}]}}}}}}}}"

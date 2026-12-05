@@ -38,7 +38,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ki'u","span":[0,4]}}},{"PlainWord"
 tree = """
 SelbriSimpleBridiTail @[0‥40) {
   selbri: TaggedSelbri @[0‥10) {
-    tense_modal: Cmavo @[0‥4) "ki'u",
+    tense_modal: ModalTense @[0‥4) {
+      bai: Cmavo @[0‥4) "ki'u",
+    },
     inner_selbri: Gismu @[5‥10) "rínka",
   },
   terms: [

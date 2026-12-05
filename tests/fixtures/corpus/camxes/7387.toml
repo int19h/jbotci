@@ -35,11 +35,15 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 Text @[0‥26) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   TermsFragment @[3‥26) {
     DescriptorWithoutGadriSumti @[3‥17) {
-      quantifier: Cmavo @[3‥5) "ro",
+      quantifier: NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "ro",
+      },
       TanruSelbri @[6‥17) {
         first_selbri: Gismu @[6‥11) "júfra",
         additional_selbri: [

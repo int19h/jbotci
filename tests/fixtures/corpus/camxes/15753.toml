@@ -27,5 +27,8 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"ki'a","span":[5,9]}}}]"""
 
 [expectations.output.gentufa]
-tree = """Cmavo @[5‥9) "ki'a""""
+tree = """
+LeadingIndicator @[5‥9) {
+  indicator: Cmavo @[5‥9) "ki'a",
+}"""
 json = """{"leading_indicators":[{"indicator":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ki'a","span":[5,9]}}}}}]}"""

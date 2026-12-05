@@ -38,7 +38,9 @@ brackets = "(.eĭ [{mi clíva} {.i co'o}])"
 tree = """
 Text @[1‥20) {
   leading_indicators: [
-    Cmavo @[1‥3) "eĭ",
+    LeadingIndicator @[1‥3) {
+      indicator: Cmavo @[1‥3) "eĭ",
+    },
   ],
   ParagraphStatementSequence @[4‥20) {
     BridiWithLeadingTerms @[4‥12) {
@@ -51,7 +53,9 @@ Text @[1‥20) {
       ParagraphStatement @[14‥20) {
         i: Cmavo @[14‥15) "i",
         free_modifiers: [
-          Cmavo @[16‥20) "co'o",
+          CoiVocativeMarkerWords @[16‥20) {
+            first_coi: Cmavo @[16‥20) "co'o",
+          },
         ],
       },
     ],

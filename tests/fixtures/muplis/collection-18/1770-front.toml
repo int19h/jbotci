@@ -50,7 +50,9 @@ brackets = "(.i [do {(se fúnca) (le [{noĭ (zábna vaŭ)} {nu (mi [{pu (jaĭ ga
 tree = """
 Text @[1‥64) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥64) {
     leading_terms: [
@@ -83,11 +85,15 @@ Text @[1‥64) {
                 bridi_tail: SelbriSimpleBridiTail @[38‥64) {
                   selbri: TaggedSelbri @[38‥54) {
                     tense_modal: [
-                      Cmavo @[38‥40) "pu",
+                      PuTimeOffsetTense @[38‥40) {
+                        pu: Cmavo @[38‥40) "pu",
+                      },
                     ],
                     inner_selbri: JaiModalTanruUnit @[41‥54) {
                       jai: Cmavo @[41‥44) "jaĭ",
-                      tense_modal: Cmavo @[45‥48) "gaŭ",
+                      tense_modal: ModalTense @[45‥48) {
+                        bai: Cmavo @[45‥48) "gaŭ",
+                      },
                       inner_unit: Gismu @[49‥54) "clíva",
                     },
                   },

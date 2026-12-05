@@ -37,12 +37,16 @@ BridiWithLeadingTerms @[0‥24) {
   leading_terms: [
     TaggedSumtiTerm @[0‥5) {
       tense_modal: [
-        Cmavo @[0‥2) "pu",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "pu",
+        },
       ],
       sumti: Cmavo @[3‥5) "ku",
     },
     DescriptorWithoutGadriSumti @[6‥15) {
-      quantifier: Cmavo @[6‥8) "no",
+      quantifier: NumberWords @[6‥8) {
+        first_number: Cmavo @[6‥8) "no",
+      },
       Lujvo @[9‥15) "jbópre",
     },
   ],
