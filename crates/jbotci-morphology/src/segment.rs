@@ -353,10 +353,15 @@ pub(crate) enum ConverterStep {
 
 /// The one converter walk for the parser and for lookup keys.
 ///
-/// The walk keeps the implicit-apostrophe rule of the Cyrillic converter and
-/// the Zbalermorna shorthand, which takes the next unit as its payload. With
-/// `pass_separators`, a separator is a step of its own and resets the
-/// implicit apostrophe. `on_step` can stop the walk with an error.
+/// A full Cyrillic vowel sets the implicit-apostrophe state. If the state is
+/// already set, the walk inserts an apostrophe before the vowel. Commas,
+/// ignored marks, and stress marks leave the state unchanged. Separators,
+/// unread characters, explicit apostrophes, glides, consonants, digits, and
+/// letters from other scripts clear it.
+///
+/// The Zbalermorna shorthand takes the next unit as its payload. With
+/// `pass_separators`, a separator is a step of its own. `on_step` can stop the
+/// walk with an error.
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn walk_converter_units<E>(
@@ -729,15 +734,20 @@ pub(crate) fn first_morphology_violation(
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
 pub(crate) fn cgv_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
-    cgv_range(NucleusIndex::new(&values).read(&values))
-        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
+    cgv_range(NucleusIndex::new(&values).read(&values)).map(|range| {
+        source_range_from_normalized_range(chars, range)
+            .expect("a CGV warning starts at a written consonant")
+    })
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
 pub(crate) fn experimental_mz_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
-    mz_pair_range(&values).and_then(|range| source_range_from_normalized_range(chars, range).ok())
+    mz_pair_range(&values).map(|range| {
+        source_range_from_normalized_range(chars, range)
+            .expect("an mz warning covers two written consonants")
+    })
 }
 
 #[requires(true)]
@@ -745,8 +755,10 @@ pub(crate) fn experimental_mz_source_range(chars: &[NormalizedSourceChar]) -> Op
 pub(crate) fn latin_breve_not_glide_source_range(
     chars: &[NormalizedSourceChar],
 ) -> Option<SourceRange> {
-    latin_breve_not_glide_range(chars)
-        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
+    latin_breve_not_glide_range(chars).map(|range| {
+        source_range_from_normalized_range(chars, range)
+            .expect("a Latin breve warning covers a written vowel with a breve")
+    })
 }
 
 #[requires(true)]
@@ -756,8 +768,10 @@ pub(crate) fn required_breve_not_glide_source_range(
 ) -> Option<SourceRange> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    hard_breve_not_glide_range(chars, index.read(&values))
-        .and_then(|range| source_range_from_normalized_range(chars, range).ok())
+    hard_breve_not_glide_range(chars, index.read(&values)).map(|range| {
+        source_range_from_normalized_range(chars, range)
+            .expect("a required breve warning covers a written vowel")
+    })
 }
 
 #[requires(true)]
