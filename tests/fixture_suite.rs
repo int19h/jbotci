@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, invariant, new, requires};
 use jbotci_diagnostics::Diagnostic;
+use jbotci_output::TextLayout;
 use jbotci_source::SourceId;
 use support::fixtures::{
     BracketExpectations, CllSelector, CommandOutputExpectation, DiagnosticExpectation,
@@ -70,6 +71,7 @@ fn plain_and_groups_have_the_same_words_in_the_same_order_for_the_fixture_corpus
     #[ensures(true)]
     fn append_word_fragments(
         fragment: &jbotci_output::BracketSourceFragment,
+        layout: TextLayout,
         output: &mut Vec<(
             jbotci_output::BracketSourceRange,
             String,
@@ -82,20 +84,14 @@ fn plain_and_groups_have_the_same_words_in_the_same_order_for_the_fixture_corpus
                     output.push((*range, text.clone(), *role));
                 }
             }
-            jbotci_output::BracketSourceFragment::Span {
-                range, children, ..
-            } => {
-                for (index, child) in children.iter().enumerate() {
-                    let is_group_bracket = matches!(
-                        child,
-                        jbotci_output::BracketSourceFragment::Text {
-                            range: Some(child_range),
-                            ..
-                        } if Some(*child_range) == *range
-                    ) && (index == 0 || index + 1 == children.len());
-                    if !is_group_bracket {
-                        append_word_fragments(child, output);
-                    }
+            jbotci_output::BracketSourceFragment::Span { children, .. } => {
+                // In the grouped layout, the first and last children are bracket fragments.
+                let contents = match layout {
+                    TextLayout::Groups => &children[1..children.len() - 1],
+                    TextLayout::Plain => children.as_slice(),
+                };
+                for child in contents {
+                    append_word_fragments(child, layout, output);
                 }
             }
         }
@@ -138,10 +134,10 @@ fn plain_and_groups_have_the_same_words_in_the_same_order_for_the_fixture_corpus
         let mut group_words = Vec::new();
         let mut plain_words = Vec::new();
         for fragment in &groups {
-            append_word_fragments(fragment, &mut group_words);
+            append_word_fragments(fragment, TextLayout::Groups, &mut group_words);
         }
         for fragment in &plain {
-            append_word_fragments(fragment, &mut plain_words);
+            append_word_fragments(fragment, TextLayout::Plain, &mut plain_words);
         }
         assert_eq!(plain_words, group_words, "{}", fixture.test_case.id);
         checked += 1;
