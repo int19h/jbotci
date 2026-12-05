@@ -175,7 +175,7 @@ pub(crate) fn visit_inline_run_without_phrase_spans(
         matches!(
             inline,
             CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase,
+                kind: CllLanguageSpanKind::Phrase { .. },
                 ..
             }
         )
@@ -205,7 +205,7 @@ pub(crate) fn visit_inline_run_without_phrase_spans(
 fn walk_through_phrase_spans<'a>(inlines: &'a [CllInline], visit: &mut impl FnMut(&'a CllInline)) {
     for inline in inlines {
         if let CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase,
+            kind: CllLanguageSpanKind::Phrase { .. },
             inlines,
             ..
         } = inline

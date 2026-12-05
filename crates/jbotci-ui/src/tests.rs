@@ -767,7 +767,6 @@ fn unlinked_lojban_word_cell(word: &str) -> CllCmavoListCell {
         inlines: vec![CllInline::LanguageSpan {
             kind: CllLanguageSpanKind::JboPhrase,
             language: Some("jbo".to_owned()),
-            role: None,
             inlines: vec![CllInline::Text(word.to_owned())],
         }],
         valsi_words: Vec::new(),
@@ -790,7 +789,6 @@ fn lojban_part(text: &str) -> CllInline {
     CllInline::LanguageSpan {
         kind: CllLanguageSpanKind::JboPhrase,
         language: Some("jbo".to_owned()),
-        role: None,
         inlines: vec![CllInline::Text(text.to_owned())],
     }
 }
@@ -1061,42 +1059,76 @@ fn adjacent_valsi_parts_render_side_by_side_in_the_reader() {
     );
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn cll_zbalermorna_span() -> CllInline {
+    CllInline::LanguageSpan {
+        kind: CllLanguageSpanKind::ForeignPhrase {
+            role: Some(CllPhraseRole::Zbalermorna),
+        },
+        language: Some("jbo".to_owned()),
+        inlines: vec![CllInline::Text("\u{eda0}\u{ed86}\u{eda2}".to_owned())],
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cll_role_render_probe(script: GentufaScript) -> Element {
+    let pending = use_signal(|| None);
+    let index = build_page_find_index("", &[]);
+    let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
+    let zbalermorna = cll_zbalermorna_span();
+    let hangul = CllInline::LanguageSpan {
+        kind: CllLanguageSpanKind::Phrase {
+            role: CllPhraseRole::Hangul,
+        },
+        language: Some("ko".to_owned()),
+        inlines: vec![CllInline::Text("자모".to_owned())],
+    };
+    rsx! {
+        p {
+            { render_cll_inline(&zbalermorna, pending, "", script, false, &page_find) }
+            { render_cll_inline(&hangul, pending, "", script, false, &page_find) }
+        }
+    }
+}
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn cll_reader_renders_phrase_role_classes() {
-    let mut dom = VirtualDom::new(|| {
-        let pending = use_signal(|| None);
-        let index = build_page_find_index("", &[]);
-        let page_find = PageFindContext::new(&index, &PageFindRouteState::default());
-        let zbalermorna = CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::ForeignPhrase,
-            language: Some("jbo".to_owned()),
-            role: Some(CllPhraseRole::Zbalermorna),
-            inlines: vec![CllInline::Text("\u{eda0}\u{ed86}\u{eda2}".to_owned())],
-        };
-        let hangul = CllInline::LanguageSpan {
-            kind: CllLanguageSpanKind::Phrase,
-            language: Some("ko".to_owned()),
-            role: Some(CllPhraseRole::Hangul),
-            inlines: vec![CllInline::Text("자모".to_owned())],
-        };
-        rsx! {
-            p {
-                { render_cll_inline(&zbalermorna, pending, "", GentufaScript::Latin, false, &page_find) }
-                { render_cll_inline(&hangul, pending, "", GentufaScript::Latin, false, &page_find) }
-            }
-        }
-    });
-    dom.rebuild_in_place();
-    let html = dioxus::ssr::render(&dom);
-    assert!(
-        html.contains("class=\"spa-cll-foreignphrase zbalermorna\" lang=\"jbo\""),
-        "{html}"
+    for script in [GentufaScript::Latin, GentufaScript::Cyrillic] {
+        let mut dom = VirtualDom::new_with_props(cll_role_render_probe, script);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(
+            html.contains("class=\"spa-cll-foreignphrase zbalermorna\" lang=\"jbo\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("\u{eda0}\u{ed86}\u{eda2}"),
+            "{script:?}: {html}"
+        );
+        assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
+        assert!(html.contains("자모"), "{html}");
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_preserves_zbalermorna_spans_under_cyrillic() {
+    let mut entries = Vec::new();
+    collect_cll_inlines_page_find_entries(
+        &mut entries,
+        &[cll_zbalermorna_span()],
+        GentufaScript::Cyrillic,
+        true,
     );
-    assert!(html.contains("\u{eda0}\u{ed86}\u{eda2}"), "{html}");
-    assert!(html.contains("class=\"hangul\" lang=\"ko\""), "{html}");
-    assert!(html.contains("자모"), "{html}");
+    assert_eq!(
+        page_find_entry_texts(&entries),
+        ["\u{eda0}\u{ed86}\u{eda2}"]
+    );
 }
 
 #[requires(true)]
@@ -1143,9 +1175,10 @@ fn cll_find_marks_a_match_across_a_role_span() {
         vec![
             CllInline::Text("apostrophe, ".to_owned()),
             CllInline::LanguageSpan {
-                kind: CllLanguageSpanKind::Phrase,
+                kind: CllLanguageSpanKind::Phrase {
+                    role: CllPhraseRole::Ipa,
+                },
                 language: None,
-                role: Some(CllPhraseRole::Ipa),
                 inlines: vec![CllInline::Text("[h]".to_owned())],
             },
             CllInline::Text(". But".to_owned()),
@@ -1230,6 +1263,111 @@ fn cll_find_keeps_inline_boundaries_within_their_block() {
             .matches
             .is_empty()
     );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_keeps_aligned_gloss_cells_separate() {
+    for (aligned, count) in [(true, 0), (false, 1)] {
+        let block = CllBlock::InterlinearGloss {
+            id: None,
+            aligned,
+            itemized: false,
+            parse_href: None,
+            rows: vec![new!(CllInterlinearRow {
+                kind: jbotci_cll::CllInterlinearRowKind::Jbo,
+                cells: vec![
+                    vec![CllInline::Text("mi".to_owned())],
+                    vec![CllInline::Text("klama".to_owned())],
+                ],
+            })],
+            natlang: Vec::new(),
+            comments: Vec::new(),
+        };
+        let mut entries = Vec::new();
+        collect_cll_block_page_find_entries(&mut entries, None, &block, GentufaScript::Latin);
+        assert_eq!(
+            build_page_find_index("miklama", &entries).matches.len(),
+            count,
+            "{aligned}"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_keeps_ebnf_choice_lines_separate() {
+    let tokens = [
+        CllEbnfToken::Text {
+            body: "mi".to_owned(),
+        },
+        CllEbnfToken::Operator {
+            body: "|".to_owned(),
+        },
+        CllEbnfToken::Text {
+            body: "klama".to_owned(),
+        },
+    ];
+    let mut entries = Vec::new();
+    collect_cll_ebnf_tokens_page_find_entries(&mut entries, &tokens);
+    assert_eq!(build_page_find_index("mi|", &entries).matches.len(), 1);
+    assert_eq!(build_page_find_index("klama", &entries).matches.len(), 1);
+    assert!(build_page_find_index("|klama", &entries).matches.is_empty());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_keeps_the_leftmost_match_when_lowercase_ranges_overlap() {
+    let ranges = page_find_match_ranges("İİİ", "\u{307}i");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].byte_start, ranges[0].byte_end), (0, 4));
+
+    let html = cll_find_probe(vec![CllInline::Text("İİİ".to_owned())], "\u{307}i");
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 1);
+    assert!(html.contains(">İİ</mark>İ"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_does_not_match_inside_inline_math() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("the ".to_owned()),
+            CllInline::InlineMath {
+                text: "L".to_owned(),
+                latex: "L".to_owned(),
+                markup: "<math><mi>L</mi></math>".to_owned(),
+            },
+            CllInline::Text(" score".to_owned()),
+        ],
+        "L",
+    );
+    assert!(html.contains("data-match-count=\"0\""), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_retries_after_a_candidate_inside_inline_math() {
+    let html = cll_find_probe(
+        vec![
+            CllInline::Text("y".to_owned()),
+            CllInline::InlineMath {
+                text: "xx".to_owned(),
+                latex: "xx".to_owned(),
+                markup: "<math><mi>xx</mi></math>".to_owned(),
+            },
+            CllInline::Text("x".to_owned()),
+        ],
+        "xx",
+    );
+    assert!(html.contains("data-match-count=\"1\""), "{html}");
+    assert_eq!(html.matches("data-page-find-match-index=\"0\"").count(), 2);
 }
 
 #[test]

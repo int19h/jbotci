@@ -1255,10 +1255,9 @@ pub enum CllInline {
         inlines: Vec<CllInline>,
     },
     LanguageSpan {
+        #[serde(flatten)]
         kind: CllLanguageSpanKind,
         language: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        role: Option<CllPhraseRole>,
         inlines: Vec<CllInline>,
     },
     CiteTitle {
@@ -1292,11 +1291,18 @@ pub enum CllInline {
 }
 
 #[invariant(true)]
+#[invariant(::ForeignPhrase { .. } => true)]
+#[invariant(::Phrase { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CllLanguageSpanKind {
-    ForeignPhrase,
-    Phrase,
+    ForeignPhrase {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<CllPhraseRole>,
+    },
+    Phrase {
+        role: CllPhraseRole,
+    },
     JboPhrase,
     /// A marked word that stays unlinked.
     ///
@@ -1304,6 +1310,18 @@ pub enum CllLanguageSpanKind {
     /// finds the word. The tags use the same normalization as a dictionary
     /// link. A `jbophrase` span does not use this kind.
     MarkedValsi,
+}
+
+impl CllLanguageSpanKind {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn role(self) -> Option<CllPhraseRole> {
+        match self {
+            Self::ForeignPhrase { role } => role,
+            Self::Phrase { role } => Some(role),
+            Self::JboPhrase | Self::MarkedValsi => None,
+        }
+    }
 }
 
 /// A DocBook role on a phrase or foreign phrase in the CLL.
@@ -1353,6 +1371,68 @@ impl CllPhraseRole {
             Self::StatusMark => "status-mark",
             Self::Zbalermorna => "zbalermorna",
             Self::Hangul => "hangul",
+        }
+    }
+}
+
+#[cfg(test)]
+mod phrase_role_tests {
+    use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn phrase_role_serialization_uses_the_docbook_names() {
+        for role in [
+            CllPhraseRole::Ipa,
+            CllPhraseRole::Xsampa,
+            CllPhraseRole::LogicalVowel,
+            CllPhraseRole::StatusMark,
+            CllPhraseRole::Zbalermorna,
+            CllPhraseRole::Hangul,
+        ] {
+            let name = serde_json::Value::String(role.as_str().to_owned());
+            assert_eq!(serde_json::to_value(role).unwrap(), name);
+            assert_eq!(serde_json::from_value::<CllPhraseRole>(name).unwrap(), role);
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn language_spans_use_the_existing_flat_wire_format() {
+        for (name, kind) in [
+            (
+                "foreign-phrase",
+                CllLanguageSpanKind::ForeignPhrase { role: None },
+            ),
+            ("jbo-phrase", CllLanguageSpanKind::JboPhrase),
+            ("marked-valsi", CllLanguageSpanKind::MarkedValsi),
+        ] {
+            let json = format!(
+                r#"{{"language-span":{{"kind":"{name}","language":"jbo","inlines":[{{"text":"mi"}}]}}}}"#
+            );
+            let span = serde_json::from_str::<CllInline>(&json).unwrap();
+            assert_eq!(
+                span,
+                CllInline::LanguageSpan {
+                    kind,
+                    language: Some("jbo".to_owned()),
+                    inlines: vec![CllInline::Text("mi".to_owned())],
+                }
+            );
+            assert_eq!(serde_json::to_string(&span).unwrap(), json);
+        }
+        let absent_role = r#"{"language-span":{"kind":"phrase","language":null,"inlines":[]}}"#;
+        assert!(serde_json::from_str::<CllInline>(absent_role).is_err());
+
+        for kind in ["phrase", "foreign-phrase"] {
+            let json = format!(
+                r#"{{"language-span":{{"kind":"{kind}","language":null,"role":"IPA","inlines":[]}}}}"#
+            );
+            let expected = serde_json::from_str::<serde_json::Value>(&json).unwrap();
+            let span = serde_json::from_str::<CllInline>(&json).unwrap();
+            assert_eq!(serde_json::to_value(span).unwrap(), expected);
         }
     }
 }

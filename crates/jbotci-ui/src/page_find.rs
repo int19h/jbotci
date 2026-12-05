@@ -168,6 +168,7 @@ struct PageFindTextEntry {
 #[invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
 #[invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
 #[invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
+#[invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindIndex {
     query: String,
@@ -295,7 +296,13 @@ fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFind
 }
 
 #[requires(!run.is_empty())]
-#[ensures(true)]
+#[requires(run.iter().all(|entry| !matches_by_key.contains_key(&entry.key)))]
+#[bityzba::expensive_requires(run.iter().map(|entry| entry.key).collect::<std::collections::BTreeSet<_>>().len() == run.len())]
+#[ensures(matches.len() >= old(matches.len()))]
+#[ensures(matches.iter().enumerate().skip(old(matches.len())).all(|(index, hit)| {
+    hit.index == index && matches_by_key.get(&hit.key).is_some_and(|pieces| pieces.contains(hit))
+}))]
+#[ensures(run.iter().filter_map(|entry| matches_by_key.get(&entry.key)).all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
 fn index_page_find_run(
     run: &[PageFindTextEntry],
     query: &str,
@@ -426,7 +433,7 @@ fn page_find_match_ranges_where(
         return Vec::new();
     }
 
-    let mut ranges = Vec::new();
+    let mut ranges = Vec::<PageFindTextRange>::new();
     let mut search_start = 0;
     while search_start <= normalized_text.text.len() {
         let Some(relative_start) = normalized_text.text[search_start..].find(&normalized_query)
@@ -439,7 +446,8 @@ fn page_find_match_ranges_where(
             &normalized_text.spans,
             normalized_start,
             normalized_end,
-        ) && accept(range)
+        ) && ranges.last().is_none_or(|previous| previous.byte_end <= range.byte_start)
+            && accept(range)
         {
             ranges.push(range);
             search_start = normalized_end;
@@ -577,6 +585,14 @@ fn page_find_text_content_hash(text: &str) -> u64 {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn page_find_pieces_do_not_overlap(matches: &[PageFindMatch]) -> bool {
+    matches
+        .windows(2)
+        .all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)
+}
+
+#[requires(page_find_pieces_do_not_overlap(matches))]
 #[ensures(true)]
 fn page_find_render_pieces(text: &str, matches: &[PageFindMatch]) -> Vec<PageFindRenderPiece> {
     if text.is_empty() {
@@ -1133,10 +1149,9 @@ fn collect_cll_inline_page_find_entries(
         CllInline::LanguageSpan {
             kind,
             language,
-            role,
             inlines,
         } => {
-            let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), *role, lojban_context);
+            let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
             collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
         CllInline::CiteTitle { inlines }

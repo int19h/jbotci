@@ -1385,6 +1385,34 @@ pub(crate) fn render_block_markdown(
 mod tests {
     use super::*;
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discord_markdown_keeps_role_marked_phrases_plain() {
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        let inlines = [
+            CllInline::Text("an apostrophe, ".to_owned()),
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase {
+                    role: CllPhraseRole::Ipa,
+                },
+                language: None,
+                inlines: vec![CllInline::Text("[h]".to_owned())],
+            },
+            CllInline::Text(".".to_owned()),
+        ];
+        assert_eq!(
+            render_inlines_markdown(&inlines, CllMarkdownDialect::Discord, &scope),
+            render_inlines_markdown(
+                &[CllInline::Text("an apostrophe, [h].".to_owned())],
+                CllMarkdownDialect::Discord,
+                &scope,
+            ),
+        );
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn github(text: &str, at_line_start: bool) -> String {
@@ -1515,7 +1543,6 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
-                    role: None,
                     inlines: vec![CllInline::Text("*www.example.com".to_owned())],
                 },
                 CllInline::Link {
@@ -1581,13 +1608,11 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
-                    role: None,
                     inlines: vec![CllInline::Text("a|b".to_owned())],
                 },
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
-                    role: None,
                     inlines: vec![CllInline::Text("z".to_owned())],
                 },
             ],
@@ -1626,13 +1651,11 @@ mod tests {
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
-                    role: None,
                     inlines: vec![CllInline::Text("a|b\r\nc\nd\re".to_owned())],
                 },
                 CllInline::LanguageSpan {
                     kind: CllLanguageSpanKind::JboPhrase,
                     language: None,
-                    role: None,
                     inlines: vec![CllInline::Text("z".to_owned())],
                 },
             ],

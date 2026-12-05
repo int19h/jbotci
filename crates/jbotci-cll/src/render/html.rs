@@ -274,11 +274,10 @@ fn render_inlines_html(
             CllInline::LanguageSpan {
                 kind,
                 language,
-                role,
                 inlines,
             } => {
                 output.push_str("<span class=\"");
-                output.push_str(&cll_language_span_classes(*kind, *role));
+                output.push_str(&cll_language_span_classes(*kind));
                 output.push('"');
                 output.push_str(&render_optional_lang(language.as_deref(), scope));
                 output.push('>');
@@ -948,23 +947,18 @@ fn render_ebnf_link_body_html(
 }
 
 #[requires(true)]
-#[ensures(role.is_none_or(|role| ret.split_whitespace().filter(|class| *class == role.as_str()).count() == 1))]
-pub fn cll_language_span_classes(
-    kind: CllLanguageSpanKind,
-    role: Option<CllPhraseRole>,
-) -> Cow<'static, str> {
-    let base = match kind {
-        CllLanguageSpanKind::ForeignPhrase => Some("spa-cll-foreignphrase"),
-        CllLanguageSpanKind::Phrase => None,
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
-            Some("spa-cll-jbophrase")
+#[ensures(!ret.is_empty())]
+#[ensures(kind.role().is_none_or(|role| ret.split_whitespace().filter(|class| *class == role.as_str()).count() == 1))]
+pub fn cll_language_span_classes(kind: CllLanguageSpanKind) -> Cow<'static, str> {
+    match kind {
+        CllLanguageSpanKind::ForeignPhrase { role: Some(role) } => {
+            Cow::Owned(format!("spa-cll-foreignphrase {}", role.as_str()))
         }
-    };
-    match (base, role) {
-        (Some(base), Some(role)) => Cow::Owned(format!("{base} {}", role.as_str())),
-        (Some(base), None) => Cow::Borrowed(base),
-        (None, Some(role)) => Cow::Borrowed(role.as_str()),
-        (None, None) => Cow::Borrowed(""),
+        CllLanguageSpanKind::ForeignPhrase { role: None } => Cow::Borrowed("spa-cll-foreignphrase"),
+        CllLanguageSpanKind::Phrase { role } => Cow::Borrowed(role.as_str()),
+        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => {
+            Cow::Borrowed("spa-cll-jbophrase")
+        }
     }
 }
 

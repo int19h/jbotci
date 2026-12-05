@@ -1945,12 +1945,11 @@ pub(super) fn render_cll_inline(
         CllInline::LanguageSpan {
             kind,
             language,
-            role,
             inlines,
         } => {
-            let class_name = cll_language_span_classes(*kind, *role);
+            let class_name = cll_language_span_classes(*kind);
             let child_context =
-                cll_span_uses_lojban_script(*kind, language.as_deref(), *role, lojban_context);
+                cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
             rsx! {
                 span { class: "{class_name}", lang: language.clone().unwrap_or_default(),
                     for child in inlines.iter() {
@@ -2926,16 +2925,15 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
 }
 
 #[requires(true)]
-#[ensures(role == Some(CllPhraseRole::Zbalermorna) -> !ret)]
+#[ensures(kind.role() == Some(CllPhraseRole::Zbalermorna) -> !ret)]
 pub(super) fn cll_span_uses_lojban_script(
     kind: CllLanguageSpanKind,
     language: Option<&str>,
-    role: Option<CllPhraseRole>,
     lojban_context: bool,
 ) -> bool {
     // A Zbalermorna example keeps its script when the reader changes the
     // script used for ordinary Lojban text.
-    role != Some(CllPhraseRole::Zbalermorna)
+    kind.role() != Some(CllPhraseRole::Zbalermorna)
         && (lojban_context
             || matches!(
                 kind,
