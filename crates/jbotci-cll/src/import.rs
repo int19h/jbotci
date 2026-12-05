@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use bzip2::read::BzDecoder;
@@ -13,6 +14,7 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
+use crate::visitor::walk_through_phrase_spans;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_cll.rs"));
 
@@ -2239,17 +2241,55 @@ fn attr_usize(node: Node<'_, '_>, name: &str) -> Option<usize> {
 
 #[requires(true)]
 #[ensures(true)]
-fn trim_inline_runs(inlines: Vec<CllInline>) -> Vec<CllInline> {
-    let start = inlines
-        .iter()
-        .position(|inline| !inline_is_whitespace(inline))
-        .unwrap_or(inlines.len());
-    let end = inlines
-        .iter()
-        .rposition(|inline| !inline_is_whitespace(inline))
-        .map(|index| index + 1)
-        .unwrap_or(start);
-    inlines[start..end].to_vec()
+fn trim_inline_runs(mut inlines: Vec<CllInline>) -> Vec<CllInline> {
+    let mut count = 0;
+    let mut first = None;
+    let mut last = None;
+    walk_through_phrase_spans(&inlines, &mut |inline| {
+        if !inline_is_whitespace(inline) {
+            let boundary = (count, matches!(inline, CllInline::Text(_)));
+            first.get_or_insert(boundary);
+            last = Some(boundary);
+        }
+        count += 1;
+    });
+    let (Some((first, first_is_text)), Some((last, last_is_text))) = (first, last) else {
+        return Vec::new();
+    };
+
+    // An ordinary phrase used to merge with adjoining text. Trim around that
+    // same text run so a role span does not consume its neighbor's spaces.
+    let start = if first_is_text { 0 } else { first };
+    let end = if last_is_text { count } else { last + 1 };
+    if start != 0 || end != count {
+        let mut cursor = 0;
+        retain_inline_leaf_range(&mut inlines, &mut cursor, &(start..end));
+    }
+    inlines
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn retain_inline_leaf_range(
+    inlines: &mut Vec<CllInline>,
+    cursor: &mut usize,
+    range: &Range<usize>,
+) {
+    inlines.retain_mut(|inline| {
+        if let CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } = inline
+        {
+            retain_inline_leaf_range(inlines, cursor, range);
+            !inlines.is_empty()
+        } else {
+            let index = *cursor;
+            *cursor += 1;
+            range.contains(&index)
+        }
+    });
 }
 
 #[requires(true)]
@@ -4691,6 +4731,30 @@ mod tests {
         let baseline = probe_inlines("<para>IPA [a].</para>");
         let annotated = probe_inlines("<para>IPA <phrase role=\"IPA\">[a]</phrase>.</para>");
         assert_eq!(inline_plain_text(&baseline), inline_plain_text(&annotated));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_phrase_roles_preserve_adjacent_text_spaces() {
+        let annotated = trim_inline_runs(probe_inlines(
+            "<td><phrase role=\"IPA\">[h]</phrase>\n</td>",
+        ));
+        assert!(matches!(
+            annotated.as_slice(),
+            [CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { role: CllPhraseRole::Ipa }, ..
+            }, CllInline::Text(space)] if space == " "
+        ));
+
+        let semantic_boundary = trim_inline_runs(probe_inlines(
+            "<td><phrase role=\"IPA\"> <emphasis>[h]</emphasis> </phrase></td>",
+        ));
+        assert!(matches!(
+            semantic_boundary.as_slice(),
+            [CllInline::LanguageSpan { inlines, .. }]
+                if matches!(inlines.as_slice(), [CllInline::Emphasis { .. }])
+        ));
     }
 
     #[test]
