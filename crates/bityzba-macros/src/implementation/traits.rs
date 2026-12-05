@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use bityzba_contract_syntax::unraw;
+use bityzba_contract_syntax::{path_is_ident, unraw};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, format_ident};
 use syn::{FnArg, ImplItem, ItemImpl, ItemTrait, Pat, TraitItem, TraitItemFn, spanned::Spanned};
@@ -32,11 +32,7 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
             new_attrs.extend(
                 m.attrs
                     .iter()
-                    .filter(|attr| {
-                        let name = unraw(&attr.path().segments.last().unwrap().ident).to_string();
-
-                        ContractType::contract_type_and_mode(&name).is_none()
-                    })
+                    .filter(|attr| ContractType::from_attribute(attr).is_none())
                     .cloned(),
             );
 
@@ -164,15 +160,9 @@ pub(crate) fn contract_trait_item_trait(_attrs: TokenStream, mut trait_: ItemTra
         attrs.extend(
             m.attrs
                 .iter()
-                .filter(|a| {
-                    let name = unraw(&a.path().segments.last().unwrap().ident).to_string();
-                    // is doc?
-                    if name == "doc" {
-                        return true;
-                    }
-
-                    // is contract?
-                    ContractType::contract_type_and_mode(&name).is_some()
+                .filter(|attr| {
+                    path_is_ident(attr.path(), "doc")
+                        || ContractType::from_attribute(attr).is_some()
                 })
                 .cloned(),
         );

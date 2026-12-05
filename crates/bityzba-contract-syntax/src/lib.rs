@@ -17,6 +17,22 @@ pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|ident| unraw(ident) == name)
 }
 
+/// Get the name of a bare attribute or an attribute qualified by `bityzba`.
+pub fn bityzba_attribute_name(path: &syn::Path) -> Option<Ident> {
+    let mut segments = path.segments.iter();
+    let first = segments.next()?;
+    let second = segments.next();
+    if segments.next().is_some() {
+        return None;
+    }
+
+    match second {
+        None => Some(unraw(&first.ident)),
+        Some(name) if unraw(&first.ident) == "bityzba" => Some(unraw(&name.ident)),
+        Some(_) => None,
+    }
+}
+
 // Rust 2024 strict and reserved keywords.
 // https://doc.rust-lang.org/reference/keywords.html
 const RUST_2024_KEYWORDS: &[&str] = &[
@@ -216,6 +232,28 @@ mod tests {
 
     use super::*;
     use quote::quote;
+
+    #[test]
+    fn bityzba_attribute_paths_accept_only_bare_and_bityzba_names() {
+        for path in [
+            quote!(invariant),
+            quote!(r#invariant),
+            quote!(bityzba::invariant),
+            quote!(bityzba::r#invariant),
+            quote!(::r#bityzba::r#invariant),
+        ] {
+            let path = syn::parse2(path).unwrap();
+            assert_eq!(bityzba_attribute_name(&path).unwrap(), "invariant");
+        }
+        for path in [
+            quote!(other::r#invariant),
+            quote!(other::bityzba::invariant),
+            quote!(bityzba::other::invariant),
+        ] {
+            let path = syn::parse2(path).unwrap();
+            assert!(bityzba_attribute_name(&path).is_none());
+        }
+    }
 
     #[test]
     fn rust_2024_keyword_identifiers_compile() {

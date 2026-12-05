@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
+use bityzba_contract_syntax::bityzba_attribute_name;
+use syn::parse::Parser;
 use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
@@ -3378,7 +3380,7 @@ fn enum_placeholder_invariant_audit_is_current() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn qualified_invariant_attributes_are_audited_by_final_path_segment() {
+fn bare_and_qualified_invariant_attributes_are_audited() {
     let source = concat!(
         "#[invariant(::Unqualified(..) => true)]\n",
         "#[bityzba::invariant(\n",
@@ -3532,18 +3534,13 @@ fn invariant_attribute(lines: &[&str], index: usize) -> Option<(Option<String>, 
 #[ensures(true)]
 fn invariant_attribute_arguments(attribute: &str) -> Option<&str> {
     let attribute = attribute.trim().strip_prefix("#[")?;
-    let open = attribute.find('(')?;
-    let path = attribute[..open].trim();
-    if !matches!(
-        {
-            let name = path.rsplit("::").next()?.trim();
-            name.strip_prefix("r#").unwrap_or(name)
-        },
-        "invariant" | "expensive_invariant"
-    ) {
+    let (path, arguments) = attribute.split_once('(')?;
+    let path = syn::Path::parse_mod_style.parse_str(path).ok()?;
+    let name = bityzba_attribute_name(&path)?;
+    if name != "invariant" && name != "expensive_invariant" {
         return None;
     }
-    Some(&attribute[open + 1..])
+    Some(arguments)
 }
 
 #[requires(true)]
@@ -3585,7 +3582,12 @@ fn enum_name(line: &str) -> Option<&str> {
 #[requires(true)]
 #[ensures(true)]
 fn raw_enum_and_variant_names_are_audited() {
-    let source = "#[bityzba::r#invariant(::r#loop => true)]\nenum r#enum { r#loop }";
+    let source = concat!(
+        "#[bityzba::r#invariant(::r#loop => true)]\n",
+        "enum r#enum { r#loop }\n",
+        "#[other::invariant(::Variant => true)]\n",
+        "enum Unrelated { Variant }\n",
+    );
     let mut placeholders = BTreeSet::new();
     scan_rust_source(Path::new("raw.rs"), source, &mut placeholders);
     assert_eq!(

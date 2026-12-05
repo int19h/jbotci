@@ -730,13 +730,7 @@ fn collect_type_invariants(
 
     let mut retained = Vec::new();
     for attr in std::mem::take(attrs) {
-        let segment = attr
-            .path()
-            .segments
-            .last()
-            .expect("attribute path has at least one segment");
-        let name = unraw(&segment.ident).to_string();
-        if let Some((ContractType::Invariant, mode)) = ContractType::contract_type_and_mode(&name) {
+        if let Some((ContractType::Invariant, mode)) = ContractType::from_attribute(&attr) {
             if let syn::Meta::List(list) = &attr.meta {
                 contracts.push(Contract::from_toks(
                     ContractType::Invariant,
@@ -762,13 +756,7 @@ fn collect_enum_type_invariants(
 
     let mut retained = Vec::new();
     for attr in std::mem::take(attrs) {
-        let segment = attr
-            .path()
-            .segments
-            .last()
-            .expect("attribute path has at least one segment");
-        let name = unraw(&segment.ident).to_string();
-        if let Some((ContractType::Invariant, mode)) = ContractType::contract_type_and_mode(&name) {
+        if let Some((ContractType::Invariant, mode)) = ContractType::from_attribute(&attr) {
             if let syn::Meta::List(list) = &attr.meta {
                 collect_enum_type_invariant_tokens(mode, list.tokens.clone(), &mut contracts);
             }

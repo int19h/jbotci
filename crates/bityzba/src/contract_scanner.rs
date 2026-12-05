@@ -8,12 +8,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bityzba_contract_syntax::unraw;
+use bityzba_contract_syntax::{bityzba_attribute_name, unraw};
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
-    ItemStruct, ItemTrait, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
+    ItemStruct, ItemTrait, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
 
@@ -535,28 +535,8 @@ fn contract_attr_name(attr: &Attribute) -> Option<&'static str> {
         "expensive_invariant",
     ];
 
-    bityzba_attr_name(attr.path(), NAMES)
-}
-
-fn bityzba_attr_name(path: &SynPath, names: &[&'static str]) -> Option<&'static str> {
-    let mut segments = path.segments.iter();
-    let first = segments.next()?;
-    let second = segments.next();
-    if segments.next().is_some() {
-        return None;
-    }
-
-    match second {
-        None => names
-            .iter()
-            .copied()
-            .find(|name| unraw(&first.ident) == *name),
-        Some(second) if unraw(&first.ident) == "bityzba" => names
-            .iter()
-            .copied()
-            .find(|name| unraw(&second.ident) == *name),
-        Some(_) => None,
-    }
+    let name = bityzba_attribute_name(attr.path())?;
+    NAMES.iter().copied().find(|&candidate| name == candidate)
 }
 
 fn is_result_return_type(output: &ReturnType) -> bool {

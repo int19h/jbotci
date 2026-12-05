@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
-use bityzba_contract_syntax::{ident_from_name, path_is_ident, unraw, unraw_tokens};
+use bityzba_contract_syntax::{
+    bityzba_attribute_name, ident_from_name, path_is_ident, unraw, unraw_tokens,
+};
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -712,10 +714,7 @@ fn recovered_item(
 fn recovered_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
     let mut recovered_attrs: Vec<_> = attrs
         .iter()
-        .filter(|attr| {
-            !path_is_ident(attr.path(), "invariant")
-                && !path_is_ident(attr.path(), "expensive_invariant")
-        })
+        .filter(|attr| !is_type_invariant(attr))
         .cloned()
         .collect();
     if !attrs_derive_trait(&recovered_attrs, "Deserialize") {
@@ -1294,23 +1293,24 @@ fn recovered_struct_conversion_impl(
             field_values.push(quote!(#binding));
         }
     }
+    let needs_data = uses_data_wrapper(&item.attrs);
     let construct = match &item.fields {
         Fields::Named(_) => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty { #(#field_values,)* })))
             } else {
                 quote!(#valid_ty { #(#field_values,)* })
             }
         }
         Fields::Unnamed(_) => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty(#(#field_values,)*))))
             } else {
                 quote!(#valid_ty(#(#field_values,)*))
             }
         }
         Fields::Unit => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty)))
             } else {
                 quote!(#valid_ty)
@@ -1375,7 +1375,7 @@ fn recovered_enum_conversion_impl(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
-    let needs_new = item_needs_new_macro(&Item::Enum(item.clone()));
+    let needs_new = uses_data_wrapper(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -1566,7 +1566,7 @@ fn struct_from_valid_destructure(
 ) -> proc_macro2::TokenStream {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
-    let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
+    let needs_data = uses_data_wrapper(&item.attrs);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1608,7 +1608,7 @@ fn struct_from_valid_boxed_destructure(
 ) -> proc_macro2::TokenStream {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
-    let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
+    let needs_data = uses_data_wrapper(&item.attrs);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1781,28 +1781,6 @@ fn field_binding_ident(index: usize, field: &syn::Field) -> Ident {
         .as_ref()
         .map(|ident| format_ident!("converted_{}", unraw(ident)))
         .unwrap_or_else(|| format_ident!("converted_{index}"))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn item_needs_new_macro(item: &Item) -> bool {
-    match item {
-        Item::Struct(item) => attrs_need_new_macro(&item.attrs),
-        Item::Enum(item) => attrs_need_new_macro(&item.attrs),
-        _ => false,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn attrs_need_new_macro(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .filter(|attr| {
-            path_is_ident(attr.path(), "invariant")
-                || path_is_ident(attr.path(), "expensive_invariant")
-        })
-        .any(|attr| !attr_is_true_contract_marker(attr))
 }
 
 #[requires(true)]
@@ -4375,11 +4353,15 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
 fn uses_data_wrapper(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
-        .filter(|attr| {
-            path_is_ident(attr.path(), "invariant")
-                || path_is_ident(attr.path(), "expensive_invariant")
-        })
-        .any(|attr| !attr_is_true_contract_marker(attr))
+        .any(|attr| is_type_invariant(attr) && !attr_is_true_contract_marker(attr))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_type_invariant(attr: &Attribute) -> bool {
+    bityzba_attribute_name(attr.path()).is_some_and(|name| {
+        name == "invariant" || name == "expensive_invariant" || name == "test_invariant"
+    })
 }
 
 #[requires(true)]

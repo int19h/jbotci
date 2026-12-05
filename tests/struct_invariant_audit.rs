@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
+use bityzba_contract_syntax::bityzba_attribute_name;
+use syn::parse::Parser;
 use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
@@ -3135,17 +3137,8 @@ fn normalized_source_path(relative_path: &Path) -> String {
 fn invariant_attribute(lines: &[&str], index: usize) -> Option<(bool, usize)> {
     let line = lines[index].trim();
     let (path, inner) = line.strip_prefix("#[")?.split_once('(')?;
-    let path = path.trim();
-    let path = path.strip_prefix("::").unwrap_or(path);
-    let name = if let Some((qualifier, name)) = path.rsplit_once("::") {
-        if !matches!(qualifier.trim(), "bityzba" | "r#bityzba") {
-            return None;
-        }
-        name.trim()
-    } else {
-        path.trim()
-    };
-    if name.strip_prefix("r#").unwrap_or(name) != "invariant" {
+    let path = syn::Path::parse_mod_style.parse_str(path).ok()?;
+    if bityzba_attribute_name(&path)? != "invariant" {
         return None;
     }
     let mut attribute = String::from(inner);
