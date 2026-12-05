@@ -1825,6 +1825,154 @@ mod tests {
         assert_eq!(quote["toi"][1]["Error"]["span"], serde_json::json!([7, 10]));
     }
 
+    #[requires(!source.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_elided_recovered_order(source: &str, expected: &[&str], json_keys: &[&str]) {
+        let recovered = parse_recovered_syntax(source);
+        assert!(!recovered.errors.is_empty(), "{source}");
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_elided: true,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let mut remaining = tree.as_str();
+        for fragment in expected {
+            remaining = remaining
+                .split_once(fragment)
+                .unwrap_or_else(|| panic!("missing ordered fragment {fragment:?} in {tree}"))
+                .1;
+        }
+
+        let json = compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            JsonRenderOptions {
+                show_elided: true,
+                ..JsonRenderOptions::default()
+            },
+        )
+        .expect("JSON");
+        let mut remaining = json.as_str();
+        for key in json_keys {
+            remaining = remaining
+                .split_once(key)
+                .unwrap_or_else(|| panic!("missing ordered JSON fragment {key:?} in {json}"))
+                .1;
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_boi_keeps_its_place_before_free_modifiers() {
+        assert_elided_recovered_order(
+            "li pa sei broda se'u boi lo'o",
+            &[
+                "PaRunQuantifier @[3‥20)",
+                "number: NumberWords",
+                "boi: Cmavo @[5‥5)",
+                "free_modifiers:",
+                "Error @[21‥24)",
+            ],
+            &[r#""PaRunQuantifier""#, r#""boi":"#, r#""free_modifiers":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_lihu_follows_the_missing_quote_body() {
+        assert_elided_recovered_order(
+            "lu toi li'u toi",
+            &["text: Error @[3‥3)", "lihu: Cmavo @[15‥15)"],
+            &[r#""TextQuote""#, r#""text": {"Error""#, r#""lihu":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_kuhe_follows_the_missing_operands() {
+        assert_elided_recovered_order(
+            "lu do toi li.u toi",
+            &["operands: [", "Error @[15‥15)", "kuhe: Cmavo @[18‥18)"],
+            &[r#""ForethoughtCallMekso""#, r#""operands":"#, r#""kuhe":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_beho_follows_the_missing_link() {
+        assert_elided_recovered_order(
+            "to be a stickler",
+            &["first_link: Error @[6‥6)", "beho: Cmavo @[6‥6)"],
+            &[r#""Linkargs""#, r#""first_link":"#, r#""beho":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_ku_follows_the_value_and_its_trailing_error() {
+        assert_elided_recovered_order(
+            "reverse it",
+            &["Gismu @[2‥7)", "Error @[8‥10)", "ku: Cmavo @[10‥10)"],
+            &[r#""DescriptorWithoutGadriSumti""#, r#""Error""#, r#""ku":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_quotes_advance_elision_after_the_outer_body_error() {
+        assert_elided_recovered_order(
+            "lu lu mi klama li'u toi",
+            &[
+                "TextQuote @[0‥23)",
+                "TextQuote @[3‥19)",
+                "lihu: Cmavo @[15‥19)",
+                "bridi_tail: Error @[20‥23)",
+                "lihu: Cmavo @[23‥23)",
+            ],
+            &[
+                r#""TextQuote""#,
+                r#""TextQuote""#,
+                r#""lihu":"#,
+                r#""bridi_tail": {"Error""#,
+                r#""lihu":"#,
+            ],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn earlier_recovery_item_does_not_move_a_nested_elided_word_past_its_quote() {
+        assert_elided_recovered_order(
+            "mi klama .e to broda toi nai .i do cadzu",
+            &[
+                "ExpSentenceTrailer",
+                "Error @[25‥28)",
+                "ParentheticalText @[12‥24)",
+                "vau: Cmavo @[20‥20)",
+                "toi: Cmavo @[21‥24)",
+            ],
+            &[
+                r#""ExpSentenceTrailer""#,
+                r#""Error""#,
+                r#""ParentheticalText""#,
+                r#""vau":"#,
+                r#""toi":"#,
+            ],
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

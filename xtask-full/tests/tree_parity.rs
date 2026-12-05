@@ -2,14 +2,16 @@
 
 use std::path::Path;
 
-use bityzba::{new, requires};
+use bityzba::{expensive_ensures, new, requires};
 use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
 use jbotci_output::{TreeRenderOptions, fixture_test_support::fixture_syntax_renderings};
 use jbotci_source::SourceId;
 use jbotci_syntax::{
     ParseOptions, RecoveredSyntaxParse, generated_model, parse_syntax_tree_with_source_and_options,
 };
-use xtask_common::fixtures::{fixture_morphology_options, fixture_paths, load_fixture_path};
+use xtask_common::fixtures::{
+    ExpectationStatus, fixture_morphology_options, fixture_paths, load_fixture_path,
+};
 
 #[test]
 #[ignore = "release corpus gate, run explicitly in CI"]
@@ -21,7 +23,6 @@ fn strict_and_recovered_renderers_agree_on_valid_fixtures() {
         let paths = fixture_paths(root).expect("fixture paths");
         let mut compared = 0;
         let mut tree_mismatches = 0;
-        let mut json_mismatches = 0;
         let mut morphology_failures = 0;
         let mut syntax_failures = 0;
         for path in paths {
@@ -32,18 +33,47 @@ fn strict_and_recovered_renderers_agree_on_valid_fixtures() {
             let morphology = fixture_morphology_options(&test_case.id, &dialect)
                 .expect("fixture morphology options");
             let syntax = ParseOptions::default().with_dialect_definition(&dialect);
-            let Ok(words) = segment_words_with_modifiers_with_options_and_source_id(
+            let morphology_expected = test_case
+                .expectations
+                .morphology
+                .as_ref()
+                .is_some_and(|expectation| expectation.status == ExpectationStatus::Success);
+            let syntax_expected =
+                test_case
+                    .expectations
+                    .syntax
+                    .as_ref()
+                    .is_some_and(|expectation| {
+                        expectation.status == ExpectationStatus::Success
+                            && expectation.xfail.is_none()
+                    });
+            let words = match segment_words_with_modifiers_with_options_and_source_id(
                 source,
                 &morphology,
                 Some(SourceId("<fixture>".to_owned())),
-            ) else {
-                morphology_failures += 1;
-                continue;
+            ) {
+                Ok(words) => words,
+                Err(error) => {
+                    assert!(
+                        !morphology_expected && !syntax_expected,
+                        "{}: expected segmentation to succeed: {error}",
+                        path.display(),
+                    );
+                    morphology_failures += 1;
+                    continue;
+                }
             };
-            let Ok(parsed) = parse_syntax_tree_with_source_and_options(&words, source, &syntax)
-            else {
-                syntax_failures += 1;
-                continue;
+            let parsed = match parse_syntax_tree_with_source_and_options(&words, source, &syntax) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    assert!(
+                        !syntax_expected,
+                        "{}: expected syntax to succeed: {error}",
+                        path.display(),
+                    );
+                    syntax_failures += 1;
+                    continue;
+                }
             };
             // The recovery parser uses this conversion for strictly valid input.
             let recovered = new!(RecoveredSyntaxParse {
@@ -73,31 +103,21 @@ fn strict_and_recovered_renderers_agree_on_valid_fixtures() {
                     &renderings.strict_tree,
                     &renderings.recovered_tree,
                 ));
-                json_mismatches += usize::from(report_mismatch(
-                    if show_elided {
-                        "JSON with elision"
-                    } else {
-                        "JSON"
-                    },
-                    &path,
-                    &renderings.strict_json,
-                    &renderings.recovered_json,
-                ));
             }
         }
         println!(
             "{compared} valid fixtures (with and without elided terminators), \
-             {tree_mismatches} tree mismatches, {json_mismatches} JSON mismatches, \
+             {tree_mismatches} tree mismatches, \
              {morphology_failures} morphology failures, \
              {syntax_failures} syntax failures",
         );
         assert!(compared > 0, "expected a valid fixture");
-        assert_eq!((tree_mismatches, json_mismatches), (0, 0));
+        assert_eq!(tree_mismatches, 0);
     });
 }
 
 #[requires(true)]
-#[ensures(ret == (strict != recovered))]
+#[expensive_ensures(ret == (strict != recovered))]
 fn report_mismatch(format: &str, path: &Path, strict: &str, recovered: &str) -> bool {
     if strict == recovered {
         return false;

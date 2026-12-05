@@ -502,7 +502,10 @@ pub(crate) fn recovered_generated_model_tree_value(
         &recovered.errors,
     );
     recovered.parse_tree.visit_in_order(&mut visitor);
-    let value = visitor.finish_recovered()?;
+    let mut value = visitor.finish_recovered()?;
+    if options.show_elided && !recovered.errors.is_empty() {
+        assign_recovered_elided_spans(&mut value);
+    }
     Ok(collapse_value(value))
 }
 
@@ -778,35 +781,20 @@ trait SyntaxRenderModel {
 
     #[requires(true)]
     #[ensures(true)]
-    fn classified_atom_tree_value<'tree>(
+    fn atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<(TreeValue, FieldContents), OutputError>;
+    ) -> Result<TreeValue, OutputError>;
 
     #[requires(true)]
     #[ensures(true)]
-    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition>;
+    fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents;
 
     #[requires(true)]
     #[ensures(true)]
-    fn elidable_terminator<'tree>(node: Self::Node<'tree>, field: FieldRef) -> Option<Cmavo>;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn has_custom_node_tree_value<'tree>(node: Self::Node<'tree>) -> bool;
-
-    #[requires(true)]
-    #[ensures(ret.as_ref().is_ok_and(|value| value.is_some() == Self::has_custom_node_tree_value(node)) || ret.is_err())]
-    fn custom_node_tree_value<'tree>(
-        node: Self::Node<'tree>,
-        source: &str,
-        options: TreeRenderOptions,
-        leaf_budget: &crate::budget::OutputBudget,
-        syntax_index: Option<&Self::Index<'tree>>,
-        last_position: &mut Option<RenderedPosition>,
-    ) -> Result<Option<TreeValue>, OutputError>;
+    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<usize>;
 
     #[requires(!constructor.is_empty() && !label.is_empty())]
     #[ensures(true)]
@@ -832,57 +820,25 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         syntax_index.and_then(|index| index.id_of(node))
     }
 
-    fn classified_atom_tree_value<'tree>(
+    fn atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<(TreeValue, FieldContents), OutputError> {
+    ) -> Result<TreeValue, OutputError> {
+        let GeneratedSyntaxAtomRef::Token(word) = atom;
+        with_indicators_tree_value(word.as_indicators(), source, options, leaf_budget)
+    }
+
+    fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
         match atom {
-            GeneratedSyntaxAtomRef::Token(word) => {
-                with_indicators_tree_value(word.as_indicators(), source, options, leaf_budget)
-                    .map(|value| (value, FieldContents::TerminalWords))
-            }
+            GeneratedSyntaxAtomRef::Token(_) => FieldContents::TerminalWords,
         }
     }
 
-    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
+    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<usize> {
         match atom {
             GeneratedSyntaxAtomRef::Token(token) => token_end_position(token),
-        }
-    }
-
-    fn elidable_terminator<'tree>(_node: Self::Node<'tree>, field: FieldRef) -> Option<Cmavo> {
-        elidable_terminator_for_absent_field_ref(field)
-    }
-
-    fn has_custom_node_tree_value<'tree>(node: Self::Node<'tree>) -> bool {
-        matches!(
-            node,
-            GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(_)
-        )
-    }
-
-    fn custom_node_tree_value<'tree>(
-        node: Self::Node<'tree>,
-        source: &str,
-        options: TreeRenderOptions,
-        leaf_budget: &crate::budget::OutputBudget,
-        syntax_index: Option<&Self::Index<'tree>>,
-        last_position: &mut Option<RenderedPosition>,
-    ) -> Result<Option<TreeValue>, OutputError> {
-        match node {
-            GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(statement) => {
-                Ok(Some(generated_bridi_statement_tree_value(
-                    statement,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?))
-            }
-            _ => Ok(None),
         }
     }
 
@@ -945,36 +901,21 @@ impl SyntaxRenderModel for RawGeneratedSyntaxRenderModel {
         syntax_index.and_then(|index| index.id_of(node))
     }
 
-    fn classified_atom_tree_value<'tree>(
+    fn atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<(TreeValue, FieldContents), OutputError> {
-        GeneratedSyntaxRenderModel::classified_atom_tree_value(atom, source, options, leaf_budget)
+    ) -> Result<TreeValue, OutputError> {
+        GeneratedSyntaxRenderModel::atom_tree_value(atom, source, options, leaf_budget)
     }
 
-    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
+    fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
+        GeneratedSyntaxRenderModel::atom_contents(atom)
+    }
+
+    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<usize> {
         GeneratedSyntaxRenderModel::atom_end_position(atom)
-    }
-
-    fn elidable_terminator<'tree>(_node: Self::Node<'tree>, field: FieldRef) -> Option<Cmavo> {
-        elidable_terminator_for_absent_field_ref(field)
-    }
-
-    fn has_custom_node_tree_value<'tree>(_node: Self::Node<'tree>) -> bool {
-        false
-    }
-
-    fn custom_node_tree_value<'tree>(
-        _node: Self::Node<'tree>,
-        _source: &str,
-        _options: TreeRenderOptions,
-        _leaf_budget: &crate::budget::OutputBudget,
-        _syntax_index: Option<&Self::Index<'tree>>,
-        _last_position: &mut Option<RenderedPosition>,
-    ) -> Result<Option<TreeValue>, OutputError> {
-        Ok(None)
     }
 
     fn chain_link_element_field(_constructor: &'static str, _label: &'static str) -> bool {
@@ -1002,46 +943,29 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
         None
     }
 
-    fn classified_atom_tree_value<'tree>(
+    fn atom_tree_value<'tree>(
         atom: Self::Atom<'tree>,
         source: &str,
         options: TreeRenderOptions,
         leaf_budget: &crate::budget::OutputBudget,
-    ) -> Result<(TreeValue, FieldContents), OutputError> {
+    ) -> Result<TreeValue, OutputError> {
+        let RecoveredSyntaxAtomRef::Token(token) = atom;
+        with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
+    }
+
+    fn atom_contents<'tree>(atom: Self::Atom<'tree>) -> FieldContents {
         match atom {
-            RecoveredSyntaxAtomRef::Token(token) => {
-                with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
-                    .map(|value| (value, FieldContents::TerminalWords))
-            }
+            RecoveredSyntaxAtomRef::Token(_) => FieldContents::TerminalWords,
         }
     }
 
-    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<RenderedPosition> {
+    fn atom_end_position<'tree>(atom: Self::Atom<'tree>) -> Option<usize> {
         let RecoveredSyntaxAtomRef::Token(token) = atom;
         token
             .source_spans()
             .into_iter()
             .last()
-            .map(span_end_position)
-    }
-
-    fn elidable_terminator<'tree>(_node: Self::Node<'tree>, field: FieldRef) -> Option<Cmavo> {
-        elidable_terminator_for_absent_field_ref(field)
-    }
-
-    fn has_custom_node_tree_value<'tree>(_node: Self::Node<'tree>) -> bool {
-        false
-    }
-
-    fn custom_node_tree_value<'tree>(
-        _node: Self::Node<'tree>,
-        _source: &str,
-        _options: TreeRenderOptions,
-        _leaf_budget: &crate::budget::OutputBudget,
-        _syntax_index: Option<&Self::Index<'tree>>,
-        _last_position: &mut Option<RenderedPosition>,
-    ) -> Result<Option<TreeValue>, OutputError> {
-        Ok(None)
+            .map(|span| span.char_end)
     }
 
     fn chain_link_element_field(constructor: &'static str, label: &'static str) -> bool {
@@ -1055,90 +979,12 @@ impl SyntaxRenderModel for RecoveredSyntaxRenderModel {
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_syntax_subtree_value<T>(
-    value: &T,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<Option<TreeValue>, OutputError>
-where
-    T: GeneratedSyntaxAstTreeNode,
-{
-    let mut visitor = SyntaxTreeBuilder::<GeneratedSyntaxRenderModel>::new(
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-    );
-    value.visit_in_order(&mut visitor);
-    let child_last_position = visitor.last_position;
-    let result = visitor.finish_optional()?;
-    if child_last_position.is_some() {
-        *last_position = child_last_position;
-    }
-    Ok(result)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn required_generated_syntax_subtree_value_with_index<T>(
-    value: &T,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError>
-where
-    T: GeneratedSyntaxAstTreeNode,
-{
-    Ok(generated_syntax_subtree_value(
-        value,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?
-    .expect("generated syntax atom tree walk produced a root"))
-}
-
-#[requires(matches!(
-    statement,
-    generated_model::StatementBaseSyntax::BridiStatement(_)
-))]
-#[ensures(true)]
-fn generated_bridi_statement_tree_value(
-    statement: &generated_model::StatementBaseSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let generated_model::StatementBaseSyntax::BridiStatement(statement) = statement else {
-        unreachable!("custom node dispatch guarantees BridiStatement");
-    };
-    required_generated_syntax_subtree_value_with_index(
-        statement.0.as_ref(),
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn token_end_position(token: &Token) -> Option<RenderedPosition> {
+fn token_end_position(token: &Token) -> Option<usize> {
     token
         .source_spans()
         .into_iter()
         .last()
-        .map(span_end_position)
+        .map(|span| span.char_end)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1146,9 +992,8 @@ fn token_end_position(token: &Token) -> Option<RenderedPosition> {
 #[invariant(::Field => true)]
 #[invariant(::Collection => true)]
 #[invariant(::Chain => true)]
-enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
+enum SyntaxFrame {
     Node {
-        node_ref: M::Node<'tree>,
         constructor: &'static str,
         syntax_id: Option<RawSyntaxNodeId>,
         entries: Vec<TreeEntry>,
@@ -1197,8 +1042,8 @@ struct SyntaxTreeBuilder<'source, 'index, 'tree, M: SyntaxRenderModel> {
     leaf_budget: crate::budget::OutputBudget,
     syntax_index: Option<&'index M::Index<'tree>>,
     recovery_errors: Option<&'index [SyntaxError]>,
-    stack: Vec<SyntaxFrame<'tree, M>>,
-    last_position: Option<RenderedPosition>,
+    stack: Vec<SyntaxFrame>,
+    last_position: Option<usize>,
     root: Option<TreeValue>,
     render_error: Option<OutputError>,
     recovery_projection: RecoveryProjection,
@@ -1264,15 +1109,6 @@ where
         Ok(self.root.expect("syntax tree walk produced a root"))
     }
 
-    #[requires(true)]
-    #[ensures(true)]
-    fn finish_optional(self) -> Result<Option<TreeValue>, OutputError> {
-        if let Some(error) = self.render_error {
-            return Err(error);
-        }
-        Ok(self.root)
-    }
-
     #[requires(self.recovery_errors.is_some())]
     #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
     fn finish_recovered(self) -> Result<TreeValue, OutputError> {
@@ -1282,6 +1118,13 @@ where
         self.root.ok_or_else(|| {
             OutputError::Recovery("recovered syntax tree walk produced no root".to_owned())
         })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.recovery_errors.is_some_and(|errors| !errors.is_empty()))]
+    fn has_recovery_errors(&self) -> bool {
+        self.recovery_errors
+            .is_some_and(|errors| !errors.is_empty())
     }
 
     #[requires(true)]
@@ -1398,7 +1241,6 @@ where
     #[ensures(true)]
     fn enter_node(&mut self, node: Self::Node) {
         self.stack.push(SyntaxFrame::Node {
-            node_ref: node,
             constructor: syntax_constructor_name(M::constructor_name(node)),
             syntax_id: M::syntax_id(node, self.syntax_index),
             entries: Vec::new(),
@@ -1407,15 +1249,14 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn should_descend(&mut self, node: Self::Node) -> bool {
-        self.render_error.is_none() && !M::has_custom_node_tree_value(node)
+    fn should_descend(&mut self, _node: Self::Node) -> bool {
+        self.render_error.is_none()
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn exit_node(&mut self, _node: Self::Node) {
         let Some(SyntaxFrame::Node {
-            node_ref,
             constructor,
             syntax_id,
             mut entries,
@@ -1427,27 +1268,13 @@ where
             self.push_value(TreeValue::Text(String::new()));
             return;
         }
-        if self.recovery_errors.is_some() {
+        if self.has_recovery_errors() {
             sort_spanned_tree_items_by_source(&mut entries, |entry| &entry.value);
         }
-        let value = match M::custom_node_tree_value(
-            node_ref,
-            self.source,
-            self.options,
-            &self.leaf_budget,
-            self.syntax_index,
-            &mut self.last_position,
-        ) {
-            Ok(Some(value)) => value,
-            Ok(None) => TreeValue::Node(TreeNode {
-                constructor,
-                entries,
-            }),
-            Err(error) => {
-                self.render_error = Some(error);
-                TreeValue::Text(String::new())
-            }
-        };
+        let value = TreeValue::Node(TreeNode {
+            constructor,
+            entries,
+        });
         self.observe_field_child(FieldContents::Syntax);
         self.push_value(match syntax_id {
             Some(id) => syntax_value(vec![id], value),
@@ -1478,7 +1305,7 @@ where
         else {
             panic!("syntax tree walker exited a field without entering it");
         };
-        if self.recovery_errors.is_some() {
+        if self.has_recovery_errors() {
             sort_spanned_tree_items_by_source(&mut values, |value| value);
             sort_spanned_tree_items_by_source(&mut nested_entries, |entry| &entry.value);
         }
@@ -1506,7 +1333,7 @@ where
         let Some(SyntaxFrame::Collection { mut items }) = self.stack.pop() else {
             panic!("syntax tree walker exited a collection without entering it");
         };
-        if self.recovery_errors.is_some() {
+        if self.has_recovery_errors() {
             sort_spanned_tree_items_by_source(&mut items, |value| value);
         }
         if !items.is_empty() {
@@ -1526,7 +1353,7 @@ where
         let Some(SyntaxFrame::Chain { mut items }) = self.stack.pop() else {
             panic!("syntax tree walker exited a chain without entering it");
         };
-        if self.recovery_errors.is_some() {
+        if self.has_recovery_errors() {
             sort_spanned_tree_items_by_source(&mut items, |value| value);
         }
         let items = flatten_chain_tree_items::<M>(items);
@@ -1542,11 +1369,13 @@ where
         if self.render_error.is_some() {
             return;
         }
-        self.last_position = M::atom_end_position(atom);
+        if self.options.show_elided && !self.has_recovery_errors() {
+            self.last_position = M::atom_end_position(atom);
+        }
         self.recovery_projection.separate();
-        match M::classified_atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
-            Ok((value, contents)) => {
-                self.observe_field_child(contents);
+        match M::atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
+            Ok(value) => {
+                self.observe_field_child(M::atom_contents(atom));
                 self.push_value(value);
             }
             Err(error) => {
@@ -1562,18 +1391,20 @@ where
         if self.render_error.is_some() || !self.options.show_elided {
             return;
         }
-        let Some(node) = current_syntax_node(&self.stack) else {
+        let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
             return;
         };
-        let Some(cmavo) = M::elidable_terminator(node, field) else {
-            return;
-        };
-        let Some(position) = self.last_position.clone() else {
-            return;
+        let span = if self.has_recovery_errors() {
+            None
+        } else {
+            let Some(end) = self.last_position else {
+                return;
+            };
+            Some((end, end))
         };
         self.recovery_projection.separate();
         self.observe_field_child(FieldContents::TerminalWords);
-        self.push_value(elided_cmavo_tree_value(cmavo, position, self.options));
+        self.push_value(elided_cmavo_tree_value(cmavo, span, self.options));
     }
 
     #[requires(true)]
@@ -1701,48 +1532,17 @@ fn split_chain_link_node_tree_value(
     parts
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-struct RenderedPosition {
-    byte_end: usize,
-    char_end: usize,
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn current_syntax_node<'tree, M>(stack: &[SyntaxFrame<'tree, M>]) -> Option<M::Node<'tree>>
-where
-    M: SyntaxRenderModel,
-{
-    stack.iter().rev().find_map(|frame| match frame {
-        SyntaxFrame::Node { node_ref, .. } => Some(*node_ref),
-        SyntaxFrame::Field { .. } | SyntaxFrame::Collection { .. } | SyntaxFrame::Chain { .. } => {
-            None
-        }
-    })
-}
-
-#[requires(span.byte_start <= span.byte_end)]
-#[requires(span.char_start <= span.char_end)]
-#[ensures(ret.byte_end == span.byte_end)]
-fn span_end_position(span: &SourceSpan) -> RenderedPosition {
-    RenderedPosition {
-        byte_end: span.byte_end,
-        char_end: span.char_end,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
+#[requires(span.is_none_or(|(start, end)| start == end))]
+#[ensures(matches!(ret, TreeValue::Word { span: assigned, elided: true, .. } if assigned == span))]
 fn elided_cmavo_tree_value(
     cmavo: Cmavo,
-    position: RenderedPosition,
+    span: Option<(usize, usize)>,
     options: TreeRenderOptions,
 ) -> TreeValue {
     TreeValue::Word {
         constructor: "Cmavo",
         phonemes: elided_cmavo_text(cmavo, options.phonemes),
-        span: Some((position.char_end, position.char_end)),
+        span,
         elided: true,
     }
 }
@@ -2349,9 +2149,10 @@ fn tree_node_span(node: &TreeNode) -> Option<(usize, usize)> {
     )
 }
 
-// Recovery items can arrive before the syntax they follow. Sort the
-// items that have source positions. Keep each spanless item in grammar order
-// by sorting the runs on either side separately.
+// The generated visitor gives fields in grammar order. A trailing recovery
+// error can still arrive before its value. Sort each run with source spans
+// to put that error after its value. An elided word has no span at this point,
+// so it keeps its grammar index just like any other spanless value.
 #[requires(true)]
 #[expensive_ensures(items.windows(2).all(|pair| {
     match (value_span(value(&pair[0])), value_span(value(&pair[1]))) {
@@ -2365,6 +2166,41 @@ fn sort_spanned_tree_items_by_source<T>(items: &mut [T], value: impl Fn(&T) -> &
     }
     for run in items.split_mut(|item| value_span(value(item)).is_none()) {
         run.sort_by_key(|item| value_span(value(item)).map(|span| span.0));
+    }
+}
+
+// Walk the ordered display tree. Each source-backed leaf sets the position
+// to its end. Recovery items can extend that position, but a new source leaf
+// starts it afresh. This keeps a recovery item in an earlier field from
+// moving an elided word past the source leaf that precedes it.
+// An elided word gets a zero-width span at that position, if there is one.
+// Changing spans after sorting keeps the field order fixed.
+#[requires(true)]
+#[ensures(true)]
+fn assign_recovered_elided_spans(root: &mut TreeValue) {
+    let mut last_end = None;
+    let mut pending = vec![root];
+    while let Some(value) = pending.pop() {
+        match value {
+            TreeValue::Node(node) => {
+                pending.extend(node.entries.iter_mut().rev().map(|entry| &mut entry.value));
+            }
+            TreeValue::Collection(items) => pending.extend(items.iter_mut().rev()),
+            TreeValue::Syntax { value, .. } => pending.push(value),
+            TreeValue::Word {
+                span, elided: true, ..
+            } => {
+                *span = last_end.map(|end| (end, end));
+            }
+            TreeValue::Error { error } => {
+                last_end = last_end.max(error.span.map(|(_, end)| end));
+            }
+            TreeValue::Word { span, .. } | TreeValue::Verbatim { span, .. } => {
+                last_end = span.map(|(_, end)| end).or(last_end);
+            }
+            TreeValue::Span { char_end, .. } => last_end = Some(*char_end),
+            TreeValue::Text(_) => {}
+        }
     }
 }
 
