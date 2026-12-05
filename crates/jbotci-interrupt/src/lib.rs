@@ -282,10 +282,13 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             source.cancel();
         });
+        // The other thread sleeps 50 ms, then stores the flag.
+        // This ceiling only fails a test whose flag never becomes visible.
+        // A loaded debug run still finishes well inside 30 s.
         let started = std::time::Instant::now();
         while !token.is_cancelled() {
             assert!(
-                started.elapsed() < Duration::from_secs(2),
+                started.elapsed() < Duration::from_secs(30),
                 "the token did not observe the other thread"
             );
             thread::sleep(Duration::from_millis(5));

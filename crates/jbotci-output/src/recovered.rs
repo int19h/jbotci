@@ -3048,7 +3048,7 @@ mod tests {
             .expect("plain render of lone-CR quote")
         };
 
-        // Warm up once and verify both outputs preserve every lone CR line break.
+        // Verify both outputs preserve every lone CR line break.
         let small_out = render(&small_tree, &small_source);
         let large_out = render(&large_tree, &large_source);
         assert_eq!(
@@ -3060,30 +3060,34 @@ mod tests {
             large_lines - 1
         );
 
-        let mut small_min = std::time::Duration::MAX;
-        let mut large_min = std::time::Duration::MAX;
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            let rendered = render(&small_tree, &small_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), small_out.len());
-            small_min = small_min.min(elapsed);
-
-            let started = std::time::Instant::now();
-            let rendered = render(&large_tree, &large_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), large_out.len());
-            large_min = large_min.min(elapsed);
-        }
-
-        // Linear scaling for 4N / N is ~4x; quadratic scaling is ~16x.
-        // Keep a generous 10x ceiling so slow or noisy runners stay stable.
-        let small_ns = small_min.as_nanos().max(1);
-        let large_ns = large_min.as_nanos();
+        // This count guards line-break scans in function bodies on the render path.
+        // It catches a body scan that grows with the remaining text.
+        // It cannot see a scan inside a contract predicate.
+        // The contract-layer rule covers that case.
+        // Four times the lines is about four times the visits.
+        // The ceiling is ten times.
+        // A scan of the whole remaining text is about sixteen times.
+        // That scan trips the ceiling early.
+        // The floor is two times, so a counter that does not move fails.
+        let _ = crate::styled::take_line_break_char_visits();
+        let measured_small = render(&small_tree, &small_source);
+        assert_eq!(measured_small.len(), small_out.len());
+        let small_visits = crate::styled::take_line_break_char_visits();
         assert!(
-            large_ns <= small_ns.saturating_mul(10),
-            "plain render of lone-CR lines grew super-linearly: N={small_lines} took {small_min:?}, 4N={large_lines} took {large_min:?} (ratio {:.2}x)",
-            large_ns as f64 / small_ns as f64
+            small_visits > 0,
+            "the line-break scan recorded no characters"
+        );
+        let _limit = crate::styled::set_line_break_char_limit(small_visits.saturating_mul(10));
+        let measured_large = render(&large_tree, &large_source);
+        assert_eq!(measured_large.len(), large_out.len());
+        let large_visits = crate::styled::take_line_break_char_visits();
+        assert!(
+            large_visits >= small_visits.saturating_mul(2),
+            "4x lines recorded {large_visits} visits after {small_visits}"
+        );
+        assert!(
+            large_visits <= small_visits.saturating_mul(10),
+            "plain render of lone-CR lines grew super-linearly: N={small_lines} visited {small_visits}, 4N={large_lines} visited {large_visits}"
         );
     }
 }

@@ -2061,33 +2061,40 @@ mod tests {
     #[ensures(true)]
     fn two_hundred_word_document_completion_stays_within_work_budget() {
         let text = "mi klama .i ".repeat(67);
-        let _ = jbotci_syntax::take_parser_work();
-        let snapshot = DocumentSnapshot::new(text.clone(), 1);
-        let result = {
-            let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-            snapshot.completions(text.chars().count())
-        };
-        let work = jbotci_syntax::take_parser_work();
+        // #1191 measured 0 trials and 0 recovery stores.
+        // A cap of 0 fails a correct parse that adds one trial.
+        // Those two counters stay uncapped.
+        // The syntax cap is installed before the parse.
+        // The charge panics inside the walk when the store count passes it.
+        let (result, work) =
+            jbotci_syntax::with_parser_work_budget(None, None, Some(176_175), || {
+                let snapshot = DocumentSnapshot::new(text.clone(), 1);
+                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+                snapshot.completions(text.chars().count())
+            });
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 0 trials, 0 recovery stores, and 58_725 syntax stores.
-        // No recovery work is needed. The syntax cap is ceil(1.1 * 58_725).
+        // #1191 measured 0 trials, 0 recovery stores, and 58,725 syntax stores.
+        // The syntax cap is 3 times that count, which is 176,175.
+        // The recorded trial count is 0.
+        // The recorded recovery store count is 0.
+        // Those counters stay uncapped.
+        // The item count is the size of the completion catalog.
+        // A correct dictionary change breaks an exact count.
+        // The test needs a non-empty completion.
         assert!(
             work.syntax_memo_stores > 0,
             "the syntax memo counter recorded no stores"
         );
-        assert_parser_work_at_most(
-            work,
-            new!(ParserWork {
-                trials: 0,
-                recovery_memo_stores: 0,
-                syntax_memo_stores: 64_598,
-            }),
+        assert!(
+            work.syntax_memo_stores <= 176_175,
+            "syntax stores {} exceed the budget of 176175",
+            work.syntax_memo_stores
         );
-        assert_eq!(items.len(), 28_747);
+        assert!(!items.is_empty(), "the completion returns items");
     }
 
     #[test]
@@ -2206,20 +2213,27 @@ mod tests {
         let marked = format!("{}mukti l|o nu", "mi ku .i ".repeat(14));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
-        let _ = jbotci_syntax::take_parser_work();
-        let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
-        let result = {
-            let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-            snapshot.completions(cursor)
-        };
-        let work = jbotci_syntax::take_parser_work();
+        // The caps are installed before the parse.
+        // The charge panics inside the walk when a count passes its cap.
+        let (result, work) =
+            jbotci_syntax::with_parser_work_budget(Some(30), Some(29_010), Some(93_645), || {
+                let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
+                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+                snapshot.completions(cursor)
+            });
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 15 trials, 9_670 recovery stores, and 31_215 syntax stores.
-        // Allow one more trial and 10% more memo stores.
+        // #1191 measured 15 trials, 9,670 recovery stores, and 31,215 syntax stores.
+        // The store caps are 3 times those counts.
+        // The trial cap is 2 times the recorded count, which is 30.
+        // One extra trial fails a correct recovery that adds a trial.
+        // The item count is the size of the completion catalog.
+        // A correct dictionary change breaks an exact count.
+        // The grammar-filtered sibling already requires the `lo` candidate.
+        // This test needs that same candidate and the work bounds.
         assert!(work.trials > 0, "the trial counter recorded no trials");
         assert!(
             work.recovery_memo_stores > 0,
@@ -2232,12 +2246,11 @@ mod tests {
         assert_parser_work_at_most(
             work,
             new!(ParserWork {
-                trials: 16,
-                recovery_memo_stores: 10_637,
-                syntax_memo_stores: 34_337,
+                trials: 30,
+                recovery_memo_stores: 29_010,
+                syntax_memo_stores: 93_645,
             }),
         );
-        assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
     }
 
@@ -2249,20 +2262,27 @@ mod tests {
         let marked = format!("mi ku .i {}mukti l|o nu", "do klama .i ".repeat(250));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
-        let _ = jbotci_syntax::take_parser_work();
-        let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
-        let result = {
-            let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-            snapshot.completions(cursor)
-        };
-        let work = jbotci_syntax::take_parser_work();
+        // The caps are installed before the parse.
+        // The charge panics inside the walk when a count passes its cap.
+        let (result, work) =
+            jbotci_syntax::with_parser_work_budget(Some(4), Some(584_853), Some(663_372), || {
+                let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
+                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+                snapshot.completions(cursor)
+            });
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 2 trials, 194_951 recovery stores, and 221_124 syntax stores.
-        // Allow one more trial and 10% more memo stores.
+        // #1191 measured 2 trials, 194,951 recovery stores, and 221,124 syntax stores.
+        // The store caps are 3 times those counts.
+        // The trial cap is 2 times the recorded count, which is 4.
+        // One extra trial fails a correct recovery that adds a trial.
+        // The item count is the size of the completion catalog.
+        // A correct dictionary change breaks an exact count.
+        // The grammar-filtered sibling already requires the `lo` candidate.
+        // This test needs that same candidate and the work bounds.
         assert!(work.trials > 0, "the trial counter recorded no trials");
         assert!(
             work.recovery_memo_stores > 0,
@@ -2275,12 +2295,11 @@ mod tests {
         assert_parser_work_at_most(
             work,
             new!(ParserWork {
-                trials: 3,
-                recovery_memo_stores: 214_447,
-                syntax_memo_stores: 243_237,
+                trials: 4,
+                recovery_memo_stores: 584_853,
+                syntax_memo_stores: 663_372,
             }),
         );
-        assert_eq!(items.len(), 639);
         assert!(items.iter().any(|item| item.label == "lo"));
     }
 

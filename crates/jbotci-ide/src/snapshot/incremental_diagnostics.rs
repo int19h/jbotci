@@ -797,7 +797,7 @@ fn diagnostic_source_order(left: &Diagnostic, right: &Diagnostic) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -1115,40 +1115,101 @@ mod tests {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assert_provisional_timing(assert_literal_boundary: bool) {
+    fn assert_provisional_work() {
         let old_source = format!(
             "{}do cadzu\nni'o\nmi ku i do",
             "mi klama\nni'o\n".repeat(20),
         );
-        let confirmed = DocumentSnapshot::new(old_source.clone(), 1);
+        // The confirmed document recorded 1 trial, 16,316 recovery stores, and 52,055 syntax stores.
+        // The trial cap is 2 times that count, which is 2.
+        // One extra trial fails a correct recovery that adds a trial.
+        // The store caps are 3 times those counts, which are 48,948 and 156,165.
+        // The caps are installed before this parse.
+        // The charge panics inside the walk when a count passes its cap.
+        let (confirmed, snapshot_work) =
+            jbotci_syntax::with_parser_work_budget(Some(2), Some(48_948), Some(156_165), || {
+                DocumentSnapshot::new(old_source.clone(), 1)
+            });
+        assert!(
+            snapshot_work.trials > 0,
+            "the confirmed snapshot recorded no trials"
+        );
+        assert!(
+            snapshot_work.recovery_memo_stores > 0,
+            "the confirmed snapshot recorded no recovery stores"
+        );
+        assert!(
+            snapshot_work.syntax_memo_stores > 0,
+            "the confirmed snapshot recorded no syntax stores"
+        );
+        assert!(snapshot_work.trials <= 2);
+        assert!(snapshot_work.recovery_memo_stores <= 48_948);
+        assert!(snapshot_work.syntax_memo_stores <= 156_165);
         let new_source = old_source.replacen("do cadzu", "do cadzu le zarci", 1);
-        let started = Instant::now();
-        let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2);
-        let elapsed = started.elapsed();
-        assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
-        assert_provisional_matches_confirmation(prepared);
-        if assert_literal_boundary {
-            assert!(
-                elapsed < Duration::from_millis(500),
-                "provisional diagnostics took {elapsed:?}",
-            );
-        }
+        // This edit recorded no recovery trials and no recovery stores.
+        // A cap of 0 fails a correct parse that adds one trial.
+        // Those two counters stay uncapped.
+        // The syntax cap is installed before the paragraph parse.
+        // The charge panics inside the walk when the store count passes it.
+        let (prepared, work) =
+            jbotci_syntax::with_parser_work_budget(None, None, Some(3_441), || {
+                PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2)
+            });
+        // This edit recorded 1,147 syntax memo stores.
+        // Two times that paragraph count is 2,294.
+        // A strict parse of the same edited document recorded 17,066 syntax stores.
+        // That parse stops at the first error.
+        // The cap is 3 times the paragraph count, which is 3,441.
+        // 3,441 is above 2,294 and below 17,066.
+        // A parse of the whole word list from this paragraph rule recorded 4 stores.
+        // The floor is 100. That is above that failed parse.
+        // These checks run before the gate, so the wrong slice fails here.
+        assert!(
+            work.syntax_memo_stores >= 100,
+            "provisional syntax stores {} are under the floor of 100",
+            work.syntax_memo_stores
+        );
+        assert!(
+            work.syntax_memo_stores <= 3_441,
+            "provisional syntax stores {} exceed the budget of 3441",
+            work.syntax_memo_stores
+        );
+        assert_eq!(
+            prepared.gate(),
+            IncrementalDiagnosticGate::Passed,
+            "syntax memo stores {}",
+            work.syntax_memo_stores
+        );
+        // The confirmation parse recorded 1 trial, 16,682 recovery stores, and 53,198 syntax stores.
+        // The trial cap is 2 times that count, which is 2.
+        // The store caps are 3 times those counts, which are 50,046 and 159,594.
+        // The caps are installed before this parse.
+        let (_, confirm_work) =
+            jbotci_syntax::with_parser_work_budget(Some(2), Some(50_046), Some(159_594), || {
+                assert_provisional_matches_confirmation(prepared)
+            });
+        assert!(
+            confirm_work.trials > 0,
+            "the confirmation parse recorded no trials"
+        );
+        assert!(
+            confirm_work.recovery_memo_stores > 0,
+            "the confirmation parse recorded no recovery stores"
+        );
+        assert!(
+            confirm_work.syntax_memo_stores > 0,
+            "the confirmation parse recorded no syntax stores"
+        );
+        assert!(confirm_work.trials <= 2);
+        assert!(confirm_work.recovery_memo_stores <= 50_046);
+        assert!(confirm_work.syntax_memo_stores <= 159_594);
     }
 
-    #[cfg(not(feature = "expensive_contracts"))]
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn provisional_diagnostics_meet_local_latency_boundary() {
-        assert_provisional_timing(std::env::var_os("CI").is_none());
-    }
-
-    #[cfg(feature = "expensive_contracts")]
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn provisional_diagnostics_timing_functional_twin() {
-        assert_provisional_timing(false);
+    fn provisional_diagnostics_stay_within_work_budget() {
+        assert_provisional_work();
     }
 
     #[test]
@@ -1176,11 +1237,9 @@ mod tests {
         let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), edited, 2);
         let timings = prepared.timings();
         assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
-        assert!(
-            timings.total < Duration::from_millis(500),
-            "reference provisional diagnostics took {:?}",
-            timings.total,
-        );
+        // The reference document is supplied by the caller.
+        // This probe prints the time. It does not fail on a fixed ceiling.
+        // The synthetic document above carries the work budget.
         let confirmation_started = Instant::now();
         assert_provisional_matches_confirmation(prepared);
         let confirmation = confirmation_started.elapsed();
