@@ -1540,10 +1540,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "lookup execution owns card, diagnostic, and worst-outcome aggregation semantics",
     ),
     (
-        "crates/jbotci-search/src/vlacku.rs:WordClassification",
-        "word classifications are produced from morphology segmentation of a single word-like token",
-    ),
-    (
         "crates/jbotci-semantics/src/generated_term_view.rs:GeneratedBoundSumtiTailRef",
         "borrowed BO-tail view delegates validity to the invariant-bearing sourced tail it was built from",
     ),
