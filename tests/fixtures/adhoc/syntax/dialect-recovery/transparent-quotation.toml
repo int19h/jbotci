@@ -1,0 +1,18 @@
+id = "adhoc.syntax.dialect-recovery.transparent-quotation"
+lojban = "mi cusku lu mi viska ko'oi li'u"
+dialect = "((ko'oi -> lo ku))"
+tags = ["adhoc", "syntax", "issue-1180"]
+
+[[provenance]]
+kind = "other"
+name = "Issue #1180 recovery examples"
+
+[expectations.syntax]
+status = "failure"
+
+[expectations.syntax.recovered]
+status = "failure"
+diagnostics = [
+    { severity = "error", code = "syntax.unexpected-cmavo", byte-span = [21, 26], source-text = "ko'oi", message = "unexpected cmavo" },
+]
+tree = { valid-tokens = ["mi", "cúsku", "lu", "mi", "víska", "lo", "ku", "li'u"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[21, 21]] }] }

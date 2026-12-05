@@ -2804,6 +2804,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
                 }
             },
             jbotci_morphology::AtomRef::SourceSpan(span) => source_span_value(span),
+            jbotci_morphology::AtomRef::WordSource(source) => source_span_value(source.span()),
         };
         self.push_value(value);
     }

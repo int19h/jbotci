@@ -63,6 +63,7 @@ use xtask_common::fixtures::{
 use xtask_common::service_worker::{
     RELEASE_SERVICE_WORKER_TEMPLATE, render_release_service_worker,
 };
+use xtask_common::tree_comparison::remove_source_span_fields;
 use xtask_common::web_assets::{WEB_ASSET_SYNC_TEMP_DIR_NAME, remove_web_asset_sync_temp_dir};
 
 const DEFAULT_LENSISKU_SOURCE_LANGUAGE: &str = "jbo";
@@ -14171,31 +14172,9 @@ fn generated_syntax_tree_eq_ignoring_spans(
         serde_json::to_value(left).context("serializing expected generated syntax tree")?;
     let mut right =
         serde_json::to_value(right).context("serializing actual generated syntax tree")?;
-    remove_generated_syntax_source_spans(&mut left);
-    remove_generated_syntax_source_spans(&mut right);
+    remove_source_span_fields(&mut left);
+    remove_source_span_fields(&mut right);
     Ok(left == right)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn remove_generated_syntax_source_spans(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("span");
-            for child in object.values_mut() {
-                remove_generated_syntax_source_spans(child);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                remove_generated_syntax_source_spans(item);
-            }
-        }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
-    }
 }
 
 #[requires(fixture.test_case.is_valid_fixture_metadata())]
@@ -14904,6 +14883,9 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
                 FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
             }
         },
+        Err(SyntaxError::InvalidPreparedTokenOrder(error)) => {
+            FacetResult::failed(error.to_string())
+        }
         Err(SyntaxError::NotImplemented) => {
             FacetResult::failed("syntax parser returned NotImplemented")
         }

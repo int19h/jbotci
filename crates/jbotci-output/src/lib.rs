@@ -603,6 +603,11 @@ fn compact_json_shape(value: Value) -> Value {
                 .collect(),
         ),
         Value::Object(mut object) => {
+            // A word's typed serde form keeps its expansion origin for readback.
+            // Rendered JSON only shows its current source span.
+            if object.contains_key("span") {
+                object.remove("dialect_origin");
+            }
             if let Some(span) = compact_span_object(&object) {
                 return span;
             }

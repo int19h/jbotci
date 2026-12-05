@@ -1,0 +1,18 @@
+id = "adhoc.syntax.dialect-recovery.emphasized-terminator"
+lojban = "mi viska ko'oi"
+dialect = "((ko'oi -> lo ba'e ku))"
+tags = ["adhoc", "syntax", "issue-1180"]
+
+[[provenance]]
+kind = "other"
+name = "Issue #1180 recovery examples"
+
+[expectations.syntax]
+status = "failure"
+
+[expectations.syntax.recovered]
+status = "failure"
+diagnostics = [
+    { severity = "error", code = "syntax.unexpected-cmavo", byte-span = [9, 14], source-text = "ko'oi", message = "unexpected cmavo" },
+]
+tree = { valid-tokens = ["mi", "víska", "lo", "ku"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[9, 9]] }] }
