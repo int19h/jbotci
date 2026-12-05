@@ -1327,6 +1327,79 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovery_only_terminal_field_still_collapses() {
+        let source = "toi";
+        let recovered = parse_recovered_syntax(source);
+        assert_eq!(recovered.errors.len(), 1);
+        assert_eq!(
+            pretty_recovered_syntax_tree_with_options(
+                &recovered,
+                source,
+                TreeRenderOptions::default(),
+            )
+            .expect("recovered tree"),
+            "Error \"toi\"",
+        );
+
+        let json = compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            JsonRenderOptions::default(),
+        )
+        .expect("recovered JSON");
+        let json: Value = serde_json::from_str(&json).expect("JSON value");
+        assert_eq!(json.as_array().expect("recovery items").len(), 1);
+        assert_eq!(json[0]["Error"]["text"], "toi");
+        assert_eq!(json[0]["Error"]["span"], serde_json::json!([0, 3]));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn replacement_quote_keeps_its_marker_in_strict_and_recovered_syntax() {
+        let strict_source = "le'ai bu klama";
+        let strict = parse_generated_syntax(strict_source);
+        let options = TreeRenderOptions {
+            show_spans: true,
+            ..TreeRenderOptions::default()
+        };
+        let strict_tree =
+            crate::pretty_generated_model_tree_with_options(&strict, strict_source, options)
+                .expect("strict tree");
+
+        let damaged_source = "le'ai bu klama toi";
+        let recovered = parse_recovered_syntax(damaged_source);
+        assert_eq!(recovered.errors.len(), 1);
+        let recovered_tree =
+            pretty_recovered_syntax_tree_with_options(&recovered, damaged_source, options)
+                .expect("recovered tree");
+        let replacement = concat!(
+            "ReplacementQuote @[0‥5) {\n",
+            "        lehai: Cmavo @[0‥5) \"le'aĭ\",\n",
+            "      },",
+        );
+        assert!(strict_tree.contains(replacement), "{strict_tree}");
+        assert!(recovered_tree.contains(replacement), "{recovered_tree}");
+
+        let json = recovered_syntax_json(damaged_source, &recovered);
+        let quote = serde_json::json!({
+            "ReplacementQuote": {"lehai": {"Cmavo": {"phonemes": "le'aĭ", "span": [0, 5]}}},
+        });
+        assert_eq!(
+            json["BridiWithLeadingTerms"]["leading_terms"][0]["LerfuWord"]["value"],
+            quote
+        );
+
+        let strict_json = crate::compact_generated_model_json_value(&strict).expect("strict JSON");
+        assert!(
+            strict_json.to_string().contains(&quote.to_string()),
+            "{strict_json}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_valid_empty_text_has_empty_bracket_renderings() {
         let source = "le broda sa le si";
         let recovered = parse_recovered_syntax(source);

@@ -71,6 +71,18 @@ impl TreeField {
             terminal_words: false,
         })
     }
+
+    #[requires(true)]
+    #[ensures(ret.map(|value| value.name) == field.name.filter(|_| !field.primary))]
+    #[ensures(ret.is_none_or(|value| value.terminal_words == (contents == FieldContents::TerminalWords)))]
+    fn from_visit(field: FieldRef, contents: FieldContents) -> Option<Self> {
+        field.name.filter(|_| !field.primary).map(|name| {
+            new!(TreeField {
+                name: name,
+                terminal_words: contents == FieldContents::TerminalWords,
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1367,8 +1379,7 @@ enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
         entries: Vec<TreeEntry>,
     },
     Field {
-        name: Option<&'static str>,
-        primary: bool,
+        field: FieldRef,
         contents: FieldContents,
         values: Vec<TreeValue>,
         nested_entries: Vec<TreeEntry>,
@@ -1387,6 +1398,16 @@ enum FieldContents {
     RecoveryOnlyOrEmpty,
     TerminalWords,
     Syntax,
+}
+
+impl FieldContents {
+    #[requires(child != Self::RecoveryOnlyOrEmpty)]
+    #[ensures(*self == if old(*self) == Self::Syntax { Self::Syntax } else { child })]
+    fn observe(&mut self, child: Self) {
+        if *self != Self::Syntax {
+            *self = child;
+        }
+    }
 }
 
 #[invariant(true)]
@@ -1580,9 +1601,8 @@ where
             .iter_mut()
             .rev()
             .find(|frame| !matches!(frame, SyntaxFrame::Collection { .. }))
-            && *contents != FieldContents::Syntax
         {
-            *contents = child;
+            contents.observe(child);
         }
     }
 }
@@ -1659,8 +1679,7 @@ where
     #[ensures(true)]
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(SyntaxFrame::Field {
-            name: field.name,
-            primary: field.primary,
+            field,
             contents: FieldContents::RecoveryOnlyOrEmpty,
             values: Vec::new(),
             nested_entries: Vec::new(),
@@ -1671,8 +1690,7 @@ where
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
         let Some(SyntaxFrame::Field {
-            name,
-            primary,
+            field,
             contents,
             mut values,
             mut nested_entries,
@@ -1687,14 +1705,8 @@ where
         if values.is_empty() && nested_entries.is_empty() {
             return;
         }
-        if let Some(name) = name.filter(|_| !primary) {
-            self.push_labelled_field_value(
-                new!(TreeField {
-                    name: name,
-                    terminal_words: contents == FieldContents::TerminalWords,
-                }),
-                values,
-            );
+        if let Some(field) = TreeField::from_visit(field, contents) {
+            self.push_labelled_field_value(field, values);
         } else {
             if contents != FieldContents::RecoveryOnlyOrEmpty {
                 self.observe_field_child(contents);
@@ -2593,8 +2605,8 @@ enum MorphologyFrame {
         entries: Vec<TreeEntry>,
     },
     Field {
-        name: Option<&'static str>,
-        primary: bool,
+        field: FieldRef,
+        contents: FieldContents,
         values: Vec<TreeValue>,
     },
 }
@@ -2689,7 +2701,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn exit_node(&mut self, _node: Self::Node) {
+    fn exit_node(&mut self, node: Self::Node) {
         let Some(MorphologyFrame::Node {
             constructor,
             entries,
@@ -2708,6 +2720,19 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
                 entries,
             }),
         };
+        if let Some(MorphologyFrame::Field { contents, .. }) = self.stack.last_mut() {
+            use jbotci_morphology::NodeRef;
+
+            let child = match node {
+                NodeRef::WordCmavo(_)
+                | NodeRef::WordGismu(_)
+                | NodeRef::WordLujvo(_)
+                | NodeRef::WordFuhivla(_)
+                | NodeRef::WordCmevla(_) => FieldContents::TerminalWords,
+                _ => FieldContents::Syntax,
+            };
+            contents.observe(child);
+        }
         self.push_value(value);
     }
 
@@ -2715,8 +2740,8 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     #[ensures(true)]
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(MorphologyFrame::Field {
-            name: field.name,
-            primary: field.primary,
+            field,
+            contents: FieldContents::RecoveryOnlyOrEmpty,
             values: Vec::new(),
         });
     }
@@ -2725,8 +2750,8 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
         let Some(MorphologyFrame::Field {
-            name,
-            primary,
+            field,
+            contents,
             values,
         }) = self.stack.pop()
         else {
@@ -2738,7 +2763,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
         let Some(MorphologyFrame::Node { entries, .. }) = self.stack.last_mut() else {
             panic!("morphology tree field has no containing node");
         };
-        if primary {
+        if field.primary {
             for value in values {
                 match value {
                     TreeValue::Collection(items) => {
@@ -2758,7 +2783,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
                 TreeValue::Collection(values)
             };
             entries.push(TreeEntry {
-                field: name.map(TreeField::ordinary),
+                field: TreeField::from_visit(field, contents),
                 value,
             });
         }
@@ -3037,6 +3062,43 @@ mod tests {
             output,
             "BridiWithLeadingTerms {\n  leading_terms: [\n    Cmavo \"mi\",\n  ],\n  bridi_tail: Gismu \"kláma\",\n}"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn morphology_keeps_replacement_quote_and_empty_run_markers() {
+        for (source, expected) in [
+            (
+                "le'ai",
+                "[\n  ReplacementQuote @[0‥5) {\n    lehai: Cmavo @[0‥5) \"le'aĭ\",\n  },\n]",
+            ),
+            (
+                "lo'ai le'ai",
+                concat!(
+                    "[\n",
+                    "  ReplacementQuote @[0‥11) {\n",
+                    "    ReplacementQuoteRun @[0‥5) {\n",
+                    "      marker: Cmavo @[0‥5) \"lo'aĭ\",\n",
+                    "    },\n",
+                    "    lehai: Cmavo @[6‥11) \"le'aĭ\",\n",
+                    "  },\n",
+                    "]",
+                ),
+            ),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("morphology");
+            let tree = pretty_morphology_tree_with_options(
+                &words,
+                source,
+                TreeRenderOptions {
+                    show_spans: true,
+                    ..TreeRenderOptions::default()
+                },
+            )
+            .expect("morphology tree");
+            assert_eq!(tree, expected, "{source}");
+        }
     }
 
     #[test]
