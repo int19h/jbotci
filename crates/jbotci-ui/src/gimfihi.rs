@@ -1382,7 +1382,7 @@ pub(super) fn render_gimfihi_dictionary_word_link_with_host(
         span { class: "{host_class}",
             { render_text_route_link_with_page_find("dictionary-word-link", &href, base_path, &display_word, page_find) }
             if let Some(card) = &tooltip {
-                { render_dictionary_tooltip(card, true, base_path, script) }
+                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::for_link(base_path, &href, card), base_path, script) }
             }
         }
     }

@@ -2624,6 +2624,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "test route wraps one validated JbotciRoute and changes only the page that the test renders",
     ),
     (
+        "crates/jbotci-ui/src/vlacku.rs:TooltipHeadwordTrigger",
+        "both values of the private flag are valid. for_link and not_link_to_headword are the only constructors, and for_link sets the flag from the trigger target",
+    ),
+    (
         "crates/jbotci-ui/src/vlacku.rs:VlackuControlsState",
         "the shell's two independent handles for the filter controls: the measured layout and the dropdown flag; no value of one constrains the other, and the flag is cleared by the transition out of the compact layout rather than held as an invariant",
     ),

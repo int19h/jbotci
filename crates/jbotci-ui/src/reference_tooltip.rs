@@ -374,10 +374,24 @@ mod tests {
         });
     }
 
+    #[invariant(::ShellLayerPage => true)]
+    #[derive(Clone, PartialEq, Routable)]
+    enum ShellLayerRoute {
+        #[route("/")]
+        ShellLayerPage {},
+    }
+
     #[allow(non_snake_case)]
     #[requires(true)]
     #[ensures(true)]
     fn ShellLayerTest() -> Element {
+        rsx! { Router::<ShellLayerRoute> {} }
+    }
+
+    #[allow(non_snake_case)]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ShellLayerPage() -> Element {
         let open = consume_context::<Signal<Option<HoveredReference>>>();
         rsx! {
             div { id: "shell",
@@ -438,7 +452,8 @@ mod tests {
                 let panel_end = html.find("</div>").unwrap();
                 let card = html.find("id=\"reference-tooltip-overlay\"").unwrap();
                 assert!(panel_end < card, "{html}");
-                assert!(html.contains("klama"), "{html}");
+                assert!(html.contains("href=\"/vlacku/klama\""), "{html}");
+                assert!(html.contains(">klama</a>"), "{html}");
                 assert!(html.contains("role=\"dialog\""), "{html}");
                 assert!(html.contains("aria-label=\"Reference card\""), "{html}");
             }
