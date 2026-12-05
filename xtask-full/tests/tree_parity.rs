@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bityzba::{expensive_ensures, new, requires};
+use bityzba::{new, requires};
 use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
 use jbotci_output::{TreeRenderOptions, fixture_test_support::fixture_syntax_renderings};
 use jbotci_source::SourceId;
