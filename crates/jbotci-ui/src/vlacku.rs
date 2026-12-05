@@ -1055,20 +1055,19 @@ mod headword_trigger {
         /// A link to this card's word page when the router reads `trigger_href` as that page.
         #[requires(true)]
         #[ensures(true)]
-        #[expensive_ensures(
-            ret.link_to_headword
-                == trigger_opens_unfiltered_word_page(base_path, trigger_href, &card.word)
-        )]
         pub(crate) fn for_link(
             base_path: &str,
             trigger_href: &str,
             card: &DictionaryTooltipCard,
         ) -> Self {
             Self {
-                link_to_headword: trigger_opens_unfiltered_word_page(
-                    base_path,
-                    trigger_href,
-                    &card.word,
+                link_to_headword: jbotci_route_from_href(base_path, trigger_href).is_some_and(
+                    |route| match &route.web_route {
+                        WebRoute::Vlacku(state) => {
+                            jbotci_web_core::vlacku_state_is_unfiltered_word_page(state, &card.word)
+                        }
+                        _ => false,
+                    },
                 ),
             }
         }
@@ -1088,30 +1087,6 @@ mod headword_trigger {
         pub(crate) fn is_link_to_headword(&self) -> bool {
             self.link_to_headword
         }
-    }
-
-    /// The router reads `trigger_href` as the unfiltered word page of `word`.
-    #[requires(true)]
-    #[ensures(true)]
-    #[expensive_ensures(ret == {
-        jbotci_route_from_href(base_path, trigger_href).is_some_and(|route| {
-            match &route.web_route {
-                WebRoute::Vlacku(state) => {
-                    jbotci_web_core::vlacku_state_is_unfiltered_word_page(state, word)
-                }
-                _ => false,
-            }
-        })
-    })]
-    fn trigger_opens_unfiltered_word_page(base_path: &str, trigger_href: &str, word: &str) -> bool {
-        jbotci_route_from_href(base_path, trigger_href).is_some_and(|route| {
-            match &route.web_route {
-                WebRoute::Vlacku(state) => {
-                    jbotci_web_core::vlacku_state_is_unfiltered_word_page(state, word)
-                }
-                _ => false,
-            }
-        })
     }
 }
 

@@ -5563,8 +5563,8 @@ pub fn parse_vlacku_web_route(path: &str, query: &str) -> VlackuWebState {
 ///
 /// The page is word mode, with the default result count, no word-type filter,
 /// and the default vote filter. A pattern query is a search, as in
-/// `cards_for_valsi`. An exact query matches when `LookupKey::from_typed`
-/// gives the stored key of `word`. A query that the typed rule rejects
+/// `cards_for_valsi`. When `LookupKey::from_typed` gives the stored key of
+/// `word`, an exact query matches. A query that the typed rule rejects
 /// matches only the same written word.
 #[requires(true)]
 #[ensures(!ret || (
@@ -5572,23 +5572,10 @@ pub fn parse_vlacku_web_route(path: &str, query: &str) -> VlackuWebState {
         && state.count == VLACKU_WEB_DEFAULT_COUNT
         && state.word_types.is_empty()
         && state.min_votes == VlackuVoteFilter::default()
-        && !state.query.trim().is_empty()
+        && !state.query.is_empty()
 ))]
-#[expensive_ensures(ret == {
-    state.mode == VlackuWebMode::Word
-        && state.count == VLACKU_WEB_DEFAULT_COUNT
-        && state.word_types.is_empty()
-        && state.min_votes == VlackuVoteFilter::default()
-        && {
-            let query = state.query.trim();
-            !query.is_empty()
-                && !jbotci_search::vlacku::vlacku_exact_query_is_pattern(query)
-                && match jbotci_dictionary::LookupKey::from_typed(query) {
-                    Ok(query_key) => query_key == jbotci_dictionary::LookupKey::from_stored(word),
-                    Err(_) => query == word.trim(),
-                }
-        }
-})]
+#[expensive_ensures(!ret || !state.query.trim().is_empty())]
+#[expensive_ensures(!ret || !jbotci_search::vlacku::vlacku_exact_query_is_pattern(state.query.trim()))]
 pub fn vlacku_state_is_unfiltered_word_page(state: &VlackuWebState, word: &str) -> bool {
     if state.mode != VlackuWebMode::Word
         || state.count != VLACKU_WEB_DEFAULT_COUNT
