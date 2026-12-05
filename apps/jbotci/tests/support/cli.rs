@@ -1215,6 +1215,14 @@ fn malformed_trace_specs_are_argument_errors() {
         ("sumti:a", Some("a")),
         ("5:6:7", Some("6:7")),
         ("sumti:3:4", Some("3:4")),
+        // A named level keeps a space or a non-ASCII digit in the level text.
+        // `--trace=sumti: 3` has a leading space. `--trace=sumti:3 ` has a
+        // trailing space. `٣` is U+0663 and `３` is U+FF13.
+        // A bare ` 3`, `3 `, `٣`, or `３` is a filter name, so it is not a row here.
+        ("sumti: 3", Some(" 3")),
+        ("sumti:3 ", Some("3 ")),
+        ("sumti:٣", Some("٣")),
+        ("sumti:３", Some("３")),
         ("", None),
         (":", None),
         (":3", None),
