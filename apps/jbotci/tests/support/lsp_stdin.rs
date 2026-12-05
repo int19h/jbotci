@@ -33,7 +33,6 @@ struct WriteJob {
 
 /// `Open` owns the job sender and the writer thread together.
 /// `Closed` means the sender is gone and the thread was joined.
-#[invariant(true)]
 #[invariant(::Open { .. } => true)]
 enum WriterState {
     Open {

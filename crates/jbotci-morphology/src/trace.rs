@@ -5,7 +5,6 @@ use jbotci_diagnostics::{TraceEntryPoint, TraceFilterRegistration};
 
 macro_rules! labels {
     ($($variant:ident => ($name:literal, $points:expr)),+ $(,)?) => {
-        #[invariant(true)]
         #[invariant(::WordKind => true)]
         #[derive(Clone, Copy)]
         pub(crate) enum MorphologyTraceLabel {

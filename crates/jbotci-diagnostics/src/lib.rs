@@ -124,7 +124,6 @@ impl Default for TraceLevel {
     }
 }
 
-#[invariant(true)]
 #[invariant(::InvalidLevel => true)]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TraceOptionError {
@@ -359,7 +358,6 @@ pub struct TraceReport {
     pub failure: Option<TraceFailureSummary>,
 }
 
-#[invariant(true)]
 #[invariant(::Active(_) => true)]
 #[derive(Debug, Clone)]
 pub enum TraceRecorder {
@@ -1436,7 +1434,6 @@ const DIAGNOSTIC_SELMAHO_NAMES: &[&str] = &[
     "ZEI", "ZEhA", "ZI", "ZIhE", "ZO", "ZOhU", "ZOI",
 ];
 
-#[invariant(true)]
 #[invariant(::CharOffsetOutOfBounds => true)]
 #[invariant(::ByteOffsetOutOfBounds => true)]
 #[invariant(::ByteOffsetNotCharBoundary => true)]

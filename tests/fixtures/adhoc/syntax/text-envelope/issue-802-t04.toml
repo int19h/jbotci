@@ -7,5 +7,26 @@ raw = "TextSyntax { leading_nai: [], leading_cmevla: [], leading_indicators: [],
 diagnostics = []
 
 [expectations.output.gentufa]
-tree = "TextGroupStatement @[0‥27) {\n  tuhe: Cmavo @[0‥4) \"tu'e\",\n  ParagraphStatement @[6‥22) {\n    i: Cmavo @[6‥7) \"i\",\n    connective: StandardParagraphBoConnective @[8‥13) {\n      connective: Cmavo @[8‥10) \"je\",\n      bo: Cmavo @[11‥13) \"bo\",\n    },\n    BridiWithLeadingTerms @[14‥22) {\n      leading_terms: [\n        Cmavo @[14‥16) \"mi\",\n      ],\n      bridi_tail: Gismu @[17‥22) \"kláma\",\n    },\n  },\n  tuhu: Cmavo @[23‥27) \"tu'u\",\n}"
+tree = """
+TextGroupStatement @[0‥27) {
+  tuhe: Cmavo @[0‥4) "tu'e",
+  Text @[6‥22) {
+    leading_i_statements: [
+      LeadingIStatement @[6‥13) {
+        i: Cmavo @[6‥7) "i",
+        connective: StandardParagraphBoConnective @[8‥13) {
+          connective: Cmavo @[8‥10) "je",
+          bo: Cmavo @[11‥13) "bo",
+        },
+      },
+    ],
+    BridiWithLeadingTerms @[14‥22) {
+      leading_terms: [
+        Cmavo @[14‥16) "mi",
+      ],
+      bridi_tail: Gismu @[17‥22) "kláma",
+    },
+  },
+  tuhu: Cmavo @[23‥27) "tu'u",
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"TextGroupStatement\":{\"tuhe\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"tu'e\",\"span\":[0,4]}}}},\"text\":{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[6,7]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[8,10]}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[11,13]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[14,16]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"kláma\",\"span\":[17,22]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"tuhu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"tu'u\",\"span\":[23,27]}}}}}}}}}}}}"

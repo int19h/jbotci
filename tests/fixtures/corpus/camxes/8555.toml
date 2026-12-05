@@ -44,49 +44,49 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥54) {
-  WithIndicator @[1‥7) {
-    Cmavo @[1‥2) "i",
-    indicator: Cmavo @[3‥7) "ki'a",
-  },
-  ParagraphStatement @[9‥54) {
-    i: Cmavo @[9‥10) "i",
-    BridiWithLeadingTerms @[11‥54) {
-      leading_terms: [
-        QuotedWord @[11‥17) {
-          zo: Cmavo @[11‥13) "zo",
-          Cmevla @[14‥17) "tin",
-        },
-      ],
-      bridi_tail: SelbriSimpleBridiTail @[18‥54) {
-        selbri: Gismu @[18‥23) "ráfsi",
-        terms: [
-          SimpleSumti @[24‥54) {
-            base_sumti: QuotedWord @[24‥32) {
-              zo: Cmavo @[24‥26) "zo",
-              Gismu @[27‥32) "tínci",
-            },
-            relative_clauses: IncidentalBridiRelativeClause @[33‥54) {
-              noi: Cmavo @[33‥36) "noĭ",
-              subbridi: SelbriSimpleBridiTail @[37‥54) {
-                selbri: Gismu @[37‥42) "sínxa",
-                terms: [
-                  DescriptorWithGadriSumti @[43‥54) {
-                    description: Cmavo @[43‥45) "le",
-                    tail: DescriptionTail @[46‥54) {
-                      leading_tail_elements: LeadingDescriptionTailElements {},
-                      tail: AbstractionTanruUnit @[46‥54) {
-                        nu: Cmavo @[46‥48) "ka",
-                        subbridi: Gismu @[49‥54) "jínme",
-                      },
+Text @[1‥54) {
+  leading_i_statements: [
+    WithIndicator @[1‥7) {
+      Cmavo @[1‥2) "i",
+      indicator: Cmavo @[3‥7) "ki'a",
+    },
+    Cmavo @[9‥10) "i",
+  ],
+  BridiWithLeadingTerms @[11‥54) {
+    leading_terms: [
+      QuotedWord @[11‥17) {
+        zo: Cmavo @[11‥13) "zo",
+        Cmevla @[14‥17) "tin",
+      },
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[18‥54) {
+      selbri: Gismu @[18‥23) "ráfsi",
+      terms: [
+        SimpleSumti @[24‥54) {
+          base_sumti: QuotedWord @[24‥32) {
+            zo: Cmavo @[24‥26) "zo",
+            Gismu @[27‥32) "tínci",
+          },
+          relative_clauses: IncidentalBridiRelativeClause @[33‥54) {
+            noi: Cmavo @[33‥36) "noĭ",
+            subbridi: SelbriSimpleBridiTail @[37‥54) {
+              selbri: Gismu @[37‥42) "sínxa",
+              terms: [
+                DescriptorWithGadriSumti @[43‥54) {
+                  description: Cmavo @[43‥45) "le",
+                  tail: DescriptionTail @[46‥54) {
+                    leading_tail_elements: LeadingDescriptionTailElements {},
+                    tail: AbstractionTanruUnit @[46‥54) {
+                      nu: Cmavo @[46‥48) "ka",
+                      subbridi: Gismu @[49‥54) "jínme",
                     },
                   },
-                ],
-              },
+                },
+              ],
             },
           },
-        ],
-      },
+        },
+      ],
     },
   },
 }"""

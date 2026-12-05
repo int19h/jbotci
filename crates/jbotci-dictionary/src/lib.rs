@@ -719,7 +719,6 @@ pub struct DictionaryLujvoSource<'a> {
 }
 
 /// Segment kind in a precomputed lujvo decomposition.
-#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(::Rafsi => true)]
@@ -1007,7 +1006,6 @@ pub struct RafsiIndexTarget {
 ///
 /// A listed match carries the standing of that listed rafsi, so claim checks
 /// read it directly instead of re-deriving it from the word.
-#[invariant(true)]
 #[invariant(::Listed { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RafsiSource {
@@ -1159,7 +1157,6 @@ pub struct OwnedPatternIndexEntry {
 
 /// Validation error for generated dictionary tables.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::InvalidEntry => true)]
 #[invariant(::InvalidSoundIndexEntry => true)]
 #[invariant(::InvalidLujvoIndexEntry => true)]
@@ -1669,7 +1666,6 @@ fn short_form_of_phonemes(phonemes: &str) -> Option<String> {
 /// One piece of a lookup pattern, before keying.
 ///
 /// A literal is source text. A wildcard stands for one pattern token.
-#[invariant(true)]
 #[invariant(::Literal(_) => true)]
 #[invariant(::Wildcard(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1838,7 +1834,6 @@ pub fn universal_gismu_rafsi_forms(word: &str) -> Vec<(String, RafsiSource)> {
 /// Whether a key may fail.
 ///
 /// A lookup reports a rejected character. An index key leaves it out.
-#[invariant(true)]
 #[invariant(::Lookup => true)]
 #[invariant(::Index => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

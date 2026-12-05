@@ -4,10 +4,12 @@ use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bityzba::{data, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel, TracePhase, TraceRecorder};
 use jbotci_source::{SourceId, SourceSpan};
+use smallvec::{SmallVec, smallvec};
 
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
@@ -18,13 +20,13 @@ use crate::segment::{
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
-    Cmavo, ExpectedWordDetailKind, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
-    MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
-    MorphologyOptions, MorphologySegmentAttempt, MorphologyWarning, MorphologyWarningKind,
-    Phonemes, RecoveredMorphologySegmentAttempt, RecoveredMorphologySegmentation,
-    ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, Verbatim, Word, WordKind, WordLike,
-    WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text,
-    morphology_error_recovery_start,
+    Cmavo, ExpectedWordDetailKind, LexicalSegmentationAttempt, ModifierSegmentation,
+    MorphologyContext, MorphologyContextKind, MorphologyError, MorphologyErrorDetail,
+    MorphologyErrorDetailData, MorphologyErrorKind, MorphologyOptions, MorphologySegmentAttempt,
+    MorphologyWarning, MorphologyWarningKind, Phonemes, RecoveredMorphologySegmentAttempt,
+    RecoveredMorphologySegmentation, ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit,
+    ValsiUnitData, Verbatim, Word, WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind,
+    canonical_text_eq, canonicalize_text, morphology_error_recovery_start,
 };
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
@@ -63,38 +65,38 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
     (result, limit - remaining)
 }
 
-/// One plain word, or `Ok(None)` when the text is not one plain word.
-///
-/// An interrupt is not "not a word". `next_plain_word` can return a normal
-/// answer after the flag was set during the final candidate, so this recheck
-/// is the last load before either `Ok` answer. Callers that have no deadline
-/// pass [`MorphologyOptions::default`], whose flag stays clear.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub(crate) fn lex_single_word(
     input: &str,
     options: &MorphologyOptions,
+) -> Result<Option<ValsiUnit>, MorphologyError> {
+    Segmenter::new(input, options, None).lex_one(Segmenter::read_valsi_unit)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+pub(crate) fn lex_single_word_shape(
+    input: &str,
+    options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
-    let mut segmenter = Segmenter::new(input, options, None);
-    let word = match segmenter.next_plain_word() {
-        Ok(word) => Some(word),
-        Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => None,
-    };
-    if options.cancellation.is_cancelled() {
-        return Err(MorphologyError::Interrupted);
-    }
-    let Some(word) = word else {
-        return Ok(None);
-    };
-    segmenter.skip_separators();
-    if segmenter.index != segmenter.chars.len() {
-        return Ok(None);
-    }
-    match word.into_data() {
-        data!(WordLike::PlainWord(word)) => Ok(Some(word)),
-        _ => Ok(None),
-    }
+    Segmenter::new(input, options, None).lex_one(|_, word| Ok(word))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn lex_words_attempt(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> LexicalSegmentationAttempt {
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    let result = segmenter.lex_words();
+    segmenter.push_ignored_characters_advice();
+    new!(LexicalSegmentationAttempt {
+        result,
+        warnings: segmenter.warnings,
+    })
 }
 
 #[requires(true)]
@@ -104,8 +106,6 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
-    // v1 deliberately dropped v0's raw/--no-postproc boundary; this is the
-    // single non-display segmentation entry point.
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_attempt()
 }
@@ -207,7 +207,6 @@ struct RecoveryFailure {
     region: SourceSpan,
 }
 
-#[invariant(true)]
 #[invariant(::Word(_) => true)]
 #[invariant(::Fault(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,7 +426,6 @@ enum RegionFrame {
     PushedDrop,
 }
 
-#[invariant(true)]
 #[invariant(::Done(candidate) => candidate.as_ref().is_none_or(|word| word.end > 0 && !word.phonemes.is_empty()))]
 #[derive(Debug, Clone)]
 enum WordStartMemo {
@@ -1031,7 +1029,7 @@ impl<'a> Segmenter<'a> {
         self.source_spans.as_ref().map_or(0, Vec::len)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment(&mut self, mode: SegmentMode) -> Result<Vec<WordLike>, MorphologyError> {
         let words = self.next_segment_untracked(mode)?;
@@ -1043,7 +1041,7 @@ impl<'a> Segmenter<'a> {
         Ok(words)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment_untracked(
         &mut self,
@@ -1069,37 +1067,69 @@ impl<'a> Segmenter<'a> {
                 Ok(pending.words)
             };
         }
+        let mut words = self.next_lexical_segment(Some(mode.trace_label()))?;
+        match words.len() {
+            0 => Err(self.invalid_span(
+                MorphologyErrorKind::ExpectedWord,
+                self.index,
+                self.index,
+                None,
+            )),
+            1 => {
+                let word = words.pop().expect("one lexical word");
+                let start = word.span().char_start;
+                self.finish_segment(WordLike::bare(word), mode, start)
+            }
+            _ => Ok(words.into_iter().map(WordLike::bare).collect()),
+        }
+    }
+
+    /// Read one lexical segment. A digit string can yield several words.
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|words|
+        if words.is_empty() { self.index == self.chars.len() } else { self.index > old(self.index) }))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn next_lexical_segment(
+        &mut self,
+        trace_label: Option<MorphologyTraceLabel>,
+    ) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
         self.skip_separators();
-        let segment_start = self.index;
-        self.trace_step(
-            TraceLevel::Detailed,
-            mode.trace_label(),
-            segment_start,
-            segment_start,
-            || None,
-        );
-        if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
-            let candidate_end = self.candidate_end(self.index);
-            if self.is_digit_sequence_candidate(self.index, candidate_end) {
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
+        let start = self.index;
+        if let Some(label) = trace_label {
+            self.trace_step(TraceLevel::Detailed, label, start, start, || None);
+        }
+        if start == self.chars.len() {
+            return Ok(SmallVec::new());
+        }
+        let candidate_end = self.candidate_end(start);
+        if self.peek_char().is_some_and(|value| value.is_ascii_digit())
+            && self.is_digit_sequence_candidate(start, candidate_end)
+        {
+            if trace_label.is_some() {
                 let detail = self.trace_slice_detail(
                     TraceLevel::Detailed,
                     MorphologyTraceLabel::Digits,
-                    self.index,
+                    start,
                     candidate_end,
                 );
                 self.trace_step(
                     TraceLevel::Detailed,
                     MorphologyTraceLabel::Digits,
-                    self.index,
+                    start,
                     candidate_end,
                     move || detail,
                 );
-                return self.digit_sequence();
             }
+            return self.digit_sequence();
         }
-        let start = self.index;
-        let word = self.next_plain_word()?;
-        self.finish_segment(word, mode, start)
+        self.read_lexical_word(candidate_end)
+            .map(|word| smallvec![word])
     }
 
     #[requires(start <= self.index && self.index <= self.chars.len())]
@@ -1304,15 +1334,80 @@ impl<'a> Segmenter<'a> {
         Ok(())
     }
 
-    #[requires(true)]
-    #[ensures(true)]
+    #[requires(self.index == 0)]
+    #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+    fn lex_one<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self, Word) -> Result<T, MorphologyError>,
+    ) -> Result<Option<T>, MorphologyError> {
+        let word = match self.next_lexical_segment(None) {
+            Ok(mut words) if words.len() == 1 => {
+                match read(self, words.pop().expect("one lexical word")) {
+                    Ok(unit) => Some(unit),
+                    Err(error) if error.is_interrupted() => return Err(error),
+                    Err(_) => None,
+                }
+            }
+            Err(error) if error.is_interrupted() => return Err(error),
+            _ => None,
+        };
+        self.skip_separators();
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
+        if self.index != self.chars.len() {
+            return Ok(None);
+        }
+        Ok(word)
+    }
+
+    #[requires(self.index == 0)]
+    #[ensures(ret.is_err() || self.index == self.chars.len())]
+    fn lex_words(&mut self) -> Result<Vec<ValsiUnit>, MorphologyError> {
+        let mut words = Vec::new();
+        loop {
+            let segment = self.next_lexical_segment(None)?;
+            if segment.is_empty() {
+                return Ok(words);
+            }
+            for word in segment {
+                words.push(self.read_valsi_unit(word)?);
+            }
+        }
+    }
+
+    #[requires(word.span().byte_len() > 0 && word.span().char_end <= self.index && self.index <= self.chars.len())]
+    #[requires(!word.is_hesitation() || word.span().char_end == self.index)]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn read_valsi_unit(&mut self, word: Word) -> Result<ValsiUnit, MorphologyError> {
+        if word.is_hesitation() {
+            self.read_y_or_letter(word)
+        } else {
+            Ok(new!(ValsiUnit::PlainWord(word)))
+        }
+    }
+
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
     fn next_plain_word(&mut self) -> Result<WordLike, MorphologyError> {
+        self.next_raw_word().map(WordLike::bare)
+    }
+
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
+    fn next_raw_word(&mut self) -> Result<Word, MorphologyError> {
         if self.options.cancellation.is_cancelled() {
             return Err(MorphologyError::Interrupted);
         }
         self.skip_separators();
+        self.read_lexical_word(self.candidate_end(self.index))
+    }
+
+    #[requires(self.index <= candidate_end && candidate_end <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn read_lexical_word(&mut self, candidate_end: usize) -> Result<Word, MorphologyError> {
         let start = self.index;
-        let candidate_end = self.candidate_end(start);
         if start == candidate_end {
             return Err(self.invalid_span(MorphologyErrorKind::ExpectedWord, start, start, None));
         }
@@ -1335,7 +1430,7 @@ impl<'a> Segmenter<'a> {
                 end,
                 || Some(raw.to_owned()),
             );
-            return self.word_with_modifiers(start, end, kind, phonemes);
+            return self.build_word(start, end, kind, phonemes);
         }
         // A cancelled search returns no candidate. That is not an unrecognized word.
         if self.options.cancellation.is_cancelled() {
@@ -2369,12 +2464,11 @@ impl<'a> Segmenter<'a> {
             if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
                 let end = self.candidate_end(self.index);
                 if self.is_digit_sequence_candidate(self.index, end) {
-                    words.extend(
-                        self.digit_sequence()
-                            .ok()?
-                            .into_iter()
-                            .map(|word| new!(ReplacementQuoteWord { word })),
-                    );
+                    words.extend(self.digit_sequence().ok()?.into_iter().map(|word| {
+                        new!(ReplacementQuoteWord {
+                            word: WordLike::bare(word)
+                        })
+                    }));
                     continue;
                 }
             }
@@ -2391,15 +2485,12 @@ impl<'a> Segmenter<'a> {
                 marker = word;
                 words = Vec::new();
             } else if word.is_hesitation() {
-                // The shared raw-word exception joins Y and BU before operations.
-                self.skip_separators();
-                let bu = into_bare_word(self.next_plain_word().ok()?)?;
-                if !bu.is_cmavo(Cmavo::Bu) {
+                let data!(ValsiUnit::YLetterWord { word, .. }) =
+                    self.read_y_or_letter(word).ok()?.into_data()
+                else {
                     return None;
-                }
-                words.push(new!(ReplacementQuoteWord {
-                    word: WordLike::letter(WordLike::bare(word), bu)
-                }));
+                };
+                words.push(new!(ReplacementQuoteWord { word }));
             } else {
                 words.push(new!(ReplacementQuoteWord {
                     word: WordLike::bare(word)
@@ -2558,7 +2649,11 @@ impl<'a> Segmenter<'a> {
         if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
             let candidate_end = self.candidate_end(self.index);
             if self.is_digit_sequence_candidate(self.index, candidate_end) {
-                let words = self.digit_sequence()?;
+                let words = self
+                    .digit_sequence()?
+                    .into_iter()
+                    .map(WordLike::bare)
+                    .collect::<Vec<_>>();
                 for word in &words {
                     self.record_word_like_spans(word);
                 }
@@ -2820,7 +2915,39 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
+    /// Read BU immediately after a Y run, with the normal word separators.
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_ok_and(|bu| bu.as_ref().is_none_or(|word| word.is_cmavo(Cmavo::Bu))) || ret.is_err())]
+    #[ensures(match ret.as_ref() {
+        Ok(Some(_)) => self.index > old(self.index),
+        _ => self.index == old(self.index),
+    })]
+    fn read_bu_after_y(&mut self) -> Result<Option<Word>, MorphologyError> {
+        let after_y = self.index;
+        let warning_count = self.warnings.len();
+        let result = match self.next_raw_word() {
+            Ok(word) if word.is_cmavo(Cmavo::Bu) => return Ok(Some(word)),
+            Err(error) if error.is_interrupted() => Err(error),
+            _ => Ok(None),
+        };
+        self.index = after_y;
+        self.warnings.truncate(warning_count);
+        result
+    }
+
+    /// Join Y and BU in the raw reader, before any word operation.
+    #[requires(y.is_hesitation() && y.span().byte_len() > 0 && y.span().char_end == self.index && self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_ok_and(|unit| unit.span().char_end == self.index) || ret.is_err())]
+    fn read_y_or_letter(&mut self, y: Word) -> Result<ValsiUnit, MorphologyError> {
+        let Some(bu) = self.read_bu_after_y()? else {
+            return Ok(ValsiUnit::from_hesitation(y));
+        };
+        let span = Arc::new(self.source_span(y.span().char_start, bu.span().char_end)?);
+        let word = WordLike::letter(WordLike::bare(y), bu);
+        Ok(new!(ValsiUnit::YLetterWord { word, span }))
+    }
+
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.is_err() || self.index <= self.chars.len())]
     fn skip_magic_noise(&mut self, keep_y_before_bu: bool) -> Result<bool, MorphologyError> {
         if self.pending.is_some() {
@@ -2835,12 +2962,8 @@ impl<'a> Segmenter<'a> {
                 Ok(word) if is_y_word(&word) => {
                     self.record_word_like_spans(&word);
                     let after_y = self.index;
-                    self.skip_separators();
                     let bu_warning_count = self.warnings.len();
-                    let followed_by_bu = self
-                        .next_plain_word()
-                        .ok()
-                        .is_some_and(|next| next.cmavo() == Some(Cmavo::Bu));
+                    let followed_by_bu = self.read_bu_after_y()?.is_some();
                     self.warnings.truncate(bu_warning_count);
                     self.index = if keep_y_before_bu && followed_by_bu {
                         saved
@@ -3165,13 +3288,13 @@ impl<'a> Segmenter<'a> {
     #[requires(start <= end && end <= self.chars.len())]
     #[requires(!phonemes.is_empty())]
     #[ensures(true)]
-    fn word_with_modifiers(
+    fn build_word(
         &mut self,
         start: usize,
         end: usize,
         kind: WordKind,
         phonemes: String,
-    ) -> Result<WordLike, MorphologyError> {
+    ) -> Result<Word, MorphologyError> {
         let normalized = self.normalized_source_chars(start, end);
         if let Some(range) = crate::segment::required_breve_not_glide_source_range(&normalized) {
             return Err(self.invalid_span_with_detail(
@@ -3216,7 +3339,7 @@ impl<'a> Segmenter<'a> {
             Word::from_kind(kind, phonemes, span)
         };
         self.warn_word_morphology(start, end, kind, &normalized);
-        Ok(WordLike::bare(word))
+        Ok(word)
     }
 
     #[requires(start <= end && end <= self.chars.len())]
@@ -3266,10 +3389,10 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
-    #[ensures(true)]
-    fn digit_sequence(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
-        let mut words = Vec::new();
+    #[requires(self.peek_char().is_some_and(|value| value.is_ascii_digit()))]
+    #[ensures(ret.as_ref().is_ok_and(|words| !words.is_empty() && self.index > old(self.index)) || ret.is_err())]
+    fn digit_sequence(&mut self) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
+        let mut words = SmallVec::new();
         while self.index < self.chars.len() {
             let start = self.index;
             let value = self.chars[start].value;
@@ -3283,7 +3406,7 @@ impl<'a> Segmenter<'a> {
                         self.context(MorphologyContextKind::Cmavo, start, start + 1),
                     )
                 })?;
-                words.push(self.word_with_modifiers(
+                words.push(self.build_word(
                     start,
                     self.index,
                     WordKind::Cmavo,
@@ -3296,12 +3419,7 @@ impl<'a> Segmenter<'a> {
                     .is_some_and(|next| next.value.is_ascii_digit())
             {
                 self.index += 1;
-                words.push(self.word_with_modifiers(
-                    start,
-                    self.index,
-                    WordKind::Cmavo,
-                    "pi".to_owned(),
-                )?);
+                words.push(self.build_word(start, self.index, WordKind::Cmavo, "pi".to_owned())?);
             } else if value == ','
                 && self
                     .chars
@@ -3318,7 +3436,7 @@ impl<'a> Segmenter<'a> {
                         self.context(MorphologyContextKind::Cmavo, start, start + 2),
                     )
                 })?;
-                words.push(self.word_with_modifiers(
+                words.push(self.build_word(
                     start,
                     self.index,
                     WordKind::Cmavo,
@@ -3880,7 +3998,6 @@ mod candidate {
 pub(crate) use candidate::normalized_prefix_letter_counts;
 use candidate::{NormalizedCandidate, UnitBoundary};
 
-#[invariant(true)]
 #[invariant(::Cmavo(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SAMatchTag {

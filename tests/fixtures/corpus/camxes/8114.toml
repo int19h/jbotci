@@ -38,24 +38,24 @@ Text @[0‥24) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  ParagraphStatement @[6‥24) {
-    i: WithIndicator @[6‥10) {
+  leading_i_statements: [
+    WithIndicator @[6‥10) {
       Cmavo @[6‥7) "i",
       indicator: Cmavo @[8‥10) "xu",
     },
-    BridiWithLeadingTerms @[11‥24) {
-      leading_terms: [
-        Cmavo @[11‥13) "do",
+  ],
+  BridiWithLeadingTerms @[11‥24) {
+    leading_terms: [
+      Cmavo @[11‥13) "do",
+    ],
+    bridi_tail: TaggedSelbri @[14‥24) {
+      tense_modal: [
+        PuTimeOffsetTense @[14‥18) {
+          pu: Cmavo @[14‥16) "ba",
+          distance: Cmavo @[16‥18) "zi",
+        },
       ],
-      bridi_tail: TaggedSelbri @[14‥24) {
-        tense_modal: [
-          PuTimeOffsetTense @[14‥18) {
-            pu: Cmavo @[14‥16) "ba",
-            distance: Cmavo @[16‥18) "zi",
-          },
-        ],
-        inner_selbri: Gismu @[19‥24) "clíva",
-      },
+      inner_selbri: Gismu @[19‥24) "clíva",
     },
   },
 }"""

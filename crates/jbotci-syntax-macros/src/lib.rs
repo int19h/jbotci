@@ -820,10 +820,15 @@ impl SyntaxGrammar {
                 .expect("every generated enum has its declaration metadata");
             let doc_attrs = attrs.iter().filter(|attr| attr.path().is_ident("doc"));
             let other_attrs = attrs.iter().filter(|attr| !attr.path().is_ident("doc"));
+            // Variant arms already state the invariant. A global `true` beside
+            // them is redundant. An enum with no variants keeps the sole marker.
+            let global_invariant = variants
+                .is_empty()
+                .then(|| quote!(#[bityzba::invariant(true)]));
             let invariants = variants.iter().map(GeneratedVariantModel::invariant_attr);
             quote! {
                 #(#doc_attrs)*
-                #[bityzba::invariant(true)]
+                #global_invariant
                 #(#invariants)*
                 #(#other_attrs)*
                 #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize)]
@@ -1925,7 +1930,6 @@ impl Parse for RecursiveRule {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Chain(_) => true)]
 #[invariant(::Postfix => true)]
 #[invariant(::Rust(_) => true)]
@@ -2116,7 +2120,6 @@ struct VectorExpr {
     items: Vec<VectorItem>,
 }
 
-#[invariant(true)]
 #[invariant(::Assert => true)]
 #[invariant(::One(_) => true)]
 #[invariant(::OneOrMore(_) => true)]
@@ -2234,7 +2237,6 @@ impl VectorItem {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Alias(_) => true)]
 #[invariant(::Enum(_) => true)]
 #[invariant(::Struct(_) => true)]
@@ -9459,7 +9461,6 @@ impl Parse for Condition {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Arc(_) => true)]
 #[invariant(::Boxed(_) => true)]
 #[invariant(::Choice(_) => true)]
@@ -9978,7 +9979,6 @@ fn compact_tokens(tokens: impl ToTokens) -> String {
         .collect()
 }
 
-#[invariant(true)]
 #[invariant(::Cmavo(cmavo) => !cmavo.is_empty())]
 #[invariant(::Selmaho(selmaho) => !selmaho.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -11693,6 +11693,89 @@ mod tests {
             expanded_text.contains("ItemSyntax (token)"),
             "single-field generated struct parser should construct a newtype: {expanded_text}"
         );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[test]
+    fn generated_enum_has_variant_arms_without_a_global_true_marker() {
+        let grammar = syn::parse2::<SyntaxGrammar>(quote! {
+            tree_model {}
+            model;
+
+            /// Syntax model for item parsed by the `item` grammar rule.
+            rule "item" item -> struct {
+                /// The source-ordered `token` component retained by the `item` syntax node.
+                field token <- cmavo(Be);
+            }
+
+            /// Syntax model for choice parsed by the `choice` grammar rule.
+            rule "choice" choice -> enum {
+                /// The `item` alternative of choice.
+                item,
+            }
+        })
+        .expect("grammar parses");
+        let expanded = grammar.expand();
+        let text = expanded.to_string();
+        assert!(
+            !text.contains("compile_error"),
+            "the grammar expands: {text}"
+        );
+        let items = generated_tree_model_items(expanded);
+        let mut saw_struct = false;
+        let mut saw_enum = false;
+        for item in &items {
+            match item {
+                syn::Item::Struct(item) => {
+                    let (whole_true, variant_arm) = generated_invariant_shape(&item.attrs);
+                    assert!(
+                        whole_true && !variant_arm,
+                        "generated struct `{}` keeps the sole true marker",
+                        item.ident
+                    );
+                    saw_struct = true;
+                }
+                syn::Item::Enum(item) => {
+                    let (whole_true, variant_arm) = generated_invariant_shape(&item.attrs);
+                    assert!(
+                        !whole_true && variant_arm,
+                        "generated enum `{}` has variant arms and no global true marker",
+                        item.ident
+                    );
+                    saw_enum = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_struct, "the grammar generates a struct");
+        assert!(saw_enum, "the grammar generates an enum");
+    }
+
+    /// `true` is a whole-item marker. A token stream that contains `=>` is a variant arm.
+    #[requires(true)]
+    #[ensures(true)]
+    fn generated_invariant_shape(attrs: &[syn::Attribute]) -> (bool, bool) {
+        let mut whole_true = false;
+        let mut variant_arm = false;
+        for attr in attrs {
+            let Some(name) = attr.path().segments.last() else {
+                continue;
+            };
+            if name.ident != "invariant" && name.ident != "expensive_invariant" {
+                continue;
+            }
+            let syn::Meta::List(list) = &attr.meta else {
+                continue;
+            };
+            let text = list.tokens.to_string();
+            if text.contains("=>") {
+                variant_arm = true;
+            } else if text.trim() == "true" {
+                whole_true = true;
+            }
+        }
+        (whole_true, variant_arm)
     }
 
     #[requires(true)]

@@ -301,9 +301,7 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::ensures;
     use bityzba::requires;
-    use jbotci_morphology::{
-        MorphologyOptions, canonicalize_text, lex_single_word, normalize_lojban_input_text,
-    };
+    use jbotci_morphology::{MorphologyOptions, lex_single_word, normalize_lojban_input_text};
 
     use super::*;
 
@@ -329,7 +327,9 @@ mod tests {
             (".ma'an.", [".ma'an.", ".ma,'an.", ".ma',an."]),
             (".ma'a'an.", [".ma'a'an.", ".ma'a,'an.", ".ma'a',an."]),
         ] {
-            let expected = lex_single_word(plain, &options).unwrap().expect(plain);
+            let expected_unit = lex_single_word(plain, &options).unwrap().expect(plain);
+            let expected = expected_unit.plain_word().expect(plain);
+            let expected_phonemes = expected.canonical_phonemes();
             for latin in spellings {
                 let cyrillic = render_latin_word_surface_for_script(
                     LojbanScript::Cyrillic,
@@ -341,13 +341,16 @@ mod tests {
                     Some(plain),
                     "{latin:?} -> {cyrillic:?}"
                 );
-                let read = lex_single_word(&cyrillic, &options)
+                let read_unit = lex_single_word(&cyrillic, &options)
                     .unwrap()
                     .unwrap_or_else(|| panic!("{latin:?} renders as {cyrillic:?}"));
+                let read = read_unit
+                    .plain_word()
+                    .unwrap_or_else(|| panic!("{cyrillic:?} must be a plain word"));
                 assert_eq!(read.kind(), expected.kind(), "{latin:?} -> {cyrillic:?}");
                 assert_eq!(
-                    canonicalize_text(read.phonemes().as_str()),
-                    canonicalize_text(expected.phonemes().as_str()),
+                    read.canonical_phonemes(),
+                    expected_phonemes,
                     "{latin:?} -> {cyrillic:?}"
                 );
             }

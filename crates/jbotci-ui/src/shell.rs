@@ -1579,7 +1579,6 @@ pub(super) fn render_topbar_nav_carousel_probe(
     }
 }
 
-#[requires(true)]
 #[requires(!slot_class.is_empty())]
 #[ensures(!ret.is_empty())]
 pub(super) fn topbar_carousel_link_class(

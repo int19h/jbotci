@@ -35,14 +35,16 @@ Text @[0‥14) {
   leading_free_modifiers: [
     Cmavo @[0‥3) "coĭ",
   ],
-  ParagraphStatement @[5‥14) {
-    i: Cmavo @[5‥6) "i",
-    free_modifiers: [
-      CoiVocativeMarkerWords @[7‥14) {
-        first_coi: Cmavo @[7‥11) "re'i",
-        first_nai: Cmavo @[11‥14) "naĭ",
-      },
-    ],
-  },
+  leading_i_statements: [
+    LeadingIStatement @[5‥14) {
+      i: Cmavo @[5‥6) "i",
+      free_modifiers: [
+        CoiVocativeMarkerWords @[7‥14) {
+          first_coi: Cmavo @[7‥11) "re'i",
+          first_nai: Cmavo @[11‥14) "naĭ",
+        },
+      ],
+    },
+  ],
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}}}}}}}],"leading_i_statements":[{"i":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i","span":[5,6]}}}},"free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"re'i","span":[7,11]}}}},"first_nai":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"naĭ","span":[11,14]}}}}}}}}]}]}"""

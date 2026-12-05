@@ -37,27 +37,27 @@ Text @[0‥26) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  ParagraphStatement @[6‥26) {
-    i: WithIndicator @[6‥11) {
+  leading_i_statements: [
+    WithIndicator @[6‥11) {
       Cmavo @[6‥7) "i",
       indicator: Cmavo @[9‥11) "aĭ",
     },
-    SelbriSimpleBridiTail @[12‥26) {
-      selbri: TanruSelbri @[12‥23) {
-        first_selbri: Gismu @[12‥17) "dráta",
-        additional_selbri: [
-          Gismu @[18‥23) "cúsku",
-        ],
-      },
-      terms: [
-        TaggedSumtiTerm @[24‥26) {
-          tense_modal: [
-            Cmavo @[24‥26) "ca",
-          ],
-          sumti: TaggedElidedSumti {},
-        },
+  ],
+  SelbriSimpleBridiTail @[12‥26) {
+    selbri: TanruSelbri @[12‥23) {
+      first_selbri: Gismu @[12‥17) "dráta",
+      additional_selbri: [
+        Gismu @[18‥23) "cúsku",
       ],
     },
+    terms: [
+      TaggedSumtiTerm @[24‥26) {
+        tense_modal: [
+          Cmavo @[24‥26) "ca",
+        ],
+        sumti: TaggedElidedSumti {},
+      },
+    ],
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je'e\",\"span\":[0,4]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[6,7]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"aĭ\",\"span\":[9,11]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"dráta\",\"span\":[12,17]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cúsku\",\"span\":[18,23]}}}}}}}}}}}}]}}}},\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ca\",\"span\":[24,26]}}}}}]}}}}}}}}},\"sumti\":{}}}]}}}}}}}}}}}}}}"

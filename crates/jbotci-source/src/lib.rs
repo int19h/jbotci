@@ -182,7 +182,6 @@ pub struct Spanned<T> {
     pub value: T,
 }
 
-#[invariant(true)]
 #[invariant(::ByteRangeInverted => true, "error payloads preserve supplied byte endpoints without independently constraining them")]
 #[invariant(::CharRangeInverted => true, "error payloads preserve supplied character endpoints without independently constraining them")]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
