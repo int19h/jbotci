@@ -1034,17 +1034,17 @@ pub(super) fn render_vlacku_card(
 }
 
 mod headword_trigger {
-    use bityzba::{ensures, invariant, requires};
+    use bityzba::{invariant, requires};
 
-    use super::DictionaryTooltipCard;
+    use super::{DictionaryTooltipCard, WebRoute, jbotci_route_from_href};
 
     /// How the control that opened a card relates to the top headword.
     ///
     /// The flag is private. Rust gives every enum variant the enum's visibility,
     /// so a visible enum lets a caller claim a link to the headword with no
-    /// check. `for_link` sets the flag only when `trigger_href` is this card's
-    /// own word page. The headword then stays plain. Every other control uses
-    /// `not_link_to_headword`, and the headword is a link.
+    /// check. `for_link` sets the flag only when the router reads `trigger_href`
+    /// as this card's own word page. The headword then stays plain. Every other
+    /// control uses `not_link_to_headword`, and the headword is a link.
     #[invariant(true)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct TooltipHeadwordTrigger {
@@ -1052,15 +1052,21 @@ mod headword_trigger {
     }
 
     impl TooltipHeadwordTrigger {
-        /// A link to this card's word page when `trigger_href` is that page.
+        /// A link to this card's word page when the router reads `trigger_href` as that page.
         #[requires(true)]
-        #[ensures(
+        #[ensures(true)]
+        #[expensive_ensures(
             ret.link_to_headword
-                == jbotci_web_core::href_is_unfiltered_vlacku_word_page(trigger_href, &card.word)
+                == trigger_opens_unfiltered_word_page(base_path, trigger_href, &card.word)
         )]
-        pub(crate) fn for_link(trigger_href: &str, card: &DictionaryTooltipCard) -> Self {
+        pub(crate) fn for_link(
+            base_path: &str,
+            trigger_href: &str,
+            card: &DictionaryTooltipCard,
+        ) -> Self {
             Self {
-                link_to_headword: jbotci_web_core::href_is_unfiltered_vlacku_word_page(
+                link_to_headword: trigger_opens_unfiltered_word_page(
+                    base_path,
                     trigger_href,
                     &card.word,
                 ),
@@ -1082,6 +1088,30 @@ mod headword_trigger {
         pub(crate) fn is_link_to_headword(&self) -> bool {
             self.link_to_headword
         }
+    }
+
+    /// The router reads `trigger_href` as the unfiltered word page of `word`.
+    #[requires(true)]
+    #[ensures(true)]
+    #[expensive_ensures(ret == {
+        jbotci_route_from_href(base_path, trigger_href).is_some_and(|route| {
+            match &route.web_route {
+                WebRoute::Vlacku(state) => {
+                    jbotci_web_core::vlacku_state_is_unfiltered_word_page(state, word)
+                }
+                _ => false,
+            }
+        })
+    })]
+    fn trigger_opens_unfiltered_word_page(base_path: &str, trigger_href: &str, word: &str) -> bool {
+        jbotci_route_from_href(base_path, trigger_href).is_some_and(|route| {
+            match &route.web_route {
+                WebRoute::Vlacku(state) => {
+                    jbotci_web_core::vlacku_state_is_unfiltered_word_page(state, word)
+                }
+                _ => false,
+            }
+        })
     }
 }
 
@@ -1805,7 +1835,7 @@ pub(super) fn render_vlacku_word_action(
         }
     } else {
         if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(href, card);
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     { render_text_route_link_with_page_find(&static_class_name, href, base_path, display_word, page_find) }
@@ -2175,7 +2205,7 @@ pub(super) fn render_vlacku_inline_word_ref(
         }
     } else {
         if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(&resolved_href, card);
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, &resolved_href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     { render_text_route_link_with_page_find("dictionary-word-link", &resolved_href, base_path, &display_label, page_find) }

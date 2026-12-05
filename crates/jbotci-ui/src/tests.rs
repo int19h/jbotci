@@ -1548,7 +1548,7 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
             let script = consume_context::<GentufaScript>();
             render_dictionary_tooltip_card(
                 &card,
-                TooltipHeadwordTrigger::for_link(&card.href, &card),
+                TooltipHeadwordTrigger::for_link("", &card.href, &card),
                 "",
                 script,
                 "rich-dictionary-tooltip",

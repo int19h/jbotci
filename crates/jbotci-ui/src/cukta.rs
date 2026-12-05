@@ -2225,7 +2225,7 @@ pub(super) fn render_cll_link_with_child(
     let tooltip = cll_dictionary_tooltip_for_link(base_path, kind, target);
     let trigger = tooltip
         .as_ref()
-        .map(|card| TooltipHeadwordTrigger::for_link(&href, card))
+        .map(|card| TooltipHeadwordTrigger::for_link(base_path, &href, card))
         .unwrap_or_else(TooltipHeadwordTrigger::not_link_to_headword);
     let route = jbotci_route_from_href(base_path, &href).map(|route| {
         let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
@@ -2674,7 +2674,7 @@ pub(super) fn render_cll_ebnf_elidable(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(&href, card);
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {
@@ -2783,7 +2783,7 @@ pub(super) fn render_cll_ebnf_link(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
-            let trigger = TooltipHeadwordTrigger::for_link(&href, card);
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {

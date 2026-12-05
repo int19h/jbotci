@@ -719,7 +719,7 @@ pub(super) fn render_bracket_fragment(
                 let base_path = router_base_path();
                 let route = jbotci_route_from_href(&base_path, href);
                 if let Some(card) = tooltip {
-                    let trigger = TooltipHeadwordTrigger::for_link(href, &card);
+                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, href, &card);
                     rsx! {
                         span {
                             class: "bracket-fragment bracket-word dictionary-tooltip-host",
@@ -1277,7 +1277,7 @@ pub(super) fn render_block(
             if let Some(card) = &block.tooltip {
                 {
                     let base_path = router_base_path();
-                    let trigger = TooltipHeadwordTrigger::for_link(&card.href, card);
+                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, &card.href, card);
                     rsx! {
                         span { class: "block-label",
                             span { class: "block-label-tooltip dictionary-tooltip-host",
