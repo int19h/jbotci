@@ -165,10 +165,10 @@ struct PageFindTextEntry {
 }
 
 #[invariant(!self.query.is_empty() || self.matches.is_empty())]
-#[invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
-#[invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
-#[invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
-#[invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
+#[expensive_invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
+#[expensive_invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
+#[expensive_invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
+#[expensive_invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindIndex {
     query: String,
@@ -269,7 +269,7 @@ impl PageFindContext {
 }
 
 #[requires(true)]
-#[ensures(ret.query == query)]
+#[expensive_ensures(ret.query == query)]
 fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFindIndex {
     let signature = page_find_result_signature(query, entries);
     let mut matches = Vec::<PageFindMatch>::new();
@@ -296,13 +296,13 @@ fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFind
 }
 
 #[requires(!run.is_empty())]
-#[requires(run.iter().all(|entry| !matches_by_key.contains_key(&entry.key)))]
-#[bityzba::expensive_requires(run.iter().map(|entry| entry.key).collect::<std::collections::BTreeSet<_>>().len() == run.len())]
+#[expensive_requires(run.iter().all(|entry| !matches_by_key.contains_key(&entry.key)))]
+#[expensive_requires(run.iter().map(|entry| entry.key).collect::<std::collections::BTreeSet<_>>().len() == run.len())]
 #[ensures(matches.len() >= old(matches.len()))]
-#[ensures(matches.iter().enumerate().skip(old(matches.len())).all(|(index, hit)| {
+#[expensive_ensures(matches.iter().enumerate().skip(old(matches.len())).all(|(index, hit)| {
     hit.index == index && matches_by_key.get(&hit.key).is_some_and(|pieces| pieces.contains(hit))
 }))]
-#[ensures(run.iter().filter_map(|entry| matches_by_key.get(&entry.key)).all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
+#[expensive_ensures(run.iter().filter_map(|entry| matches_by_key.get(&entry.key)).all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
 fn index_page_find_run(
     run: &[PageFindTextEntry],
     query: &str,
@@ -412,13 +412,13 @@ fn page_find_result_signature(query: &str, entries: &[PageFindTextEntry]) -> u64
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
+#[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
 fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
     page_find_match_ranges_where(text, query, |_| true)
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
+#[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
 fn page_find_match_ranges_where(
     text: &str,
     query: &str,
@@ -592,7 +592,7 @@ fn page_find_pieces_do_not_overlap(matches: &[PageFindMatch]) -> bool {
         .all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)
 }
 
-#[requires(page_find_pieces_do_not_overlap(matches))]
+#[expensive_requires(page_find_pieces_do_not_overlap(matches))]
 #[ensures(true)]
 fn page_find_render_pieces(text: &str, matches: &[PageFindMatch]) -> Vec<PageFindRenderPiece> {
     if text.is_empty() {

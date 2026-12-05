@@ -61,7 +61,10 @@ use jbotci_web_core::{
 use jbotci_web_core::build_page_head;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, invariant, new, requires, try_new};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires, try_new,
+};
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 use serde::{Deserialize, Serialize};
 

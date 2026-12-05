@@ -1283,7 +1283,6 @@ pub enum CllInline {
     },
 }
 
-#[invariant(true)]
 #[invariant(::ForeignPhrase { .. } => true)]
 #[invariant(::Phrase { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
