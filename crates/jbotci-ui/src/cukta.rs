@@ -1947,11 +1947,9 @@ pub(super) fn render_cll_inline(
             language,
             inlines,
         } => {
-            let class_name = cll_language_span_class(*kind);
-            let child_context = lojban_context
-                || *kind == CllLanguageSpanKind::JboPhrase
-                || *kind == CllLanguageSpanKind::MarkedValsi
-                || cll_language_is_lojban(language.as_deref());
+            let class_name = cll_language_span_classes(*kind);
+            let child_context =
+                cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
             rsx! {
                 span { class: "{class_name}", lang: language.clone().unwrap_or_default(),
                     for child in inlines.iter() {
@@ -2020,9 +2018,22 @@ pub(super) fn render_cll_inline(
                 }
             }
         }
-        CllInline::InlineMath { markup, .. } => rsx! {
-            span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
-        },
+        CllInline::InlineMath { text, markup, .. } => {
+            let math = rsx! {
+                span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
+            };
+            if text.is_empty() {
+                return math;
+            }
+            let key = page_find.text_key(text);
+            page_find
+                .matches_for_key(key)
+                .iter()
+                .rev()
+                .fold(math, |child, hit| {
+                    render_page_find_mark(page_find, hit.index, child)
+                })
+        }
         CllInline::Anchor { id } => rsx! { span { id: "{id}" } },
     }
 }
@@ -2212,7 +2223,7 @@ pub(super) fn render_cll_interlinear(
 /// wraps the word and the brackets stay outside it.
 #[requires(true)]
 #[ensures(true)]
-fn render_cll_link_with_child(
+pub(super) fn render_cll_link_with_child(
     target: &str,
     kind: CllLinkKind,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
@@ -2223,6 +2234,10 @@ fn render_cll_link_with_child(
     let href = cll_spa_inline_href(base_path, kind, target);
     let class_name = format!("spa-cll-link {}", cll_link_kind_class(kind));
     let tooltip = cll_dictionary_tooltip_for_link(base_path, kind, target);
+    let trigger = tooltip
+        .as_ref()
+        .map(|card| TooltipHeadwordTrigger::for_link(base_path, &href, card))
+        .unwrap_or_else(TooltipHeadwordTrigger::not_link_to_headword);
     let route = jbotci_route_from_href(base_path, &href).map(|route| {
         let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
         let click_route = route.clone();
@@ -2244,7 +2259,7 @@ fn render_cll_link_with_child(
                     },
                     {child}
                 }
-                { render_dictionary_tooltip(&card, false, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, script) }
             }
         },
         (Some(card), None) => rsx! {
@@ -2254,7 +2269,7 @@ fn render_cll_link_with_child(
                     href: "{href}",
                     {child}
                 }
-                { render_dictionary_tooltip(&card, false, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, script) }
             }
         },
         (None, Some((route, click_route, pending_scroll))) => rsx! {
@@ -2670,6 +2685,7 @@ pub(super) fn render_cll_ebnf_elidable(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {
@@ -2703,7 +2719,7 @@ pub(super) fn render_cll_ebnf_elidable(
                             }
                         }
                     }
-                    { render_dictionary_tooltip(card, false, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {
@@ -2778,6 +2794,7 @@ pub(super) fn render_cll_ebnf_link(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(base_path, &href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {
@@ -2797,7 +2814,7 @@ pub(super) fn render_cll_ebnf_link(
                     } else {
                         a { class: "{class_name}", href: "{href}", { render_page_find_text(page_find, body) } }
                     }
-                    { render_dictionary_tooltip(card, false, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {
@@ -2914,12 +2931,21 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn cll_language_span_class(kind: CllLanguageSpanKind) -> &'static str {
-    match kind {
-        CllLanguageSpanKind::ForeignPhrase => "spa-cll-foreignphrase",
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => "spa-cll-jbophrase",
-    }
+#[ensures(kind.role() == Some(CllPhraseRole::Zbalermorna) -> !ret)]
+pub(super) fn cll_span_uses_lojban_script(
+    kind: CllLanguageSpanKind,
+    language: Option<&str>,
+    lojban_context: bool,
+) -> bool {
+    // A Zbalermorna example keeps its script when the reader changes the
+    // script used for ordinary Lojban text.
+    kind.role() != Some(CllPhraseRole::Zbalermorna)
+        && (lojban_context
+            || matches!(
+                kind,
+                CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi
+            )
+            || cll_language_is_lojban(language))
 }
 
 #[requires(true)]
@@ -3003,6 +3029,8 @@ pub(super) fn cll_ebnf_href(base_path: &str, href: &str) -> String {
     let prefix = base_path.trim_end_matches('/');
     if let Some(target) = href.strip_prefix("../vlacku/") {
         format!("{prefix}/vlacku/{target}")
+    } else if let Some(query) = href.strip_prefix("../vlacku?") {
+        format!("{prefix}/vlacku?{query}")
     } else if let Some(section) = href.strip_prefix("section/") {
         format!("{prefix}/cukta/section/{section}")
     } else {

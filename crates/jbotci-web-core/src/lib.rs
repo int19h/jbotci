@@ -5539,6 +5539,41 @@ pub fn parse_vlacku_web_route(path: &str, query: &str) -> VlackuWebState {
     state
 }
 
+/// Whether `state` is the unfiltered word page of `word`.
+///
+/// The page is word mode, with the default result count, no word-type filter,
+/// and the default vote filter. A pattern query is a search, as in
+/// `cards_for_valsi`. When `LookupKey::from_typed` gives the stored key of
+/// `word`, an exact query matches. A query that the typed rule rejects
+/// matches only the same written word.
+#[requires(true)]
+#[ensures(!ret || (
+    state.mode == VlackuWebMode::Word
+        && state.count == VLACKU_WEB_DEFAULT_COUNT
+        && state.word_types.is_empty()
+        && state.min_votes == VlackuVoteFilter::default()
+        && !state.query.is_empty()
+))]
+#[expensive_ensures(!ret || !state.query.trim().is_empty())]
+#[expensive_ensures(!ret || !jbotci_search::vlacku::vlacku_exact_query_is_pattern(state.query.trim()))]
+pub fn vlacku_state_is_unfiltered_word_page(state: &VlackuWebState, word: &str) -> bool {
+    if state.mode != VlackuWebMode::Word
+        || state.count != VLACKU_WEB_DEFAULT_COUNT
+        || !state.word_types.is_empty()
+        || state.min_votes != VlackuVoteFilter::default()
+    {
+        return false;
+    }
+    let query = state.query.trim();
+    if query.is_empty() || jbotci_search::vlacku::vlacku_exact_query_is_pattern(query) {
+        return false;
+    }
+    match jbotci_dictionary::LookupKey::from_typed(query) {
+        Ok(query_key) => query_key == jbotci_dictionary::LookupKey::from_stored(word),
+        Err(_) => query == word.trim(),
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn is_gimfihi_route_logical(logical: &str) -> bool {
@@ -10238,6 +10273,30 @@ mod tests {
         assert_eq!(percent_decode("zoĭ%"), "zoĭ%");
         assert_eq!(percent_decode("zoĭ%2G"), "zoĭ%2G");
         assert_eq!(percent_decode("coi+rodo"), "coi rodo");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unfiltered_word_page_uses_the_typed_lookup_key() {
+        let page = |path: &str, query: &str, word: &str| {
+            vlacku_state_is_unfiltered_word_page(&parse_vlacku_web_route(path, query), word)
+        };
+        assert!(page("/vlacku/ie", "", "ie"));
+        assert!(page("/vlacku/.ie", "", "ie"));
+        assert!(page("/vlacku/a'a", "", "a'a"));
+        assert!(page("/vlacku/a%27a", "", "a'a"));
+        assert!(page("/vlacku", "q=klama", "klama"));
+        assert!(page("/vlacku/%20klama", "", "klama"));
+        assert!(!page("/vlacku", "q=klama*", "klama"));
+        assert!(!page("/vlacku", "q=/klama", "klama"));
+        assert!(!page("/vlacku/kla%2Fma", "", "klama"));
+        assert!(!page("/vlacku", "mode=rafsi&q=zma", "zmadu"));
+        assert!(!page("/vlacku/ma'uci'i", "", "ma'u"));
+        assert!(!page("/vlacku/klama", "wordType=gismu", "klama"));
+        assert!(!page("/vlacku/klama", "count=5", "klama"));
+        assert!(!page("/vlacku/klama", "minVotes=any", "klama"));
+        assert!(!page("/vlacku", "", "klama"));
     }
 
     #[test]

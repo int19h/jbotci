@@ -1272,6 +1272,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
     (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::ForeignPhrase",
+        "The optional role is already a typed CLL phrase role.",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::Phrase",
+        "The required field already enforces the presence of a typed CLL phrase role.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllRenderTarget::Html",
         "the HTML target carries one link mode, and every value of that mode is valid",
     ),
@@ -2930,6 +2938,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/tests.rs:CompositionFindRoute::CompositionFindPage",
         "the composition page-find test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",
+        "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:CardLinkRoute::CardLinkPage",
+        "the card-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:CopyBlockRoute::CopyBlockPage",
+        "the dictionary copy DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:NoteLinkRoute::NoteLinkPage",
+        "the note-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:TooltipCardsRoute::TooltipCardsPage",
+        "the tooltip DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
         "crates/jbotci-ui/src/diagnostics.rs:ActiveDiagnosticTarget::Context",

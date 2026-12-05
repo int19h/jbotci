@@ -1564,10 +1564,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "lookup execution owns card, diagnostic, and worst-outcome aggregation semantics",
     ),
     (
-        "crates/jbotci-search/src/vlacku.rs:WordClassification",
-        "word classifications are produced from morphology segmentation of a single word-like token",
-    ),
-    (
         "crates/jbotci-semantics/src/generated_term_view.rs:GeneratedBoundSumtiTailRef",
         "borrowed BO-tail view delegates validity to the invariant-bearing sourced tail it was built from",
     ),
@@ -2634,6 +2630,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/tests.rs:VlackuHistoryTestRoute",
         "test route wraps one validated JbotciRoute and changes only the page that the test renders",
+    ),
+    (
+        "crates/jbotci-ui/src/vlacku.rs:TooltipHeadwordTrigger",
+        "both values of the private flag are valid. for_link and not_link_to_headword are the only constructors, and for_link sets the flag from the trigger target",
     ),
     (
         "crates/jbotci-ui/src/vlacku.rs:VlackuControlsState",
