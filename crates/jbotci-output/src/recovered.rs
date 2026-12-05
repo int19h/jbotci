@@ -2987,10 +2987,14 @@ mod tests {
             large_lines - 1
         );
 
-        // Count characters the line-break scan visits.
+        // This count guards line-break scans in function bodies on the render path.
+        // It catches a body scan that grows with the remaining text.
+        // It cannot see a scan inside a contract predicate.
+        // The contract-layer rule covers that case.
         // Four times the lines is about four times the visits.
-        // The ceiling is ten times. A scan that restarts over earlier
-        // characters is about sixteen times and trips the ceiling early.
+        // The ceiling is ten times.
+        // A scan of the whole remaining text is about sixteen times.
+        // That scan trips the ceiling early.
         // The floor is two times, so a counter that does not move fails.
         let _ = crate::styled::take_line_break_char_visits();
         let measured_small = render(&small_tree, &small_source);
