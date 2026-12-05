@@ -1033,22 +1033,64 @@ pub(super) fn render_vlacku_card(
     }
 }
 
-/// The control that opened a dictionary card.
-///
-/// `LinkToHeadword` means that control is already a link to the top headword.
-/// Only that headword stays plain. Decomposition chips stay links.
-/// A component card is a different word, so its headword stays a link.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TooltipHeadwordTrigger {
-    LinkToHeadword,
-    NotALink,
+mod headword_trigger {
+    use bityzba::{ensures, invariant, requires};
+
+    use super::DictionaryTooltipCard;
+
+    /// How the control that opened a card relates to the top headword.
+    ///
+    /// The flag is private. Rust gives every enum variant the enum's visibility,
+    /// so a visible enum lets a caller claim a link to the headword with no
+    /// check. `for_link` sets the flag only when `trigger_href` is this card's
+    /// own word page. The headword then stays plain. Every other control uses
+    /// `not_link_to_headword`, and the headword is a link.
+    #[invariant(true)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct TooltipHeadwordTrigger {
+        link_to_headword: bool,
+    }
+
+    impl TooltipHeadwordTrigger {
+        /// A link to this card's word page when `trigger_href` is that page.
+        #[requires(true)]
+        #[ensures(
+            ret.link_to_headword
+                == jbotci_web_core::href_is_unfiltered_vlacku_word_page(trigger_href, &card.word)
+        )]
+        pub(crate) fn for_link(trigger_href: &str, card: &DictionaryTooltipCard) -> Self {
+            Self {
+                link_to_headword: jbotci_web_core::href_is_unfiltered_vlacku_word_page(
+                    trigger_href,
+                    &card.word,
+                ),
+            }
+        }
+
+        /// The control does not open this card's word page.
+        #[requires(true)]
+        #[ensures(!ret.link_to_headword)]
+        pub(crate) fn not_link_to_headword() -> Self {
+            Self {
+                link_to_headword: false,
+            }
+        }
+
+        /// True when the control opens this card's own word page.
+        #[requires(true)]
+        #[ensures(ret == self.link_to_headword)]
+        pub(crate) fn is_link_to_headword(&self) -> bool {
+            self.link_to_headword
+        }
+    }
 }
+
+pub(super) use headword_trigger::TooltipHeadwordTrigger;
 
 /// Render one dictionary hover card.
 ///
 /// `trigger` applies only to the top headword.
-/// Decomposition chips and component headwords are links for both variants.
+/// Decomposition chips and component headwords are links for either value.
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_dictionary_tooltip(
@@ -1057,11 +1099,10 @@ pub(super) fn render_dictionary_tooltip(
     base_path: &str,
     script: GentufaScript,
 ) -> Element {
-    let plain_top_headword = trigger == TooltipHeadwordTrigger::LinkToHeadword;
     if card.components.is_empty() {
         return render_dictionary_tooltip_card(
             card,
-            plain_top_headword,
+            trigger,
             base_path,
             script,
             "rich-dictionary-tooltip",
@@ -1069,9 +1110,9 @@ pub(super) fn render_dictionary_tooltip(
     }
     rsx! {
         span { class: "rich-dictionary-tooltip dictionary-tooltip-stack", role: "tooltip",
-            { render_dictionary_tooltip_card(card, plain_top_headword, base_path, script, "tooltip-stack-card") }
+            { render_dictionary_tooltip_card(card, trigger, base_path, script, "tooltip-stack-card") }
             for component in &card.components {
-                { render_dictionary_tooltip_card(&component.card, false, base_path, script, "tooltip-stack-card") }
+                { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script, "tooltip-stack-card") }
             }
         }
     }
@@ -1079,17 +1120,18 @@ pub(super) fn render_dictionary_tooltip(
 
 /// Render one card in a hover stack.
 ///
-/// `plain_headword` is true only for the top card whose trigger already links that word.
+/// The top headword stays plain only when `trigger` is a link to this card's word page.
 /// Decomposition chips are always links. A chip keeps its border and shows the rafsi and the source word.
 #[requires(!class_name.is_empty())]
 #[ensures(true)]
 pub(super) fn render_dictionary_tooltip_card(
     card: &DictionaryTooltipCard,
-    plain_headword: bool,
+    trigger: TooltipHeadwordTrigger,
     base_path: &str,
     script: GentufaScript,
     class_name: &str,
 ) -> Element {
+    let plain_headword = trigger.is_link_to_headword();
     let display_word =
         display_lojban_text_if(script, &card.display_word, !card.invalid_lojban_word);
     rsx! {
@@ -1164,7 +1206,7 @@ pub(super) fn render_reference_tooltip(
             if let Some(card) = &tooltip.card {
                 { render_reference_dictionary_card(card, tooltip, base_path, script) }
                 for component in &card.components {
-                    { render_dictionary_tooltip_card(&component.card, false, base_path, script, "rich-dictionary-tooltip reference-component-card") }
+                    { render_dictionary_tooltip_card(&component.card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script, "rich-dictionary-tooltip reference-component-card") }
                 }
             } else if let Some(word) = &tooltip.missing_word {
                 {
@@ -1752,7 +1794,7 @@ pub(super) fn render_vlacku_word_action(
                     onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), entry_index),
                     { render_page_find_text(page_find, display_word) }
                 }
-                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::NotALink, base_path, script) }
+                { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script) }
             }
         }
     } else if pane_open {
@@ -1763,10 +1805,11 @@ pub(super) fn render_vlacku_word_action(
         }
     } else {
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     { render_text_route_link_with_page_find(&static_class_name, href, base_path, display_word, page_find) }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {
@@ -2110,7 +2153,7 @@ pub(super) fn render_vlacku_inline_word_ref(
                         onclick: move |_| add_vlacku_jvozba_word(&mut jvozba_pane, word_value.clone(), None),
                         { render_page_find_text(page_find, &display_label) }
                     }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::NotALink, base_path, script) }
+                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::not_link_to_headword(), base_path, script) }
                 }
             }
         } else {
@@ -2132,10 +2175,11 @@ pub(super) fn render_vlacku_inline_word_ref(
         }
     } else {
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(&resolved_href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     { render_text_route_link_with_page_find("dictionary-word-link", &resolved_href, base_path, &display_label, page_find) }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {

@@ -1546,7 +1546,13 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
         let mut dom = VirtualDom::new(|| {
             let card = consume_context::<DictionaryTooltipCard>();
             let script = consume_context::<GentufaScript>();
-            render_dictionary_tooltip_card(&card, true, "", script, "rich-dictionary-tooltip")
+            render_dictionary_tooltip_card(
+                &card,
+                TooltipHeadwordTrigger::for_link(&card.href, &card),
+                "",
+                script,
+                "rich-dictionary-tooltip",
+            )
         })
         .with_root_context(card.clone())
         .with_root_context(script);
@@ -3524,6 +3530,18 @@ fn cukta_ebnf_section_links_use_v1_routes() {
 
     assert_eq!(href, "/jbotci/cukta/section/section-index#BAI");
     assert_eq!(cukta_anchor_from_href(&href), Some("BAI".to_owned()));
+    assert_eq!(
+        cll_ebnf_href("/jbotci", "../vlacku/klama"),
+        "/jbotci/vlacku/klama"
+    );
+    assert_eq!(
+        cll_ebnf_href("/jbotci", "../vlacku?mode=rafsi&q=kla"),
+        "/jbotci/vlacku?mode=rafsi&q=kla"
+    );
+    assert_eq!(
+        cll_ebnf_href("", "../vlacku?mode=rafsi&q=zma"),
+        "/vlacku?mode=rafsi&q=zma"
+    );
 }
 
 #[test]

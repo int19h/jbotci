@@ -2212,7 +2212,7 @@ pub(super) fn render_cll_interlinear(
 /// wraps the word and the brackets stay outside it.
 #[requires(true)]
 #[ensures(true)]
-fn render_cll_link_with_child(
+pub(super) fn render_cll_link_with_child(
     target: &str,
     kind: CllLinkKind,
     pending_cukta_scroll: Signal<Option<CuktaPendingScroll>>,
@@ -2223,6 +2223,10 @@ fn render_cll_link_with_child(
     let href = cll_spa_inline_href(base_path, kind, target);
     let class_name = format!("spa-cll-link {}", cll_link_kind_class(kind));
     let tooltip = cll_dictionary_tooltip_for_link(base_path, kind, target);
+    let trigger = tooltip
+        .as_ref()
+        .map(|card| TooltipHeadwordTrigger::for_link(&href, card))
+        .unwrap_or_else(TooltipHeadwordTrigger::not_link_to_headword);
     let route = jbotci_route_from_href(base_path, &href).map(|route| {
         let pending_scroll = cukta_pending_scroll_for_explicit_route_link(base_path, &route);
         let click_route = route.clone();
@@ -2244,7 +2248,7 @@ fn render_cll_link_with_child(
                     },
                     {child}
                 }
-                { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, script) }
             }
         },
         (Some(card), None) => rsx! {
@@ -2254,7 +2258,7 @@ fn render_cll_link_with_child(
                     href: "{href}",
                     {child}
                 }
-                { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                { render_dictionary_tooltip(&card, trigger, base_path, script) }
             }
         },
         (None, Some((route, click_route, pending_scroll))) => rsx! {
@@ -2670,6 +2674,7 @@ pub(super) fn render_cll_ebnf_elidable(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(&href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {
@@ -2703,7 +2708,7 @@ pub(super) fn render_cll_ebnf_elidable(
                             }
                         }
                     }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {
@@ -2778,6 +2783,7 @@ pub(super) fn render_cll_ebnf_link(
             (route, click_route, pending_scroll)
         });
         if let Some(card) = &tooltip {
+            let trigger = TooltipHeadwordTrigger::for_link(&href, card);
             rsx! {
                 span { class: "dictionary-tooltip-host",
                     if let Some((route, click_route, pending_scroll)) = route {
@@ -2797,7 +2803,7 @@ pub(super) fn render_cll_ebnf_link(
                     } else {
                         a { class: "{class_name}", href: "{href}", { render_page_find_text(page_find, body) } }
                     }
-                    { render_dictionary_tooltip(card, TooltipHeadwordTrigger::LinkToHeadword, base_path, script) }
+                    { render_dictionary_tooltip(card, trigger, base_path, script) }
                 }
             }
         } else {
@@ -3003,6 +3009,8 @@ pub(super) fn cll_ebnf_href(base_path: &str, href: &str) -> String {
     let prefix = base_path.trim_end_matches('/');
     if let Some(target) = href.strip_prefix("../vlacku/") {
         format!("{prefix}/vlacku/{target}")
+    } else if let Some(query) = href.strip_prefix("../vlacku?") {
+        format!("{prefix}/vlacku?{query}")
     } else if let Some(section) = href.strip_prefix("section/") {
         format!("{prefix}/cukta/section/{section}")
     } else {

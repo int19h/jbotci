@@ -5559,6 +5559,63 @@ pub fn parse_vlacku_web_route(path: &str, query: &str) -> VlackuWebState {
     state
 }
 
+/// Whether `href` is the unfiltered word page for `word`.
+///
+/// The page is word mode, with the default result count, no word-type filter,
+/// and the default vote filter. The query and `word` share a dictionary key,
+/// so `.ie` and `ie` are one word. A rafsi search is not this page.
+#[requires(true)]
+#[ensures(true)]
+pub fn href_is_unfiltered_vlacku_word_page(href: &str, word: &str) -> bool {
+    let Some(query) = unfiltered_vlacku_word_query(href) else {
+        return false;
+    };
+    let query_key = jbotci_dictionary::normalize_lookup_query(&query);
+    let word_key = jbotci_dictionary::normalize_lookup_query(word);
+    !query_key.is_empty() && query_key == word_key
+}
+
+/// The word query of an unfiltered word page, when `href` is one.
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|query| !query.is_empty()))]
+fn unfiltered_vlacku_word_query(href: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') || trimmed.starts_with("//") {
+        return None;
+    }
+    let without_hash = trimmed
+        .split_once('#')
+        .map(|(path, _)| path)
+        .unwrap_or(trimmed);
+    let (path, query) = without_hash.split_once('?').unwrap_or((without_hash, ""));
+    let route_path = vlacku_route_path(path)?;
+    let state = parse_vlacku_web_route(route_path, query);
+    if state.mode != VlackuWebMode::Word
+        || state.count != VLACKU_WEB_DEFAULT_COUNT
+        || !state.word_types.is_empty()
+        || state.min_votes != VlackuVoteFilter::default()
+        || state.query.is_empty()
+    {
+        return None;
+    }
+    Some(state.query)
+}
+
+/// The `/vlacku` path inside an app href, including a base prefix.
+#[requires(true)]
+#[ensures(ret.is_none_or(|path| path.starts_with("/vlacku")))]
+fn vlacku_route_path(path: &str) -> Option<&str> {
+    let mut rest = path;
+    while let Some(index) = rest.find("/vlacku") {
+        let after = &rest[index + "/vlacku".len()..];
+        if after.is_empty() || after.starts_with('/') {
+            return Some(&rest[index..]);
+        }
+        rest = after;
+    }
+    None
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn is_gimfihi_route_logical(logical: &str) -> bool {
@@ -10258,6 +10315,49 @@ mod tests {
         assert_eq!(percent_decode("zoĭ%"), "zoĭ%");
         assert_eq!(percent_decode("zoĭ%2G"), "zoĭ%2G");
         assert_eq!(percent_decode("coi+rodo"), "coi rodo");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn unfiltered_word_page_uses_the_dictionary_key() {
+        assert!(href_is_unfiltered_vlacku_word_page("/vlacku/ie", "ie"));
+        assert!(href_is_unfiltered_vlacku_word_page("/vlacku/.ie", "ie"));
+        assert!(href_is_unfiltered_vlacku_word_page("/vlacku/a'a", "a'a"));
+        assert!(href_is_unfiltered_vlacku_word_page("/vlacku/a%27a", "a'a"));
+        assert!(href_is_unfiltered_vlacku_word_page(
+            "/jbotci/vlacku/klama",
+            "klama"
+        ));
+        assert!(href_is_unfiltered_vlacku_word_page(
+            "/vlacku/klama#notes",
+            "klama"
+        ));
+        assert!(href_is_unfiltered_vlacku_word_page(
+            "/vlacku?q=klama",
+            "klama"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page(
+            "/vlacku?mode=rafsi&q=zma",
+            "zmadu"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page(
+            "/vlacku/ma'uci'i",
+            "ma'u"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page(
+            "/vlacku/klama?wordType=gismu",
+            "klama"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page(
+            "/vlacku/klama?count=5",
+            "klama"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page(
+            "../vlacku/klama",
+            "klama"
+        ));
+        assert!(!href_is_unfiltered_vlacku_word_page("/vlacku", "klama"));
     }
 
     #[test]

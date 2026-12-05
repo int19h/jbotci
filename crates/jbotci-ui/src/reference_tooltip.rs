@@ -374,7 +374,6 @@ mod tests {
         });
     }
 
-    #[invariant(true)]
     #[invariant(::ShellLayerPage => true)]
     #[derive(Clone, PartialEq, Routable)]
     enum ShellLayerRoute {
