@@ -656,12 +656,12 @@ fn normalize_source_chars_with_mode(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|violation| match &violation.source {
-    Ok(range) => range.start < range.end,
-    Err(insertion) => chars.iter().any(|value| {
+#[ensures(ret.as_ref().and_then(|violation| violation.source.as_ref().ok())
+    .is_none_or(|range| range.start < range.end))]
+#[bityzba::expensive_ensures(ret.as_ref().and_then(|violation| violation.source.as_ref().err())
+    .is_none_or(|insertion| chars.iter().any(|value| {
         value.source_start == insertion.position && value.source_end == insertion.position
-    }),
-}))]
+    })))]
 pub(crate) fn first_morphology_violation(
     chars: &[NormalizedSourceChar],
 ) -> Option<MorphologyViolation> {
@@ -768,8 +768,8 @@ fn normalized_values(chars: &[NormalizedSourceChar]) -> Vec<char> {
 
 #[requires(range.start < range.end)]
 #[requires(range.end <= chars.len())]
-#[ensures(ret.is_ok() == chars[range.start..range.end].iter().any(|value| value.source_start < value.source_end))]
 #[ensures(ret.as_ref().err().is_none_or(|insertion| insertion.position == chars[range.start].source_start))]
+#[bityzba::expensive_ensures(ret.is_ok() == chars[range.start..range.end].iter().any(|value| value.source_start < value.source_end))]
 fn source_range_from_normalized_range(
     chars: &[NormalizedSourceChar],
     range: Range<usize>,
