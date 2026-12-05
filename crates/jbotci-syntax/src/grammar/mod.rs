@@ -9209,7 +9209,7 @@ mod tests {
             let words = segment_words_with_modifiers(prefix)
                 .expect("the owner-document prefix should have valid morphology");
             let options = ParseOptions::default();
-            let mut tokens = syntax_tokens(&words);
+            let tokens = syntax_tokens(&words);
             let cut_byte = tokens
                 .last()
                 .and_then(tokens::word_byte_range)

@@ -2283,6 +2283,12 @@ mod cancellation_tests {
         ToolExecutionLimits, ToolGentufaFormat, ToolGentufaRequest, run_tool_gentufa_with_limits,
     };
 
+    /// Gentufa entries allowed on a token other than the caller token.
+    ///
+    /// Zero means the first entry must hold the caller token.
+    /// A different token stops the run before gentufa parses.
+    const GENTUFA_COMMAND_WORK_BUDGET: usize = 0;
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -2290,6 +2296,10 @@ mod cancellation_tests {
         // `assert_exit_check` counts the clear loads, then stops on the last one.
         // The tool must surface that stop as [`jbotci_interrupt::Interrupted`].
         // A call that never loads the token fails inside `assert_exit_check`.
+        // That count can shrink to the dispatch poll.
+        // The stage check does not use that count.
+        // It requires the caller token inside `run_gentufa`, after dispatch.
+        // The work budget stops a run that enters gentufa with another token.
         let request = ToolGentufaRequest {
             text: "mi klama".to_owned(),
             format: ToolGentufaFormat::Brackets,
@@ -2316,7 +2326,20 @@ mod cancellation_tests {
             }),
         };
         let _finished = jbotci_interrupt::assert_exit_check(
-            |token| run_tool_gentufa_with_limits(request.clone(), &limits, token),
+            |token| {
+                crate::commands::with_gentufa_command_stage(
+                    token,
+                    GENTUFA_COMMAND_WORK_BUDGET,
+                    || {
+                        let result = run_tool_gentufa_with_limits(request.clone(), &limits, token);
+                        assert!(
+                            crate::commands::gentufa_command_stage_saw(token),
+                            "the caller token did not reach gentufa command work after dispatch"
+                        );
+                        result
+                    },
+                )
+            },
             |error| {
                 error
                     .downcast_ref::<jbotci_interrupt::Interrupted>()
