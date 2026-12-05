@@ -265,3 +265,101 @@ fn a_late_trip_stops_inside_each_renderer() {
     );
     assert!(!recovered_morphology_raw.is_empty());
 }
+
+/// A trip inside the rendering walks, not only at the exit load.
+///
+/// The repeated text gives each walk far more nodes than the trip count.
+/// Every walk loads the flag per node or per word. If a walk stopped
+/// loading the flag, the trip would never fire inside it and the render
+/// would finish instead of stopping. The recovered renderers share these
+/// same per-node walks, so this test covers their loops as well.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_mid_loop_trip_stops_inside_each_renderer() {
+    let text = "lo prenu cu broda i ".repeat(24);
+    let words = segment_words_with_modifiers(&text).expect("valid morphology");
+    let parse = parse_syntax_tree(&words).expect("valid syntax");
+    let limit = ByteLimit::new(2_000_000).expect("positive limit");
+    let trip = || jbotci_interrupt::CancellationToken::trip_after_checks(10);
+
+    let stopped = pretty_generated_model_brackets_with_limit(
+        parse.parse_tree.as_ref(),
+        &text,
+        BracketRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(matches!(stopped, Err(OutputError::Interrupted)), "brackets");
+    let stopped = pretty_generated_model_text_with_limit(
+        parse.parse_tree.as_ref(),
+        &text,
+        TextLayout::Plain,
+        BracketRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(
+        matches!(stopped, Err(OutputError::Interrupted)),
+        "plain text"
+    );
+    let stopped = pretty_generated_model_tree_with_limit(
+        parse.parse_tree.as_ref(),
+        &text,
+        TreeRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(matches!(stopped, Err(OutputError::Interrupted)), "tree");
+    let stopped = pretty_morphology_brackets_with_limit(
+        &words,
+        &text,
+        BracketRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(
+        matches!(stopped, Err(OutputError::Interrupted)),
+        "morphology brackets"
+    );
+    let stopped = pretty_morphology_tree_with_limit(
+        &words,
+        &text,
+        TreeRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(
+        matches!(stopped, Err(OutputError::Interrupted)),
+        "morphology tree"
+    );
+
+    let broken = "mi @@@ do ".repeat(24);
+    let broken_words = jbotci_morphology::segment_words_with_modifiers_recovered(&broken);
+    assert!(!broken_words.errors.is_empty());
+    let stopped = pretty_recovered_morphology_brackets_with_limit(
+        &broken_words,
+        &broken,
+        BracketRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(
+        matches!(stopped, Err(OutputError::Interrupted)),
+        "recovered morphology brackets"
+    );
+    let stopped = pretty_recovered_morphology_tree_with_limit(
+        &broken_words,
+        &broken,
+        TreeRenderOptions::default(),
+        limit,
+        &trip(),
+    );
+    assert!(
+        matches!(stopped, Err(OutputError::Interrupted)),
+        "recovered morphology tree"
+    );
+    // The raw renderer is not in this list. It formats an already-built
+    // list under a byte budget and has only entry and exit loads by
+    // design, so its exit check above is the right proof for it.
+}

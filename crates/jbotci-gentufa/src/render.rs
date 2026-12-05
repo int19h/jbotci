@@ -241,10 +241,65 @@ pub enum GentufaExportError {
     Interrupted,
 }
 
+#[cfg(any(test, feature = "render_poll_counter"))]
+thread_local! {
+    static RENDER_POLLS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "render_poll_counter"))]
+#[invariant(true)]
+struct RestoreRenderPollBudget {
+    previous: Option<usize>,
+}
+
+#[cfg(any(test, feature = "render_poll_counter"))]
+impl Drop for RestoreRenderPollBudget {
+    #[requires(true)]
+    #[ensures(RENDER_POLLS_LEFT.with(|remaining| remaining.get() == self.previous))]
+    fn drop(&mut self) {
+        RENDER_POLLS_LEFT.with(|remaining| remaining.set(self.previous));
+    }
+}
+
+/// Run one test with a limit on the number of diagram checkpoints it visits.
+/// Return the result and the number of visits. Every render loop reaches a
+/// checkpoint, so a loop that stops loading the flag walks past the limit
+/// and panics instead of finishing. Normal builds do not compile this hook.
+#[cfg(any(test, feature = "render_poll_counter"))]
+#[requires(true)]
+#[ensures(ret.1 <= limit)]
+pub fn with_render_poll_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+    let previous = RENDER_POLLS_LEFT.with(|remaining| remaining.replace(Some(limit)));
+    let _restore = RestoreRenderPollBudget { previous };
+    let result = run();
+    let remaining = RENDER_POLLS_LEFT
+        .with(|remaining| remaining.get())
+        .expect("the render poll budget is set for the test");
+    (result, limit - remaining)
+}
+
+#[cfg(any(test, feature = "render_poll_counter"))]
+#[requires(true)]
+#[ensures(true)]
+fn note_render_poll() {
+    RENDER_POLLS_LEFT.with(|remaining| {
+        if let Some(left) = remaining.get() {
+            assert!(left > 0, "render poll budget exceeded");
+            remaining.set(Some(left - 1));
+        }
+    });
+}
+
+#[cfg(not(any(test, feature = "render_poll_counter")))]
+#[requires(true)]
+#[ensures(true)]
+fn note_render_poll() {}
+
 /// One acquire load at a diagram checkpoint.
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled())]
 fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
+    note_render_poll();
     if cancellation.is_cancelled() {
         Err(GentufaExportError::Interrupted)
     } else {
@@ -2471,6 +2526,68 @@ mod tests {
             |error| matches!(error, GentufaExportError::Interrupted),
         );
         assert!(!png.is_empty());
+    }
+
+    /// One root over 48 leaf blocks in a 48 by 2 grid. Each leaf reaches a
+    /// diagram checkpoint in layout and in the document walk.
+    #[requires(true)]
+    #[ensures(ret.blocks.len() == 49)]
+    fn many_block_layout() -> GentufaBlocksLayout<()> {
+        let root = test_wide_nonleaf_block(0, 1, 48, 0);
+        let root_id = root.block_id.clone();
+        let mut blocks = vec![root];
+        blocks.extend((0..48).map(|col| {
+            test_gentufa_block(1, 1, 0).with_data(data! {
+                block_id: format!("test-{col}"),
+                parent_block_id: Some(root_id.clone()),
+                col: col,
+            })
+        }));
+        new!(GentufaBlocksLayout {
+            blocks,
+            max_col: 48,
+            max_row: 2,
+        })
+    }
+
+    /// A trip inside the render loops, not only at the exit load.
+    ///
+    /// The budget allows 200 checkpoints. A render that stops loading the
+    /// flag in its loops walks past that budget and panics. The trip token
+    /// sets its flag at the same count, so a render that does load the flag
+    /// stops with an interrupt well before it can finish 48 blocks.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_inside_svg_and_png_rendering() {
+        let layout = many_block_layout();
+        let limits = new!(GentufaRenderLimits {
+            max_blocks: 64,
+            max_columns: 64,
+            max_pixels: 4_000_000,
+            max_bytes: 4_000_000,
+        });
+        let options = GentufaSvgOptions::default();
+        let fonts = EmbeddedGentufaFonts::get();
+        let token = CancellationToken::trip_after_checks(200);
+        let (svg, visits) = with_render_poll_budget(200, || {
+            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token)
+        });
+        assert!(visits > 0, "the render must reach a diagram checkpoint");
+        assert!(
+            matches!(svg, Err(GentufaExportError::Interrupted)),
+            "the mid-loop trip must be an interrupt, not a finished document"
+        );
+        let png_options = GentufaPngOptions::default();
+        let token = CancellationToken::trip_after_checks(200);
+        let (png, visits) = with_render_poll_budget(200, || {
+            render_gentufa_blocks_png_with_limits(&layout, &png_options, fonts, limits, &token)
+        });
+        assert!(visits > 0, "the png render must reach a diagram checkpoint");
+        assert!(
+            matches!(png, Err(GentufaExportError::Interrupted)),
+            "the mid-loop trip must stop the png render before the raster"
+        );
     }
 }
 

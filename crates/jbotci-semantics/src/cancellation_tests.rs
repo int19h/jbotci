@@ -49,3 +49,25 @@ fn a_late_trip_stops_inside_reference_analysis() {
     );
     assert!(analysis.syntax_index.node_count() > 0);
 }
+
+/// A trip inside the analysis builders, not only at the exit load.
+///
+/// The repeated text builds a tree with far more nodes than the trip
+/// count. Each builder loads the flag as it walks. If a builder stopped
+/// getting the caller's flag, the trip would never fire inside the walk
+/// and the analysis would finish instead of stopping.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_mid_loop_trip_stops_inside_reference_analysis() {
+    let text = "lo prenu cu broda i ".repeat(40);
+    let words = jbotci_morphology::segment_words_with_modifiers(&text)
+        .expect("the repeated sentence is valid morphology");
+    let parse = parse_syntax_tree(&words).expect("the repeated sentence is valid syntax");
+    let token = jbotci_interrupt::CancellationToken::trip_after_checks(10);
+    let stopped = analyze_generated_references(parse.parse_tree.as_ref(), &token);
+    assert!(
+        matches!(stopped, Err(ReferenceAnalysisError::Interrupted)),
+        "the mid-loop trip must be an interrupt, not a finished analysis"
+    );
+}

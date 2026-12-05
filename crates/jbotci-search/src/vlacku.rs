@@ -6959,6 +6959,36 @@ mod tests {
         );
     }
 
+    /// A trip inside sound query preparation, through the search entry.
+    ///
+    /// A bracketed query skips the Lojban scan, so the first long loop is
+    /// preparation: one flag load per phone row. The trip sets the flag
+    /// after 10 loads. If the search layer passed a fresh flag to
+    /// preparation, preparation would finish and ranking would start a
+    /// similarity table. No table starts here, so the stop is in
+    /// preparation, not in ranking.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_sound_query_preparation() {
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("[{}]", "a".repeat(200));
+        let _ = super::take_sound_rank_tables();
+        let _ = jbotci_phonetic::take_aline_work();
+        let token = CancellationToken::trip_after_checks(10);
+        let result = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::sound(query.as_str())],
+            &options_with(&token),
+        );
+        let tables = super::take_sound_rank_tables();
+        assert_eq!(tables, 0, "ranking must not start before preparation stops");
+        assert!(
+            matches!(result, Err(jbotci_interrupt::Interrupted)),
+            "the mid-loop trip must be an interrupt, not a finished search"
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

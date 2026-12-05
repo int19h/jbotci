@@ -5856,6 +5856,46 @@ mod tests {
         assert_eq!(result.word, "jbobau");
     }
 
+    /// A trip inside the candidate evaluator, through the build entry.
+    ///
+    /// Eight `klama` inputs give the evaluator thousands of spellings to
+    /// visit, and each visit loads the flag. The evaluator records that it
+    /// was entered, so a trip in the earlier plan scan cannot pass this
+    /// test by itself. If the build layer passed a fresh flag to the
+    /// evaluator, the search would finish and return a word instead.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_inside_the_candidate_evaluator() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
+        let entered = std::cell::Cell::new(false);
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
+        let result = build_best_jvozba_with_evaluator(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &inputs,
+            JvozbaBuildLimits::unlimited(),
+            &token,
+            |mode, choices, inputs, cancellation, limits| {
+                entered.set(true);
+                kept_joints::search_with_local_switches(
+                    mode,
+                    dictionary,
+                    inputs,
+                    choices,
+                    limits,
+                    cancellation,
+                )
+            },
+        );
+        assert!(entered.get(), "the trip must reach the candidate evaluator");
+        assert!(
+            matches!(result, Err(JvozbaError::Interrupted)),
+            "the mid-loop trip must be an interrupt, not a finished word"
+        );
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]

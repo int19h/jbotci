@@ -80,3 +80,57 @@ fn a_late_trip_stops_inside_web_svg_export() {
     let text = std::str::from_utf8(&svg.bytes).expect("svg export is utf-8");
     assert!(text.contains("<svg"));
 }
+
+/// A trip inside the gentufa render loops, through the web export entry.
+///
+/// The exit check above can pass even when the web layer passes a fresh
+/// flag to the renderer, because the web entry load then becomes the last
+/// load. This test sets a budget of 200 diagram checkpoints in the
+/// renderer and trips the flag at the same count. A renderer that never
+/// gets the caller's flag walks past the budget and panics. A renderer
+/// that does get it stops with a web interruption.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_mid_loop_trip_stops_inside_web_svg_and_png_export() {
+    use crate::{
+        GentufaExportFormat, GentufaScript, GentufaSuccess, GentufaWebResult,
+        render_gentufa_blocks_web_export_with_limits,
+    };
+    let request = GentufaWebRequest {
+        text: "mi klama le zarci .i ".repeat(24),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(GentufaSuccess { blocks_layout, .. }) =
+        parse_gentufa_for_web_with_limits(
+            &request,
+            None,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("parse")
+    else {
+        panic!("expected a layout");
+    };
+    let limits = bityzba::new!(jbotci_gentufa::GentufaRenderLimits {
+        max_blocks: 4096,
+        max_columns: 4096,
+        max_pixels: 4_000_000,
+        max_bytes: 4_000_000,
+    });
+    for format in [GentufaExportFormat::Svg, GentufaExportFormat::Png] {
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(200);
+        let (result, visits) = jbotci_gentufa::with_render_poll_budget(200, || {
+            render_gentufa_blocks_web_export_with_limits(
+                &blocks_layout,
+                false,
+                GentufaScript::Latin,
+                format,
+                Some(limits),
+                &token,
+            )
+        });
+        assert!(visits > 0, "the export must reach a diagram checkpoint");
+        let error = result.expect_err("the mid-loop trip must stop the web export");
+        assert!(error.is_interrupted(), "{error}");
+    }
+}
