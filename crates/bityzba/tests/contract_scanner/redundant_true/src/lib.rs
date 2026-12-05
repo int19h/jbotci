@@ -218,3 +218,9 @@ macro_rules! hidden_labels {
         }
     };
 }
+
+#[invariant(true)]
+#[invariant(value > 0)]
+struct RedundantStruct {
+    value: u32,
+}

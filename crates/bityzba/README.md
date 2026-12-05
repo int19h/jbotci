@@ -295,7 +295,9 @@ inherent method, and trait method to have both a precondition marker
 `expensive_ensures`). It requires every struct and enum to have `invariant` or
 `expensive_invariant`, every data-carrying enum variant to have an explicit
 variant invariant arm, and every trait to use `contract_trait`. Unit variants
-do not require variant arms.
+do not require variant arms. The scanner rejects a whole-item `true`
+marker beside a real marker of the same kind. Cheap and expensive kinds
+are separate. A `::Variant => true` arm stays valid.
 
 Diagnostics are intentionally worded for coding agents: they ask for the real
 contract to be reasoned through and describe `true` markers as a last resort,

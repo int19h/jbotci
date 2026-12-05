@@ -267,7 +267,9 @@ impl FileScanner {
         if segment.ident != "tree_model" {
             return;
         }
-        match syn::parse2::<File>(mac.tokens.clone()) {
+        // The closing delimiter is the end-of-input span. `parse2` would
+        // report that error at call site, which is line 1 column 0.
+        match mac.parse_body::<File>() {
             Ok(file) => self.scan_file(&file),
             Err(error) => {
                 let start = error.span().start();

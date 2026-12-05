@@ -42,3 +42,8 @@ crate::tree_model! {
         value:
     }
 }
+
+crate::tree_model! {
+    #[invariant(true)]
+    struct Broken
+}

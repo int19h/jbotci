@@ -230,6 +230,14 @@ fn redundant_true_markers_are_rejected() {
     assert!(!output.contains("src/lib.rs:214:"));
     assert!(!output.contains("MacroSoleTrue"));
     assert!(!output.contains("HiddenLabel"));
+    assert!(output.contains(
+        "src/lib.rs:222: redundant bityzba `invariant(true)` marker on struct `RedundantStruct`"
+    ));
+    assert_eq!(
+        output.matches("on struct `RedundantStruct`").count(),
+        1,
+        "a struct true marker beside a real invariant is reported once: {output}"
+    );
 }
 
 #[test]
@@ -256,14 +264,24 @@ fn tree_model_positions_report_the_same_marker() {
     );
     assert_eq!(
         output.matches("failed to parse tree_model! body").count(),
-        1,
-        "a tree_model! body that is not items reports one parse diagnostic: {output}"
+        2,
+        "each tree_model! body that is not items reports one parse diagnostic: {output}"
     );
     assert!(
         output.contains(
             "src/lib.rs:43: failed to parse tree_model! body for bityzba contract scan at 43:4: unexpected end of input, expected one of: `for`, parentheses, `unsafe`, `fn`, `extern`, identifier, `::`, `<`, `dyn`, square brackets, `*`, `&`, `!`, `impl`, `_`, lifetime"
         ),
-        "the parse diagnostic names the path, the span, and the parse error: {output}"
+        "the inner parse diagnostic names the path, the span, and the parse error: {output}"
+    );
+    assert!(
+        output.contains(
+            "src/lib.rs:49: failed to parse tree_model! body for bityzba contract scan at 49:0: unexpected end of input, expected one of: `where`, parentheses, curly braces, `;`"
+        ),
+        "an end-of-body parse error names the closing delimiter: {output}"
+    );
+    assert!(
+        !output.contains("at 1:0"),
+        "an end-of-body parse error must not use the call-site span: {output}"
     );
     assert!(
         output.contains(
