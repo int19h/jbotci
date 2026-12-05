@@ -364,7 +364,6 @@ pub struct ReferenceMarker<Tooltip = ()> {
     pub tooltip: Option<Tooltip>,
 }
 
-#[invariant(true)]
 #[invariant(::PlaceFrame { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::PlaceAssignment { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::DiscourseEdge { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
@@ -733,7 +732,6 @@ enum GeneratedBlockFrame {
     Chain(GeneratedBlockPayload),
 }
 
-#[invariant(true)]
 #[invariant(::Word { word, .. } => word.span().char_len() > 0)]
 #[invariant(::Verbatim(verbatim) => verbatim.span.char_len() == verbatim.text.chars().count())]
 #[derive(Debug, Clone, Copy)]
@@ -1840,7 +1838,6 @@ struct BlockLeafPart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Node(_) => true)]
 #[invariant(::Leaf(_) => true)]
 enum BlockLayoutChild<'a> {

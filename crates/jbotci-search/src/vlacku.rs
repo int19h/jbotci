@@ -9,9 +9,9 @@ use jbotci_dictionary::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like};
 use jbotci_morphology::{
-    LujvoPart, ModifierSegmentation, MorphologyOptions, Word, WordKey, WordKind, WordLike,
+    LujvoPart, ModifierSegmentation, MorphologyOptions, Selmaho, Word, WordKey, WordKind, WordLike,
     WordLikeData, canonicalize_text, is_faho_tail_orthography_character,
-    is_headword_gap_orthography_character, lex_single_word,
+    is_headword_gap_orthography_character, lex_single_word_shape,
     segment_words_with_modifiers_and_coverage_with_options_and_source_id,
     segment_words_with_modifiers_with_options_and_source_id,
 };
@@ -430,12 +430,13 @@ struct ParsedWordLookupTarget {
 
 pub use jbotci_dictionary::DictionaryLujvoSegmentKind as VlackuCompositionKind;
 
+#[invariant(!word.is_empty())]
+#[invariant(selmaho.is_some() -> *word_type == WordKindTypeKey::Cmavo)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
-pub struct WordClassification {
-    pub word: String,
-    pub word_type: WordKindTypeKey,
-    pub selmaho: Option<String>,
+struct WordClassification {
+    word: String,
+    word_type: WordKindTypeKey,
+    selmaho: Option<Selmaho>,
 }
 
 #[invariant(true)]
@@ -995,7 +996,7 @@ fn letteral_lookup_text(base: &WordLike) -> Option<String> {
 }
 
 /// Source expansion needs one plain word. Other morphology errors stay
-/// "not one word", which is `Ok(None)` from `lex_single_word`.
+/// "not one word", which is `Ok(None)` from `lex_single_word_shape`.
 #[requires(true)]
 #[ensures(true)]
 fn lexical_word_for_source_expansion(
@@ -1003,7 +1004,7 @@ fn lexical_word_for_source_expansion(
     cancellation: &CancellationToken,
 ) -> Result<Option<Word>, jbotci_interrupt::Interrupted> {
     let options = MorphologyOptions::default().with_cancellation(cancellation);
-    match lex_single_word(query, &options) {
+    match lex_single_word_shape(query, &options) {
         Ok(word) => Ok(word),
         Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
         Err(_) => Ok(None),
@@ -2250,7 +2251,7 @@ fn exact_query_analysis(
     cancellation: &CancellationToken,
 ) -> Result<ExactQueryAnalysis, jbotci_interrupt::Interrupted> {
     let morphology = MorphologyOptions::default().with_cancellation(cancellation);
-    match lex_single_word(raw_query, &morphology) {
+    match lex_single_word_shape(raw_query, &morphology) {
         Ok(Some(word)) => {
             let source_spans = vec![word.span().clone()];
             let raw_word = word.clone();
@@ -2425,11 +2426,11 @@ fn classify_exact_words(words: &[WordLike], normalized_query: &str) -> Option<Wo
     let Some(word) = word_like.bare_word() else {
         return None;
     };
-    Some(WordClassification {
+    Some(new!(WordClassification {
         word: word_like_lookup_text(word_like).unwrap_or_else(|| normalized_query.to_owned()),
         word_type: word_kind_type_key(word.kind()),
-        selmaho: word.selmaho().map(str::to_owned),
-    })
+        selmaho: word.selmaho_kind(),
+    }))
 }
 
 #[requires(true)]
@@ -2525,13 +2526,16 @@ fn unknown_card(
     classification: WordClassification,
     decomposition: Option<&LujvoDecomposition<'_>>,
 ) -> VlackuCard {
+    let classification = classification.into_data();
     new!(VlackuCard {
         entry_index: None,
         word: classification.word,
         word_type: classification.word_type.as_str().to_owned(),
         known: false,
         invalid_lojban_word: false,
-        selmaho: classification.selmaho,
+        selmaho: classification
+            .selmaho
+            .map(|selmaho| selmaho.name().to_owned()),
         author: None,
         is_official: false,
         similarity: None,
@@ -2625,7 +2629,6 @@ fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_m
 }
 
 #[derive(Debug, Clone)]
-#[invariant(true)]
 #[invariant(::Glob(_) => true)]
 #[invariant(::Regex(_) => true)]
 enum ExactPattern {
@@ -2659,7 +2662,6 @@ impl GlobPattern {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Literal(_) => true)]
 #[invariant(::Consonant => true)]
 #[invariant(::Vowel => true)]
@@ -2717,7 +2719,6 @@ fn regex_pattern_body(pattern: &str) -> Option<&str> {
 }
 
 #[requires(true)]
-#[ensures(true)]
 #[ensures(ret.as_ref().is_ok_and(|pattern| !pattern.tokens.is_empty()) || ret.is_err())]
 fn compile_glob_pattern(pattern: &str) -> Result<GlobPattern, String> {
     // Tokenize the pattern, then key it as one sequence. The key function
@@ -6006,6 +6007,24 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn dictionary_absent_cmavo_cards_use_the_morphology_selmaho() {
+        let dictionary = synthetic_dictionary(&[]);
+        let options = VlackuSearchOptions::default();
+        for (query, expected) in [("coi", Some("COI")), (".o'a'i'oi", None)] {
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
+            assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+            let [card] = result.cards.as_slice() else {
+                panic!("expected one synthetic card for {query}");
+            };
+            assert!(!card.known, "{query}");
+            assert_eq!(card.word_type, "cmavo", "{query}");
+            assert_eq!(card.selmaho.as_deref(), expected, "{query}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn dictionary_absent_gismu_shaped_word_card_is_marked_unknown() {
         let result = search(
             jbotci_dictionary_data::english(),
@@ -6615,7 +6634,7 @@ mod tests {
             apostrophe_identity.diagnostics,
             ["Invalid Lojban word: gaurki'Ú"]
         );
-        let glide_word = lex_single_word("gaurkihu", &MorphologyOptions::default())
+        let glide_word = lex_single_word_shape("gaurkihu", &MorphologyOptions::default())
             .expect("glide word morphology")
             .expect("one word");
         let glide_identity = word_identity(&glide_word);
@@ -6635,7 +6654,7 @@ mod tests {
         )
         .expect("clear cancellation")
         .expect("lujvo classification");
-        let key_word = lex_single_word("lengua'ykla", &MorphologyOptions::default())
+        let key_word = lex_single_word_shape("lengua'ykla", &MorphologyOptions::default())
             .expect("lujvo morphology")
             .expect("one word");
         let exemption = new!(ExactVoteExemption::KeyWord(word_identity(&key_word)));

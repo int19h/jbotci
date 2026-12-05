@@ -1947,11 +1947,9 @@ pub(super) fn render_cll_inline(
             language,
             inlines,
         } => {
-            let class_name = cll_language_span_class(*kind);
-            let child_context = lojban_context
-                || *kind == CllLanguageSpanKind::JboPhrase
-                || *kind == CllLanguageSpanKind::MarkedValsi
-                || cll_language_is_lojban(language.as_deref());
+            let class_name = cll_language_span_classes(*kind);
+            let child_context =
+                cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
             rsx! {
                 span { class: "{class_name}", lang: language.clone().unwrap_or_default(),
                     for child in inlines.iter() {
@@ -2020,9 +2018,22 @@ pub(super) fn render_cll_inline(
                 }
             }
         }
-        CllInline::InlineMath { markup, .. } => rsx! {
-            span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
-        },
+        CllInline::InlineMath { text, markup, .. } => {
+            let math = rsx! {
+                span { class: "cll-inline-math", dangerous_inner_html: "{markup}" }
+            };
+            if text.is_empty() {
+                return math;
+            }
+            let key = page_find.text_key(text);
+            page_find
+                .matches_for_key(key)
+                .iter()
+                .rev()
+                .fold(math, |child, hit| {
+                    render_page_find_mark(page_find, hit.index, child)
+                })
+        }
         CllInline::Anchor { id } => rsx! { span { id: "{id}" } },
     }
 }
@@ -2914,12 +2925,21 @@ pub(super) fn cll_table_class(classes: &[String]) -> String {
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
-pub(super) fn cll_language_span_class(kind: CllLanguageSpanKind) -> &'static str {
-    match kind {
-        CllLanguageSpanKind::ForeignPhrase => "spa-cll-foreignphrase",
-        CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi => "spa-cll-jbophrase",
-    }
+#[ensures(kind.role() == Some(CllPhraseRole::Zbalermorna) -> !ret)]
+pub(super) fn cll_span_uses_lojban_script(
+    kind: CllLanguageSpanKind,
+    language: Option<&str>,
+    lojban_context: bool,
+) -> bool {
+    // A Zbalermorna example keeps its script when the reader changes the
+    // script used for ordinary Lojban text.
+    kind.role() != Some(CllPhraseRole::Zbalermorna)
+        && (lojban_context
+            || matches!(
+                kind,
+                CllLanguageSpanKind::JboPhrase | CllLanguageSpanKind::MarkedValsi
+            )
+            || cll_language_is_lojban(language))
 }
 
 #[requires(true)]
