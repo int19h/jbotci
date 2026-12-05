@@ -9,7 +9,7 @@ use jbotci_dictionary::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like};
 use jbotci_morphology::{
-    LujvoPart, ModifierSegmentation, MorphologyOptions, Word, WordKey, WordKind, WordLike,
+    LujvoPart, ModifierSegmentation, MorphologyOptions, Selmaho, Word, WordKey, WordKind, WordLike,
     WordLikeData, canonicalize_text, is_faho_tail_orthography_character,
     is_headword_gap_orthography_character, lex_single_word_shape,
     segment_words_with_modifiers_and_coverage_with_options_and_source_id,
@@ -430,12 +430,13 @@ struct ParsedWordLookupTarget {
 
 pub use jbotci_dictionary::DictionaryLujvoSegmentKind as VlackuCompositionKind;
 
+#[invariant(!word.is_empty())]
+#[invariant(selmaho.is_some() -> *word_type == WordKindTypeKey::Cmavo)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
-pub struct WordClassification {
-    pub word: String,
-    pub word_type: WordKindTypeKey,
-    pub selmaho: Option<String>,
+struct WordClassification {
+    word: String,
+    word_type: WordKindTypeKey,
+    selmaho: Option<Selmaho>,
 }
 
 #[invariant(true)]
@@ -2425,11 +2426,11 @@ fn classify_exact_words(words: &[WordLike], normalized_query: &str) -> Option<Wo
     let Some(word) = word_like.bare_word() else {
         return None;
     };
-    Some(WordClassification {
+    Some(new!(WordClassification {
         word: word_like_lookup_text(word_like).unwrap_or_else(|| normalized_query.to_owned()),
         word_type: word_kind_type_key(word.kind()),
-        selmaho: word.selmaho().map(str::to_owned),
-    })
+        selmaho: word.selmaho_kind(),
+    }))
 }
 
 #[requires(true)]
@@ -2525,13 +2526,16 @@ fn unknown_card(
     classification: WordClassification,
     decomposition: Option<&LujvoDecomposition<'_>>,
 ) -> VlackuCard {
+    let classification = classification.into_data();
     new!(VlackuCard {
         entry_index: None,
         word: classification.word,
         word_type: classification.word_type.as_str().to_owned(),
         known: false,
         invalid_lojban_word: false,
-        selmaho: classification.selmaho,
+        selmaho: classification
+            .selmaho
+            .map(|selmaho| selmaho.name().to_owned()),
         author: None,
         is_official: false,
         similarity: None,
@@ -5998,6 +6002,24 @@ mod tests {
             dictionary_entry_card(jbotci_dictionary_data::english(), entry, Some(1.0), false);
 
         assert!(card.known);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn dictionary_absent_cmavo_cards_use_the_morphology_selmaho() {
+        let dictionary = synthetic_dictionary(&[]);
+        let options = VlackuSearchOptions::default();
+        for (query, expected) in [("coi", Some("COI")), (".o'a'i'oi", None)] {
+            let result = search(dictionary, &[VlackuRequest::valsi(query)], &options);
+            assert_eq!(result.outcome, VlackuOutcome::ValidMissing, "{query}");
+            let [card] = result.cards.as_slice() else {
+                panic!("expected one synthetic card for {query}");
+            };
+            assert!(!card.known, "{query}");
+            assert_eq!(card.word_type, "cmavo", "{query}");
+            assert_eq!(card.selmaho.as_deref(), expected, "{query}");
+        }
     }
 
     #[test]

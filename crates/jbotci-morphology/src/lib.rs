@@ -666,9 +666,9 @@ impl ValsiClassification {
 
     #[requires(true)]
     #[ensures(!matches!(self.as_data(), data!(ValsiClassification::Hesitation(_))) || ret.is_none())]
-    pub fn selmaho(&self) -> Option<&str> {
+    pub fn selmaho(&self) -> Option<&'static str> {
         match self.as_data() {
-            data!(ValsiClassification::PlainWord(word)) => word.selmaho.as_deref(),
+            data!(ValsiClassification::PlainWord(word)) => word.selmaho.map(Selmaho::name),
             data!(ValsiClassification::YLetterWord { .. }) => Some(Selmaho::By.name()),
             data!(ValsiClassification::Hesitation(_)) => None,
         }
@@ -714,7 +714,7 @@ impl ValsiClassification {
 pub struct PlainWordClassification {
     pub category: WordKind,
     pub phonemes: Phonemes,
-    pub selmaho: Option<String>,
+    pub selmaho: Option<Selmaho>,
     pub split: Option<String>,
     pub parts: Vec<ValsiLujvoPart>,
     pub stage: Option<ValsiFuhivlaStage>,
@@ -2676,18 +2676,6 @@ fn morphology_diagnostic(
     ))
 }
 
-/// Read one lexical unit with optional surrounding separators.
-/// Includes hesitation and the Y letter word. Returns `Ok(None)` for
-/// empty input, multiple units, or a lexical error other than cancellation.
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
-pub fn lex_single_word(
-    input: &str,
-    options: &MorphologyOptions,
-) -> Result<Option<ValsiUnit>, MorphologyError> {
-    grammar::lex_single_word(input, options)
-}
-
 /// Read one word shape for dictionary lookup or import.
 /// This reader accepts a bare Y run as its raw cmavo shape. It leaves Y and
 /// BU as separate shapes, so the Y letter word returns `Ok(None)`.
@@ -2827,7 +2815,7 @@ fn plain_word_classification(word: &Word) -> PlainWordClassification {
         WordKind::Cmavo => new!(PlainWordClassification {
             category: WordKind::Cmavo,
             phonemes: phonemes,
-            selmaho: word.selmaho().map(str::to_owned),
+            selmaho: word.selmaho_kind(),
             split: None,
             parts: Vec::new(),
             stage: None,
@@ -3614,8 +3602,8 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn y_letter_word_rejects_empty_byte_spans() {
-        for (middle, end) in [(0, 0), (0, 3), (1, 1)] {
+    fn y_letter_word_requires_nonempty_byte_spans() {
+        for (middle, end, valid) in [(0, 0, false), (0, 3, false), (1, 1, false), (1, 3, true)] {
             let y = Word::from_kind(
                 WordKind::Cmavo,
                 Phonemes::from_canonical("y".to_owned()).expect("Y phonemes"),
@@ -3628,14 +3616,18 @@ mod tests {
             );
             let word = WordLike::letter(WordLike::bare(y), bu);
             let span = Arc::new(SourceSpan::new(None, 0, end, 0, 3).expect("letter span"));
-            assert!(try_new!(ValsiUnit::YLetterWord { word, span }).is_err());
+            assert_eq!(
+                try_new!(ValsiUnit::YLetterWord { word, span }).is_ok(),
+                valid,
+                "byte spans 0..{middle} and {middle}..{end}"
+            );
         }
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn lexical_list_and_single_word_reads_agree() {
+    fn lexical_list_recognizes_single_units() {
         let options = MorphologyOptions::default();
         for (input, expect_single) in [
             ("me'oi", true),
@@ -3678,16 +3670,12 @@ mod tests {
             ("klama su", false),
             ("klama sa", false),
         ] {
-            let single = lex_single_word(input, &options).expect("a default token stays clear");
             let lexical = lex_words(input, &options, None).into_data();
-            let only_unit = lexical
-                .result
-                .as_ref()
-                .ok()
-                .filter(|words| words.len() == 1)
-                .and_then(|words| words.first());
-            assert_eq!(single.is_some(), expect_single, "{input}");
-            assert_eq!(only_unit, single.as_ref(), "{input}");
+            assert_eq!(
+                lexical.result.is_ok_and(|words| words.len() == 1),
+                expect_single,
+                "{input}"
+            );
         }
     }
 
@@ -3808,18 +3796,14 @@ mod tests {
                 .and_then(ValsiUnit::plain_word);
             assert_eq!(word.and_then(Word::cmavo), Some(cmavo), "{input}");
             let options = MorphologyOptions::default();
-            let single = lex_single_word(input, &options).expect("lexical word");
+            let single = lex_single_word_shape(input, &options).expect("lexical word shape");
             let words = lex_words(input, &options, None)
                 .into_data()
                 .result
                 .expect("lexical list");
             assert_eq!(words.len(), 1, "{input}");
-            assert_eq!(Some(&words[0]), single.as_ref(), "{input}");
-            assert_eq!(
-                word,
-                single.as_ref().and_then(ValsiUnit::plain_word),
-                "{input}"
-            );
+            assert_eq!(words[0].plain_word(), single.as_ref(), "{input}");
+            assert_eq!(word, single.as_ref(), "{input}");
         }
     }
 
