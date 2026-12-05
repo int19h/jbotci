@@ -35,12 +35,14 @@ Text @[0‥14) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  WithIndicator @[6‥14) {
-    WithIndicator @[6‥11) {
-      Cmavo @[6‥7) "i",
-      indicator: Cmavo @[9‥11) "ŭi",
+  leading_i_statements: [
+    WithIndicator @[6‥14) {
+      WithIndicator @[6‥11) {
+        Cmavo @[6‥7) "i",
+        indicator: Cmavo @[9‥11) "ŭi",
+      },
+      indicator: Cmavo @[11‥14) "peĭ",
     },
-    indicator: Cmavo @[11‥14) "peĭ",
-  },
+  ],
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"je'e","span":[0,4]}}}}}}}}],"leading_i_statements":[{"i":{"WithIndicator":{"base":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i","span":[6,7]}}}},"indicator":{"Cmavo":{"phonemes":"ŭi","span":[9,11]}}}},"indicator":{"Cmavo":{"phonemes":"peĭ","span":[11,14]}}}}}]}"""

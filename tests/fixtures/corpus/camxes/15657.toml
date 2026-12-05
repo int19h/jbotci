@@ -34,30 +34,30 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥28) {
-  ParagraphStatement @[1‥7) {
-    i: Cmavo @[1‥2) "i",
-    free_modifiers: [
-      Cmavo @[3‥7) "vi'o",
-    ],
-  },
-  ParagraphStatement @[9‥28) {
-    i: Cmavo @[9‥10) "i",
-    BridiWithLeadingTerms @[11‥28) {
-      leading_terms: [
-        Cmavo @[11‥13) "mi",
+Text @[1‥28) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥7) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        Cmavo @[3‥7) "vi'o",
       ],
-      bridi_tail: SelbriSimpleBridiTail @[14‥28) {
-        selbri: TanruSelbri @[14‥25) {
-          first_selbri: Gismu @[14‥19) "fónxa",
-          additional_selbri: [
-            Gismu @[20‥25) "díklo",
-          ],
-        },
-        terms: [
-          Cmavo @[26‥28) "do",
+    },
+    Cmavo @[9‥10) "i",
+  ],
+  BridiWithLeadingTerms @[11‥28) {
+    leading_terms: [
+      Cmavo @[11‥13) "mi",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[14‥28) {
+      selbri: TanruSelbri @[14‥25) {
+        first_selbri: Gismu @[14‥19) "fónxa",
+        additional_selbri: [
+          Gismu @[20‥25) "díklo",
         ],
       },
+      terms: [
+        Cmavo @[26‥28) "do",
+      ],
     },
   },
 }"""

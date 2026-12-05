@@ -35,12 +35,12 @@ Text @[0‥11) {
   leading_free_modifiers: [
     Cmavo @[0‥3) "coĭ",
   ],
-  ParagraphStatement @[5‥11) {
-    i: Cmavo @[5‥6) "i",
-    QuantifiedSumti @[7‥11) {
-      quantifier: Cmavo @[7‥9) "no",
-      inner_sumti: Cmavo @[9‥11) "da",
-    },
+  leading_i_statements: [
+    Cmavo @[5‥6) "i",
+  ],
+  QuantifiedSumti @[7‥11) {
+    quantifier: Cmavo @[7‥9) "no",
+    inner_sumti: Cmavo @[9‥11) "da",
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"coĭ\",\"span\":[0,3]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[5,6]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"QuantifiedSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"no\",\"span\":[7,9]}}}}}}},\"inner_sumti\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"da\",\"span\":[9,11]}}}}}}}}}}}}}}]}}}}}}}"

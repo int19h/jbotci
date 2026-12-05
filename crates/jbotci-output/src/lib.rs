@@ -10,6 +10,7 @@ pub use brackets::{
     pretty_generated_model_brackets_with_limit,
     pretty_generated_model_source_fragment_pair_with_options,
     pretty_generated_model_text_with_limit, pretty_morphology_brackets_with_limit,
+    pretty_valsi_brackets_with_limit,
 };
 pub mod budget;
 mod diagnostics;
@@ -40,6 +41,7 @@ use jbotci_morphology::WordLike;
 pub use jbotci_morphology::{GlideMark, PhonemeRenderOptions, StressMark};
 pub use jbotci_orthography::LojbanScript;
 use jbotci_syntax::TextSyntax;
+pub use json::compact_valsi_words_json_value;
 pub use markdown::{
     DEFAULT_MARKDOWN_LINK_BASE, render_diagnostic_text_segments_markdown,
     render_diagnostic_text_segments_markdown_with_link_base, render_vlacku_card_markdown,
@@ -85,6 +87,9 @@ pub use surface::{
 };
 use thiserror::Error;
 pub use trace::{TraceRenderOptions, render_trace_report};
+#[cfg(feature = "fixture-test-support")]
+#[doc(hidden)]
+pub use tree::fixture_test_support;
 pub use tree::{GeneratedReferenceDisplay, generated_reference_display};
 pub use tree::{
     pretty_generated_model_tree_with_limit, pretty_generated_model_tree_with_reference_display,
@@ -467,15 +472,6 @@ pub fn compact_json_string_with_options<T: Serialize>(
         &compact_json_value(value)?,
         0,
         options,
-    ))
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|value| !matches!(value, Value::Null)) || ret.is_err())]
-pub fn compact_morphology_json_value(words: &[WordLike]) -> Result<Value, OutputError> {
-    Ok(json::morphology_json_value(
-        words,
-        PhonemeRenderOptions::default(),
     ))
 }
 
@@ -1442,7 +1438,15 @@ mod tests {
         )
         .expect("tree");
 
-        assert!(tree.contains("i: Cmavo @[0‥1) \"i\""), "{tree}");
+        assert!(
+            tree.starts_with(concat!(
+                "Text @[0‥10) {\n",
+                "  leading_i_statements: [\n",
+                "    Cmavo @[0‥1) \"i\",\n",
+                "  ],\n",
+            )),
+            "{tree}",
+        );
     }
 
     #[test]

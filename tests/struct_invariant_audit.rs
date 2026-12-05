@@ -1316,6 +1316,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "raw-brackets depth and construct-filter settings are independent and every typed combination is valid",
     ),
     (
+        "crates/jbotci-jvozba/src/kept_joints.rs:JointObservations",
+        "Each field records a different possible outcome. A joint can have any combination of outcomes across candidate spellings.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:ErasureWordsCase",
         "Test data keeps source text and expected words independent. The test assertion compares their parsed result.",
     ),
@@ -1325,7 +1329,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-morphology/src/grammar.rs:SourceChar",
-        "source character pairs one char with its byte position",
+        "the segmenter constructor sets each byte position and comma run end",
     ),
     (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
@@ -1346,6 +1350,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment.rs:SyllableFlags",
         "one index stores two independent syllable flags, and every pair of bools is a valid result",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPath",
+        "any stress position can occur with or without the last diphthong consuming the next letter",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPaths",
+        "the array type fixes one path for each pair of lookahead decisions",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:CacheSlotAccount",

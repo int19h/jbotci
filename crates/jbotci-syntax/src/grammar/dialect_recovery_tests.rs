@@ -237,7 +237,6 @@ struct RecoveryOrder<'a> {
     events: Vec<RecoveryEvent>,
 }
 
-#[invariant(true)]
 #[invariant(::Token(_) => true)]
 #[invariant(::Missing => true)]
 #[derive(Debug, PartialEq, Eq)]

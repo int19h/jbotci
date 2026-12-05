@@ -32,15 +32,19 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥15) {
-  i: Cmavo @[1‥2) "i",
-  connective: WithIndicator @[2‥12) {
-    WithIndicator @[2‥8) {
-      Cmavo @[2‥4) "je",
-      indicator: Cmavo @[5‥8) "e'o",
+Text @[1‥15) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥12) {
+      i: Cmavo @[1‥2) "i",
+      connective: WithIndicator @[2‥12) {
+        WithIndicator @[2‥8) {
+          Cmavo @[2‥4) "je",
+          indicator: Cmavo @[5‥8) "e'o",
+        },
+        indicator: Cmavo @[9‥12) "peĭ",
+      },
     },
-    indicator: Cmavo @[9‥12) "peĭ",
-  },
+  ],
   Cmavo @[13‥15) "do",
 }"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"connective\":{\"BareStatementConnective\":{\"ParagraphJekConnective\":{\"ja\":{\"WithIndicator\":{\"base\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[2,4]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"e'o\",\"span\":[5,8]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"peĭ\",\"span\":[9,12]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[13,15]}}}}}}}}}}}}}]}}}}}}}"

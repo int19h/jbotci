@@ -298,7 +298,7 @@ mod tests {
         // Issue #1093 adds 33 sound entries. Camxes accepts 25 of those fu'ivla.
         // The other 8 are experimental consonant-glide fu'ivla. Camxes rejects those 8.
         assert_eq!(english().sound_index().len(), 31_384);
-        assert_eq!(english().lujvo_index().len(), 13_130);
+        assert_eq!(english().lujvo_index().len(), 13_131);
 
         // The decomposition index is audited by word type and not only in
         // total, because a shift between the two that left the total alone
@@ -310,6 +310,10 @@ mod tests {
         // The 2026-10-30 rename of `zbadjurek` to `zbadjugreku` moves one
         // entry from cmevla to lujvo. The new snapshot labels
         // `xinsovyctisince` as fu'ivla, but its listed rafsi decompose.
+        // #1161 round 11 gives the cmevla reader the fu'ivla
+        // decomposition, so `no'ordo'yxas` (a whole fu'ivla before its
+        // hyphen, then `xas` from `xamsi`, every rafsi sourced) enters
+        // the index as one more cmevla.
         let entries = english().entries();
         let word_types = english()
             .lujvo_index()
@@ -329,7 +333,7 @@ mod tests {
                 .iter()
                 .filter(|word_type| **word_type == WordType::Cmevla)
                 .count(),
-            104
+            105
         );
         assert_eq!(
             english()
@@ -636,7 +640,7 @@ mod tests {
             !cmevla_decompositions.is_empty(),
             "no cmevla entry carries a precomputed decomposition"
         );
-        // The cmevla fallback only accepts a split whose every rafsi names a
+        // The index only carries a cmevla split whose every rafsi names a
         // word, which is what keeps a name that merely splits cleanly out of
         // the index.
         for lujvo_entry in cmevla_decompositions {

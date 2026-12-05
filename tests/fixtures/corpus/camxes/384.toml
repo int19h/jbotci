@@ -32,17 +32,17 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cm
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥16) {
-  WithIndicator @[1‥6) {
-    Cmavo @[1‥2) "i",
-    indicator: Cmavo @[4‥6) "aĭ",
-  },
-  ParagraphStatement @[8‥16) {
-    i: WithIndicator @[8‥13) {
+Text @[1‥16) {
+  leading_i_statements: [
+    WithIndicator @[1‥6) {
+      Cmavo @[1‥2) "i",
+      indicator: Cmavo @[4‥6) "aĭ",
+    },
+    WithIndicator @[8‥13) {
       Cmavo @[8‥9) "i",
       indicator: Cmavo @[11‥13) "aĭ",
     },
-    Cmavo @[15‥16) "o",
-  },
+  ],
+  Cmavo @[15‥16) "o",
 }"""
 json = "{\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"aĭ\",\"span\":[4,6]}}}}},{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[8,9]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"aĭ\",\"span\":[11,13]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"EkFragment\":{\"a\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"o\",\"span\":[15,16]}}}}}}}}}}}"

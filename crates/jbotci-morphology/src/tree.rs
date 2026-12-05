@@ -56,6 +56,13 @@ impl WordSource {
         &self.span
     }
 
+    /// Return the shared span at the current source location.
+    #[requires(true)]
+    #[ensures(Arc::as_ptr(&ret) == old(Arc::as_ptr(&self.span)))]
+    pub(crate) fn into_span_arc(self) -> Arc<SourceSpan> {
+        self.span
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn dialect_origin(&self) -> Option<&SourceSpan> {

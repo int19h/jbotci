@@ -41,5 +41,54 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Gismu":{"phonemes":"bácru","span":[3,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"lu","span":[9,11]}}},{"PlainWord":{"Gismu":{"phonemes":"márji","span":[12,17]}}},{"PlainWord":{"Cmavo":{"phonemes":"ja","span":[18,20]}}},{"PlainWord":{"Gismu":{"phonemes":"prúxi","span":[21,26]}}},{"PlainWord":{"Cmavo":{"phonemes":"li'u","span":[27,31]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[33,34]}}},{"PlainWord":{"Cmavo":{"phonemes":"ja","span":[34,36]}}},{"PlainWord":{"Gismu":{"phonemes":"bácru","span":[37,42]}}},{"PlainWord":{"Cmavo":{"phonemes":"lu","span":[43,45]}}},{"PlainWord":{"Gismu":{"phonemes":"márji","span":[46,51]}}},{"PlainWord":{"Cmavo":{"phonemes":"ja","span":[52,54]}}},{"PlainWord":{"Gismu":{"phonemes":"xánri","span":[55,60]}}},{"PlainWord":{"Cmavo":{"phonemes":"li'u","span":[61,65]}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥65) {\n  i: Cmavo @[1‥2) \"i\",\n  IStatementConnection @[3‥65) {\n    leading_statement: SelbriSimpleBridiTail @[3‥31) {\n      selbri: Gismu @[3‥8) \"bácru\",\n      terms: [\n        TextQuote @[9‥31) {\n          lu: Cmavo @[9‥11) \"lu\",\n          text: ConnectedSelbri @[12‥26) {\n            leading_selbri: Gismu @[12‥17) \"márji\",\n            continuations: [\n              SimpleConnectedSelbriContinuation @[18‥26) {\n                connective: Cmavo @[18‥20) \"ja\",\n                trailing_selbri: Gismu @[21‥26) \"prúxi\",\n              },\n            ],\n          },\n          lihu: Cmavo @[27‥31) \"li'u\",\n        },\n      ],\n    },\n    continuations: [\n      StatementJoin @[33‥65) {\n        i: Cmavo @[33‥34) \"i\",\n        connective: Cmavo @[34‥36) \"ja\",\n        trailing_statement: SelbriSimpleBridiTail @[37‥65) {\n          selbri: Gismu @[37‥42) \"bácru\",\n          terms: [\n            TextQuote @[43‥65) {\n              lu: Cmavo @[43‥45) \"lu\",\n              text: ConnectedSelbri @[46‥60) {\n                leading_selbri: Gismu @[46‥51) \"márji\",\n                continuations: [\n                  SimpleConnectedSelbriContinuation @[52‥60) {\n                    connective: Cmavo @[52‥54) \"ja\",\n                    trailing_selbri: Gismu @[55‥60) \"xánri\",\n                  },\n                ],\n              },\n              lihu: Cmavo @[61‥65) \"li'u\",\n            },\n          ],\n        },\n      },\n    ],\n  },\n}"
+tree = """
+Text @[1‥65) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
+  IStatementConnection @[3‥65) {
+    leading_statement: SelbriSimpleBridiTail @[3‥31) {
+      selbri: Gismu @[3‥8) "bácru",
+      terms: [
+        TextQuote @[9‥31) {
+          lu: Cmavo @[9‥11) "lu",
+          text: ConnectedSelbri @[12‥26) {
+            leading_selbri: Gismu @[12‥17) "márji",
+            continuations: [
+              SimpleConnectedSelbriContinuation @[18‥26) {
+                connective: Cmavo @[18‥20) "ja",
+                trailing_selbri: Gismu @[21‥26) "prúxi",
+              },
+            ],
+          },
+          lihu: Cmavo @[27‥31) "li'u",
+        },
+      ],
+    },
+    continuations: [
+      StatementJoin @[33‥65) {
+        i: Cmavo @[33‥34) "i",
+        connective: Cmavo @[34‥36) "ja",
+        trailing_statement: SelbriSimpleBridiTail @[37‥65) {
+          selbri: Gismu @[37‥42) "bácru",
+          terms: [
+            TextQuote @[43‥65) {
+              lu: Cmavo @[43‥45) "lu",
+              text: ConnectedSelbri @[46‥60) {
+                leading_selbri: Gismu @[46‥51) "márji",
+                continuations: [
+                  SimpleConnectedSelbriContinuation @[52‥60) {
+                    connective: Cmavo @[52‥54) "ja",
+                    trailing_selbri: Gismu @[55‥60) "xánri",
+                  },
+                ],
+              },
+              lihu: Cmavo @[61‥65) "li'u",
+            },
+          ],
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"IStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bácru\",\"span\":[3,8]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"QuotedSumti\":{\"TextQuote\":{\"lu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lu\",\"span\":[9,11]}}}},\"text\":{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"márji\",\"span\":[12,17]}}}}}}}}}}},\"continuations\":[{\"SimpleConnectedSelbriContinuation\":{\"connective\":{\"JekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ja\",\"span\":[18,20]}}}}}},\"trailing_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"prúxi\",\"span\":[21,26]}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}},\"lihu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li'u\",\"span\":[27,31]}}}}}}}}}}}}}}}]}}}}}}}},\"continuations\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[33,34]}}}},\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ja\",\"span\":[34,36]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bácru\",\"span\":[37,42]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"QuotedSumti\":{\"TextQuote\":{\"lu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lu\",\"span\":[43,45]}}}},\"text\":{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"márji\",\"span\":[46,51]}}}}}}}}}}},\"continuations\":[{\"SimpleConnectedSelbriContinuation\":{\"connective\":{\"JekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ja\",\"span\":[52,54]}}}}}},\"trailing_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"xánri\",\"span\":[55,60]}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}},\"lihu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li'u\",\"span\":[61,65]}}}}}}}}}}}}}}}]}}}}}}}}}]}}}}}}}"

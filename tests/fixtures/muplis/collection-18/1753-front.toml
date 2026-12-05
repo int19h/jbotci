@@ -43,8 +43,10 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 [expectations.output.gentufa]
 brackets = "(.i [{leĭ (za'u da)} {(pu dúnda) ([fi mi'a] [so'i {se (cítka .eĭ)}])}])"
 tree = """
-ParagraphStatement @[1‥49) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥49) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   BridiWithLeadingTerms @[3‥49) {
     leading_terms: [
       DescriptorWithGadriSumti @[3‥14) {

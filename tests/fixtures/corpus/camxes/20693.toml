@@ -40,5 +40,49 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"mu'i","span":[2,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[6,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"da'i","span":[9,13]}}},{"PlainWord":{"Cmavo":{"phonemes":"do","span":[14,16]}}},{"PlainWord":{"Cmavo":{"phonemes":"na","span":[17,19]}}},{"PlainWord":{"Cmavo":{"phonemes":"go'i","span":[20,24]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[26,27]}}},{"PlainWord":{"Cmavo":{"phonemes":"se","span":[27,29]}}},{"PlainWord":{"Cmavo":{"phonemes":"ki'u","span":[29,33]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[33,35]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[36,38]}}},{"PlainWord":{"Cmavo":{"phonemes":"se","span":[39,41]}}},{"PlainWord":{"Lujvo":{"parts":[{"Rafsi":"tol"},{"Rafsi":"cínri"}],"span":[42,50]}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥50) {\n  i: Cmavo @[1‥2) \"i\",\n  connective: StandardParagraphBoConnective @[2‥13) {\n    stag: Cmavo @[2‥6) \"mu'i\",\n    bo: WithIndicator @[6‥13) {\n      Cmavo @[6‥8) \"bo\",\n      indicator: Cmavo @[9‥13) \"da'i\",\n    },\n  },\n  BoStatementConnection @[14‥50) {\n    leading_statement: BridiWithLeadingTerms @[14‥24) {\n      leading_terms: [\n        Cmavo @[14‥16) \"do\",\n      ],\n      bridi_tail: NegatedSelbri @[17‥24) {\n        na: Cmavo @[17‥19) \"na\",\n        inner_selbri: Cmavo @[20‥24) \"go'i\",\n      },\n    },\n    connective: StandardBoStatementConnective @[26‥35) {\n      i: Cmavo @[26‥27) \"i\",\n      stag: BareModalTense @[27‥33) {\n        se: Cmavo @[27‥29) \"se\",\n        bai: Cmavo @[29‥33) \"ki'u\",\n      },\n      bo: Cmavo @[33‥35) \"bo\",\n    },\n    trailing_statement: BridiWithLeadingTerms @[36‥50) {\n      leading_terms: [\n        Cmavo @[36‥38) \"mi\",\n      ],\n      bridi_tail: TanruUnitAtom @[39‥50) {\n        conversions: [\n          Cmavo @[39‥41) \"se\",\n        ],\n        base: Lujvo @[42‥50) \"tolcínri\",\n      },\n    },\n  },\n}"
+tree = """
+Text @[1‥50) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥13) {
+      i: Cmavo @[1‥2) "i",
+      connective: StandardParagraphBoConnective @[2‥13) {
+        stag: Cmavo @[2‥6) "mu'i",
+        bo: WithIndicator @[6‥13) {
+          Cmavo @[6‥8) "bo",
+          indicator: Cmavo @[9‥13) "da'i",
+        },
+      },
+    },
+  ],
+  BoStatementConnection @[14‥50) {
+    leading_statement: BridiWithLeadingTerms @[14‥24) {
+      leading_terms: [
+        Cmavo @[14‥16) "do",
+      ],
+      bridi_tail: NegatedSelbri @[17‥24) {
+        na: Cmavo @[17‥19) "na",
+        inner_selbri: Cmavo @[20‥24) "go'i",
+      },
+    },
+    connective: StandardBoStatementConnective @[26‥35) {
+      i: Cmavo @[26‥27) "i",
+      stag: BareModalTense @[27‥33) {
+        se: Cmavo @[27‥29) "se",
+        bai: Cmavo @[29‥33) "ki'u",
+      },
+      bo: Cmavo @[33‥35) "bo",
+    },
+    trailing_statement: BridiWithLeadingTerms @[36‥50) {
+      leading_terms: [
+        Cmavo @[36‥38) "mi",
+      ],
+      bridi_tail: TanruUnitAtom @[39‥50) {
+        conversions: [
+          Cmavo @[39‥41) "se",
+        ],
+        base: Lujvo @[42‥50) "tolcínri",
+      },
+    },
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mu'i\",\"span\":[2,6]}}}}}}}},\"bo\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[6,8]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"da'i\",\"span\":[9,13]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"BoStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[14,16]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"NegatedSelbri\":{\"na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[17,19]}}}},\"inner_selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"GohaWordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"go'i\",\"span\":[20,24]}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"connective\":{\"StandardBoStatementConnective\":{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[26,27]}}}},\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"se\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[27,29]}}}},\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ki'u\",\"span\":[29,33]}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[33,35]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[36,38]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"conversions\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[39,41]}}}}],\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"tol\"},{\"Rafsi\":\"cínri\"}],\"span\":[42,50]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

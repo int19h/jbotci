@@ -45,8 +45,8 @@ Text @[0‥56) {
   leading_indicators: [
     Cmavo @[0‥4) "ru'e",
   ],
-  ParagraphStatement @[6‥56) {
-    i: WithIndicator @[6‥18) {
+  leading_i_statements: [
+    WithIndicator @[6‥18) {
       WithIndicator @[6‥11) {
         Cmavo @[6‥7) "i",
         indicator: Cmavo @[7‥11) "ji'a",
@@ -54,45 +54,45 @@ Text @[0‥56) {
       indicator: Cmavo @[13‥15) "ŭe",
       nai: Cmavo @[15‥18) "naĭ",
     },
-    BridiWithLeadingTerms @[19‥56) {
-      leading_terms: [
-        NameSumti @[19‥25) {
-          la: Cmavo @[19‥21) "la",
-          names: [
-            Cmevla @[22‥25) "bab",
-          ],
-        },
-      ],
-      bridi_tail: SelbriSimpleBridiTail @[27‥56) {
-        selbri: TaggedSelbri @[27‥38) {
-          tense_modal: [
-            NumberedIntervalPropertyTense @[27‥32) {
-              number: Cmavo @[27‥29) "no",
-              roi: Cmavo @[29‥32) "roĭ",
-            },
-          ],
-          inner_selbri: Gismu @[33‥38) "fínti",
-        },
-        terms: [
-          DescriptorWithGadriSumti @[39‥56) {
-            description: Cmavo @[39‥41) "lo",
-            tail: DescriptionTail @[42‥56) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: TanruSelbri @[42‥56) {
-                first_selbri: Gismu @[42‥47) "cníno",
-                additional_selbri: [
-                  TanruUnitAtom @[48‥56) {
-                    conversions: [
-                      Cmavo @[48‥50) "te",
-                    ],
-                    base: Gismu @[51‥56) "gálfi",
-                  },
-                ],
-              },
-            },
-          },
+  ],
+  BridiWithLeadingTerms @[19‥56) {
+    leading_terms: [
+      NameSumti @[19‥25) {
+        la: Cmavo @[19‥21) "la",
+        names: [
+          Cmevla @[22‥25) "bab",
         ],
       },
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[27‥56) {
+      selbri: TaggedSelbri @[27‥38) {
+        tense_modal: [
+          NumberedIntervalPropertyTense @[27‥32) {
+            number: Cmavo @[27‥29) "no",
+            roi: Cmavo @[29‥32) "roĭ",
+          },
+        ],
+        inner_selbri: Gismu @[33‥38) "fínti",
+      },
+      terms: [
+        DescriptorWithGadriSumti @[39‥56) {
+          description: Cmavo @[39‥41) "lo",
+          tail: DescriptionTail @[42‥56) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: TanruSelbri @[42‥56) {
+              first_selbri: Gismu @[42‥47) "cníno",
+              additional_selbri: [
+                TanruUnitAtom @[48‥56) {
+                  conversions: [
+                    Cmavo @[48‥50) "te",
+                  ],
+                  base: Gismu @[51‥56) "gálfi",
+                },
+              ],
+            },
+          },
+        },
+      ],
     },
   },
 }"""

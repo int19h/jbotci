@@ -2975,7 +2975,6 @@ pub fn parse_text(words: &[WordLike], options: &ParseOptions) -> Result<TextSynt
 }
 
 /// A continuation query stopped before it reached the requested cut.
-#[invariant(true)]
 #[invariant(::InvalidPreparedTokenOrder(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContinuationError {

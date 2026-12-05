@@ -877,7 +877,6 @@ impl RecoveryFieldAction {
 }
 
 impl RecoveryDirective {
-    #[requires(true)]
     #[requires(fail_token_index <= resume_token_index)]
     #[ensures(ret.instance == instance)]
     #[ensures(ret.fail_token_index == fail_token_index)]
@@ -2077,7 +2076,6 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
-    #[requires(true)]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
     pub(super) fn observe_syntax_rule(&mut self, instance: RuleInstance) {
@@ -2201,7 +2199,6 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(node < store.rule_observation_nodes.len())]
-    #[requires(true)]
     #[ensures(true)]
     fn syntax_rule_observation_contains(
         &self,
@@ -3410,7 +3407,6 @@ impl<'tokens> ParserState<'tokens> {
             })
     }
 
-    #[requires(true)]
     #[requires(self.boundary_resync_catches_field_failure(
         instance,
         field_index,

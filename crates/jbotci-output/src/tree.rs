@@ -31,6 +31,9 @@ use serde::Serialize;
 use crate::references::ReferenceDisplayModel;
 use crate::{GlyphStyle, Indentation, OutputError, TreeRenderOptions};
 
+#[cfg(feature = "fixture-test-support")]
+pub mod fixture_test_support;
+
 #[derive(Debug)]
 #[invariant(true)]
 pub struct GeneratedReferenceDisplay<'tree> {
@@ -305,32 +308,29 @@ pub(crate) fn projected_generated_syntax_tree_value_with_index(
     leaf_budget: &crate::budget::OutputBudget,
     syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
 ) -> Result<TreeValue, OutputError> {
-    Ok(generated_root_projection(
-        generated_singular_text_field_projection(collapse_value(generated_syntax_tree_value(
-            tree,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-        )?)),
-    ))
+    let value = generated_syntax_tree_value(tree, source, options, leaf_budget, syntax_index)?;
+    Ok(project_text_tree(collapse_value(value)))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_root_projection(value: TreeValue) -> TreeValue {
-    generated_singleton_collection_projection(value)
+fn project_text_tree(value: TreeValue) -> TreeValue {
+    generated_singleton_collection_projection(project_text_names_and_fields(value))
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
+#[ensures(!matches!(&ret, TreeValue::Node(node) if node.constructor == "TextBody"))]
+fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
     match value {
         TreeValue::Node(mut node) => {
+            // This alias is for tree output. Recovered JSON uses the model name.
+            if node.constructor == "TextBody" {
+                node.constructor = "Text";
+            }
             node.entries = std::mem::take(&mut node.entries)
                 .into_iter()
                 .map(|entry| {
-                    let value = generated_singular_text_field_projection(entry.value);
+                    let value = project_text_names_and_fields(entry.value);
                     let value = if entry.label == Some("text") {
                         generated_singleton_collection_projection(value)
                     } else {
@@ -347,11 +347,11 @@ fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
         TreeValue::Collection(items) => TreeValue::Collection(
             items
                 .into_iter()
-                .map(generated_singular_text_field_projection)
+                .map(project_text_names_and_fields)
                 .collect(),
         ),
         TreeValue::Syntax { syntax_ids, value } => {
-            syntax_value(syntax_ids, generated_singular_text_field_projection(*value))
+            syntax_value(syntax_ids, project_text_names_and_fields(*value))
         }
         TreeValue::Word { .. }
         | TreeValue::Verbatim { .. }
@@ -361,6 +361,9 @@ fn generated_singular_text_field_projection(value: TreeValue) -> TreeValue {
     }
 }
 
+// Follow leading syntax wrappers and unwrap one singleton collection. The item
+// can still be a collection. An exact check would need to retain and compare
+// the original subtree, including the IDs that syntax_value drops or merges.
 #[requires(true)]
 #[ensures(true)]
 fn generated_singleton_collection_projection(value: TreeValue) -> TreeValue {
@@ -393,7 +396,7 @@ pub(crate) fn pretty_generated_model_raw_tree_with_options(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -409,7 +412,18 @@ pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
             &jbotci_interrupt::CancellationToken::never(),
         );
     }
-    let value = recovered_generated_model_tree_value(
+    render_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+fn render_recovered_generated_model_tree_with_limit(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: TreeRenderOptions,
+    limit: crate::budget::ByteLimit,
+) -> Result<String, OutputError> {
+    let value = projected_recovered_generated_model_tree_value(
         recovered,
         source,
         options,
@@ -424,7 +438,19 @@ pub(crate) fn pretty_recovered_generated_model_tree_with_limit(
     )
 }
 
-#[requires(!recovered.errors.is_empty())]
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+fn projected_recovered_generated_model_tree_value(
+    recovered: &RecoveredSyntaxParse,
+    source: &str,
+    options: TreeRenderOptions,
+    leaf_budget: &crate::budget::OutputBudget,
+) -> Result<TreeValue, OutputError> {
+    recovered_generated_model_tree_value(recovered, source, options, leaf_budget)
+        .map(project_text_tree)
+}
+
+#[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub(crate) fn recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
@@ -795,9 +821,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
     fn has_custom_node_tree_value<'tree>(node: Self::Node<'tree>) -> bool {
         matches!(
             node,
-            GeneratedSyntaxNodeRef::TextSyntax(_)
-                | GeneratedSyntaxNodeRef::TextBodySyntax(_)
-                | GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(_)
+            GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(_)
                 | GeneratedSyntaxNodeRef::FragmentStatementSyntaxSingleNaFragment(_)
                 | GeneratedSyntaxNodeRef::FragmentStatementSyntaxLinkedSumtiFragment(_)
                 | GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(_)
@@ -813,24 +837,6 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         last_position: &mut Option<RenderedPosition>,
     ) -> Result<Option<TreeValue>, OutputError> {
         match node {
-            GeneratedSyntaxNodeRef::TextSyntax(text) => Ok(Some(generated_text_tree_value(
-                text,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?)),
-            GeneratedSyntaxNodeRef::TextBodySyntax(text) => {
-                Ok(Some(generated_text_body_tree_value(
-                    text,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?))
-            }
             GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(statement) => {
                 Ok(Some(generated_multiple_na_fragment_tree_value(
                     statement,
@@ -1091,229 +1097,6 @@ where
 
 #[requires(true)]
 #[ensures(true)]
-fn generated_text_tree_value(
-    text: &GeneratedTextSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let generated_model::TextSyntax {
-        leading_nai,
-        leading_cmevla,
-        leading_indicators,
-        leading_free_modifiers,
-        leading_connective,
-        leading_i_statements,
-        paragraphs,
-    } = text;
-    let mut entries = Vec::new();
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "leading_nai",
-        leading_nai
-            .iter()
-            .map(|token| {
-                generated_token_tree_value(token, source, options, leaf_budget, last_position)
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    ) {
-        entries.push(entry);
-    }
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "leading_cmevla",
-        leading_cmevla
-            .iter()
-            .map(|token| {
-                generated_token_tree_value(token, source, options, leaf_budget, last_position)
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    ) {
-        entries.push(entry);
-    }
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "leading_indicators",
-        leading_indicators
-            .iter()
-            .map(|indicator| {
-                required_generated_syntax_subtree_value_with_index(
-                    indicator,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    ) {
-        entries.push(entry);
-    }
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "leading_free_modifiers",
-        generated_free_modifier_tree_values_with_index(
-            leading_free_modifiers,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ) {
-        entries.push(entry);
-    }
-    if let Some(connective) = leading_connective {
-        entries.push(TreeEntry {
-            label: Some("leading_connective"),
-            value: generated_standard_statement_connective_tree_value(
-                connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        });
-    }
-    append_generated_text_body_entries(
-        &mut entries,
-        leading_i_statements,
-        paragraphs.as_deref(),
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "Text",
-        entries,
-    }))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_text_body_tree_value(
-    text: &generated_model::TextBodySyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let mut entries = Vec::new();
-    append_generated_text_body_entries(
-        &mut entries,
-        &text.leading_i_statements,
-        text.paragraphs.as_deref(),
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "Text",
-        entries,
-    }))
-}
-
-#[requires(true)]
-#[ensures(entries.len() >= old(entries.len()))]
-fn append_generated_text_body_entries(
-    entries: &mut Vec<TreeEntry>,
-    leading_i_statements: &[Arc<generated_model::LeadingIStatementSyntax>],
-    paragraphs: Option<&generated_model::TextParagraphsSyntax>,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    // Leading I markers precede a NIhO paragraph. Keep each marker's
-    // connective and free modifiers with that marker, in source order.
-    if let Some(paragraphs @ generated_model::TextParagraphsSyntax::TextNihoParagraphs(_)) =
-        paragraphs
-        && !leading_i_statements.is_empty()
-    {
-        let markers = leading_i_statements
-            .iter()
-            .map(|marker| {
-                required_generated_syntax_subtree_value_with_index(
-                    marker.as_ref(),
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        entries.push(TreeEntry {
-            label: Some("leading_i_statements"),
-            value: TreeValue::Collection(markers),
-        });
-        entries.push(TreeEntry {
-            label: None,
-            value: required_generated_syntax_subtree_value_with_index(
-                paragraphs,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        });
-        return Ok(());
-    }
-
-    let mut paragraphs_last_position = None;
-    let mut paragraph_values = paragraphs
-        .into_iter()
-        .map(|paragraph| {
-            required_generated_syntax_subtree_value_with_index(
-                paragraph,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                &mut paragraphs_last_position,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut markers_last_position = None;
-    let last_marker_index = leading_i_statements.len().saturating_sub(1);
-    for (index, marker) in leading_i_statements.iter().enumerate().rev() {
-        let mut marker_last_position = None;
-        prepend_generated_leading_i_statement_value(
-            marker,
-            &mut paragraph_values,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            &mut marker_last_position,
-        )?;
-        if index == last_marker_index && marker_last_position.is_some() {
-            markers_last_position = marker_last_position;
-        }
-    }
-    if paragraphs_last_position.is_some() {
-        *last_position = paragraphs_last_position;
-    } else if markers_last_position.is_some() {
-        *last_position = markers_last_position;
-    }
-    entries.extend(
-        paragraph_values
-            .into_iter()
-            .map(|value| TreeEntry { label: None, value }),
-    );
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn labelled_tree_collection_entry_from_values(
     label: &'static str,
     values: Vec<TreeValue>,
@@ -1350,312 +1133,6 @@ fn generated_free_modifier_tree_values_with_index(
             )
         })
         .collect::<Result<Vec<_>, _>>()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn prepend_generated_leading_i_statement_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    paragraph_values: &mut Vec<TreeValue>,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<(), OutputError> {
-    if paragraph_values.is_empty() {
-        paragraph_values.push(generated_paragraph_with_marker_value(
-            marker,
-            None,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?);
-        return Ok(());
-    }
-
-    let first_paragraph =
-        std::mem::replace(&mut paragraph_values[0], TreeValue::Collection(Vec::new()));
-    paragraph_values[0] = generated_prepend_marker_to_paragraph_value(
-        marker,
-        first_paragraph,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    Ok(())
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_prepend_marker_to_paragraph_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    paragraph: TreeValue,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    match paragraph {
-        TreeValue::Node(mut node) if node.constructor == "TextParagraphWithAdditionalNiho" => {
-            if let Some(position) = node.entries.iter().position(|entry| {
-                entry.label == Some("text_paragraph_with_additional_niho")
-                    || entry.label == Some("text_niho_paragraphs")
-                    || entry.label == Some("paragraphs")
-                    || entry.label.is_none()
-            }) {
-                let value = std::mem::replace(
-                    &mut node.entries[position].value,
-                    TreeValue::Collection(Vec::new()),
-                );
-                node.entries[position].value = generated_prepend_marker_to_paragraph_value(
-                    marker,
-                    value,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?;
-            }
-            Ok(TreeValue::Node(node))
-        }
-        TreeValue::Node(mut node) if node.constructor == "Paragraph" => {
-            let statement_position = node
-                .entries
-                .iter()
-                .position(|entry| entry.label.is_none() || entry.label == Some("simple_paragraph"));
-            let statement_already_marked = statement_position
-                .and_then(|position| node.entries.get(position))
-                .is_some_and(|entry| generated_paragraph_statement_value_has_i(&entry.value));
-            if statement_already_marked {
-                node.entries.insert(
-                    statement_position.expect("checked above"),
-                    TreeEntry {
-                        label: None,
-                        value: generated_paragraph_statement_with_marker_value(
-                            marker,
-                            None,
-                            source,
-                            options,
-                            leaf_budget,
-                            syntax_index,
-                            last_position,
-                        )?,
-                    },
-                );
-                return Ok(TreeValue::Node(node));
-            }
-            let (statement_label, statement_value) = match statement_position {
-                Some(position) => {
-                    let entry = node.entries.remove(position);
-                    (entry.label, Some(entry.value))
-                }
-                None => (None, None),
-            };
-            let replacement = generated_paragraph_statement_with_marker_value(
-                marker,
-                statement_value,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?;
-            match statement_position {
-                Some(position) => node.entries.insert(
-                    position,
-                    TreeEntry {
-                        label: statement_label,
-                        value: replacement,
-                    },
-                ),
-                None => node.entries.insert(
-                    0,
-                    TreeEntry {
-                        label: None,
-                        value: replacement,
-                    },
-                ),
-            }
-            Ok(TreeValue::Node(node))
-        }
-        TreeValue::Syntax { syntax_ids, value } => Ok(syntax_value(
-            syntax_ids,
-            generated_prepend_marker_to_paragraph_value(
-                marker,
-                *value,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        )),
-        TreeValue::Collection(mut items) => {
-            if items.is_empty() {
-                items.push(generated_paragraph_with_marker_value(
-                    marker,
-                    None,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?);
-            } else {
-                let first_item = items.remove(0);
-                items.insert(
-                    0,
-                    generated_prepend_marker_to_paragraph_value(
-                        marker,
-                        first_item,
-                        source,
-                        options,
-                        leaf_budget,
-                        syntax_index,
-                        last_position,
-                    )?,
-                );
-            }
-            Ok(TreeValue::Collection(items))
-        }
-        value => generated_paragraph_with_marker_value(
-            marker,
-            Some(value),
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        ),
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_paragraph_statement_value_has_i(value: &TreeValue) -> bool {
-    match value {
-        TreeValue::Node(node) if node.constructor == "ParagraphStatement" => {
-            node.entries.iter().any(|entry| entry.label == Some("i"))
-        }
-        TreeValue::Syntax { value, .. } => generated_paragraph_statement_value_has_i(value),
-        _ => false,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_paragraph_with_marker_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    statement: Option<TreeValue>,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "Paragraph",
-        entries: vec![TreeEntry {
-            label: None,
-            value: generated_paragraph_statement_with_marker_value(
-                marker,
-                statement,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        }],
-    }))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_paragraph_statement_with_marker_value(
-    marker: &generated_model::LeadingIStatementSyntax,
-    statement: Option<TreeValue>,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let mut entries = generated_leading_i_statement_entries(
-        marker,
-        source,
-        options,
-        leaf_budget,
-        syntax_index,
-        last_position,
-    )?;
-    match statement {
-        Some(TreeValue::Node(mut node)) if node.constructor == "ParagraphStatement" => {
-            entries.extend(std::mem::take(&mut node.entries));
-        }
-        Some(TreeValue::Syntax { syntax_ids, value }) => {
-            entries.push(TreeEntry {
-                label: None,
-                value: syntax_value(syntax_ids, *value),
-            });
-        }
-        Some(value) => entries.push(TreeEntry { label: None, value }),
-        None => {}
-    }
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "ParagraphStatement",
-        entries,
-    }))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_leading_i_statement_entries(
-    marker: &generated_model::LeadingIStatementSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<Vec<TreeEntry>, OutputError> {
-    let mut entries = vec![TreeEntry {
-        label: Some("i"),
-        value: generated_token_tree_value(&marker.i, source, options, leaf_budget, last_position)?,
-    }];
-    if let Some(connective) = &marker.connective {
-        entries.push(TreeEntry {
-            label: Some("connective"),
-            value: generated_paragraph_i_statement_connective_tree_value(
-                connective,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )?,
-        });
-    }
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "free_modifiers",
-        generated_free_modifier_tree_values_with_index(
-            &marker.free_modifiers,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ) {
-        entries.push(entry);
-    }
-    Ok(entries)
 }
 
 #[requires(matches!(
@@ -1847,50 +1324,6 @@ fn generated_token_tree_value(
         *last_position = Some(position);
     }
     with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_standard_statement_connective_tree_value(
-    connective: &generated_model::StandardStatementConnectiveSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    Ok(collapse_value(
-        required_generated_syntax_subtree_value_with_index(
-            connective,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_paragraph_i_statement_connective_tree_value(
-    connective: &generated_model::IParagraphStatementConnectiveSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    Ok(collapse_value(
-        required_generated_syntax_subtree_value_with_index(
-            connective,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3480,6 +2913,25 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn text_projection_unwraps_only_one_collection_layer() {
+        let inner = TreeValue::Collection(vec![TreeValue::Word {
+            constructor: "Cmavo",
+            phonemes: "i".to_owned(),
+            span: None,
+            elided: false,
+        }]);
+        let nested = TreeValue::Collection(vec![inner.clone()]);
+        let with_empty_ids = TreeValue::Collection(vec![TreeValue::Syntax {
+            syntax_ids: Vec::new(),
+            value: Box::new(inner.clone()),
+        }]);
+        assert_eq!(project_text_tree(nested), inner);
+        assert_eq!(project_text_tree(with_empty_ids), inner);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn a_quoted_tree_literal_keeps_the_original_control() {
         let value = TreeValue::Verbatim {
             text: "a\u{1b}b\u{7f}\u{85}c".to_owned(),
@@ -3866,7 +3318,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn text_body_custom_projection_fits_exact_output_len_and_rejects_one_byte_short() {
+    fn text_body_projection_fits_exact_output_len_and_rejects_one_byte_short() {
         let source = format!(
             "tu'e tu'e mi nelci zoi gy.{}.gy tu'u tu'u",
             "a".repeat(1_000)
@@ -3963,6 +3415,87 @@ mod tests {
             assert_eq!(output.matches("Cmavo \"i\"").count(), 2, "{output}");
             assert_eq!(output.matches("Cmavo \"je\"").count(), 1, "{output}");
             assert!(paragraphs.contains("Cmavo \"ni'o\""), "{output}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn strict_and_recovered_trees_render_the_same_leading_i_markers() {
+        let cases: [(&str, &[&str]); 10] = [
+            (
+                "i i je mi klama",
+                &[
+                    "leading_i_statements: [\n    Cmavo \"i\",\n    LeadingIStatement {",
+                    "connective: Cmavo \"je\"",
+                ],
+            ),
+            (
+                "i i ui je to do cadzu toi mi klama",
+                &[
+                    "i: WithIndicator {",
+                    "indicator: Cmavo \"ŭi\"",
+                    "connective: Cmavo \"je\"",
+                    "free_modifiers: [",
+                ],
+            ),
+            ("i i je ni'o mi klama", &["leading_i_statements: ["]),
+            ("ni'o mi klama i do cadzu", &["following: ["]),
+            (
+                "tu'e i i je mi klama tu'u",
+                &["Text {", "leading_i_statements: ["],
+            ),
+            ("lu i li'u", &["text: Cmavo \"i\""]),
+            ("lu i je li'u", &["text: LeadingIStatement {"]),
+            ("to i je toi mi klama", &["text: LeadingIStatement {"]),
+            ("i", &["[\n  Cmavo \"i\","]),
+            ("i je", &["LeadingIStatement {"]),
+        ];
+        for (source, expected) in cases {
+            run_on_normal_stack(move || {
+                let options = TreeRenderOptions::default();
+                let syntax_options = jbotci_syntax::ParseOptions::default();
+                let limit = crate::budget::ByteLimit::new(usize::MAX).expect("unlimited output");
+                let words = segment_words_with_modifiers(source).expect("strict morphology");
+                let parsed = parse_syntax_tree(&words).expect("strict syntax");
+                let strict =
+                    pretty_generated_model_tree_with_options(&parsed.parse_tree, source, options)
+                        .expect("strict tree");
+
+                let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    source,
+                    &syntax_options,
+                )
+                .expect("recovery syntax");
+                assert!(recovered.errors.is_empty(), "{source}");
+                let rendered = render_recovered_generated_model_tree_with_limit(
+                    &recovered, source, options, limit,
+                )
+                .expect("tree from recovery model");
+                assert_eq!(strict, rendered, "{source}");
+
+                let damaged = format!("{source} toi");
+                let words = segment_words_with_modifiers(&damaged).expect("recovered morphology");
+                let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    &damaged,
+                    &syntax_options,
+                )
+                .expect("recovered syntax");
+                assert_eq!(recovered.errors.len(), 1, "{damaged}");
+                let rendered =
+                    crate::pretty_recovered_syntax_tree_with_options(&recovered, &damaged, options)
+                        .expect("recovered tree");
+                for expected in expected {
+                    let present = if matches!(source, "i" | "i je") {
+                        rendered.starts_with(expected)
+                    } else {
+                        rendered.contains(expected)
+                    };
+                    assert!(present, "{damaged}: expected {expected:?} in:\n{rendered}");
+                }
+            });
         }
     }
 

@@ -47,5 +47,68 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"oĭ","span":[4,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[7,9]}}},{"PlainWord":{"Gismu":{"phonemes":"tátpi","span":[10,15]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[17,18]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[19,21]}}},{"PlainWord":{"Cmavo":{"phonemes":"ca","span":[22,24]}}},{"PlainWord":{"Cmavo":{"phonemes":"zi","span":[24,26]}}},{"PlainWord":{"Gismu":{"phonemes":"clíva","span":[27,32]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[34,35]}}},{"PlainWord":{"Cmavo":{"phonemes":"ba","span":[35,37]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[37,39]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[40,42]}}},{"PlainWord":{"Gismu":{"phonemes":"dásnu","span":[43,48]}}},{"PlainWord":{"Cmavo":{"phonemes":"vi","span":[49,51]}}},{"DelimitedNonLojbanQuote":{"zoi":{"Cmavo":{"phonemes":"la'o","span":[52,56]}},"opening_delimiter":{"Cmavo":{"phonemes":"gy","span":[57,59]}},"quoted_text":{"span":[61,79],"text":"SunnyVale GolfLand"},"closing_delimiter":{"Cmavo":{"phonemes":"gy","span":[80,82]}}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥82) {\n  i: WithIndicator @[1‥6) {\n    Cmavo @[1‥2) \"i\",\n    indicator: Cmavo @[4‥6) \"oĭ\",\n  },\n  ParagraphStatementSequence @[7‥82) {\n    BridiWithLeadingTerms @[7‥15) {\n      leading_terms: [\n        Cmavo @[7‥9) \"mi\",\n      ],\n      bridi_tail: Gismu @[10‥15) \"tátpi\",\n    },\n    following: [\n      ParagraphStatement @[17‥82) {\n        i: Cmavo @[17‥18) \"i\",\n        BoStatementConnection @[19‥82) {\n          leading_statement: BridiWithLeadingTerms @[19‥32) {\n            leading_terms: [\n              Cmavo @[19‥21) \"mi\",\n            ],\n            bridi_tail: TaggedSelbri @[22‥32) {\n              tense_modal: [\n                PuTimeOffsetTense @[22‥26) {\n                  pu: Cmavo @[22‥24) \"ca\",\n                  distance: Cmavo @[24‥26) \"zi\",\n                },\n              ],\n              inner_selbri: Gismu @[27‥32) \"clíva\",\n            },\n          },\n          connective: StandardBoStatementConnective @[34‥39) {\n            i: Cmavo @[34‥35) \"i\",\n            stag: [\n              Cmavo @[35‥37) \"ba\",\n            ],\n            bo: Cmavo @[37‥39) \"bo\",\n          },\n          trailing_statement: BridiWithLeadingTerms @[40‥82) {\n            leading_terms: [\n              Cmavo @[40‥42) \"mi\",\n            ],\n            bridi_tail: SelbriSimpleBridiTail @[43‥82) {\n              selbri: Gismu @[43‥48) \"dásnu\",\n              terms: [\n                TaggedSumtiTerm @[49‥82) {\n                  tense_modal: Cmavo @[49‥51) \"vi\",\n                  sumti: DelimitedNonLojbanQuote @[52‥82) {\n                    zoi: Cmavo @[52‥56) \"la'o\",\n                    opening_delimiter: Cmavo @[57‥59) \"gy\",\n                    quoted_text: Verbatim @[61‥79) \"SunnyVale GolfLand\",\n                    closing_delimiter: Cmavo @[80‥82) \"gy\",\n                  },\n                },\n              ],\n            },\n          },\n        },\n      },\n    ],\n  },\n}"
+tree = """
+Text @[1‥82) {
+  leading_i_statements: [
+    WithIndicator @[1‥6) {
+      Cmavo @[1‥2) "i",
+      indicator: Cmavo @[4‥6) "oĭ",
+    },
+  ],
+  ParagraphStatementSequence @[7‥82) {
+    BridiWithLeadingTerms @[7‥15) {
+      leading_terms: [
+        Cmavo @[7‥9) "mi",
+      ],
+      bridi_tail: Gismu @[10‥15) "tátpi",
+    },
+    following: [
+      ParagraphStatement @[17‥82) {
+        i: Cmavo @[17‥18) "i",
+        BoStatementConnection @[19‥82) {
+          leading_statement: BridiWithLeadingTerms @[19‥32) {
+            leading_terms: [
+              Cmavo @[19‥21) "mi",
+            ],
+            bridi_tail: TaggedSelbri @[22‥32) {
+              tense_modal: [
+                PuTimeOffsetTense @[22‥26) {
+                  pu: Cmavo @[22‥24) "ca",
+                  distance: Cmavo @[24‥26) "zi",
+                },
+              ],
+              inner_selbri: Gismu @[27‥32) "clíva",
+            },
+          },
+          connective: StandardBoStatementConnective @[34‥39) {
+            i: Cmavo @[34‥35) "i",
+            stag: [
+              Cmavo @[35‥37) "ba",
+            ],
+            bo: Cmavo @[37‥39) "bo",
+          },
+          trailing_statement: BridiWithLeadingTerms @[40‥82) {
+            leading_terms: [
+              Cmavo @[40‥42) "mi",
+            ],
+            bridi_tail: SelbriSimpleBridiTail @[43‥82) {
+              selbri: Gismu @[43‥48) "dásnu",
+              terms: [
+                TaggedSumtiTerm @[49‥82) {
+                  tense_modal: Cmavo @[49‥51) "vi",
+                  sumti: DelimitedNonLojbanQuote @[52‥82) {
+                    zoi: Cmavo @[52‥56) "la'o",
+                    opening_delimiter: Cmavo @[57‥59) "gy",
+                    quoted_text: Verbatim @[61‥79) "SunnyVale GolfLand",
+                    closing_delimiter: Cmavo @[80‥82) "gy",
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"oĭ\",\"span\":[4,6]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[7,9]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"tátpi\",\"span\":[10,15]}}}}}}}}}}}}}}}}}}}}}}}}}}},\"following\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[17,18]}}}},\"statement\":{\"StatementOrFragmentStatement\":{\"BoStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[19,21]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ca\",\"span\":[22,24]}}}},\"distance\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"zi\",\"span\":[24,26]}}}}}]}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"clíva\",\"span\":[27,32]}}}}}}}}}}}}}}}}}}}}}}}}}},\"connective\":{\"StandardBoStatementConnective\":{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[34,35]}}}},\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareCompositeTense\":{\"BareTimeSpaceCahaKiTense\":{\"tense\":{\"BareTimeThenSpaceCahaTense\":{\"time\":{\"BareTimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ba\",\"span\":[35,37]}}}}}]}}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[37,39]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[40,42]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"dásnu\",\"span\":[43,48]}}}}}}}}}}}}}}}},\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"SpaceThenTimeCahaTense\":{\"space\":{\"SpaceTenseWithVa\":{\"va\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vi\",\"span\":[49,51]}}}}}}}}}}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"QuotedSumti\":{\"GenericCompoundQuote\":{\"Plain\":{\"DelimitedNonLojbanQuote\":{\"zoi\":{\"Cmavo\":{\"phonemes\":\"la'o\",\"span\":[52,56]}},\"opening_delimiter\":{\"Cmavo\":{\"phonemes\":\"gy\",\"span\":[57,59]}},\"quoted_text\":{\"span\":[61,79],\"text\":\"SunnyVale GolfLand\"},\"closing_delimiter\":{\"Cmavo\":{\"phonemes\":\"gy\",\"span\":[80,82]}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}]}}}}"

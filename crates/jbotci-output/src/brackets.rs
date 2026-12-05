@@ -3,7 +3,9 @@ use bityzba::{data, new};
 #[allow(unused_imports)]
 use bityzba::{ensures, expensive_ensures};
 use bityzba::{invariant, requires};
-use jbotci_morphology::{Cmavo, LeadingPauseContext, Phonemes, Word, WordLike, WordLikeData};
+use jbotci_morphology::{
+    Cmavo, LeadingPauseContext, Phonemes, ValsiUnit, ValsiUnitData, Word, WordLike, WordLikeData,
+};
 use jbotci_orthography::render_latin_word_surface_for_script;
 use jbotci_syntax::generated_model::{
     AtomRef as GeneratedSyntaxAtomRef, NodeRef as GeneratedSyntaxNodeRef,
@@ -54,16 +56,48 @@ pub fn pretty_morphology_brackets_with_limit(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
     let _ = source;
+    render_word_brackets(words, options, limit, cancellation, word_like_brackets)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn pretty_valsi_brackets_with_limit(
+    words: &[ValsiUnit],
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, OutputError> {
+    render_word_brackets(words, options, limit, cancellation, |unit, context| {
+        Ok(match unit.as_data() {
+            data!(ValsiUnit::PlainWord(word)) => word_leaf(word, context),
+            data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
+            data!(ValsiUnit::Hesitation { phonemes, .. }) => sexpr::leaf_with_range(
+                format!("[hesitation {}]", phonemes.render(context.options.phonemes)),
+                None,
+            ),
+        })
+    })
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+fn render_word_brackets<T>(
+    words: &[T],
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    render_word: impl Fn(&T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
+) -> Result<String, OutputError> {
     let leaves = crate::budget::OutputBudget::new(limit);
     let context = BracketContext {
         options,
         leaf_budget: leaves,
     };
     let mut children = Vec::with_capacity(words.len());
-    for word_like in words {
+    for word in words {
         // One load per word. A cancelled segmentation render is not a bracket string.
         cancellation.check().map_err(|_| OutputError::Interrupted)?;
-        children.push(word_like_brackets(word_like, &context)?);
+        children.push(render_word(word, &context)?);
     }
     let sexpr = sexpr::node(children);
     sexpr::render_text_with_limit(

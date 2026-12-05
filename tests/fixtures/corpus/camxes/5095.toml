@@ -36,5 +36,45 @@ tree = """
 json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cmavo":{"phonemes":"je","span":[1,3]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[3,5]}}},{"PlainWord":{"Cmavo":{"phonemes":"le","span":[6,8]}}},{"PlainWord":{"Gismu":{"phonemes":"ckúle","span":[9,14]}}},{"PlainWord":{"Cmavo":{"phonemes":"cu","span":[15,17]}}},{"PlainWord":{"Gismu":{"phonemes":"jítro","span":[18,23]}}},{"PlainWord":{"Cmavo":{"phonemes":"le","span":[24,26]}}},{"PlainWord":{"Gismu":{"phonemes":"skámi","span":[27,32]}}},{"PlainWord":{"Gismu":{"phonemes":"nírna","span":[33,38]}}}]'
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[0‥38) {\n  i: Cmavo @[0‥1) \"i\",\n  connective: StandardParagraphBoConnective @[1‥5) {\n    connective: Cmavo @[1‥3) \"je\",\n    bo: Cmavo @[3‥5) \"bo\",\n  },\n  BridiWithLeadingTerms @[6‥38) {\n    leading_terms: [\n      DescriptorWithGadriSumti @[6‥14) {\n        description: Cmavo @[6‥8) \"le\",\n        tail: DescriptionTail @[9‥14) {\n          leading_tail_elements: LeadingDescriptionTailElements {},\n          tail: Gismu @[9‥14) \"ckúle\",\n        },\n      },\n    ],\n    cu: Cmavo @[15‥17) \"cu\",\n    bridi_tail: SelbriSimpleBridiTail @[18‥38) {\n      selbri: Gismu @[18‥23) \"jítro\",\n      terms: [\n        DescriptorWithGadriSumti @[24‥38) {\n          description: Cmavo @[24‥26) \"le\",\n          tail: DescriptionTail @[27‥38) {\n            leading_tail_elements: LeadingDescriptionTailElements {},\n            tail: TanruSelbri @[27‥38) {\n              first_selbri: Gismu @[27‥32) \"skámi\",\n              additional_selbri: [\n                Gismu @[33‥38) \"nírna\",\n              ],\n            },\n          },\n        },\n      ],\n    },\n  },\n}"
+tree = """
+Text @[0‥38) {
+  leading_i_statements: [
+    LeadingIStatement @[0‥5) {
+      i: Cmavo @[0‥1) "i",
+      connective: StandardParagraphBoConnective @[1‥5) {
+        connective: Cmavo @[1‥3) "je",
+        bo: Cmavo @[3‥5) "bo",
+      },
+    },
+  ],
+  BridiWithLeadingTerms @[6‥38) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[6‥14) {
+        description: Cmavo @[6‥8) "le",
+        tail: DescriptionTail @[9‥14) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: Gismu @[9‥14) "ckúle",
+        },
+      },
+    ],
+    cu: Cmavo @[15‥17) "cu",
+    bridi_tail: SelbriSimpleBridiTail @[18‥38) {
+      selbri: Gismu @[18‥23) "jítro",
+      terms: [
+        DescriptorWithGadriSumti @[24‥38) {
+          description: Cmavo @[24‥26) "le",
+          tail: DescriptionTail @[27‥38) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: TanruSelbri @[27‥38) {
+              first_selbri: Gismu @[27‥32) "skámi",
+              additional_selbri: [
+                Gismu @[33‥38) "nírna",
+              ],
+            },
+          },
+        },
+      ],
+    },
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[0,1]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[1,3]}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[3,5]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[6,8]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"ckúle\",\"span\":[9,14]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[15,17]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"jítro\",\"span\":[18,23]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[24,26]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"skámi\",\"span\":[27,32]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"nírna\",\"span\":[33,38]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}}}"
