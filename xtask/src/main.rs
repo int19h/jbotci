@@ -43,7 +43,6 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-#[invariant(true)]
 #[invariant(::Fmt => true)]
 #[invariant(::DesktopBuild => true)]
 #[invariant(::DesktopServe => true)]

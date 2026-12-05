@@ -992,6 +992,50 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture must contain an accepted no-op marker",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:AllTrueArms::Left",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:AllTrueArms::Right",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MixedArms::Empty",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantAllTrueGlobal::Error",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantAllTrueGlobal::Valid",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantGlobalEnum::Empty",
+        "contract scanner fixture keeps a true variant arm so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroChoice::Child",
+        "contract scanner fixture keeps a true variant arm inside tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroChoice::Named",
+        "contract scanner fixture keeps a true variant arm inside tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:ClosurePair::Value",
+        "contract scanner fixture keeps a true variant arm inside a closure tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:FunctionPair::Value",
+        "contract scanner fixture keeps a true variant arm inside a function-body tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:ModulePair::Value",
+        "contract scanner fixture keeps a true variant arm inside a module tree_model! so a per-variant true marker stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainChoice::Named",
         "bityzba fixture covers plain enum arm marker behavior",
     ),

@@ -69,7 +69,6 @@ pub(crate) struct RecoveryTreeError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Node(..) => true)]
 #[invariant(::Collection(..) => true)]
 #[invariant(::Syntax { .. } => true)]
@@ -1327,7 +1326,6 @@ fn generated_token_tree_value(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Node => true)]
 #[invariant(::Field => true)]
 #[invariant(::Collection => true)]
@@ -2514,7 +2512,6 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Node => true)]
 #[invariant(::Field => true)]
 enum MorphologyFrame {

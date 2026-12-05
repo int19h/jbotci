@@ -3431,7 +3431,6 @@ mod tests {
     // fails to parse, an empty expectation fails to match, and a blank
     // `Flattened` reason fails its own assertion. A structural invariant here
     // would restate, more weakly, what that test already enforces per entry.
-    #[invariant(true)]
     #[invariant(::Division { .. } => true)]
     #[invariant(::Block { .. } => true)]
     #[invariant(::Inline { .. } => true)]
