@@ -14,6 +14,7 @@ use jbotci_syntax::{
     parse_syntax_tree_recovered_with_source_and_options, parse_syntax_tree_with_source_and_options,
 };
 use vec1::Vec1;
+use xtask_common::tree_comparison::remove_source_span_fields;
 
 const JBOPONEI: &str = "(jboponei)";
 
@@ -292,27 +293,4 @@ fn syntax_tree_eq_ignoring_spans(
     remove_source_span_fields(&mut left);
     remove_source_span_fields(&mut right);
     left == right
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn remove_source_span_fields(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("span");
-            object.remove("dialect_origin");
-            for child in object.values_mut() {
-                remove_source_span_fields(child);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                remove_source_span_fields(child);
-            }
-        }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
-    }
 }
