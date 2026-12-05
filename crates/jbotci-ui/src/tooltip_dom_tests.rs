@@ -1,9 +1,25 @@
+use bityzba::expensive_requires;
+
 use super::*;
+
+#[invariant(::TooltipCardsPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum TooltipCardsRoute {
+    #[route("/")]
+    TooltipCardsPage {},
+}
 
 #[allow(non_snake_case)]
 #[requires(true)]
 #[ensures(true)]
 fn TooltipCardsDomApp() -> Element {
+    rsx! { Router::<TooltipCardsRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn TooltipCardsPage() -> Element {
     let missing = dictionary_tooltip_for_word("", "klabajra").unwrap();
     let known = dictionary_tooltip_for_word("", "brivla").unwrap();
     let reference = new!(ReferenceTooltip {
@@ -18,9 +34,108 @@ fn TooltipCardsDomApp() -> Element {
         })],
     });
     rsx! {
-        div { id: "missing", { render_dictionary_tooltip(&missing, false, "", GentufaScript::Latin) } }
-        div { id: "known", { render_dictionary_tooltip(&known, false, "", GentufaScript::Latin) } }
+        div { id: "missing", { render_dictionary_tooltip(&missing, TooltipHeadwordTrigger::for_link("", &missing.href, &missing), "", GentufaScript::Latin) } }
+        div { id: "known", { render_dictionary_tooltip(&known, TooltipHeadwordTrigger::for_link("", &known.href, &known), "", GentufaScript::Latin) } }
         div { id: "reference", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
+    }
+}
+
+#[invariant(::NoteLinkPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum NoteLinkRoute {
+    #[route("/")]
+    NoteLinkPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn NoteLinkApp() -> Element {
+    rsx! { Router::<NoteLinkRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn NoteLinkPage() -> Element {
+    let source = dictionary_tooltip_for_word("", "a'a").expect("a'a card");
+    let card = source.clone().with_data(data! {
+        definition: vec![new!(VlackuInline::WordRef {
+            label: "kurji".to_owned(),
+            href: "/vlacku/kurji".to_owned(),
+            can_add_to_jvozba: false,
+        })],
+    });
+    let reference = new!(ReferenceTooltip {
+        card: Some(source),
+        missing_word: None,
+        highlighted_places: Vec::new(),
+        definition: vec![new!(ReferenceTooltipInline::WordRef {
+            label: "jundi".to_owned(),
+            href: "/vlacku/jundi".to_owned(),
+            can_add_to_jvozba: false,
+        })],
+        notes: vec![new!(ReferenceTooltipInline::WordRef {
+            label: "rivbi".to_owned(),
+            href: "/vlacku/rivbi".to_owned(),
+            can_add_to_jvozba: false,
+        })],
+        rows: Vec::new(),
+    });
+    rsx! {
+        div { id: "hover-card", { render_dictionary_tooltip(&card, TooltipHeadwordTrigger::for_link("", &card.href, &card), "", GentufaScript::Latin) } }
+        div { id: "reference-card", { render_reference_tooltip(&reference, "", GentufaScript::Latin) } }
+    }
+}
+
+#[invariant(::CopyBlockPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum CopyBlockRoute {
+    #[route("/")]
+    CopyBlockPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CopyBlockApp() -> Element {
+    rsx! { Router::<CopyBlockRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CopyBlockPage() -> Element {
+    let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
+    let pending_cukta_scroll = use_signal(|| None);
+    let page_find = PageFindContext::new(
+        &build_page_find_index("", &[]),
+        &PageFindRouteState::default(),
+    );
+    let card = new!(VlackuWebCard {
+        entry_index: None,
+        rank: 1,
+        word: "broda".to_owned(),
+        display_word: "broda".to_owned(),
+        word_type: "gismu".to_owned(),
+        word_type_key: "gismu".to_owned(),
+        invalid_lojban_word: true,
+        selmaho: None,
+        author: None,
+        ipa: None,
+        similarity: None,
+        votes: VlackuVoteDisplay::Hidden,
+        rafsi: Vec::new(),
+        glosses: vec!["predicate".to_owned()],
+        definition_source: String::new(),
+        definition: Vec::new(),
+        notes: vec![new!(VlackuInline::Text("note body".to_owned()))],
+        etymology: vec![new!(VlackuInline::Text("source language".to_owned()))],
+        decomposition: Vec::new(),
+        can_add_to_jvozba: false,
+    });
+    rsx! {
+        { render_vlacku_card(&card, jvozba_pane, false, pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
     }
 }
 
@@ -39,6 +154,10 @@ fn shared_hover_renderer_adds_ordered_components_only_for_missing_lujvo() {
     let reference = &html[reference_start..];
     assert!(missing.contains("dictionary-tooltip-stack"));
     assert!(!known.contains("dictionary-tooltip-stack"));
+    assert!(
+        known.contains("class=\"tooltip-word\">brivla</span>"),
+        "{known}"
+    );
     assert_eq!(known.matches("class=\"tooltip-word\"").count(), 1);
     assert_eq!(
         reference
@@ -51,18 +170,38 @@ fn shared_hover_renderer_adds_ordered_components_only_for_missing_lujvo() {
             < reference.find("reference-resolution-tooltip").unwrap()
     );
     assert!(reference.contains("class=\"reference-row-target\">mi</span>"));
-    for stack in [missing, reference] {
-        let positions = ["klabajra", "klama", "bajra"].map(|word| {
-            stack
-                .find(&format!("class=\"tooltip-word\">{word}</span>"))
-                .unwrap()
-        });
-        assert!(
-            positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "{stack}"
-        );
-        assert_eq!(stack.matches("class=\"tooltip-word\"").count(), 3);
+    let card = dictionary_tooltip_for_word("", "klabajra").unwrap();
+    assert!(
+        missing.contains("class=\"tooltip-word\">klabajra</span>"),
+        "{missing}"
+    );
+    assert!(anchor_open_with(missing, "tooltip-word", &card.href).is_none());
+    let mut previous = missing
+        .find("class=\"tooltip-word\">klabajra</span>")
+        .unwrap();
+    for component in &card.components {
+        let at = anchor_open_with(missing, "tooltip-word", &component.card.href)
+            .unwrap_or_else(|| panic!("{} headword is not a link: {missing}", component.card.word));
+        assert!(previous < at, "{}", component.card.word);
+        previous = at;
     }
+    let reference_head = anchor_open_with(reference, "tooltip-word", &card.href)
+        .unwrap_or_else(|| panic!("reference headword is not a link: {reference}"));
+    assert!(!reference.contains("class=\"tooltip-word\">klabajra</span>"));
+    previous = reference_head;
+    for component in &card.components {
+        let at = anchor_open_with(reference, "tooltip-word", &component.card.href).unwrap_or_else(
+            || {
+                panic!(
+                    "{} headword is not a link: {reference}",
+                    component.card.word
+                )
+            },
+        );
+        assert!(previous < at, "{}", component.card.word);
+        previous = at;
+    }
+    assert_no_nested_activators(&html);
 }
 
 #[test]
@@ -76,4 +215,629 @@ fn cukta_dictionary_link_helpers_keep_component_cards() {
     assert_eq!(direct, link);
     assert_eq!(direct, href);
     assert_eq!(direct.components.len(), 2);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn hover_card_text_word_refs_are_anchors_when_the_headword_is_not() {
+    let mut dom = VirtualDom::new(NoteLinkApp);
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    let hover_start = html.find("id=\"hover-card\"").expect("hover card");
+    let reference_start = html.find("id=\"reference-card\"").expect("reference card");
+    let hover = &html[hover_start..reference_start];
+    let reference = &html[reference_start..];
+
+    let source = dictionary_tooltip_for_word("", "a'a").expect("a'a card");
+    let display_word = source.display_word.replace('\'', "&#39;");
+    assert!(
+        hover.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the headword stays plain text: {hover}"
+    );
+    assert!(
+        anchor_open_with(hover, "tooltip-word", &source.href).is_none(),
+        "the headword is not a link: {hover}"
+    );
+    assert!(
+        hover.contains("class=\"tooltip-inline-link\""),
+        "note and definition words are links: {hover}"
+    );
+    assert!(hover.contains("href=\"/vlacku/kurji\""), "{hover}");
+    assert!(hover.contains("href=\"/vlacku/jundi\""), "{hover}");
+    assert!(hover.contains("href=\"/vlacku/rivbi\""), "{hover}");
+    assert!(!hover.contains("data-href"), "{hover}");
+
+    assert!(
+        anchor_open_with(reference, "tooltip-word", &source.href).is_some(),
+        "the reference headword is a link: {reference}"
+    );
+    assert!(
+        !reference.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the reference headword is not plain text: {reference}"
+    );
+    assert!(reference.contains("href=\"/vlacku/jundi\""), "{reference}");
+    assert!(reference.contains("href=\"/vlacku/rivbi\""), "{reference}");
+    assert!(!reference.contains("data-href"), "{reference}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_copy_blocks_have_no_whole_block_titles() {
+    let mut dom = VirtualDom::new(CopyBlockApp);
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+
+    assert!(html.contains("class=\"dictionary-note-copy\""));
+    assert!(html.contains("class=\"dictionary-etymology-copy\""));
+    assert!(html.contains("title=\"Gloss word\""));
+    assert!(!html.contains("data-note-tooltip"), "{html}");
+    assert!(!html.contains("title=\"Morphology\""), "{html}");
+    assert!(!html.contains("title=\"Etymology\""), "{html}");
+    assert!(!html.contains("Dictionary notes"), "{html}");
+}
+
+#[invariant(::CardLinkPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum CardLinkRoute {
+    #[route("/")]
+    CardLinkPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CardLinkApp() -> Element {
+    rsx! { Router::<CardLinkRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn CardLinkPage() -> Element {
+    let jbobau = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let tavlyzdani = dictionary_tooltip_for_word("", "tavlyzdani").expect("tavlyzdani");
+    let xamgu = dictionary_tooltip_for_word("", "xamgu").expect("xamgu");
+    let reference = new!(ReferenceTooltip {
+        card: Some(xamgu),
+        missing_word: None,
+        highlighted_places: Vec::new(),
+        definition: Vec::new(),
+        notes: Vec::new(),
+        rows: Vec::new(),
+    });
+    let missing_reference = new!(ReferenceTooltip {
+        card: None,
+        missing_word: Some("klama".to_owned()),
+        highlighted_places: Vec::new(),
+        definition: Vec::new(),
+        notes: Vec::new(),
+        rows: Vec::new(),
+    });
+    let request = GentufaWebRequest {
+        text: "mi klama".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("mi klama parses");
+    };
+    let hover = use_signal(ReferenceHoverState::default);
+    let tooltip_open = use_signal(|| None);
+    let activity = use_signal(AsyncActivityState::default);
+    let export_task = use_signal(|| None);
+    let page_find = PageFindContext::new(
+        &build_page_find_index("", &[]),
+        &PageFindRouteState::default(),
+    );
+    let pending_cukta_scroll = use_signal(|| None);
+    let jvozba_pane = use_signal(VlackuJvozbaPaneState::default);
+    rsx! {
+        div { id: "jbobau-link-trigger",
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::for_link("", &jbobau.href, &jbobau), "", GentufaScript::Latin) }
+        }
+        div { id: "jbobau-other-trigger",
+            { render_dictionary_tooltip(&jbobau, TooltipHeadwordTrigger::not_link_to_headword(), "", GentufaScript::Latin) }
+        }
+        div { id: "tavlyzdani",
+            { render_dictionary_tooltip(&tavlyzdani, TooltipHeadwordTrigger::for_link("", &tavlyzdani.href, &tavlyzdani), "", GentufaScript::Latin) }
+        }
+        div { id: "reference-xamgu",
+            { render_reference_tooltip(&reference, "", GentufaScript::Latin) }
+        }
+        div { id: "reference-missing",
+            { render_reference_tooltip(&missing_reference, "", GentufaScript::Latin) }
+        }
+        div { id: "block-title",
+            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, tooltip_open, activity, export_task, &page_find) }
+        }
+        div { id: "rafsi-zma",
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "zma" }) }
+        }
+        div { id: "ebnf-rafsi",
+            { render_cll_ebnf_link("cll-ebnf-rafsi", "kla", Some("../vlacku?mode=rafsi&q=kla"), pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "ebnf-elidable-rafsi",
+            { render_cll_ebnf_elidable("kla", Some("../vlacku?mode=rafsi&q=kla"), pending_cukta_scroll, "", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "dictionary-aa",
+            { render_cll_link_with_child("a'a", CllLinkKind::Dictionary, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "a'a" }) }
+        }
+        div { id: "canonical-ie",
+            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "ie", "/vlacku/.ie", "", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "compound-cmavo",
+            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "ma'uci'i", "/vlacku/ma'uci'i", "", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "base-vlacku-word",
+            { render_cll_link_with_child("klama", CllLinkKind::Dictionary, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "klama" }) }
+        }
+        div { id: "base-vlacku-rafsi",
+            { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "/vlacku", GentufaScript::Latin, rsx! { "zma" }) }
+        }
+        div { id: "outside-base",
+            { render_vlacku_inline_word_ref(jvozba_pane, false, false, "klama", "/foo/vlacku/klama", "", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "gimfihi-klama",
+            { render_gimfihi_dictionary_word_link(Some("klama"), "/vlacku", GentufaScript::Latin, &page_find) }
+        }
+        div { id: "bracket-klama",
+            for fragment in success.bracket_fragments.iter() {
+                { gentufa::render_bracket_fragment(fragment, GentufaScript::Latin, &page_find) }
+            }
+        }
+        div { id: "card-link-end" }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn jbobau_decomposition_chips_are_links() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let slice = slice_between(
+        &html,
+        "id=\"jbobau-link-trigger\"",
+        "id=\"jbobau-other-trigger\"",
+    );
+    let words = card
+        .decomposition
+        .iter()
+        .flat_map(|piece| piece.sources.iter().map(|source| source.word.as_str()))
+        .collect::<Vec<_>>();
+    assert!(words.contains(&"lojbo"), "{words:?}");
+    assert!(words.contains(&"bangu"), "{words:?}");
+    for piece in &card.decomposition {
+        for source in &piece.sources {
+            assert!(
+                anchor_open_with(&slice, "tooltip-rafsi-piece", &source.href).is_some()
+                    || anchor_open_with(&slice, "tooltip-rafsi-source", &source.href).is_some(),
+                "{} is not a chip link: {slice}",
+                source.word
+            );
+        }
+    }
+    assert!(
+        slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            card.display_word
+        )),
+        "the top headword stays plain under a link trigger: {slice}"
+    );
+    assert!(anchor_open_with(&slice, "tooltip-word", &card.href).is_none());
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn top_headword_is_a_link_when_the_trigger_is_not() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "jbobau").expect("jbobau");
+    let slice = slice_between(&html, "id=\"jbobau-other-trigger\"", "id=\"tavlyzdani\"");
+    assert!(
+        anchor_open_with(&slice, "tooltip-word", &card.href).is_some(),
+        "{slice}"
+    );
+    assert!(!slice.contains(&format!(
+        "class=\"tooltip-word\">{}</span>",
+        card.display_word
+    )));
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn tavlyzdani_component_headwords_are_links() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "tavlyzdani").expect("tavlyzdani");
+    let words = card
+        .components
+        .iter()
+        .map(|component| component.card.word.as_str())
+        .collect::<Vec<_>>();
+    assert!(words.contains(&"tavla"), "{words:?}");
+    assert!(words.contains(&"zdani"), "{words:?}");
+    let slice = slice_between(&html, "id=\"tavlyzdani\"", "id=\"reference-xamgu\"");
+    assert!(
+        slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            card.display_word
+        )),
+        "the top headword stays plain: {slice}"
+    );
+    for component in &card.components {
+        assert!(
+            anchor_open_with(&slice, "tooltip-word", &component.card.href).is_some(),
+            "{} is not a link: {slice}",
+            component.card.word
+        );
+    }
+    for piece in &card.decomposition {
+        for source in &piece.sources {
+            assert!(
+                anchor_open_with(&slice, "tooltip-rafsi-piece", &source.href).is_some()
+                    || anchor_open_with(&slice, "tooltip-rafsi-source", &source.href).is_some(),
+                "{} chip is not a link: {slice}",
+                source.word
+            );
+        }
+    }
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_card_headword_is_a_link() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "xamgu").expect("xamgu");
+    let slice = slice_between(&html, "id=\"reference-xamgu\"", "id=\"reference-missing\"");
+    assert!(
+        anchor_open_with(&slice, "tooltip-word", &card.href).is_some(),
+        "{slice}"
+    );
+    assert!(!slice.contains(&format!(
+        "class=\"tooltip-word\">{}</span>",
+        card.display_word
+    )));
+    let missing = slice_between(&html, "id=\"reference-missing\"", "id=\"block-title\"");
+    assert!(
+        anchor_open_with(missing, "tooltip-word", "/vlacku/klama").is_some(),
+        "{missing}"
+    );
+    assert_no_nested_activators(&html);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_block_title_does_not_cover_the_card() {
+    let html = card_link_html();
+    let slice = &html[html.find("id=\"block-title\"").expect("block title")..];
+    let mut hosts = 0;
+    let mut search_from = 0;
+    while let Some(rel) = slice[search_from..].find("block-label-tooltip dictionary-tooltip-host") {
+        let at = search_from + rel;
+        let tag_start = slice[..at].rfind('<').expect("host tag");
+        let tag_end = slice[at..].find('>').expect("host tag end") + at;
+        let open = &slice[tag_start..=tag_end];
+        assert!(
+            !open.contains("title="),
+            "the host carries the title: {open}"
+        );
+        let link_rel = slice[tag_end..]
+            .find("block-label-link")
+            .expect("label link");
+        let link_at = tag_end + link_rel;
+        let link_tag_start = slice[..link_at].rfind('<').expect("link tag");
+        let link_tag_end = slice[link_at..].find('>').expect("link tag end") + link_at;
+        let link_open = &slice[link_tag_start..=link_tag_end];
+        assert!(
+            link_open.contains("title="),
+            "the label link has no title: {link_open}"
+        );
+        let link_close = slice[link_tag_end..].find("</a>").expect("link close") + link_tag_end;
+        let tooltip_at = slice[tag_end..]
+            .find("rich-dictionary-tooltip")
+            .expect("card")
+            + tag_end;
+        assert!(
+            link_close < tooltip_at,
+            "the card sits inside the titled link"
+        );
+        hosts += 1;
+        search_from = tag_end;
+    }
+    assert!(hosts > 0, "no block label host in {slice}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn rafsi_trigger_links_the_source_headword() {
+    let html = card_link_html();
+    let zmadu = dictionary_tooltip_for_rafsi("", "zma").expect("zma");
+    assert_eq!(zmadu.word, "zmadu");
+    let slice = slice_between(&html, "id=\"rafsi-zma\"", "id=\"ebnf-rafsi\"");
+    let anchor = first_anchor_open(&slice);
+    assert!(
+        anchor.contains("mode=rafsi") && anchor.contains("q=zma") && !anchor.contains("../vlacku"),
+        "the trigger keeps the rafsi search: {anchor}"
+    );
+    assert!(
+        anchor_open_with(&slice, "tooltip-word", &zmadu.href).is_some(),
+        "zmadu is not a link: {slice}"
+    );
+    assert!(
+        !slice.contains("class=\"tooltip-word\">zmadu</span>"),
+        "the zmadu headword is plain text: {slice}"
+    );
+    assert_no_nested_activators(&slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn ebnf_rafsi_trigger_links_the_source_headword() {
+    let html = card_link_html();
+    let klama = dictionary_tooltip_for_rafsi("", "kla").expect("kla");
+    assert_eq!(klama.word, "klama");
+    for (start, end) in [
+        ("id=\"ebnf-rafsi\"", "id=\"ebnf-elidable-rafsi\""),
+        ("id=\"ebnf-elidable-rafsi\"", "id=\"dictionary-aa\""),
+    ] {
+        let slice = slice_between(&html, start, end);
+        let anchor = first_anchor_open(slice);
+        assert!(
+            anchor.contains("mode=rafsi")
+                && anchor.contains("q=kla")
+                && !anchor.contains("../vlacku"),
+            "the trigger keeps the rewritten rafsi search: {anchor}"
+        );
+        assert!(
+            anchor_open_with(&slice, "tooltip-word", &klama.href).is_some(),
+            "klama is not a link: {slice}"
+        );
+        assert!(
+            !slice.contains("class=\"tooltip-word\">klama</span>"),
+            "the klama headword is plain text: {slice}"
+        );
+        assert_no_nested_activators(&slice);
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn dictionary_trigger_keeps_a_plain_headword_when_the_word_page_matches() {
+    let html = card_link_html();
+    let card = dictionary_tooltip_for_word("", "a'a").expect("a'a");
+    assert_ne!(
+        cll_spa_inline_href("", CllLinkKind::Dictionary, "a'a"),
+        card.href,
+        "the dictionary link and the card href differ by encoding"
+    );
+    let slice = slice_between(&html, "id=\"dictionary-aa\"", "id=\"canonical-ie\"");
+    let display_word = card.display_word.replace('\'', "&#39;");
+    assert!(
+        slice.contains("/vlacku/a'a")
+            || slice.contains("/vlacku/a%27a")
+            || slice.contains("/vlacku/a&#39;a"),
+        "the trigger stays a word link: {slice}"
+    );
+    assert!(
+        slice.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the matching headword is not plain: {slice}"
+    );
+    assert!(anchor_open_with(&slice, "tooltip-word", &card.href).is_none());
+    assert_no_nested_activators(&slice);
+
+    let ie = dictionary_tooltip_for_word("", "ie").expect("ie");
+    assert_eq!(ie.word, "ie");
+    let canonical = slice_between(&html, "id=\"canonical-ie\"", "id=\"compound-cmavo\"");
+    assert!(
+        canonical.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            ie.display_word
+        )),
+        "`.ie` does not keep the ie headword plain: {canonical}"
+    );
+    assert!(anchor_open_with(&canonical, "tooltip-word", &ie.href).is_none());
+
+    let compound = dictionary_tooltip_for_word("", "ma'uci'i").expect("compound");
+    assert_ne!(compound.word, "ma'uci'i");
+    let compound_slice = slice_between(&html, "id=\"compound-cmavo\"", "id=\"base-vlacku-word\"");
+    assert!(
+        anchor_open_with(&compound_slice, "tooltip-word", &compound.href).is_some(),
+        "the first cmavo headword is not a link: {compound_slice}"
+    );
+    assert_no_nested_activators(&compound_slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn base_path_with_vlacku_keeps_the_word_page_headword_plain() {
+    let html = card_link_html();
+    let klama = dictionary_tooltip_for_word("", "klama").expect("klama");
+    let word = slice_between(&html, "id=\"base-vlacku-word\"", "id=\"base-vlacku-rafsi\"");
+    let anchor = first_anchor_open(word);
+    assert!(
+        anchor.contains("/vlacku/klama"),
+        "the trigger opens the word page: {anchor}"
+    );
+    let display_word = klama.display_word.replace('\'', "&#39;");
+    assert!(
+        word.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the word page under /vlacku is not plain: {word}"
+    );
+    assert!(anchor_open_with(word, "tooltip-word", &klama.href).is_none());
+    assert_no_nested_activators(word);
+
+    let zmadu = dictionary_tooltip_for_rafsi("", "zma").expect("zma");
+    let rafsi = slice_between(&html, "id=\"base-vlacku-rafsi\"", "id=\"outside-base\"");
+    let rafsi_anchor = first_anchor_open(rafsi);
+    assert!(
+        rafsi_anchor.contains("mode=rafsi") && rafsi_anchor.contains("q=zma"),
+        "the rafsi trigger keeps the rafsi search: {rafsi_anchor}"
+    );
+    assert!(
+        anchor_open_with(rafsi, "tooltip-word", &zmadu.href).is_some(),
+        "zmadu is not a link under base /vlacku: {rafsi}"
+    );
+    assert_no_nested_activators(rafsi);
+
+    let gimfihi = slice_between(&html, "id=\"gimfihi-klama\"", "id=\"bracket-klama\"");
+    let gimfihi_anchor = first_anchor_open(gimfihi);
+    assert!(
+        gimfihi_anchor.contains("/vlacku/klama"),
+        "the gimfihi trigger opens the word page: {gimfihi_anchor}"
+    );
+    assert!(
+        gimfihi.contains(&format!("class=\"tooltip-word\">{display_word}</span>")),
+        "the gimfihi word page is not plain: {gimfihi}"
+    );
+    assert_no_nested_activators(gimfihi);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn href_outside_the_base_path_links_the_headword() {
+    let html = card_link_html();
+    let klama = dictionary_tooltip_for_word("", "klama").expect("klama");
+    let slice = slice_between(&html, "id=\"outside-base\"", "id=\"gimfihi-klama\"");
+    let anchor = first_anchor_open(slice);
+    assert!(
+        anchor.contains("/foo/vlacku/klama"),
+        "the trigger keeps the outside href: {anchor}"
+    );
+    assert!(
+        anchor_open_with(slice, "tooltip-word", &klama.href).is_some(),
+        "the headword is not a link: {slice}"
+    );
+    assert!(
+        !slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            klama.display_word.replace('\'', "&#39;")
+        )),
+        "the outside href keeps a plain headword: {slice}"
+    );
+    assert_no_nested_activators(slice);
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_bracket_keeps_a_plain_headword_for_its_word_page() {
+    let html = card_link_html();
+    let klama = dictionary_tooltip_for_word("", "klama").expect("klama");
+    let slice = slice_between(&html, "id=\"bracket-klama\"", "id=\"card-link-end\"");
+    assert!(
+        anchor_open_with(slice, "bracket-word-link", &klama.href).is_some(),
+        "the bracket trigger is not the word page: {slice}"
+    );
+    assert!(
+        slice.contains(&format!(
+            "class=\"tooltip-word\">{}</span>",
+            klama.display_word.replace('\'', "&#39;")
+        )),
+        "the bracket headword is not plain: {slice}"
+    );
+    assert_no_nested_activators(slice);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn card_link_html() -> String {
+    let mut dom = VirtualDom::new(CardLinkApp);
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
+}
+
+#[requires(true)]
+#[expensive_requires(html.contains(start) && html.contains(end))]
+#[ensures(ret.starts_with(start))]
+fn slice_between<'a>(html: &'a str, start: &str, end: &str) -> &'a str {
+    let from = html
+        .find(start)
+        .unwrap_or_else(|| panic!("missing {start}"));
+    let to = html[from + start.len()..]
+        .find(end)
+        .unwrap_or_else(|| panic!("missing {end}"))
+        + from
+        + start.len();
+    &html[from..to]
+}
+
+#[requires(true)]
+#[expensive_requires(html.contains("<a "))]
+#[ensures(ret.starts_with("<a ") && ret.ends_with('>'))]
+fn first_anchor_open(html: &str) -> &str {
+    let at = html
+        .find("<a ")
+        .unwrap_or_else(|| panic!("missing anchor in {html}"));
+    let end = html[at..]
+        .find('>')
+        .unwrap_or_else(|| panic!("anchor has no end in {html}"))
+        + at;
+    &html[at..=end]
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn anchor_open_with(html: &str, class_name: &str, href: &str) -> Option<usize> {
+    let class_attr = format!("class=\"{class_name}\"");
+    let href_attr = format!("href=\"{href}\"");
+    let mut offset = 0;
+    while let Some(rel) = html[offset..].find("<a ") {
+        let at = offset + rel;
+        let end = html[at..].find('>')? + at;
+        let open = &html[at..=end];
+        if open.contains(&class_attr) && open.contains(&href_attr) {
+            return Some(at);
+        }
+        offset = end + 1;
+    }
+    None
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn assert_no_nested_activators(html: &str) {
+    let mut link_depth = 0_i32;
+    let mut button_depth = 0_i32;
+    let mut offset = 0;
+    while let Some(rel) = html[offset..].find('<') {
+        let at = offset + rel;
+        let rest = &html[at..];
+        if rest.starts_with("</a>") {
+            link_depth -= 1;
+            assert!(link_depth >= 0, "extra link close");
+            offset = at + 4;
+            continue;
+        }
+        if rest.starts_with("</button>") {
+            button_depth -= 1;
+            assert!(button_depth >= 0, "extra button close");
+            offset = at + 9;
+            continue;
+        }
+        if rest.starts_with("<a ") || rest.starts_with("<a>") {
+            assert_eq!(link_depth, 0, "a link sits inside a link at {at}");
+            assert_eq!(button_depth, 0, "a link sits inside a button at {at}");
+            link_depth += 1;
+        } else if rest.starts_with("<button ") || rest.starts_with("<button>") {
+            assert_eq!(link_depth, 0, "a button sits inside a link at {at}");
+            assert_eq!(button_depth, 0, "a button sits inside a button at {at}");
+            button_depth += 1;
+        }
+        offset = at + 1;
+    }
+    assert_eq!(link_depth, 0);
+    assert_eq!(button_depth, 0);
 }
