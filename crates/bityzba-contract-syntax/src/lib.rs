@@ -43,11 +43,13 @@ const RUST_2024_KEYWORDS: &[&str] = &[
     "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
+// Rust also reserves these raw spellings.
+// https://doc.rust-lang.org/reference/identifiers.html#raw-identifiers
+const FORBIDDEN_RAW_NAMES: &[&str] = &["_", "crate", "self", "Self", "super"];
+
 /// Turn a standalone name into a Rust 2024 identifier at the given span.
 pub fn ident_from_name(name: &str, span: Span) -> syn::Result<Ident> {
-    // Rust reserves these raw identifier spellings too.
-    // https://doc.rust-lang.org/reference/identifiers.html#raw-identifiers
-    if matches!(name, "_" | "crate" | "self" | "Self" | "super") {
+    if FORBIDDEN_RAW_NAMES.contains(&name) {
         return Err(syn::Error::new(
             span,
             format!("cannot generate an identifier named `{name}` because Rust reserves it"),
@@ -302,12 +304,14 @@ mod tests {
 
     #[test]
     fn token_keys_preserve_keywords_and_macro_inputs() {
+        let forwarded = Group::new(Delimiter::None, quote!(module::value));
         for (left, right) in [
             (quote!(Flag<{ true }>), quote!(Flag<{ r#true }>)),
             (quote!(Flag<{ false }>), quote!(Flag<{ r#false }>)),
             (quote!(value!(name)), quote!(value!(r#name))),
             (quote!(path::value![(name)]), quote!(path::value![(r#name)])),
             (quote!(value! {name}), quote!(value! {r#name})),
+            (quote!(#forwarded!(name)), quote!(#forwarded!(r#name))),
             (
                 quote! { macro_rules! value { (name) => {} } },
                 quote! { macro_rules! value { (r#name) => {} } },
@@ -323,6 +327,24 @@ mod tests {
                     const VALUE: bool = r#name;
                     VALUE
                 }),
+            ),
+            (
+                quote!(
+                    {
+                        #![inspect]
+                        name
+                    }
+                ),
+                quote!(
+                    {
+                        #![inspect]
+                        r#name
+                    }
+                ),
+            ),
+            (
+                quote! { macro value(name) {} },
+                quote! { macro value(r#name) {} },
             ),
         ] {
             assert_ne!(token_key(left), token_key(right));
@@ -356,7 +378,7 @@ mod tests {
         let mut definitions = TokenStream::new();
         for name in RUST_2024_KEYWORDS {
             let result = ident_from_name(name, Span::call_site());
-            if matches!(*name, "_" | "crate" | "self" | "Self" | "super") {
+            if FORBIDDEN_RAW_NAMES.contains(name) {
                 let error = result.expect_err("Rust reserves this raw spelling too");
                 assert_eq!(
                     error.to_string(),

@@ -34,11 +34,13 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥32) {
-  i: WithIndicator @[1‥6) {
-    Cmavo @[1‥2) "i",
-    indicator: Cmavo @[4‥6) "eĭ",
-  },
+Text @[1‥32) {
+  leading_i_statements: [
+    WithIndicator @[1‥6) {
+      Cmavo @[1‥2) "i",
+      indicator: Cmavo @[4‥6) "eĭ",
+    },
+  ],
   SelbriSimpleBridiTail @[7‥32) {
     selbri: Gismu @[7‥12) "cpácu",
     terms: [

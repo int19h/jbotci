@@ -4036,7 +4036,6 @@ pub(super) fn embedding_model_options() -> &'static [EmbeddingModelOption] {
 }
 
 #[requires(!status.is_empty())]
-#[requires(true)]
 #[ensures(!ret.status.is_empty())]
 pub(super) fn embedding_settings_error_state(
     previous: &EmbeddingSettingsState,

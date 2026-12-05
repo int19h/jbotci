@@ -35,34 +35,34 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[0‥33) {
-  ParagraphStatement @[0‥9) {
-    i: Cmavo @[0‥1) "i",
-    free_modifiers: [
-      WithIndicator @[2‥9) {
-        Cmavo @[2‥5) "coĭ",
-        indicator: Cmavo @[6‥9) "u'i",
-      },
-    ],
-  },
-  ParagraphStatement @[11‥33) {
-    i: Cmavo @[11‥12) "i",
-    BridiWithLeadingTerms @[13‥33) {
-      leading_terms: [
-        Cmavo @[13‥15) "mi",
+Text @[0‥33) {
+  leading_i_statements: [
+    LeadingIStatement @[0‥9) {
+      i: Cmavo @[0‥1) "i",
+      free_modifiers: [
+        WithIndicator @[2‥9) {
+          Cmavo @[2‥5) "coĭ",
+          indicator: Cmavo @[6‥9) "u'i",
+        },
       ],
-      bridi_tail: SelbriSimpleBridiTail @[16‥33) {
-        selbri: Gismu @[16‥21) "prámi",
-        terms: [
-          DescriptorWithGadriSumti @[22‥33) {
-            description: Cmavo @[22‥24) "le",
-            tail: DescriptionTail @[25‥33) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: Lujvo @[25‥33) "selcásnu",
-            },
+    },
+    Cmavo @[11‥12) "i",
+  ],
+  BridiWithLeadingTerms @[13‥33) {
+    leading_terms: [
+      Cmavo @[13‥15) "mi",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[16‥33) {
+      selbri: Gismu @[16‥21) "prámi",
+      terms: [
+        DescriptorWithGadriSumti @[22‥33) {
+          description: Cmavo @[22‥24) "le",
+          tail: DescriptionTail @[25‥33) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: Lujvo @[25‥33) "selcásnu",
           },
-        ],
-      },
+        },
+      ],
     },
   },
 }"""

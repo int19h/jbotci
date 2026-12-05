@@ -18,7 +18,6 @@ pub enum NameLongShape {
     Cvcc,
 }
 
-#[invariant(true)]
 #[invariant(::GismuStem => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameFinalKind {
@@ -38,9 +37,13 @@ pub enum NameNonFinalKind {
 }
 
 impl NameNonFinalKind {
-    #[requires(true)]
+    #[requires(std::ptr::eq(context.phonemes, nuclei.chars))]
     #[ensures(true)]
-    pub(super) fn from_form_kind(kind: RafsiFormKind, context: &RafsiContext<'_>) -> Option<Self> {
+    pub(super) fn from_form_kind(
+        kind: RafsiFormKind,
+        context: &RafsiContext<'_>,
+        nuclei: NucleusLookahead<'_>,
+    ) -> Option<Self> {
         Some(match kind {
             RafsiFormKind::Cvc => Self::Ordinary {
                 shape: NameOrdinaryShape::Cvc,
@@ -56,7 +59,7 @@ impl NameNonFinalKind {
             },
             RafsiFormKind::Extended { kind } => Self::Extended { kind },
             RafsiFormKind::Long => {
-                if !long_rafsi_ends(context.phonemes, context.start).contains(&context.body_end) {
+                if !long_rafsi_ends(nuclei, context.start).contains(&context.body_end) {
                     return None;
                 }
                 Self::Long {
@@ -155,6 +158,7 @@ pub struct NameBoundaryProof<'a> {
 
 /// The source inventory qualifies a borrowing stem separately from this proof.
 #[requires(context.usage == RafsiUse::NameNonFinal)]
+#[requires(cache.char_count == context.phonemes.len())]
 #[ensures(true)]
 pub(super) fn recognize_name_boundary<'a>(
     context: &RafsiContext<'a>,
@@ -172,9 +176,11 @@ pub(super) fn recognize_name_boundary<'a>(
     if end == chars.len() {
         return Ok(None);
     }
+    let nucleus_index = cache.indexed_nuclei(chars);
+    let nuclei = nucleus_index.read(chars);
     let hyphen = if body_end == end {
         BondingHyphen::None
-    } else if let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end)
+    } else if let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end)
         && body_end + hyphen.as_str().len() == end
     {
         hyphen
@@ -212,9 +218,9 @@ pub(super) fn recognize_name_boundary<'a>(
         }),
     };
     let core_end = end - usize::from(joint.link == NameLink::H);
-    let right_onset = rafsi_onset(chars, end);
+    let right_onset = indexed_rafsi_onset(nuclei, end);
     if (joint.link == NameLink::H) != (hyphen.is_y_family() && right_onset == RafsiOnset::Nucleus)
-        || (joint.link == NameLink::H && optional_rafsi_h_end(chars, core_end, chars.len()) != end)
+        || (joint.link == NameLink::H && optional_rafsi_h_end(nuclei, core_end, chars.len()) != end)
     {
         return Ok(None);
     }
@@ -256,24 +262,24 @@ pub(super) fn recognize_name_boundary<'a>(
                 let body_matches = match form {
                     NameNonFinalKind::Ordinary {
                         shape: NameOrdinaryShape::Cvc,
-                    } => cvc_rafsi_end(chars, start) == Some(body_end),
+                    } => cvc_rafsi_end(nuclei, start) == Some(body_end),
                     NameNonFinalKind::Ordinary {
                         shape: NameOrdinaryShape::Ccv,
-                    } => ccv_rafsi_end(chars, start) == Some(body_end),
+                    } => ccv_rafsi_end(nuclei, start) == Some(body_end),
                     NameNonFinalKind::Ordinary {
                         shape: NameOrdinaryShape::Cvv,
                     } => {
                         body_end == start + 3
-                            && cvv_rafsi_base_ends(chars, start).contains(&body_end)
+                            && cvv_rafsi_base_ends(nuclei, start).contains(&body_end)
                     }
                     NameNonFinalKind::Ordinary {
                         shape: NameOrdinaryShape::CvhV,
                     } => {
                         body_end == start + 4
-                            && cvv_rafsi_base_ends(chars, start).contains(&body_end)
+                            && cvv_rafsi_base_ends(nuclei, start).contains(&body_end)
                     }
                     NameNonFinalKind::Long { shape } => {
-                        long_rafsi_ends(chars, start).contains(&body_end)
+                        long_rafsi_ends(nuclei, start).contains(&body_end)
                             && (shape == NameLongShape::Ccvc)
                                 == initial_pair_chars(chars[start], chars[start + 1])
                     }
@@ -316,7 +322,7 @@ pub(super) fn recognize_name_boundary<'a>(
                             NameEnding::None | NameEnding::R | NameEnding::N
                         ) && match stress {
                             RafsiStressEvidence::UnstressedRule => {
-                                y_less_rafsi_ends(chars, start).contains(&core_end)
+                                y_less_rafsi_ends(nuclei, start).contains(&core_end)
                                     && y_less_rafsi_is_unstressed_in_context(
                                         chars,
                                         start,
@@ -420,6 +426,7 @@ pub(super) fn join_name_with_convention<'a>(
         left.start == 0,
         chars[left.body_end - 1],
         &chars[right.start..],
+        || indexed_rafsi_onset(session.nucleus_index().read(chars), right.start),
     ) else {
         return Ok(new!(JointDecision::Blocked {
             reason: JointBlockReason::ExtendedSeparation
@@ -468,6 +475,7 @@ pub(super) fn canonical_name_joint(
     initial: bool,
     left_last: char,
     right_suffix: &[char],
+    right_onset: impl FnOnce() -> RafsiOnset,
 ) -> Option<NameJoint> {
     // Use the BPFK initial-rafsi separation rule documented at join_brivla_pieces.
     let extended_right = matches!(
@@ -476,7 +484,6 @@ pub(super) fn canonical_name_joint(
             | RafsiFormKind::NameFuhivlaStem
             | RafsiFormKind::FinalFuhivla
     );
-    let onset = rafsi_onset(right_suffix, 0);
     let ending = match left_kind {
         RafsiFormKind::Cvc => {
             let a = left_last;
@@ -518,7 +525,7 @@ pub(super) fn canonical_name_joint(
     Some(new!(NameJoint {
         ending,
         link: if matches!(ending, NameEnding::Y | NameEnding::ApostropheY)
-            && onset == RafsiOnset::Nucleus
+            && right_onset() == RafsiOnset::Nucleus
         {
             NameLink::H
         } else {

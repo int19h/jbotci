@@ -37,31 +37,31 @@ Text @[0‥40) {
   leading_cmevla: [
     Cmevla @[0‥4) "clsn",
   ],
-  ParagraphStatement @[6‥40) {
-    i: Cmavo @[6‥7) "i",
-    ParagraphStatementSequence @[8‥40) {
-      BridiWithLeadingTerms @[8‥19) {
-        leading_terms: [
-          Cmavo @[8‥10) "mi",
-          Cmavo @[11‥13) "do",
-        ],
-        bridi_tail: Gismu @[14‥19) "jímpe",
-      },
-      following: [
-        ParagraphStatement @[20‥40) {
-          i: Cmavo @[20‥21) "i",
-          TaggedSelbri @[21‥40) {
-            tense_modal: Cmavo @[21‥25) "ja'e",
-            inner_selbri: TanruSelbri @[26‥40) {
-              first_selbri: Gismu @[26‥31) "xámgu",
-              additional_selbri: [
-                Lujvo @[32‥40) "nunpílno",
-              ],
-            },
+  leading_i_statements: [
+    Cmavo @[6‥7) "i",
+  ],
+  ParagraphStatementSequence @[8‥40) {
+    BridiWithLeadingTerms @[8‥19) {
+      leading_terms: [
+        Cmavo @[8‥10) "mi",
+        Cmavo @[11‥13) "do",
+      ],
+      bridi_tail: Gismu @[14‥19) "jímpe",
+    },
+    following: [
+      ParagraphStatement @[20‥40) {
+        i: Cmavo @[20‥21) "i",
+        TaggedSelbri @[21‥40) {
+          tense_modal: Cmavo @[21‥25) "ja'e",
+          inner_selbri: TanruSelbri @[26‥40) {
+            first_selbri: Gismu @[26‥31) "xámgu",
+            additional_selbri: [
+              Lujvo @[32‥40) "nunpílno",
+            ],
           },
         },
-      ],
-    },
+      },
+    ],
   },
 }"""
 json = "{\"leading_cmevla\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"clsn\",\"span\":[0,4]}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[6,7]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[8,10]}}}}}}}}}}}}},{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[11,13]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"jímpe\",\"span\":[14,19]}}}}}}}}}}}}}}}}}}}}}}}}}}},\"following\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[20,21]}}}},\"statement\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ja'e\",\"span\":[21,25]}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"xámgu\",\"span\":[26,31]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Lujvo\":{\"parts\":[{\"Rafsi\":\"nun\"},{\"Rafsi\":\"pílno\"}],\"span\":[32,40]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}]}}}}"

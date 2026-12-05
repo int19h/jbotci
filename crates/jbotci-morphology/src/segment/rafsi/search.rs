@@ -177,6 +177,7 @@ fn generated_hyphens<S>(
         index == 0,
         left.candidate.as_text().chars().next_back().unwrap(),
         right_suffix,
+        || rafsi_onset(right_suffix, 0),
     ) else {
         // No ordinary ending can separate this short form from an extended form.
         // Keep its actual unhyphenated spelling for the blocked-joint diagnosis.

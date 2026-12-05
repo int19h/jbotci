@@ -42,9 +42,11 @@ Text @[0‥14) {
       },
     },
   ],
-  WithIndicator @[10‥14) {
-    Cmavo @[10‥11) "i",
-    indicator: Cmavo @[12‥14) "ŭi",
-  },
+  leading_i_statements: [
+    WithIndicator @[10‥14) {
+      Cmavo @[10‥11) "i",
+      indicator: Cmavo @[12‥14) "ŭi",
+    },
+  ],
 }"""
 json = """{"leading_free_modifiers":[{"VocativeFreeModifier":{"vocative_markers":{"CoiVocativeMarkerWords":{"first_coi":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"coĭ","span":[0,3]}}}}}},"sumti":{"Sumti":{"base_sumti":{"leading_sumti":{"leading_sumti":{"leading_sumti":{"SimpleSumti":{"base_sumti":{"QuantifiedSumti":{"quantifier":{"PaRunQuantifier":{"number":{"first_number":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ro","span":[4,6]}}}}}}},"inner_sumti":{"ProSumti":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"do","span":[6,8]}}}}}}}}}}}}}}}}],"leading_i_statements":[{"i":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i","span":[10,11]}}}},"indicator":{"Cmavo":{"phonemes":"ŭi","span":[12,14]}}}}}]}"""

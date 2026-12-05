@@ -44,31 +44,35 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥75) {
-  i: Cmavo @[1‥2) "i",
-  free_modifiers: [
-    SeiFreeModifier @[3‥40) {
-      sei: Cmavo @[3‥6) "seĭ",
-      terms: [
-        NameSumti @[7‥14) {
-          la: Cmavo @[7‥9) "la",
-          names: [
-            Cmevla @[10‥14) "fred",
+Text @[1‥75) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥40) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        SeiFreeModifier @[3‥40) {
+          sei: Cmavo @[3‥6) "seĭ",
+          terms: [
+            NameSumti @[7‥14) {
+              la: Cmavo @[7‥9) "la",
+              names: [
+                Cmevla @[10‥14) "fred",
+              ],
+            },
           ],
+          selbri: Gismu @[16‥21) "cúsku",
+          sehu: WithIndicator @[22‥40) {
+            WithIndicator @[22‥36) {
+              WithIndicator @[22‥33) {
+                Cmavo @[22‥26) "se'u",
+                indicator: Cmavo @[28‥30) "ŭi",
+                nai: Cmavo @[30‥33) "naĭ",
+              },
+              indicator: Cmavo @[33‥36) "caĭ",
+            },
+            indicator: Cmavo @[36‥40) "ro'i",
+          },
         },
       ],
-      selbri: Gismu @[16‥21) "cúsku",
-      sehu: WithIndicator @[22‥40) {
-        WithIndicator @[22‥36) {
-          WithIndicator @[22‥33) {
-            Cmavo @[22‥26) "se'u",
-            indicator: Cmavo @[28‥30) "ŭi",
-            nai: Cmavo @[30‥33) "naĭ",
-          },
-          indicator: Cmavo @[33‥36) "caĭ",
-        },
-        indicator: Cmavo @[36‥40) "ro'i",
-      },
     },
   ],
   BridiWithLeadingTerms @[41‥75) {

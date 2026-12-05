@@ -42,29 +42,33 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥68) {
-  i: Cmavo @[1‥2) "i",
-  free_modifiers: [
-    SeiFreeModifier @[3‥48) {
-      sei: Cmavo @[3‥6) "seĭ",
-      terms: [
-        NameSumti @[7‥13) {
-          la: Cmavo @[7‥9) "la",
-          names: [
-            Cmevla @[10‥13) "pam",
-          ],
-        },
-      ],
-      selbri: Gismu @[15‥20) "cúsku",
-      sehu: Cmavo @[21‥25) "se'u",
+Text @[1‥68) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥48) {
+      i: Cmavo @[1‥2) "i",
       free_modifiers: [
-        VocativeFreeModifier @[26‥48) {
-          vocative_markers: Cmavo @[26‥30) "ju'i",
-          sumti: [
-            WithIndicator @[32‥48) {
-              Cmevla @[32‥38) "djordj",
-              indicator: Cmavo @[42‥45) "e'u",
-              nai: Cmavo @[45‥48) "naĭ",
+        SeiFreeModifier @[3‥48) {
+          sei: Cmavo @[3‥6) "seĭ",
+          terms: [
+            NameSumti @[7‥13) {
+              la: Cmavo @[7‥9) "la",
+              names: [
+                Cmevla @[10‥13) "pam",
+              ],
+            },
+          ],
+          selbri: Gismu @[15‥20) "cúsku",
+          sehu: Cmavo @[21‥25) "se'u",
+          free_modifiers: [
+            VocativeFreeModifier @[26‥48) {
+              vocative_markers: Cmavo @[26‥30) "ju'i",
+              sumti: [
+                WithIndicator @[32‥48) {
+                  Cmevla @[32‥38) "djordj",
+                  indicator: Cmavo @[42‥45) "e'u",
+                  nai: Cmavo @[45‥48) "naĭ",
+                },
+              ],
             },
           ],
         },

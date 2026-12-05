@@ -96,7 +96,6 @@ impl BondingHyphen {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Extended => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiFormKind {
@@ -132,7 +131,6 @@ pub enum RafsiOnset {
 }
 
 /// Production evidence belongs to one output domain and position.
-#[invariant(true)]
 #[invariant(::BrivlaNonFinal => true)]
 #[invariant(::NameNonFinal => true)]
 #[invariant(::NameFinal => true)]
@@ -208,11 +206,29 @@ impl RecognizedRafsi<'_> {
 #[requires(index <= chars.len())]
 #[ensures(true)]
 pub fn rafsi_onset(chars: &[char], index: usize) -> RafsiOnset {
+    rafsi_onset_with(chars, index, |index| starts_with_nucleus(chars, index))
+}
+
+#[requires(index <= nuclei.chars.len())]
+#[ensures(true)]
+fn indexed_rafsi_onset(nuclei: NucleusLookahead<'_>, index: usize) -> RafsiOnset {
+    rafsi_onset_with(nuclei.chars, index, |index| nuclei.starts(index))
+}
+
+#[requires(index <= chars.len())]
+#[ensures(true)]
+fn rafsi_onset_with(
+    chars: &[char],
+    index: usize,
+    starts_nucleus: impl Fn(usize) -> bool,
+) -> RafsiOnset {
     if chars.get(index).is_some_and(|value| is_consonant(*value)) {
         RafsiOnset::Consonant
-    } else if parse_glide_end(chars, index).is_some() {
+    } else if chars.get(index).is_some_and(|&value| can_be_glide(value))
+        && starts_nucleus(index + 1)
+    {
         RafsiOnset::Glide
-    } else if starts_with_nucleus(chars, index) {
+    } else if starts_nucleus(index) {
         RafsiOnset::Nucleus
     } else {
         RafsiOnset::Unrecognized
@@ -223,8 +239,20 @@ pub fn rafsi_onset(chars: &[char], index: usize) -> RafsiOnset {
 #[requires(index <= chars.len())]
 #[ensures(ret.is_none_or(|hyphen| index + hyphen.as_str().len() <= chars.len()))]
 pub fn recognize_bonding_hyphen_at(chars: &[char], index: usize) -> Option<BondingHyphen> {
-    if let Some(end) = hy_rafsi_hyphen_end(chars, index) {
-        if !recognize_y_at(chars, index + 1, chars.len()) {
+    let suffix = &chars[index..];
+    let nuclei = NucleusIndex::new(suffix);
+    recognize_indexed_bonding_hyphen_at(nuclei.read(suffix), 0)
+}
+
+#[requires(index <= nuclei.chars.len())]
+#[ensures(ret.is_none_or(|hyphen| index + hyphen.as_str().len() <= nuclei.chars.len()))]
+fn recognize_indexed_bonding_hyphen_at(
+    nuclei: NucleusLookahead<'_>,
+    index: usize,
+) -> Option<BondingHyphen> {
+    let chars = nuclei.chars;
+    if let Some(end) = hy_rafsi_hyphen_end(nuclei, index) {
+        if !recognize_y_at(nuclei, index + 1, chars.len()) {
             return None;
         }
         return Some(if end == index + 3 {
@@ -233,8 +261,8 @@ pub fn recognize_bonding_hyphen_at(chars: &[char], index: usize) -> Option<Bondi
             BondingHyphen::ApostropheY
         });
     }
-    if let Some(end) = rafsi_hyphen_end(chars, index) {
-        if !recognize_y_at(chars, index, chars.len()) {
+    if let Some(end) = rafsi_hyphen_end(nuclei, index) {
+        if !recognize_y_at(nuclei, index, chars.len()) {
             return None;
         }
         return Some(if end == index + 2 {
@@ -253,13 +281,14 @@ pub fn recognize_bonding_hyphen_at(chars: &[char], index: usize) -> Option<Bondi
 }
 
 /// BPFK `y` excludes a following non-y nucleus in the actual continuation.
-#[requires(index < lookahead_end && lookahead_end <= chars.len())]
+#[requires(index < lookahead_end && lookahead_end <= nuclei.chars.len())]
 #[ensures(true)]
-fn recognize_y_at(chars: &[char], index: usize, lookahead_end: usize) -> bool {
-    let chars = &chars[..lookahead_end];
-    is_y(chars[index])
-        && !next_non_comma_index(chars, index + 1)
-            .is_some_and(|next| !is_y(chars[next]) && starts_with_nucleus(chars, next))
+fn recognize_y_at(nuclei: NucleusLookahead<'_>, index: usize, lookahead_end: usize) -> bool {
+    let nuclei = nuclei.slice(0, lookahead_end);
+    is_y(nuclei.chars[index])
+        && !nuclei
+            .next(index + 1)
+            .is_some_and(|next| !is_y(nuclei.chars[next]) && nuclei.starts(next))
 }
 
 #[requires(start < body_end && body_end <= hyphen_end && hyphen_end <= lookahead_end && lookahead_end <= chars.len())]
@@ -274,14 +303,16 @@ pub(super) fn recognize_brivla_rafsi_at(
     stress: RafsiStressEvidence,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
-    if body_end + 1 >= lookahead_end || !recognize_y_at(chars, body_end + 1, lookahead_end) {
+    let nucleus_index = cache.indexed_nuclei(chars);
+    let nuclei = nucleus_index.read(chars);
+    if body_end + 1 >= lookahead_end || !recognize_y_at(nuclei, body_end + 1, lookahead_end) {
         return false;
     }
     match stress {
         RafsiStressEvidence::UnstressedRule => {
-            hy_rafsi_hyphen_end(chars, body_end)
+            hy_rafsi_hyphen_end(nuclei, body_end)
                 .is_some_and(|end| end == hyphen_end || hyphen_end == body_end + 2)
-                && brivla_rafsi_two_syllable_lookahead(chars, start, lookahead_end)
+                && brivla_rafsi_two_syllable_lookahead(nuclei, start, lookahead_end)
                 && !chars[start..body_end].iter().any(|value| is_y(*value))
                 && brivla_head_ends_until_with_cache(
                     chars,
@@ -317,12 +348,14 @@ pub(super) fn recognize_fuhivla_rafsi_at(
     stress: RafsiStressEvidence,
     cache: &mut MorphologyRecognitionCache,
 ) -> bool {
-    if body_end >= lookahead_end || !recognize_y_at(chars, body_end, lookahead_end) {
+    let nucleus_index = cache.indexed_nuclei(chars);
+    let nuclei = nucleus_index.read(chars);
+    if body_end >= lookahead_end || !recognize_y_at(nuclei, body_end, lookahead_end) {
         return false;
     }
     match stress {
         RafsiStressEvidence::UnstressedRule => {
-            rafsi_hyphen_end(chars, body_end)
+            rafsi_hyphen_end(nuclei, body_end)
                 .is_some_and(|end| end == hyphen_end || hyphen_end == body_end + 1)
                 && fuhivla_rafsi_base_slice_with_cache(chars, start, body_end, lookahead_end, cache)
         }
@@ -339,7 +372,7 @@ pub(super) fn recognize_fuhivla_rafsi_at(
     }
 }
 
-#[requires(true)]
+#[requires(cache.char_count == context.phonemes.len())]
 #[ensures(true)]
 fn recognize_extended_rafsi_at<'a>(
     context: &RafsiContext<'a>,
@@ -350,9 +383,11 @@ fn recognize_extended_rafsi_at<'a>(
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
+    let nucleus_index = cache.indexed_nuclei(context.phonemes);
+    let nuclei = nucleus_index.read(context.phonemes);
     if context.usage == RafsiUse::StressedBeforeShortFinal
         && !is_unaccented_short_final_rafsi_slice(
-            context.phonemes,
+            nuclei,
             context.hyphen_end,
             context.phonemes.len(),
         )
@@ -393,7 +428,7 @@ fn recognize_extended_rafsi_at<'a>(
             return Err(crate::MorphologyError::Interrupted);
         }
         if matched {
-            let hyphen = recognize_bonding_hyphen_at(context.phonemes, context.body_end)
+            let hyphen = recognize_indexed_bonding_hyphen_at(nuclei, context.body_end)
                 .expect("an extended production includes its hyphen");
             if context.body_end + hyphen.as_str().len() != context.hyphen_end {
                 continue;
@@ -429,7 +464,7 @@ pub fn ordinary_rafsi_form(text: &str) -> Option<RafsiFormKind> {
         })
     } else {
         let chars = text.chars().collect::<Vec<_>>();
-        if long_rafsi_ends(&chars, 0).contains(&chars.len()) {
+        if long_rafsi_ends(NucleusIndex::new(&chars).read(&chars), 0).contains(&chars.len()) {
             Some(RafsiFormKind::Long)
         } else if is_gismu_slice(&chars, 0, chars.len()) {
             Some(RafsiFormKind::FinalGismu)
@@ -458,7 +493,10 @@ fn recognize_piece<'a>(
     cache: &mut MorphologyRecognitionCache,
 ) -> Result<Result<RecognizedRafsi<'a>, RafsiFailure>, crate::MorphologyError> {
     if context.usage == RafsiUse::NameNonFinal {
-        let Some(form) = NameNonFinalKind::from_form_kind(kind, context) else {
+        let nuclei = cache.indexed_nuclei(context.phonemes);
+        let Some(form) =
+            NameNonFinalKind::from_form_kind(kind, context, nuclei.read(context.phonemes))
+        else {
             return Ok(Err(RafsiFailure::Body));
         };
         return Ok(
@@ -475,12 +513,14 @@ fn recognize_piece<'a>(
         return Err(crate::MorphologyError::Interrupted);
     }
     let chars = context.phonemes;
+    let nucleus_index = cache.indexed_nuclei(chars);
+    let nuclei = nucleus_index.read(chars);
     let start = context.start;
     let body_end = context.body_end;
     let end = context.hyphen_end;
     let hyphen = if body_end == end {
         BondingHyphen::None
-    } else if let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end)
+    } else if let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end)
         && body_end + hyphen.as_str().len() == end
     {
         hyphen
@@ -488,15 +528,15 @@ fn recognize_piece<'a>(
         return Ok(Err(RafsiFailure::Hyphen));
     };
     let body_matches = match kind {
-        RafsiFormKind::Cvc => cvc_rafsi_end(chars, start) == Some(body_end),
-        RafsiFormKind::Ccv => ccv_rafsi_end(chars, start) == Some(body_end),
+        RafsiFormKind::Cvc => cvc_rafsi_end(nuclei, start) == Some(body_end),
+        RafsiFormKind::Ccv => ccv_rafsi_end(nuclei, start) == Some(body_end),
         RafsiFormKind::DiphthongCvv => {
-            body_end == start + 3 && cvv_rafsi_base_ends(chars, start).contains(&body_end)
+            body_end == start + 3 && cvv_rafsi_base_ends(nuclei, start).contains(&body_end)
         }
         RafsiFormKind::ApostropheCvv => {
-            body_end == start + 4 && cvv_rafsi_base_ends(chars, start).contains(&body_end)
+            body_end == start + 4 && cvv_rafsi_base_ends(nuclei, start).contains(&body_end)
         }
-        RafsiFormKind::Long => long_rafsi_ends(chars, start).contains(&body_end),
+        RafsiFormKind::Long => long_rafsi_ends(nuclei, start).contains(&body_end),
         RafsiFormKind::FinalGismu => is_gismu_slice(chars, start, body_end),
         RafsiFormKind::FinalFuhivla => {
             is_fuhivla_shape_slice_with_cache(chars, start, body_end, cache)
@@ -534,8 +574,8 @@ fn recognize_piece<'a>(
                 kind,
                 RafsiFormKind::FinalGismu | RafsiFormKind::FinalFuhivla
             )
-            && !is_unaccented_short_final_rafsi_slice(chars, start, end)
-            && !is_cvv_final_rafsi_slice(chars, start, end)
+            && !is_unaccented_short_final_rafsi_slice(nuclei, start, end)
+            && !is_cvv_final_rafsi_slice(nuclei, start, end)
         {
             return Ok(Err(RafsiFailure::FinalContext));
         }
@@ -544,12 +584,12 @@ fn recognize_piece<'a>(
         let uses_y = matches!(hyphen, BondingHyphen::Y | BondingHyphen::YApostrophe);
         let structural = if uses_y {
             matches!(kind, RafsiFormKind::Cvc | RafsiFormKind::Long)
-                && y_rafsi_slice(chars, start, end)
+                && y_rafsi_slice(nuclei, start, end)
         } else {
             matches!(
                 hyphen,
                 BondingHyphen::None | BondingHyphen::R | BondingHyphen::N
-            ) && y_less_rafsi_ends(chars, start).contains(&end)
+            ) && y_less_rafsi_ends(nuclei, start).contains(&end)
                 && (hyphen == BondingHyphen::None
                     || matches!(
                         kind,
@@ -578,7 +618,7 @@ fn recognize_piece<'a>(
             RafsiUse::Initial if !unstressed => return Ok(Err(RafsiFailure::StressContext)),
             RafsiUse::StressedBeforeShortFinal
                 if unstressed
-                    || !is_unaccented_short_final_rafsi_slice(chars, end, chars.len())
+                    || !is_unaccented_short_final_rafsi_slice(nuclei, end, chars.len())
                     || hyphen == BondingHyphen::YApostrophe =>
             {
                 return Ok(Err(RafsiFailure::StressContext));
@@ -756,6 +796,42 @@ fn join_brivla_pieces<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "morphology_work_test_hook")]
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_rafsi_lookahead_has_linear_nucleus_work() {
+        use crate::segment::nucleus::{FORWARD_WORK, NUCLEUS_WORK};
+
+        let cancellation = CancellationToken::never();
+        for repeats in [128, 256, 512] {
+            // The final o leaves an even vowel count after every y.
+            let chars = "yuoo"
+                .repeat(repeats)
+                .chars()
+                .chain(['o'])
+                .collect::<Vec<_>>();
+            FORWARD_WORK.set(0);
+            NUCLEUS_WORK.set(0);
+            let session = RafsiRecognitionSession::new(&chars, &cancellation);
+            for index in (0..repeats * 4).step_by(4) {
+                let nuclei = session.nucleus_index();
+                let lookahead = nuclei.read(&chars);
+                assert_eq!(
+                    recognize_indexed_bonding_hyphen_at(lookahead, index),
+                    Some(BondingHyphen::Y),
+                );
+                assert_eq!(indexed_rafsi_onset(lookahead, index + 1), RafsiOnset::Glide);
+            }
+            let work = NUCLEUS_WORK.get();
+            assert!(
+                (chars.len()..=2 * chars.len()).contains(&work),
+                "{repeats}: {work}"
+            );
+            assert_eq!(FORWARD_WORK.get(), 0);
+        }
+    }
 
     #[test]
     #[requires(true)]

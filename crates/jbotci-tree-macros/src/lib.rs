@@ -32,8 +32,8 @@ pub fn tree_model(input: TokenStream) -> TokenStream {
 
 /// Generate pretty Debug from the declaration's original fields.
 ///
-/// Put type invariant attributes before the derive. For a validated type, the
-/// derive implements `PrettyDebug` for that type using its original fields.
+/// The derive uses the original fields of a validated type in either attribute
+/// order. Follow the workspace convention and put type invariants before derives.
 #[requires(true)]
 #[ensures(true)]
 #[proc_macro_derive(PrettyDebug)]
@@ -465,7 +465,6 @@ fn collect_atom_type(
     Ok(())
 }
 
-#[invariant(true)]
 #[invariant(::Atom(_) => true)]
 #[invariant(::Children(_) => true)]
 enum UnwrappedTreeType<'a> {

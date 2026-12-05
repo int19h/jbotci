@@ -3060,17 +3060,15 @@ pub fn raw_with_limit(
 ) -> Result<String, OutputError> {
     use std::io::Write as _;
 
-    if indent == Some(Indentation::compact()) {
-        return crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
-            .map_err(|error| OutputError::from_render_io(error, limit));
-    }
-
-    let mut output = crate::budget::OutputBudget::new(limit).writer();
-    RawDebug(value)
-        .write_io(&mut output)
-        .and_then(|()| output.write_all(b"\n"))
-        .map_err(|error| OutputError::from_render_io(error, limit))?;
-    Ok(output.into_string().expect("formatting writes UTF-8"))
+    let result = if indent == Some(Indentation::compact()) {
+        crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
+    } else {
+        crate::budget::bounded_format_with(limit, |output| {
+            RawDebug(value).write_io(output)?;
+            output.write_all(b"\n")
+        })
+    };
+    result.map_err(|error| OutputError::from_render_io(error, limit))
 }
 
 #[cfg(test)]

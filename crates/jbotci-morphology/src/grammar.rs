@@ -1,28 +1,32 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+#[cfg(test)]
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bityzba::{data, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel, TracePhase, TraceRecorder};
 use jbotci_source::{SourceId, SourceSpan};
+use smallvec::{SmallVec, smallvec};
 
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
-    MorphologyRecognitionCache, NormalizedSourceChar, base_vowel, matches_diphthong_semivowel,
-    next_non_comma_index, parse_explicit_stress_nucleus_end, starts_with_nucleus,
-    syllable_has_explicit_stress, text_chars,
+    ExplicitStress, ExplicitStressPrefixes, MorphologyRecognitionCache, NormalizedSourceChar,
+    base_vowel, matches_diphthong_semivowel, next_non_comma_index, starts_with_nucleus, text_chars,
 };
+#[cfg(test)]
+use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
-    Cmavo, ExpectedWordDetailKind, ModifierSegmentation, MorphologyContext, MorphologyContextKind,
-    MorphologyError, MorphologyErrorDetail, MorphologyErrorDetailData, MorphologyErrorKind,
-    MorphologyOptions, MorphologySegmentAttempt, MorphologyWarning, MorphologyWarningKind,
-    Phonemes, RecoveredMorphologySegmentAttempt, RecoveredMorphologySegmentation,
-    ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, Verbatim, Word, WordKind, WordLike,
-    WordLikeData, ZoiDelimiterDetailKind, canonical_text_eq, canonicalize_text,
-    morphology_error_recovery_start,
+    Cmavo, ExpectedWordDetailKind, LexicalSegmentationAttempt, ModifierSegmentation,
+    MorphologyContext, MorphologyContextKind, MorphologyError, MorphologyErrorDetail,
+    MorphologyErrorDetailData, MorphologyErrorKind, MorphologyOptions, MorphologySegmentAttempt,
+    MorphologyWarning, MorphologyWarningKind, Phonemes, RecoveredMorphologySegmentAttempt,
+    RecoveredMorphologySegmentation, ReplacementQuoteRun, ReplacementQuoteWord, Selmaho, ValsiUnit,
+    ValsiUnitData, Verbatim, Word, WordKind, WordLike, WordLikeData, ZoiDelimiterDetailKind,
+    canonical_text_eq, canonicalize_text, morphology_error_recovery_start,
 };
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
@@ -61,38 +65,38 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
     (result, limit - remaining)
 }
 
-/// One plain word, or `Ok(None)` when the text is not one plain word.
-///
-/// An interrupt is not "not a word". `next_plain_word` can return a normal
-/// answer after the flag was set during the final candidate, so this recheck
-/// is the last load before either `Ok` answer. Callers that have no deadline
-/// pass [`MorphologyOptions::default`], whose flag stays clear.
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub(crate) fn lex_single_word(
     input: &str,
     options: &MorphologyOptions,
+) -> Result<Option<ValsiUnit>, MorphologyError> {
+    Segmenter::new(input, options, None).lex_one(Segmenter::read_valsi_unit)
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+pub(crate) fn lex_single_word_shape(
+    input: &str,
+    options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
-    let mut segmenter = Segmenter::new(input, options, None);
-    let word = match segmenter.next_plain_word() {
-        Ok(word) => Some(word),
-        Err(error) if error.is_interrupted() => return Err(error),
-        Err(_) => None,
-    };
-    if options.cancellation.is_cancelled() {
-        return Err(MorphologyError::Interrupted);
-    }
-    let Some(word) = word else {
-        return Ok(None);
-    };
-    segmenter.skip_separators();
-    if segmenter.index != segmenter.chars.len() {
-        return Ok(None);
-    }
-    match word.into_data() {
-        data!(WordLike::PlainWord(word)) => Ok(Some(word)),
-        _ => Ok(None),
-    }
+    Segmenter::new(input, options, None).lex_one(|_, word| Ok(word))
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn lex_words_attempt(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+) -> LexicalSegmentationAttempt {
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    let result = segmenter.lex_words();
+    segmenter.push_ignored_characters_advice();
+    new!(LexicalSegmentationAttempt {
+        result,
+        warnings: segmenter.warnings,
+    })
 }
 
 #[requires(true)]
@@ -102,8 +106,6 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
-    // v1 deliberately dropped v0's raw/--no-postproc boundary; this is the
-    // single non-display segmentation entry point.
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_attempt()
 }
@@ -205,7 +207,6 @@ struct RecoveryFailure {
     region: SourceSpan,
 }
 
-#[invariant(true)]
 #[invariant(::Word(_) => true)]
 #[invariant(::Fault(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +276,8 @@ fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyErro
 struct SourceChar {
     byte_offset: usize,
     value: char,
+    /// First source position at or after this one that is not a comma.
+    after_commas: usize,
 }
 
 #[invariant(true)]
@@ -308,6 +311,10 @@ struct Segmenter<'a> {
     /// repeats that suffix at every later word start. The region holds one
     /// cache for the span and the word found at each source index.
     word_regions: RefCell<Vec<ActiveWordRegion>>,
+    word_region_depth: Cell<usize>,
+    /// The nucleus check starts the converter anew at a source position.
+    /// The two maps keep strict and permissive word boundaries separate.
+    pause_required_nuclei: [RefCell<HashMap<usize, bool>>; 2],
 }
 
 #[invariant(word_snapshot.as_ref().is_none_or(|words| words.len() == *word_count))]
@@ -419,7 +426,6 @@ enum RegionFrame {
     PushedDrop,
 }
 
-#[invariant(true)]
 #[invariant(::Done(candidate) => candidate.as_ref().is_none_or(|word| word.end > 0 && !word.phonemes.is_empty()))]
 #[derive(Debug, Clone)]
 enum WordStartMemo {
@@ -498,11 +504,30 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(ret.index == 0)]
     #[ensures(ret.chars.len() == input.chars().count())]
+    #[bityzba::expensive_ensures(ret.chars.iter().enumerate().all(|(index, source)| {
+        if source.value == ',' {
+            source.after_commas == ret.chars.get(index + 1)
+                .map_or(ret.chars.len(), |next| next.after_commas)
+        } else {
+            source.after_commas == index
+        }
+    }))]
     fn new(input: &'a str, options: &'a MorphologyOptions, source_id: Option<SourceId>) -> Self {
-        let chars = input
+        let mut chars = input
             .char_indices()
-            .map(|(byte_offset, value)| SourceChar { byte_offset, value })
+            .map(|(byte_offset, value)| SourceChar {
+                byte_offset,
+                value,
+                after_commas: 0,
+            })
             .collect::<Vec<_>>();
+        let mut after_commas = chars.len();
+        for (index, source) in chars.iter_mut().enumerate().rev() {
+            if source.value != ',' {
+                after_commas = index;
+            }
+            source.after_commas = after_commas;
+        }
         let ignored_character_flags = vec![false; chars.len()];
         Self {
             input,
@@ -519,6 +544,8 @@ impl<'a> Segmenter<'a> {
             source_spans: None,
             faho_terminator: None,
             word_regions: RefCell::new(Vec::new()),
+            word_region_depth: Cell::new(0),
+            pause_required_nuclei: Default::default(),
         }
     }
 
@@ -1002,7 +1029,7 @@ impl<'a> Segmenter<'a> {
         self.source_spans.as_ref().map_or(0, Vec::len)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment(&mut self, mode: SegmentMode) -> Result<Vec<WordLike>, MorphologyError> {
         let words = self.next_segment_untracked(mode)?;
@@ -1014,7 +1041,7 @@ impl<'a> Segmenter<'a> {
         Ok(words)
     }
 
-    #[requires(true)]
+    #[requires(self.index <= self.chars.len())]
     #[ensures(true)]
     fn next_segment_untracked(
         &mut self,
@@ -1040,37 +1067,69 @@ impl<'a> Segmenter<'a> {
                 Ok(pending.words)
             };
         }
+        let mut words = self.next_lexical_segment(Some(mode.trace_label()))?;
+        match words.len() {
+            0 => Err(self.invalid_span(
+                MorphologyErrorKind::ExpectedWord,
+                self.index,
+                self.index,
+                None,
+            )),
+            1 => {
+                let word = words.pop().expect("one lexical word");
+                let start = word.span().char_start;
+                self.finish_segment(WordLike::bare(word), mode, start)
+            }
+            _ => Ok(words.into_iter().map(WordLike::bare).collect()),
+        }
+    }
+
+    /// Read one lexical segment. A digit string can yield several words.
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|words|
+        if words.is_empty() { self.index == self.chars.len() } else { self.index > old(self.index) }))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn next_lexical_segment(
+        &mut self,
+        trace_label: Option<MorphologyTraceLabel>,
+    ) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
         self.skip_separators();
-        let segment_start = self.index;
-        self.trace_step(
-            TraceLevel::Detailed,
-            mode.trace_label(),
-            segment_start,
-            segment_start,
-            || None,
-        );
-        if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
-            let candidate_end = self.candidate_end(self.index);
-            if self.is_digit_sequence_candidate(self.index, candidate_end) {
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
+        let start = self.index;
+        if let Some(label) = trace_label {
+            self.trace_step(TraceLevel::Detailed, label, start, start, || None);
+        }
+        if start == self.chars.len() {
+            return Ok(SmallVec::new());
+        }
+        let candidate_end = self.candidate_end(start);
+        if self.peek_char().is_some_and(|value| value.is_ascii_digit())
+            && self.is_digit_sequence_candidate(start, candidate_end)
+        {
+            if trace_label.is_some() {
                 let detail = self.trace_slice_detail(
                     TraceLevel::Detailed,
                     MorphologyTraceLabel::Digits,
-                    self.index,
+                    start,
                     candidate_end,
                 );
                 self.trace_step(
                     TraceLevel::Detailed,
                     MorphologyTraceLabel::Digits,
-                    self.index,
+                    start,
                     candidate_end,
                     move || detail,
                 );
-                return self.digit_sequence();
             }
+            return self.digit_sequence();
         }
-        let start = self.index;
-        let word = self.next_plain_word()?;
-        self.finish_segment(word, mode, start)
+        self.read_lexical_word(candidate_end)
+            .map(|word| smallvec![word])
     }
 
     #[requires(start <= self.index && self.index <= self.chars.len())]
@@ -1275,15 +1334,80 @@ impl<'a> Segmenter<'a> {
         Ok(())
     }
 
-    #[requires(true)]
-    #[ensures(true)]
+    #[requires(self.index == 0)]
+    #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
+    fn lex_one<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self, Word) -> Result<T, MorphologyError>,
+    ) -> Result<Option<T>, MorphologyError> {
+        let word = match self.next_lexical_segment(None) {
+            Ok(mut words) if words.len() == 1 => {
+                match read(self, words.pop().expect("one lexical word")) {
+                    Ok(unit) => Some(unit),
+                    Err(error) if error.is_interrupted() => return Err(error),
+                    Err(_) => None,
+                }
+            }
+            Err(error) if error.is_interrupted() => return Err(error),
+            _ => None,
+        };
+        self.skip_separators();
+        if self.options.cancellation.is_cancelled() {
+            return Err(MorphologyError::Interrupted);
+        }
+        if self.index != self.chars.len() {
+            return Ok(None);
+        }
+        Ok(word)
+    }
+
+    #[requires(self.index == 0)]
+    #[ensures(ret.is_err() || self.index == self.chars.len())]
+    fn lex_words(&mut self) -> Result<Vec<ValsiUnit>, MorphologyError> {
+        let mut words = Vec::new();
+        loop {
+            let segment = self.next_lexical_segment(None)?;
+            if segment.is_empty() {
+                return Ok(words);
+            }
+            for word in segment {
+                words.push(self.read_valsi_unit(word)?);
+            }
+        }
+    }
+
+    #[requires(word.span().byte_len() > 0 && word.span().char_end <= self.index && self.index <= self.chars.len())]
+    #[requires(!word.is_hesitation() || word.span().char_end == self.index)]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn read_valsi_unit(&mut self, word: Word) -> Result<ValsiUnit, MorphologyError> {
+        if word.is_hesitation() {
+            self.read_y_or_letter(word)
+        } else {
+            Ok(new!(ValsiUnit::PlainWord(word)))
+        }
+    }
+
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
     fn next_plain_word(&mut self) -> Result<WordLike, MorphologyError> {
+        self.next_raw_word().map(WordLike::bare)
+    }
+
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
+    fn next_raw_word(&mut self) -> Result<Word, MorphologyError> {
         if self.options.cancellation.is_cancelled() {
             return Err(MorphologyError::Interrupted);
         }
         self.skip_separators();
+        self.read_lexical_word(self.candidate_end(self.index))
+    }
+
+    #[requires(self.index <= candidate_end && candidate_end <= self.chars.len())]
+    #[ensures(ret.is_err() || self.index > old(self.index))]
+    #[ensures(ret.is_err() || self.index <= self.chars.len())]
+    fn read_lexical_word(&mut self, candidate_end: usize) -> Result<Word, MorphologyError> {
         let start = self.index;
-        let candidate_end = self.candidate_end(start);
         if start == candidate_end {
             return Err(self.invalid_span(MorphologyErrorKind::ExpectedWord, start, start, None));
         }
@@ -1306,7 +1430,7 @@ impl<'a> Segmenter<'a> {
                 end,
                 || Some(raw.to_owned()),
             );
-            return self.word_with_modifiers(start, end, kind, phonemes);
+            return self.build_word(start, end, kind, phonemes);
         }
         // A cancelled search returns no candidate. That is not an unrecognized word.
         if self.options.cancellation.is_cancelled() {
@@ -1461,7 +1585,7 @@ impl<'a> Segmenter<'a> {
             if !self.pause_at(end) {
                 continue;
             }
-            if crate::segment::is_cmevla_text(normalized.prefix_text(boundary)) {
+            if crate::segment::is_cmevla_chars(normalized.prefix_chars(boundary)) {
                 return Some(end);
             }
         }
@@ -1486,8 +1610,8 @@ impl<'a> Segmenter<'a> {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
-            if normalized
-                .stripped_cmavo_phonemes(word_start, boundary)
+            if self
+                .stripped_cmavo_phonemes(start, normalized, word_start, boundary)
                 .is_none()
             {
                 continue;
@@ -1539,18 +1663,30 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
+        let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            if !crate::segment::ends_with_vocalic_nucleus(
+                &normalized.stripped_chars,
+                0,
+                boundary.stripped_end(),
+            ) {
+                continue;
+            }
             let end = start + boundary.relative_end();
-            if !self.relaxed_brivla_boundary_ok(end, boundary, normalized) {
+            if !self.relaxed_brivla_boundary_ok(
+                end,
+                boundary,
+                normalized,
+                stress.at(boundary.stripped_end()),
+            ) {
                 continue;
             }
             let classified =
                 self.with_shared_cache(start, normalized, |stripped, offset, cache| {
-                    crate::segment::classify_word_with_cache(
-                        normalized.prefix_text(boundary),
+                    crate::segment::recognize_brivla(
                         normalized.prefix_chars(boundary),
                         stripped,
                         offset,
@@ -1558,9 +1694,7 @@ impl<'a> Segmenter<'a> {
                         cache,
                     )
                 });
-            if classified.is_some_and(|(kind, _)| {
-                matches!(kind, WordKind::Gismu | WordKind::Lujvo | WordKind::Fuhivla)
-            }) {
+            if classified.is_some() {
                 return Some(end);
             }
         }
@@ -1574,14 +1708,14 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        stress: ExplicitStress,
     ) -> bool {
+        match stress {
+            ExplicitStress::Unmarked => return self.pause_at(end),
+            ExplicitStress::Misplaced => return false,
+            ExplicitStress::Penultimate => {}
+        }
         let prefix = normalized.prefix_text(boundary);
-        if !has_explicit_brivla_stress(prefix) {
-            return self.pause_at(end);
-        }
-        if !explicit_brivla_stress_is_valid(prefix) {
-            return false;
-        }
         if self.pause_at(end) {
             return true;
         }
@@ -1646,12 +1780,15 @@ impl<'a> Segmenter<'a> {
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars.len())]
     #[ensures(self.word_regions.borrow().last().is_some())]
+    #[ensures(self.word_region_depth.get() == old(self.word_region_depth.get()) + 1)]
     fn open_word_region(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> RegionFrame {
+        let parent_depth = self.word_region_depth.get();
+        self.word_region_depth.set(parent_depth + 1);
         let reuse = self.word_regions.borrow().last().is_some_and(|region| {
             region_accepts_suffix(
                 region,
@@ -1664,24 +1801,16 @@ impl<'a> Segmenter<'a> {
         if reuse {
             return RegionFrame::Reused;
         }
-        // A parent search is still on this stack. Leave its region in place
-        // and cover this call with a region that drops when the call returns.
-        // Otherwise the previous span is finished, and this call starts a new one.
-        let busy = self.word_regions.borrow().iter().any(|region| {
-            region
-                .memo
-                .borrow()
-                .values()
-                .any(|state| matches!(state.as_data(), data!(WordStartMemo::Running)))
-        });
-        if !busy {
+        // A relaxed parent can still be on the stack without a Running mark.
+        // Keep its region alive while a child searches a different span.
+        if parent_depth == 0 {
             self.word_regions.borrow_mut().clear();
         }
         self.push_word_region(start, candidate_end, normalized);
-        if busy {
-            RegionFrame::PushedDrop
-        } else {
+        if parent_depth == 0 {
             RegionFrame::PushedKeep
+        } else {
+            RegionFrame::PushedDrop
         }
     }
 
@@ -1715,9 +1844,10 @@ impl<'a> Segmenter<'a> {
         self.word_regions.borrow_mut().push(region);
     }
 
-    #[requires(true)]
-    #[ensures(true)]
+    #[requires(self.word_region_depth.get() > 0)]
+    #[ensures(self.word_region_depth.get() == old(self.word_region_depth.get()) - 1)]
     fn close_word_region(&self, frame: RegionFrame) {
+        self.word_region_depth.set(self.word_region_depth.get() - 1);
         if matches!(frame, RegionFrame::PushedDrop) {
             self.word_regions.borrow_mut().pop();
         }
@@ -1725,7 +1855,7 @@ impl<'a> Segmenter<'a> {
 
     /// `Some` means this source index already finished inside the open region.
     /// The inner value is the word, or `None` when the index is not a word.
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn finished_word_start(&self, start: usize) -> Option<Option<StreamingWordCandidate>> {
         let regions = self.word_regions.borrow();
@@ -1739,7 +1869,7 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn mark_word_start_running(&self, start: usize) {
         let regions = self.word_regions.borrow();
@@ -1750,7 +1880,7 @@ impl<'a> Segmenter<'a> {
             .insert(start, new!(WordStartMemo::Running));
     }
 
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn store_word_start(&self, start: usize, result: Option<StreamingWordCandidate>) {
         let regions = self.word_regions.borrow();
@@ -1762,7 +1892,7 @@ impl<'a> Segmenter<'a> {
     }
 
     /// Drop a Running mark that must not become a stored negative answer.
-    #[requires(true)]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn clear_word_start(&self, start: usize) {
         let regions = self.word_regions.borrow();
@@ -1772,7 +1902,7 @@ impl<'a> Segmenter<'a> {
         region.memo.borrow_mut().remove(&start);
     }
 
-    #[requires(!self.word_regions.borrow().is_empty())]
+    #[requires(self.word_region_depth.get() > 0)]
     #[ensures(true)]
     fn with_shared_cache<R>(
         &self,
@@ -1789,6 +1919,26 @@ impl<'a> Segmenter<'a> {
         body(&stripped, offset, &mut cache)
     }
 
+    #[requires(from.stripped_end() <= to.stripped_end() && to.stripped_end() <= normalized.stripped_chars.len())]
+    #[ensures(ret.as_ref().is_none_or(|phonemes| !phonemes.is_empty()))]
+    fn stripped_cmavo_phonemes(
+        &self,
+        start: usize,
+        normalized: &NormalizedCandidate,
+        from: UnitBoundary,
+        to: UnitBoundary,
+    ) -> Option<String> {
+        self.with_shared_cache(start, normalized, |stripped, offset, cache| {
+            let nuclei = cache.indexed_nuclei(stripped);
+            crate::segment::parse_cmavo_form_with_lookahead(
+                nuclei.read(stripped),
+                offset + from.stripped_end(),
+                offset + to.stripped_end(),
+                stripped.len(),
+            )
+        })
+    }
+
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars.len())]
     #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && candidate.end <= candidate_end && !candidate.phonemes.is_empty()))]
@@ -1798,17 +1948,30 @@ impl<'a> Segmenter<'a> {
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
+        let stress = ExplicitStressPrefixes::new(&normalized.stripped_chars);
         for boundary in normalized.word_ends() {
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            if !crate::segment::ends_with_vocalic_nucleus(
+                &normalized.stripped_chars,
+                0,
+                boundary.stripped_end(),
+            ) {
+                continue;
+            }
             let end = start + boundary.relative_end();
-            if !self.post_word_ok_for_brivla(end, boundary, normalized) {
+            if !self.post_word_ok_for_brivla(
+                end,
+                boundary,
+                normalized,
+                stress.at(boundary.stripped_end()),
+            ) {
                 continue;
             }
             let Some((kind, phonemes)) =
                 self.with_shared_cache(start, normalized, |stripped, offset, cache| {
-                    crate::segment::classify_word_with_cache(
+                    crate::segment::classify_brivla(
                         normalized.prefix_text(boundary),
                         normalized.prefix_chars(boundary),
                         stripped,
@@ -1820,9 +1983,6 @@ impl<'a> Segmenter<'a> {
             else {
                 continue;
             };
-            if !matches!(kind, WordKind::Gismu | WordKind::Lujvo | WordKind::Fuhivla) {
-                continue;
-            }
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: kind,
@@ -1839,13 +1999,12 @@ impl<'a> Segmenter<'a> {
         end: usize,
         boundary: UnitBoundary,
         normalized: &NormalizedCandidate,
+        stress: ExplicitStress,
     ) -> bool {
-        let prefix = normalized.prefix_text(boundary);
-        if has_explicit_brivla_stress(prefix) {
-            explicit_brivla_stress_is_valid(prefix)
-                && self.brivla_boundary_ok(end, boundary, normalized)
-        } else {
-            self.pause_at(end)
+        match stress {
+            ExplicitStress::Unmarked => self.pause_at(end),
+            ExplicitStress::Misplaced => false,
+            ExplicitStress::Penultimate => self.brivla_boundary_ok(end, boundary, normalized),
         }
     }
 
@@ -1894,14 +2053,15 @@ impl<'a> Segmenter<'a> {
             if !self.pause_at(end) {
                 continue;
             }
-            let normalized_prefix = normalized.prefix_text(boundary);
-            if !crate::segment::is_cmevla_text(normalized_prefix) {
+            if !crate::segment::is_cmevla_chars(normalized.prefix_chars(boundary)) {
                 continue;
             }
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: WordKind::Cmevla,
-                phonemes: crate::segment::canonicalize_word_phonemes(normalized_prefix),
+                phonemes: crate::segment::canonicalize_word_phonemes(
+                    normalized.prefix_text(boundary)
+                ),
             }));
         }
         None
@@ -1945,7 +2105,6 @@ impl<'a> Segmenter<'a> {
         // The whole candidate ends at a boundary, so the scan needs no
         // lookup that could fail.
         let whole = normalized.end_boundary();
-        let full_candidate = normalized.prefix_text(whole);
         let local_stripped_end = whole.stripped_end();
         let full_candidate_chars = normalized.prefix_chars(whole);
         let blocks_brivla = self.with_shared_cache(start, normalized, |stripped, offset, cache| {
@@ -1954,19 +2113,16 @@ impl<'a> Segmenter<'a> {
                 offset,
                 offset + local_stripped_end,
                 cache,
-            ) || crate::segment::classify_word_with_cache(
-                full_candidate,
+            ) || crate::segment::recognize_brivla(
                 full_candidate_chars,
                 stripped,
                 offset,
                 offset + local_stripped_end,
                 cache,
             )
-            .is_some_and(|(kind, _)| {
-                matches!(kind, WordKind::Gismu | WordKind::Lujvo | WordKind::Fuhivla)
-            })
+            .is_some()
         });
-        if crate::segment::is_cmevla_text(full_candidate) || blocks_brivla {
+        if blocks_brivla || crate::segment::is_cmevla_chars(full_candidate_chars) {
             return Some(None);
         }
         let Some(stripped_prefix) = normalized.stripped_chars.get(..local_stripped_end) else {
@@ -1976,12 +2132,8 @@ impl<'a> Segmenter<'a> {
             && stripped_prefix
                 .iter()
                 .all(|value| matches!(value, 'y' | 'ý'))
-            && let Some(phonemes) = crate::segment::parse_cmavo_form_with_lookahead(
-                stripped_prefix,
-                0,
-                stripped_prefix.len(),
-                stripped_prefix.len(),
-            )
+            && let Some(phonemes) =
+                self.stripped_cmavo_phonemes(start, normalized, normalized.start_boundary(), whole)
         {
             return Some(Some(new!(StreamingWordCandidate {
                 end: candidate_end,
@@ -2007,7 +2159,9 @@ impl<'a> Segmenter<'a> {
                 return None;
             }
             // The cluster after a stressed final nucleus can start in the next word.
-            let Some(phonemes) = normalized.stripped_cmavo_phonemes(word_start, boundary) else {
+            let Some(phonemes) =
+                self.stripped_cmavo_phonemes(start, normalized, word_start, boundary)
+            else {
                 continue;
             };
             let end = start + boundary.relative_end();
@@ -2310,12 +2464,11 @@ impl<'a> Segmenter<'a> {
             if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
                 let end = self.candidate_end(self.index);
                 if self.is_digit_sequence_candidate(self.index, end) {
-                    words.extend(
-                        self.digit_sequence()
-                            .ok()?
-                            .into_iter()
-                            .map(|word| new!(ReplacementQuoteWord { word })),
-                    );
+                    words.extend(self.digit_sequence().ok()?.into_iter().map(|word| {
+                        new!(ReplacementQuoteWord {
+                            word: WordLike::bare(word)
+                        })
+                    }));
                     continue;
                 }
             }
@@ -2332,15 +2485,12 @@ impl<'a> Segmenter<'a> {
                 marker = word;
                 words = Vec::new();
             } else if word.is_hesitation() {
-                // The shared raw-word exception joins Y and BU before operations.
-                self.skip_separators();
-                let bu = into_bare_word(self.next_plain_word().ok()?)?;
-                if !bu.is_cmavo(Cmavo::Bu) {
+                let data!(ValsiUnit::YLetterWord { word, .. }) =
+                    self.read_y_or_letter(word).ok()?.into_data()
+                else {
                     return None;
-                }
-                words.push(new!(ReplacementQuoteWord {
-                    word: WordLike::letter(WordLike::bare(word), bu)
-                }));
+                };
+                words.push(new!(ReplacementQuoteWord { word }));
             } else {
                 words.push(new!(ReplacementQuoteWord {
                     word: WordLike::bare(word)
@@ -2499,7 +2649,11 @@ impl<'a> Segmenter<'a> {
         if self.peek_char().is_some_and(|value| value.is_ascii_digit()) {
             let candidate_end = self.candidate_end(self.index);
             if self.is_digit_sequence_candidate(self.index, candidate_end) {
-                let words = self.digit_sequence()?;
+                let words = self
+                    .digit_sequence()?
+                    .into_iter()
+                    .map(WordLike::bare)
+                    .collect::<Vec<_>>();
                 for word in &words {
                     self.record_word_like_spans(word);
                 }
@@ -2761,7 +2915,39 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
+    /// Read BU immediately after a Y run, with the normal word separators.
+    #[requires(self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_ok_and(|bu| bu.as_ref().is_none_or(|word| word.is_cmavo(Cmavo::Bu))) || ret.is_err())]
+    #[ensures(match ret.as_ref() {
+        Ok(Some(_)) => self.index > old(self.index),
+        _ => self.index == old(self.index),
+    })]
+    fn read_bu_after_y(&mut self) -> Result<Option<Word>, MorphologyError> {
+        let after_y = self.index;
+        let warning_count = self.warnings.len();
+        let result = match self.next_raw_word() {
+            Ok(word) if word.is_cmavo(Cmavo::Bu) => return Ok(Some(word)),
+            Err(error) if error.is_interrupted() => Err(error),
+            _ => Ok(None),
+        };
+        self.index = after_y;
+        self.warnings.truncate(warning_count);
+        result
+    }
+
+    /// Join Y and BU in the raw reader, before any word operation.
+    #[requires(y.is_hesitation() && y.span().byte_len() > 0 && y.span().char_end == self.index && self.index <= self.chars.len())]
+    #[ensures(ret.as_ref().is_ok_and(|unit| unit.span().char_end == self.index) || ret.is_err())]
+    fn read_y_or_letter(&mut self, y: Word) -> Result<ValsiUnit, MorphologyError> {
+        let Some(bu) = self.read_bu_after_y()? else {
+            return Ok(ValsiUnit::from_hesitation(y));
+        };
+        let span = Arc::new(self.source_span(y.span().char_start, bu.span().char_end)?);
+        let word = WordLike::letter(WordLike::bare(y), bu);
+        Ok(new!(ValsiUnit::YLetterWord { word, span }))
+    }
+
+    #[requires(self.index <= self.chars.len())]
     #[ensures(ret.is_err() || self.index <= self.chars.len())]
     fn skip_magic_noise(&mut self, keep_y_before_bu: bool) -> Result<bool, MorphologyError> {
         if self.pending.is_some() {
@@ -2776,12 +2962,8 @@ impl<'a> Segmenter<'a> {
                 Ok(word) if is_y_word(&word) => {
                     self.record_word_like_spans(&word);
                     let after_y = self.index;
-                    self.skip_separators();
                     let bu_warning_count = self.warnings.len();
-                    let followed_by_bu = self
-                        .next_plain_word()
-                        .ok()
-                        .is_some_and(|next| next.cmavo() == Some(Cmavo::Bu));
+                    let followed_by_bu = self.read_bu_after_y()?.is_some();
                     self.warnings.truncate(bu_warning_count);
                     self.index = if keep_y_before_bu && followed_by_bu {
                         saved
@@ -2972,7 +3154,10 @@ impl<'a> Segmenter<'a> {
             return false;
         }
         normalized.boundary_at(index - start).is_some_and(|from| {
-            !starts_with_nucleus(normalized.chars_between(from, normalized.end_boundary()), 0)
+            self.with_shared_cache(start, normalized, |stripped, offset, cache| {
+                let nuclei = cache.indexed_nuclei(stripped);
+                !nuclei.read(stripped).starts(offset + from.stripped_end())
+            })
         })
     }
 
@@ -2995,8 +3180,7 @@ impl<'a> Segmenter<'a> {
             return false;
         };
         normalized.boundaries_after(from).any(|to| {
-            normalized
-                .stripped_cmavo_phonemes(from, to)
+            self.stripped_cmavo_phonemes(start, normalized, from, to)
                 .is_some_and(|phonemes| is_indicator_cmavo_text(&phonemes))
                 && self.cmavo_boundary_ok(
                     start,
@@ -3031,9 +3215,13 @@ impl<'a> Segmenter<'a> {
         if index >= self.chars.len() || self.is_word_separator_at(index) {
             return false;
         }
-        let end = self.candidate_end(index);
-        self.checked_normalized_slice(index, end)
-            .is_some_and(|normalized| starts_with_nucleus(&text_chars(&normalized), 0))
+        let mut memo = self.pause_required_nuclei[usize::from(self.permissive_boundaries_enabled)]
+            .borrow_mut();
+        *memo.entry(index).or_insert_with(|| {
+            let end = self.candidate_end(index);
+            self.checked_normalized_slice(index, end)
+                .is_some_and(|normalized| starts_with_nucleus(&text_chars(&normalized), 0))
+        })
     }
 
     #[requires(index <= self.chars.len())]
@@ -3092,28 +3280,21 @@ impl<'a> Segmenter<'a> {
     #[requires(index <= self.chars.len())]
     #[ensures(ret >= index && ret <= self.chars.len())]
     fn skip_commas_index(&self, index: usize) -> usize {
-        let mut cursor = index;
-        while cursor < self.chars.len()
-            && self
-                .chars
-                .get(cursor)
-                .is_some_and(|source_char| source_char.value == ',')
-        {
-            cursor += 1;
-        }
-        cursor
+        self.chars
+            .get(index)
+            .map_or(self.chars.len(), |source| source.after_commas)
     }
 
     #[requires(start <= end && end <= self.chars.len())]
     #[requires(!phonemes.is_empty())]
     #[ensures(true)]
-    fn word_with_modifiers(
+    fn build_word(
         &mut self,
         start: usize,
         end: usize,
         kind: WordKind,
         phonemes: String,
-    ) -> Result<WordLike, MorphologyError> {
+    ) -> Result<Word, MorphologyError> {
         let normalized = self.normalized_source_chars(start, end);
         if let Some(range) = crate::segment::required_breve_not_glide_source_range(&normalized) {
             return Err(self.invalid_span_with_detail(
@@ -3158,7 +3339,7 @@ impl<'a> Segmenter<'a> {
             Word::from_kind(kind, phonemes, span)
         };
         self.warn_word_morphology(start, end, kind, &normalized);
-        Ok(WordLike::bare(word))
+        Ok(word)
     }
 
     #[requires(start <= end && end <= self.chars.len())]
@@ -3208,10 +3389,10 @@ impl<'a> Segmenter<'a> {
         }
     }
 
-    #[requires(true)]
-    #[ensures(true)]
-    fn digit_sequence(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
-        let mut words = Vec::new();
+    #[requires(self.peek_char().is_some_and(|value| value.is_ascii_digit()))]
+    #[ensures(ret.as_ref().is_ok_and(|words| !words.is_empty() && self.index > old(self.index)) || ret.is_err())]
+    fn digit_sequence(&mut self) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
+        let mut words = SmallVec::new();
         while self.index < self.chars.len() {
             let start = self.index;
             let value = self.chars[start].value;
@@ -3225,7 +3406,7 @@ impl<'a> Segmenter<'a> {
                         self.context(MorphologyContextKind::Cmavo, start, start + 1),
                     )
                 })?;
-                words.push(self.word_with_modifiers(
+                words.push(self.build_word(
                     start,
                     self.index,
                     WordKind::Cmavo,
@@ -3238,12 +3419,7 @@ impl<'a> Segmenter<'a> {
                     .is_some_and(|next| next.value.is_ascii_digit())
             {
                 self.index += 1;
-                words.push(self.word_with_modifiers(
-                    start,
-                    self.index,
-                    WordKind::Cmavo,
-                    "pi".to_owned(),
-                )?);
+                words.push(self.build_word(start, self.index, WordKind::Cmavo, "pi".to_owned())?);
             } else if value == ','
                 && self
                     .chars
@@ -3260,7 +3436,7 @@ impl<'a> Segmenter<'a> {
                         self.context(MorphologyContextKind::Cmavo, start, start + 2),
                     )
                 })?;
-                words.push(self.word_with_modifiers(
+                words.push(self.build_word(
                     start,
                     self.index,
                     WordKind::Cmavo,
@@ -3794,29 +3970,6 @@ mod candidate {
         pub(super) fn prefix_chars(&self, end: UnitBoundary) -> &[char] {
             &self.normalized_chars[..end.normalized_end]
         }
-
-        #[requires(from.normalized_end <= to.normalized_end && to.normalized_end <= self.normalized_chars.len())]
-        #[ensures(ret.len() == to.normalized_end - from.normalized_end)]
-        pub(super) fn chars_between(&self, from: UnitBoundary, to: UnitBoundary) -> &[char] {
-            &self.normalized_chars[from.normalized_end..to.normalized_end]
-        }
-
-        /// The cmavo phonemes of the letters between two boundaries, or `None`
-        /// when they are not a cmavo.
-        #[requires(from.stripped_end() <= to.stripped_end() && to.stripped_end() <= self.stripped_chars.len())]
-        #[ensures(ret.as_ref().is_none_or(|phonemes| !phonemes.is_empty()))]
-        pub(super) fn stripped_cmavo_phonemes(
-            &self,
-            from: UnitBoundary,
-            to: UnitBoundary,
-        ) -> Option<String> {
-            crate::segment::parse_cmavo_form_with_lookahead(
-                &self.stripped_chars,
-                from.stripped_end(),
-                to.stripped_end(),
-                self.stripped_chars.len(),
-            )
-        }
     }
 
     /// The number of normalized letters before each source prefix end, as the
@@ -3841,7 +3994,6 @@ mod candidate {
 pub(crate) use candidate::normalized_prefix_letter_counts;
 use candidate::{NormalizedCandidate, UnitBoundary};
 
-#[invariant(true)]
 #[invariant(::Cmavo(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SAMatchTag {
@@ -4377,30 +4529,7 @@ pub(crate) fn boundary_repeats_diphthong_semivowel_chars(
     })
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn has_explicit_brivla_stress(normalized_word: &str) -> bool {
-    normalized_word.chars().any(is_explicit_brivla_stress_mark)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn is_explicit_brivla_stress_mark(value: char) -> bool {
-    matches!(value, 'á' | 'é' | 'í' | 'ó' | 'ú')
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn has_explicit_brivla_stress_chars(chars: &[char]) -> bool {
-    chars.iter().copied().any(is_explicit_brivla_stress_mark)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn explicit_brivla_stress_is_valid(normalized_word: &str) -> bool {
-    explicit_brivla_stress_is_valid_chars(&text_chars(normalized_word))
-}
-
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
@@ -4419,6 +4548,7 @@ pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
         .is_some_and(|penultimate| stressed.as_slice() == [penultimate])
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
 fn stressable_nucleus_spans(chars: &[char]) -> Vec<Range<usize>> {
@@ -4466,6 +4596,47 @@ mod tests {
     use crate::LujvoParseExpectation;
     use crate::PhonotacticDetailKind;
     use bityzba::requires;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn child_with_different_normalization_keeps_the_relaxed_parent_region() {
+        let options = MorphologyOptions::default();
+        let segmenter = Segmenter::new("аа", &options, None);
+        let parent_normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
+        let child_normalized = segmenter.checked_normalized_candidate(1, 2).unwrap();
+        assert_eq!(
+            parent_normalized.stripped_chars.as_slice(),
+            &['a', '\'', 'a']
+        );
+        assert_eq!(child_normalized.stripped_chars.as_slice(), &['a']);
+
+        let parent = segmenter.open_word_region(0, 2, &parent_normalized);
+        let child = segmenter.open_word_region(1, 2, &child_normalized);
+        assert_eq!(child, RegionFrame::PushedDrop);
+        segmenter.close_word_region(child);
+        segmenter.with_shared_cache(0, &parent_normalized, |chars, offset, _| {
+            assert_eq!(chars, &['a', '\'', 'a']);
+            assert_eq!(offset, 0);
+        });
+        segmenter.close_word_region(parent);
+    }
+
+    #[test]
+    #[should_panic(expected = "Pre-condition of with_shared_cache violated")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn shared_cache_rejects_closed_retained_region() {
+        let options = MorphologyOptions::default();
+        let segmenter = Segmenter::new("mi", &options, None);
+        let normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
+        let frame = segmenter.open_word_region(0, 2, &normalized);
+        assert_eq!(frame, RegionFrame::PushedKeep);
+        segmenter.close_word_region(frame);
+        assert!(!segmenter.word_regions.borrow().is_empty());
+
+        segmenter.with_shared_cache(0, &normalized, |_, _, _| ());
+    }
 
     #[requires(true)]
     #[ensures(ret.trace.includes(TracePhase::Morphology))]

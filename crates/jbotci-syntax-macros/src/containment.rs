@@ -18,7 +18,6 @@ pub(super) struct Containment {
     action: Action,
 }
 
-#[invariant(true)]
 #[invariant(::Tuple => true)]
 #[invariant(::Array => true)]
 #[invariant(::Unary => true)]

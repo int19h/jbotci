@@ -766,7 +766,6 @@ pub struct JvozbaExpectation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
 pub enum JvozbaFixtureMode {
@@ -776,7 +775,6 @@ pub enum JvozbaFixtureMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-#[invariant(true)]
 #[invariant(::Word { .. } => true)]
 #[invariant(::FixedRafsi { .. } => true)]
 pub enum JvozbaFixtureInput {
@@ -802,7 +800,6 @@ pub struct JvozbaSegmentExpectation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::Hyphen => true)]
 pub enum JvozbaSegmentKindExpectation {
@@ -965,7 +962,6 @@ impl<'de> Deserialize<'de> for TextExpectation {
 
         #[derive(Deserialize)]
         #[serde(untagged)]
-        #[invariant(true)]
         #[invariant(::Text(_) => true)]
         #[invariant(::Table(_) => true)]
         enum TextExpectationWire {
@@ -1172,7 +1168,6 @@ pub struct LoadedTestCase {
 }
 
 #[derive(Debug, Error)]
-#[invariant(true)]
 #[invariant(::Read => true)]
 #[invariant(::Write => true)]
 #[invariant(::ParseToml => true)]

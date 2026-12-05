@@ -29,8 +29,10 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Fu
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥14) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥14) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   Fuhivla @[3‥14) "gugrxelvéti",
 }"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Fuhivla\":{\"phonemes\":\"gugrxelvéti\",\"span\":[3,14]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

@@ -690,6 +690,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "contract scanner fixture intentionally contains accepted no-op markers",
     ),
     (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:CheapTrueBesideExpensiveInvariant",
+        "contract scanner fixture keeps a cheap true invariant beside a real expensive invariant",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:ParserStatePattern",
+        "contract scanner fixture keeps a sole true invariant so a struct with no stronger contract stays accepted",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:RedundantStruct",
+        "contract scanner fixture keeps a true invariant beside a real invariant on a struct",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/tree_model_positions/src/lib.rs:Broken",
+        "contract scanner fixture keeps a true invariant on a tree_model! body that fails to parse",
+    ),
+    (
+        "crates/bityzba/tests/contract_scanner/redundant_true/src/lib.rs:MacroSoleTrue",
+        "contract scanner fixture keeps a sole true invariant inside tree_model! so a struct with no stronger contract stays accepted",
+    ),
+    (
         "crates/bityzba/tests/type_invariant.rs:PlainMarker",
         "bityzba fixture covers explicit no-op type markers",
     ),
@@ -1339,7 +1359,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-morphology/src/grammar.rs:SourceChar",
-        "source character pairs one char with its byte position",
+        "the segmenter constructor sets each byte position and comma run end",
     ),
     (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
@@ -1360,6 +1380,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment.rs:SyllableFlags",
         "one index stores two independent syllable flags, and every pair of bools is a valid result",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPath",
+        "any stress position can occur with or without the last diphthong consuming the next letter",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressPaths",
+        "the array type fixes one path for each pair of lookahead decisions",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:CacheSlotAccount",

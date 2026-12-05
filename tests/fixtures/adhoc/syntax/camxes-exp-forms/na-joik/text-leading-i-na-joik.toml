@@ -24,9 +24,9 @@ Text @[0‥15) {
     na: Cmavo @[0‥2) "na",
     Cmavo @[3‥6) "joĭ",
   },
-  ParagraphStatement @[8‥15) {
-    i: Cmavo @[8‥9) "i",
-    Gismu @[10‥15) "bróda",
-  },
+  leading_i_statements: [
+    Cmavo @[8‥9) "i",
+  ],
+  Gismu @[10‥15) "bróda",
 }"""
 json = "{\"leading_connective\":{\"JoikConnective\":{\"ExpNaJoiConnective\":{\"na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[0,2]}}}},\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"joĭ\",\"span\":[3,6]}}}}}}},\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[8,9]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bróda\",\"span\":[10,15]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

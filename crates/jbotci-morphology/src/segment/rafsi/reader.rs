@@ -192,16 +192,21 @@ pub fn find_name_rafsi_plan<T>(
     )
 }
 
-#[requires(start < chars.len())]
-#[ensures(ret.iter().all(|piece| piece.start == start && piece.hyphen_end <= chars.len()))]
-fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[RafsiLayout]> {
+#[requires(start < nuclei.chars.len())]
+#[ensures(ret.iter().all(|piece| piece.start == start && piece.hyphen_end <= nuclei.chars.len()))]
+fn name_proposals(
+    nuclei: NucleusLookahead<'_>,
+    start: usize,
+    next_y: Option<usize>,
+) -> Rc<[RafsiLayout]> {
     #[cfg(test)]
     NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
+    let chars = nuclei.chars;
     let mut proposals = Vec::new();
     if start != 0 {
-        let kind = if cvc_rafsi_end(chars, start) == Some(chars.len()) {
+        let kind = if cvc_rafsi_end(nuclei, start) == Some(chars.len()) {
             RafsiFormKind::Cvc
-        } else if long_rafsi_ends(chars, start).contains(&chars.len()) {
+        } else if long_rafsi_ends(nuclei, start).contains(&chars.len()) {
             RafsiFormKind::Long
         } else {
             RafsiFormKind::NameFuhivlaStem
@@ -224,13 +229,13 @@ fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[Ra
             constraint: NameHyphenConstraint::Generated
         }))
     };
-    if let Some(end) = cvc_rafsi_end(chars, start) {
+    if let Some(end) = cvc_rafsi_end(nuclei, start) {
         append(end, RafsiFormKind::Cvc);
     }
-    if let Some(end) = ccv_rafsi_end(chars, start) {
+    if let Some(end) = ccv_rafsi_end(nuclei, start) {
         append(end, RafsiFormKind::Ccv);
     }
-    for end in cvv_rafsi_base_ends(chars, start) {
+    for end in cvv_rafsi_base_ends(nuclei, start) {
         append(
             end,
             if end == start + 3 {
@@ -240,7 +245,7 @@ fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[Ra
             },
         );
     }
-    for end in long_rafsi_ends(chars, start) {
+    for end in long_rafsi_ends(nuclei, start) {
         append(end, RafsiFormKind::Long);
     }
     for body in ordinary {
@@ -256,7 +261,7 @@ fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[Ra
             kind,
             constraint: NameHyphenConstraint::Generated
         }));
-        if let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end) {
+        if let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end) {
             let hyphen_end = body_end + hyphen.as_str().len();
             if hyphen_end < chars.len() {
                 proposals.push(new!(RafsiLayout {
@@ -279,7 +284,7 @@ fn name_proposals(chars: &[char], start: usize, next_y: Option<usize>) -> Rc<[Ra
             (y_index, ExtendedRafsiKind::FuhivlaOnset)
         };
         if body_end > start
-            && let Some(hyphen) = recognize_bonding_hyphen_at(chars, body_end)
+            && let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end)
         {
             let hyphen_end = body_end + hyphen.as_str().len();
             let body = chars[start..body_end].iter().collect::<String>();
@@ -319,9 +324,10 @@ fn collect_name_plans<'a, T>(
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
-    let at_start = Rc::clone(
-        proposals[start].get_or_insert_with(|| name_proposals(chars, start, next_y[start])),
-    );
+    let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
+        let nuclei = session.nucleus_index();
+        name_proposals(nuclei.read(chars), start, next_y[start])
+    }));
     for proposal in &*at_start {
         #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));

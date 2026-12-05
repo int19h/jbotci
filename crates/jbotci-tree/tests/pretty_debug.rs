@@ -75,6 +75,51 @@ fn derive_after_invariant_matches_rust_debug() {
 }
 
 #[test]
+// The raw keyword name also makes bityzba generate lowercase helper names.
+#[allow(non_camel_case_types)]
+#[requires(true)]
+#[ensures(true)]
+fn derive_before_invariant_matches_rust_debug() {
+    // Exercise the reverse order even though the workspace puts invariants first.
+    #[derive(StreamDebug)]
+    #[invariant(start <= end)]
+    #[derive(Debug)]
+    struct Before {
+        start: usize,
+        end: usize,
+    }
+
+    #[derive(StreamDebug)]
+    #[invariant(::A => *x > 0)]
+    #[derive(Debug)]
+    enum BeforeEnum {
+        A { x: usize },
+        B,
+    }
+
+    #[derive(StreamDebug)]
+    #[bityzba::r#invariant(start <= end)]
+    #[derive(Debug)]
+    struct BeforeQualified {
+        start: usize,
+        end: usize,
+    }
+
+    #[derive(StreamDebug)]
+    #[invariant(*value > 0)]
+    #[derive(Debug)]
+    struct r#type {
+        value: usize,
+    }
+
+    assert_native(&new!(Before { start: 1, end: 2 }));
+    assert_native(&new!(BeforeEnum::A { x: 3 }));
+    assert_native(&new!(BeforeEnum::B));
+    assert_native(&new!(BeforeQualified { start: 1, end: 2 }));
+    assert_native(&new!(r#type { value: 5 }));
+}
+
+#[test]
 #[requires(true)]
 #[ensures(true)]
 fn raw_checked_enum_uses_original_fields_and_constructor() {

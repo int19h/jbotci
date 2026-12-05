@@ -17,15 +17,19 @@ raw = '{"frames":[{"index":0,"node":{"offset":28,"length":5},"kind":"tanru-unit"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[4‥33) {
-  i: Cmavo @[4‥5) "i",
-  free_modifiers: [
-    VocativeFreeModifier @[6‥21) {
-      vocative_markers: Cmavo @[6‥9) "doĭ",
-      sumti: [
-        WithIndicator @[10‥21) {
-          Cmevla @[10‥18) "talĭesin",
-          indicator: Cmavo @[19‥21) "xu",
+Text @[4‥33) {
+  leading_i_statements: [
+    LeadingIStatement @[4‥21) {
+      i: Cmavo @[4‥5) "i",
+      free_modifiers: [
+        VocativeFreeModifier @[6‥21) {
+          vocative_markers: Cmavo @[6‥9) "doĭ",
+          sumti: [
+            WithIndicator @[10‥21) {
+              Cmevla @[10‥18) "talĭesin",
+              indicator: Cmavo @[19‥21) "xu",
+            },
+          ],
         },
       ],
     },

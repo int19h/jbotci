@@ -17,8 +17,10 @@ raw = '{"frames":[{"index":0,"node":{"offset":5,"length":5},"kind":"tanru-unit",
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[0‥25) {
-  i: Cmavo @[0‥1) "i",
+Text @[0‥25) {
+  leading_i_statements: [
+    Cmavo @[0‥1) "i",
+  ],
   BridiWithLeadingTerms @[2‥25) {
     leading_terms: [
       Cmavo @[2‥4) "do",

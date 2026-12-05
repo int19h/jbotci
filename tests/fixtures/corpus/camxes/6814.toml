@@ -45,24 +45,24 @@ Text @[0‥35) {
       ],
     },
   ],
-  ParagraphStatement @[10‥35) {
-    i: WithIndicator @[10‥14) {
+  leading_i_statements: [
+    WithIndicator @[10‥14) {
       Cmavo @[10‥11) "i",
       indicator: Cmavo @[12‥14) "xu",
     },
-    BridiWithLeadingTerms @[15‥35) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[15‥26) {
-          description: Cmavo @[15‥17) "le",
-          tail: DescriptionTail @[18‥26) {
-            leading_tail_elements: Cmavo @[18‥20) "do",
-            tail: Gismu @[21‥26) "fónxa",
-          },
+  ],
+  BridiWithLeadingTerms @[15‥35) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[15‥26) {
+        description: Cmavo @[15‥17) "le",
+        tail: DescriptionTail @[18‥26) {
+          leading_tail_elements: Cmavo @[18‥20) "do",
+          tail: Gismu @[21‥26) "fónxa",
         },
-      ],
-      cu: Cmavo @[27‥29) "cu",
-      bridi_tail: Gismu @[30‥35) "spófu",
-    },
+      },
+    ],
+    cu: Cmavo @[27‥29) "cu",
+    bridi_tail: Gismu @[30‥35) "spófu",
   },
 }"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"DoiVocativeMarkerWords\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"doĭ\",\"span\":[0,3]}}}}},\"sumti\":{\"CmevlaVocativeSumti\":{\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"ceĭn\",\"span\":[4,8]}}}}]}}}}],\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[10,11]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"xu\",\"span\":[12,14]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[15,17]}}}},\"tail\":{\"leading_tail_elements\":{\"tail_sumti\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[18,20]}}}}}},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fónxa\",\"span\":[21,26]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[27,29]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"spófu\",\"span\":[30,35]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

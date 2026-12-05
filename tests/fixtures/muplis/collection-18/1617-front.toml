@@ -35,12 +35,14 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cm
 [expectations.output.gentufa]
 brackets = "([.i xu naĭ] jétnu)"
 tree = """
-ParagraphStatement @[1‥15) {
-  i: WithIndicator @[1‥9) {
-    Cmavo @[1‥2) "i",
-    indicator: Cmavo @[3‥5) "xu",
-    nai: Cmavo @[6‥9) "naĭ",
-  },
+Text @[1‥15) {
+  leading_i_statements: [
+    WithIndicator @[1‥9) {
+      Cmavo @[1‥2) "i",
+      indicator: Cmavo @[3‥5) "xu",
+      nai: Cmavo @[6‥9) "naĭ",
+    },
+  ],
   Gismu @[10‥15) "jétnu",
 }"""
 json = "{\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"xu\",\"span\":[3,5]}},\"nai\":{\"Cmavo\":{\"phonemes\":\"naĭ\",\"span\":[6,9]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"jétnu\",\"span\":[10,15]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

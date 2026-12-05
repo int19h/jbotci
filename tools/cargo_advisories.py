@@ -24,6 +24,12 @@ SCANNER_ASSETS = {
 }
 CARGO_LOCKFILE_PATHSPEC = ("Cargo.lock", ":(glob)**/Cargo.lock")
 EXCEPTION_FILE = Path("osv-scanner.toml")
+SCAN_PATHSPEC = (
+    *CARGO_LOCKFILE_PATHSPEC,
+    str(EXCEPTION_FILE),
+    "tools/cargo_advisories.py",
+    ".github/workflows/cargo-advisories.yml",
+)
 ISSUE_MARKER = "<!-- jbotci-cargo-advisories -->"
 ISSUE_TITLE = "Review Cargo advisories from the daily scan"
 
