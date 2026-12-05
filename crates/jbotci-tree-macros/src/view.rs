@@ -142,7 +142,7 @@ fn field_view(
                     nodes,
                     aliases,
                 );
-                let key = unraw_tokens(quote!(#inner)).to_string();
+                let key = token_key(quote!(#inner));
                 let index = projectors
                     .iter()
                     .position(|(existing, _)| existing == &key)

@@ -57,7 +57,7 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
-use bityzba_contract_syntax::{ident_from_name, path_is_ident, unraw, unraw_tokens};
+use bityzba_contract_syntax::{ident_from_name, path_is_ident, token_key, unraw};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
@@ -1116,7 +1116,7 @@ fn push_generated_variant(
 #[requires(true)]
 #[ensures(true)]
 fn token_streams_match(left: &TokenStream2, right: &TokenStream2) -> bool {
-    unraw_tokens(left.clone()).to_string() == unraw_tokens(right.clone()).to_string()
+    token_key(left.clone()) == token_key(right.clone())
 }
 
 #[requires(true)]
@@ -1155,8 +1155,7 @@ fn canonical_type_key(ty: &Type) -> Option<String> {
             let inner = canonical_type_key(&reference.elem)?;
             let mut prefix = String::from("&");
             if let Some(lifetime) = &reference.lifetime {
-                prefix.push('\'');
-                prefix.push_str(&unraw(&lifetime.ident).to_string());
+                prefix.push_str(&token_key(lifetime.to_token_stream()));
                 prefix.push(' ');
             }
             if reference.mutability.is_some() {
@@ -1164,10 +1163,12 @@ fn canonical_type_key(ty: &Type) -> Option<String> {
             }
             Some(format!("{prefix}{inner}"))
         }
-        _ => Some(unraw_tokens(ty.to_token_stream()).to_string()),
+        _ => Some(token_key(ty.to_token_stream())),
     }
 }
 
+/// A path ending in `Vec` or `Vec1` names the grammar's collection type.
+/// Grammars must keep these names unshadowed.
 #[requires(true)]
 #[ensures(true)]
 fn canonical_path_key(path: &Path) -> Option<String> {
@@ -1183,8 +1184,9 @@ fn canonical_path_key(path: &Path) -> Option<String> {
         .segments
         .iter()
         .map(|segment| {
+            let ident = &segment.ident;
             canonical_path_arguments(&segment.arguments)
-                .map(|args| format!("{}{}", unraw(&segment.ident), args))
+                .map(|args| format!("{}{}", token_key(quote!(#ident)), args))
         })
         .collect::<Option<Vec<_>>>()?
         .join("::");
@@ -1206,15 +1208,13 @@ fn canonical_path_arguments(arguments: &PathArguments) -> Option<String> {
                 .iter()
                 .map(|argument| match argument {
                     GenericArgument::Type(ty) => canonical_type_key(ty),
-                    _ => Some(unraw_tokens(argument.to_token_stream()).to_string()),
+                    _ => Some(token_key(argument.to_token_stream())),
                 })
                 .collect::<Option<Vec<_>>>()?
                 .join(",");
             Some(format!("<{arguments}>"))
         }
-        PathArguments::Parenthesized(arguments) => {
-            Some(unraw_tokens(arguments.to_token_stream()).to_string())
-        }
+        PathArguments::Parenthesized(arguments) => Some(token_key(arguments.to_token_stream())),
     }
 }
 
@@ -1977,6 +1977,9 @@ impl ParserExpr {
     #[ensures(true)]
     fn compact_tokens(&self) -> String {
         match self {
+            Self::Rust(Expr::Path(path)) => {
+                unqualified_parser_name(path).unwrap_or_else(|| compact_tokens(path))
+            }
             Self::Rust(expr) => compact_tokens(expr),
             Self::Vector(expr) => compact_tokens(expr.to_token_stream()),
             Self::Chain(expr) => compact_tokens(expr.to_token_stream()),
@@ -9964,7 +9967,7 @@ fn classify_path_recovery_expr(
     arguments: &BTreeSet<String>,
     type_env: &GrammarTypeEnv,
 ) -> Result<RecoveryExpr> {
-    let text = compact_tokens(path);
+    let text = unqualified_parser_name(path).unwrap_or_else(|| compact_tokens(path));
     if type_env.rule_known_for_recovery(&text, arguments) {
         Ok(RecoveryExpr::Rule(text))
     } else if path.qself.is_none() && path.path.segments.len() == 1 {
@@ -9975,6 +9978,15 @@ fn classify_path_recovery_expr(
     } else {
         Ok(RecoveryExpr::Opaque(text))
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn unqualified_parser_name(path: &ExprPath) -> Option<String> {
+    if path.qself.is_some() {
+        return None;
+    }
+    path.path.get_ident().map(|ident| unraw(ident).to_string())
 }
 
 #[requires(true)]
@@ -10033,8 +10045,7 @@ fn output_rejection_argument(expr: &Expr) -> Result<TokenStream2> {
 #[requires(true)]
 #[ensures(true)]
 fn compact_tokens(tokens: impl ToTokens) -> String {
-    unraw_tokens(tokens.to_token_stream())
-        .to_string()
+    token_key(tokens.to_token_stream())
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect()
@@ -11241,6 +11252,25 @@ mod tests {
             &quote!(&Token),
             &quote!(&mut Token),
         ));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[test]
+    fn type_keys_keep_raw_keywords_and_macro_arguments() {
+        for (literal, constant) in [
+            (quote!(Flag<{ true }>), quote!(Flag<{ r#true }>)),
+            (quote!(Flag<{ false }>), quote!(Flag<{ r#false }>)),
+            (quote!(Flag<true>), quote!(Flag<r#true>)),
+            (
+                quote!(Flag<{ value!(name) }>),
+                quote!(Flag<{ value!(r#name) }>),
+            ),
+        ] {
+            assert!(!type_token_streams_match(&literal, &constant));
+        }
+        assert_eq!(compact_tokens(quote!(value!(r#name))), "value!(r#name)");
+        assert_eq!(compact_tokens(quote!(r#true)), "r#true");
     }
 
     #[requires(true)]

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
 use bityzba_contract_syntax::{
-    bityzba_attribute_name, ident_from_name, path_is_ident, unraw, unraw_tokens,
+    bityzba_attribute_name, ident_from_name, path_is_ident, token_key, unraw,
 };
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
@@ -453,7 +453,7 @@ fn collect_atom_type(
     match unwrap_tree_type(ty, node_names, aliases) {
         UnwrappedTreeType::Node => {}
         UnwrappedTreeType::Atom(atom) => {
-            let key = unraw_tokens(quote!(#atom)).to_string();
+            let key = token_key(quote!(#atom));
             atoms.entry(key).or_insert_with(|| atom.clone());
         }
         UnwrappedTreeType::Children(children) => {
@@ -2705,8 +2705,15 @@ fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_mac
 #[requires(true)]
 #[ensures(true)]
 fn atom_variant_ident(ty: &Type) -> syn::Result<Ident> {
+    let name = match ty {
+        Type::Path(path) if path.qself.is_none() => path.path.get_ident(),
+        _ => None,
+    };
+    let key = name
+        .map(|ident| unraw(ident).to_string())
+        .unwrap_or_else(|| token_key(quote!(#ty)));
     let mut text = String::new();
-    for ch in unraw_tokens(quote!(#ty)).to_string().chars() {
+    for ch in key.chars() {
         if ch.is_ascii_alphanumeric() {
             text.push(ch);
         } else {

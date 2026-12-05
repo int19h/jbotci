@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use proc_macro2::{Group, Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::{Expr, ExprLit, Ident, Lit};
@@ -67,20 +67,70 @@ pub fn ident_from_name(name: &str, span: Span) -> syn::Result<Ident> {
     }
 }
 
-/// Remove raw prefixes from identifiers in a token stream used as a key.
-pub fn unraw_tokens(tokens: TokenStream) -> TokenStream {
-    tokens
-        .into_iter()
-        .map(|token| match token {
-            TokenTree::Ident(ident) => TokenTree::Ident(unraw(&ident)),
+/// Spell Rust tokens for comparison. Keep raw keywords and opaque macro inputs.
+pub fn token_key(tokens: TokenStream) -> String {
+    normalize_tokens(tokens).to_string()
+}
+
+fn normalize_tokens(tokens: TokenStream) -> TokenStream {
+    let mut input = tokens.clone().into_iter().peekable();
+    let mut output = TokenStream::new();
+    let mut after_apostrophe = false;
+    while let Some(token) = input.next() {
+        let mut macro_name = false;
+        let mut macro_rules = false;
+        let token = match token {
+            TokenTree::Ident(ident) => {
+                let spelling = ident.to_string();
+                if spelling == "macro" {
+                    return tokens;
+                }
+                let raw_name = spelling.strip_prefix("r#");
+                let keyword = RUST_2024_KEYWORDS.contains(&raw_name.unwrap_or(&spelling));
+                macro_name = !after_apostrophe && (raw_name.is_some() || !keyword);
+                macro_rules = spelling == "macro_rules";
+                if raw_name.is_some() && !keyword {
+                    TokenTree::Ident(unraw(&ident))
+                } else {
+                    TokenTree::Ident(ident)
+                }
+            }
             TokenTree::Group(group) => {
-                let mut normalized = Group::new(group.delimiter(), unraw_tokens(group.stream()));
+                // A forwarded macro path can be in a group with no delimiter.
+                macro_name = group.delimiter() == Delimiter::None
+                    && matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+                    && syn::parse2::<syn::Path>(group.stream()).is_ok();
+                let mut normalized =
+                    Group::new(group.delimiter(), normalize_tokens(group.stream()));
                 normalized.set_span(group.span());
                 TokenTree::Group(normalized)
             }
+            TokenTree::Punct(punct)
+                if punct.as_char() == '#'
+                    && (matches!(input.peek(), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+                        || matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')) =>
+            {
+                // An attribute macro can inspect the item it annotates.
+                return tokens;
+            }
             other => other,
-        })
-        .collect()
+        };
+        after_apostrophe = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '\'' && punct.spacing() == Spacing::Joint);
+        output.extend([token]);
+        if macro_name
+            && matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+        {
+            output.extend(input.next());
+            if macro_rules && matches!(input.peek(), Some(TokenTree::Ident(_))) {
+                output.extend(input.next());
+            }
+            // Macro matchers and expansions can inspect raw identifier spelling.
+            if matches!(input.peek(), Some(TokenTree::Group(_))) {
+                output.extend(input.next());
+            }
+        }
+    }
+    output
 }
 
 /// Parsed token shape for `::Variant => expr` invariant arms.
@@ -232,6 +282,52 @@ mod tests {
 
     use super::*;
     use quote::quote;
+
+    #[test]
+    fn token_keys_normalize_ordinary_names() {
+        assert_eq!(token_key(quote!(Vec<r#Name>)), token_key(quote!(Vec<Name>)));
+        assert_eq!(
+            token_key(quote!({
+                return !(r#name);
+            })),
+            token_key(quote!({
+                return !(name);
+            })),
+        );
+        assert_eq!(
+            token_key(quote!(r#value!(r#name))),
+            token_key(quote!(value!(r#name))),
+        );
+    }
+
+    #[test]
+    fn token_keys_preserve_keywords_and_macro_inputs() {
+        for (left, right) in [
+            (quote!(Flag<{ true }>), quote!(Flag<{ r#true }>)),
+            (quote!(Flag<{ false }>), quote!(Flag<{ r#false }>)),
+            (quote!(value!(name)), quote!(value!(r#name))),
+            (quote!(path::value![(name)]), quote!(path::value![(r#name)])),
+            (quote!(value! {name}), quote!(value! {r#name})),
+            (
+                quote! { macro_rules! value { (name) => {} } },
+                quote! { macro_rules! value { (r#name) => {} } },
+            ),
+            (
+                quote!({
+                    #[inspect]
+                    const VALUE: bool = name;
+                    VALUE
+                }),
+                quote!({
+                    #[inspect]
+                    const VALUE: bool = r#name;
+                    VALUE
+                }),
+            ),
+        ] {
+            assert_ne!(token_key(left), token_key(right));
+        }
+    }
 
     #[test]
     fn bityzba_attribute_paths_accept_only_bare_and_bityzba_names() {
