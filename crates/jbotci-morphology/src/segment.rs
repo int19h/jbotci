@@ -314,8 +314,14 @@ fn converter_reads(value: char, options: &MorphologyOptions) -> bool {
 }
 
 /// One step of the shared converter walk.
-#[invariant(::Letter { source_start, source_end, value, ends_unit, .. } => source_start <= source_end && is_valid_normalized_char(*value) && (*ends_unit -> source_start < source_end))]
-#[invariant(::Letter { source_start, source_end, source_value, value, .. } => source_start < source_end || (*value == '\'' && *source_value == '\''), "only an inserted apostrophe has no written text")]
+#[invariant(
+    ::Letter { source_start, source_end, source_value, value, ends_unit } =>
+        source_start <= source_end
+        && is_valid_normalized_char(*value)
+        && (*ends_unit -> source_start < source_end)
+        && (source_start < source_end || (*value == '\'' && *source_value == '\'')),
+    "only an inserted apostrophe has no written text"
+)]
 #[invariant(::Stress { source_end, .. } => *source_end > 0, "a stress mark ends after its own source character")]
 #[invariant(::Separator { value } => is_separator(*value))]
 #[invariant(::Unread { .. } => true)]
