@@ -135,7 +135,6 @@ static CLL_CORPUS_CACHE: OnceLock<
 > = OnceLock::new();
 
 #[derive(Debug, Error)]
-#[invariant(true)]
 #[invariant(::Environment { .. } => true)]
 #[invariant(::Io { .. } => true)]
 #[invariant(::Json { .. } => true)]

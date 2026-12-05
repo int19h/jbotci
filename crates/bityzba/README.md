@@ -295,10 +295,16 @@ inherent method, and trait method to have both a precondition marker
 `expensive_ensures`). It requires every struct and enum to have `invariant` or
 `expensive_invariant`, every data-carrying enum variant to have an explicit
 variant invariant arm, and every trait to use `contract_trait`. Unit variants
-do not require variant arms.
+do not require variant arms. The scanner rejects a whole-item `true`
+marker beside a real marker of the same kind. Cheap and expensive kinds
+are separate. A `::Variant => true` arm stays valid.
 
 Diagnostics are intentionally worded for coding agents: they ask for the real
 contract to be reasoned through and describe `true` markers as a last resort,
 not as the default response. The scanner is syntactic and stable-Rust
-compatible; it does not inspect macro expansions and does not treat `cfg_attr`
-as a visible contract in v1.
+compatible. It parses a `tree_model!` body in two positions. One position is
+an item, including an item in an inline module. The other position is a
+function body: a statement, an expression, or a closure. Macro expansion stays
+outside the scanner. Other macro calls stay uninspected. Const, static, and
+associated-constant initializers stay uninspected. A contract hidden inside
+`cfg_attr` stays uncounted in v1.

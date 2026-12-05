@@ -285,7 +285,6 @@ pub struct DialectSettings {
     pub hidden_builtin_gentufa_dialects: BTreeSet<String>,
 }
 
-#[invariant(true)]
 #[invariant(::Atom(_) => true)]
 #[invariant(::Group(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,7 +293,6 @@ enum DialectFormulaComponent {
     Group(String),
 }
 
-#[invariant(true)]
 #[invariant(::Cmavo(_) => true)]
 #[invariant(::Feature(_, _) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,7 +307,6 @@ enum DialectFeatureToggle {
     Disable,
 }
 
-#[invariant(true)]
 #[invariant(::Atom(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DialectToken {

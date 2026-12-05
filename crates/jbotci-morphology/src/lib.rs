@@ -2229,7 +2229,6 @@ impl PhonotacticDetailKind {
     }
 }
 
-#[invariant(true)]
 #[invariant(::InvalidLujvo => parsed_prefix.as_ref().is_none_or(|prefix| !prefix.is_empty() && *rafsi_start <= prefix.chars().count() && (*expected != LujvoParseExpectation::ShortFinalRafsi || *rafsi_start < prefix.chars().count())))]
 #[invariant(::IncompleteLujvo => !parsed_prefix.is_empty() && *rafsi_start < parsed_prefix.chars().count() && matches!(*expected, LujvoParseExpectation::ShortFinalRafsi | LujvoParseExpectation::FinalOrInitialRafsi))]
 #[invariant(::ExpectedWord => matches!(expected,
@@ -2395,7 +2394,6 @@ impl MorphologyErrorDetail {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Invalid => true)]
 #[invariant(::Interrupted => true)]
 #[invariant(::UnterminatedZoiQuote => true)]

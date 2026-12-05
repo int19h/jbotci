@@ -1,6 +1,5 @@
 use super::*;
 
-#[invariant(true)]
 #[invariant(::CompoundDomPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum CompoundDomRoute {

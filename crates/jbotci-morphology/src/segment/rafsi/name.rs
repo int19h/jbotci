@@ -18,7 +18,6 @@ pub enum NameLongShape {
     Cvcc,
 }
 
-#[invariant(true)]
 #[invariant(::GismuStem => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameFinalKind {

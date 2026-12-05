@@ -269,7 +269,6 @@ fn zero_width_missing_marker(item: &impl RecoveryItemState) -> Option<MissingRec
     })
 }
 
-#[invariant(true)]
 #[invariant(::Valid(_) => true)]
 #[invariant(::Error(_) => true)]
 #[invariant(::Prefix(_) => true)]
@@ -714,7 +713,6 @@ impl<E> fmt::Display for RecoveryError<E> {
 
 impl<E: fmt::Debug> std::error::Error for RecoveryError<E> {}
 
-#[invariant(true)]
 #[invariant(::Field => name.as_ref().is_none_or(|name| !name.is_empty()))]
 #[invariant(::SequenceIndex(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1057,8 +1055,6 @@ mod tests {
         }
 
         #[derive(Debug, Clone, PartialEq, Eq)]
-
-        #[invariant(true)]
         #[invariant(::Tuple(_) => true)]
         #[invariant(::Named => true)]
         pub enum WrappedNode {

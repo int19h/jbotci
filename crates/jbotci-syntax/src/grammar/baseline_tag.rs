@@ -26,7 +26,6 @@ use super::generated_runtime::OutputRejection;
 use view::AsView;
 use view::valid;
 
-#[invariant(true)]
 #[invariant(::Faha => true)]
 #[invariant(::Roi => true)]
 #[invariant(::Tahe => true)]

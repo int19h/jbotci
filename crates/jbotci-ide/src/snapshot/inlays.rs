@@ -59,7 +59,6 @@ impl Default for StructureBracketInlayOptions {
 }
 
 /// The source feature that produced an inlay.
-#[invariant(true)]
 #[invariant(::Structure { .. } => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlayKind {

@@ -3,7 +3,6 @@
 use bityzba::{invariant, requires};
 
 /// A borrowed child selection. Only `Valid` supplies a valid child.
-#[invariant(true)]
 #[invariant(::Valid(_) => true)]
 #[invariant(::Prefix(_) => true)]
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +36,6 @@ pub trait Projection<'tree, S: 'tree, R: 'tree> {
 }
 
 /// A borrowed slice. Its type selects an inlinable element projection.
-#[invariant(true)]
 #[invariant(::Strict => true)]
 #[invariant(::Recovered => true)]
 #[derive(Debug)]
@@ -115,7 +113,6 @@ impl<'tree, S, R, V, P: Projection<'tree, S, R, View = V>> Sequence<'tree, S, R,
     }
 }
 /// A borrowed iterator with static element projection.
-#[invariant(true)]
 #[invariant(::Strict => true)]
 #[invariant(::Recovered => true)]
 #[derive(Debug)]

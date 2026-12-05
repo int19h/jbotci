@@ -453,12 +453,18 @@ pub(super) fn expand(
         } else {
             quote!(#(#view_cases)*)
         };
+        // A struct view has no variant arms, so it keeps the sole true marker.
+        // An enum view already has one arm per variant. The reference enum
+        // always has Strict and Recovered arms. A global true beside those
+        // arms is redundant.
+        let view_invariant = view_invariants
+            .is_empty()
+            .then(|| quote!(#[bityzba::invariant(true)]));
         definitions.push(quote! {
-            #[bityzba::invariant(true)]
+            #view_invariant
             #(#view_invariants)*
             #[derive(Debug, Clone, Copy)]
             #definition
-            #[bityzba::invariant(true)]
             #[bityzba::invariant(::Strict(_) => true)]
             #[bityzba::invariant(::Recovered(_) => true)]
             #[derive(Debug, Clone, Copy)]
@@ -658,4 +664,116 @@ pub(super) fn expand(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // The scanner requires both attributes. rustc counts `requires` as used
+    // and reports `ensures` as unused on this module.
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+    use quote::quote;
+    use syn::{Attribute, Item, parse_quote};
+
+    use super::expand;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn generated_views_keep_a_true_marker_only_without_variant_arms() {
+        let file: syn::File = parse_quote! {
+            pub struct Leaf {
+                pub value: usize,
+            }
+            pub enum Choice {
+                Empty,
+                Full(usize),
+            }
+        };
+        let expanded = expand(
+            &file.items,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect("view expansion");
+        let parsed = syn::parse2::<syn::File>(quote!(#expanded)).expect("view tokens parse");
+        let mut saw_struct = false;
+        let mut saw_enum = false;
+        let mut saw_reference = false;
+        visit_generated_items(&parsed.items, &mut |item| match item {
+            Item::Struct(item) if item.ident.to_string().ends_with("View") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    whole_true && !variant_arm,
+                    "struct view `{}` keeps the sole true marker",
+                    item.ident
+                );
+                saw_struct = true;
+            }
+            Item::Enum(item) if item.ident.to_string().ends_with("View") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    !whole_true && variant_arm,
+                    "enum view `{}` has variant arms and no global true marker",
+                    item.ident
+                );
+                saw_enum = true;
+            }
+            Item::Enum(item) if item.ident.to_string().ends_with("Ref") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    !whole_true && variant_arm,
+                    "reference enum `{}` has Strict and Recovered arms and no global true marker",
+                    item.ident
+                );
+                saw_reference = true;
+            }
+            _ => {}
+        });
+        assert!(saw_struct, "a struct view is generated");
+        assert!(saw_enum, "an enum view is generated");
+        assert!(saw_reference, "a reference enum is generated");
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_generated_items(items: &[Item], visit: &mut dyn FnMut(&Item)) {
+        for item in items {
+            visit(item);
+            if let Item::Mod(item) = item
+                && let Some((_, nested)) = &item.content
+            {
+                visit_generated_items(nested, visit);
+            }
+        }
+    }
+
+    /// `true` is a whole-item marker. A token stream that contains `=>` is a variant arm.
+    #[requires(true)]
+    #[ensures(true)]
+    fn invariant_shape(attrs: &[Attribute]) -> (bool, bool) {
+        let mut whole_true = false;
+        let mut variant_arm = false;
+        for attr in attrs {
+            let Some(name) = attr.path().segments.last() else {
+                continue;
+            };
+            if name.ident != "invariant" && name.ident != "expensive_invariant" {
+                continue;
+            }
+            let syn::Meta::List(list) = &attr.meta else {
+                continue;
+            };
+            let text = list.tokens.to_string();
+            if text.contains("=>") {
+                variant_arm = true;
+            } else if text.trim() == "true" {
+                whole_true = true;
+            }
+        }
+        (whole_true, variant_arm)
+    }
 }
