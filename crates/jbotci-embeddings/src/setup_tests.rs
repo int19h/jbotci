@@ -436,7 +436,12 @@ impl std::io::Read for AlwaysInterrupt {
     #[requires(true)]
     #[ensures(ret.is_err())]
     fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-        self.calls += 1;
+        self.calls = self.calls.saturating_add(1);
+        if self.calls > 10_000 {
+            panic!(
+                "the interrupted reader was called more than 10000 times. A broken deadline loop must stop"
+            );
+        }
         Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
             "injected interrupt",
@@ -1550,16 +1555,10 @@ fn pack_server_reports_an_unreadable_file() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(!text.contains("404"), "{text}");
     // The worker has already failed. Shutdown joins that thread.
-    // 30 s only fails a join that does not return.
-    let started = std::time::Instant::now();
+    // The pack server join already owns its hang limit.
     let error = server
         .shutdown()
         .expect_err("the pack server reports the file error");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "shutdown took {:?}",
-        started.elapsed()
-    );
     assert!(error.contains("big"), "{error}");
     assert!(error.to_lowercase().contains(cause), "{error}");
     drop(client);

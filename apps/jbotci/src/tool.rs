@@ -2287,11 +2287,9 @@ mod cancellation_tests {
     #[requires(true)]
     #[ensures(true)]
     fn cancellation_is_a_typed_tool_error() {
-        // The constructor checks the new token once before it returns.
-        // The dispatch check is the next load. It arms the flag and still returns clear.
-        // The parser's next load stops the parse.
+        // `assert_exit_check` counts the clear loads, then stops on the last one.
         // The tool must surface that stop as [`jbotci_interrupt::Interrupted`].
-        // A token that never reaches the parser returns a document instead.
+        // A call that never loads the token fails inside `assert_exit_check`.
         let request = ToolGentufaRequest {
             text: "mi klama".to_owned(),
             format: ToolGentufaFormat::Brackets,
@@ -2317,14 +2315,13 @@ mod cancellation_tests {
                 max_bytes: 4_000_000,
             }),
         };
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(2);
-        let error = run_tool_gentufa_with_limits(request, &limits, &token)
-            .expect_err("a stopped gentufa call must not return a document");
-        assert!(
-            error
-                .downcast_ref::<jbotci_interrupt::Interrupted>()
-                .is_some(),
-            "the tool error must be the typed interruption, not a rendered diagnostic: {error}"
+        let _finished = jbotci_interrupt::assert_exit_check(
+            |token| run_tool_gentufa_with_limits(request.clone(), &limits, token),
+            |error| {
+                error
+                    .downcast_ref::<jbotci_interrupt::Interrupted>()
+                    .is_some()
+            },
         );
     }
 }

@@ -1708,14 +1708,8 @@ mod tests {
             .expect("the peer writes a partial request");
         // The accept loop sleeps 2 ms. A socket poll waits 100 ms.
         // Shutdown returns on the next poll that sees the stop flag.
-        // 120 s only fails a thread that never sees that flag.
-        let started = Instant::now();
+        // The server join already stops at 60 s.
         let result = server.shutdown();
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(120),
-            "shutdown took {elapsed:?}"
-        );
         result.expect("the stub server stops during a partial request");
     }
 

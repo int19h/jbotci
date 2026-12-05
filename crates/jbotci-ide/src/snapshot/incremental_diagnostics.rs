@@ -1125,22 +1125,30 @@ mod tests {
         let _ = jbotci_syntax::take_parser_work();
         let prepared = PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2);
         let work = jbotci_syntax::take_parser_work();
-        assert_eq!(prepared.gate(), IncrementalDiagnosticGate::Passed);
-        assert_provisional_matches_confirmation(prepared);
         // This edit recorded 1,147 syntax memo stores.
         // It recorded no recovery trials and no recovery stores.
         // The cap adds 10 percent to the syntax stores.
-        // Those stores are the paragraph parse. A removed counter fails the
-        // next check. A larger parse fails the cap.
+        // A parse of the whole document from this paragraph rule recorded 4 stores.
+        // The floor is 100. That is above that failed parse.
+        // It is under one tenth of the paragraph parse.
+        // These checks run before the gate, so the wrong slice fails here.
         assert!(
-            work.syntax_memo_stores > 0,
-            "the syntax memo counter recorded no stores"
+            work.syntax_memo_stores >= 100,
+            "provisional syntax stores {} are under the floor of 100",
+            work.syntax_memo_stores
         );
         assert!(
             work.syntax_memo_stores <= 1_262,
             "provisional syntax stores {} exceed the budget of 1262",
             work.syntax_memo_stores
         );
+        assert_eq!(
+            prepared.gate(),
+            IncrementalDiagnosticGate::Passed,
+            "syntax memo stores {}",
+            work.syntax_memo_stores
+        );
+        assert_provisional_matches_confirmation(prepared);
     }
 
     #[cfg(not(feature = "expensive_contracts"))]

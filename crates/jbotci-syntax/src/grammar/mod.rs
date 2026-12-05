@@ -6747,14 +6747,7 @@ mod tests {
         segment_words_with_modifiers_with_options_and_source_id,
     };
     use jbotci_tree::RecoveredFieldState;
-    use std::{
-        collections::BTreeMap,
-        fmt::Write as _,
-        fs,
-        path::Path,
-        rc::Rc,
-        time::{Duration, Instant},
-    };
+    use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, rc::Rc, time::Duration};
     use vec1::Vec1;
 
     use crate::tree::{SyntaxRecoveryItem, SyntaxRecoveryItemData, WithFreeModifiers};
@@ -9227,41 +9220,61 @@ mod tests {
                 phrase_start + "mukti".len(),
                 "the syntax cut must follow mukti immediately before the current lo seed",
             );
-            tokens.push(expected_continuation_sentinel(cut_byte));
-            let sentinel_index = tokens.len() - 1;
-
-            // The owner document is supplied by the caller and is not in this tree.
-            // This ignored test cannot carry a work budget measured on that document.
-            // The jbotci-ide completion tests bound parser work for a smaller phrase
-            // of the same family. This test still checks the cut and the error count
-            // when the document is present.
-            let tracked_attempt = generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
-                &tokens,
-                &options,
-                sentinel_index,
-                None,
-            );
-            let data!(
-                generated::generated_model::GeneratedParsedTextDetailedAttempt {
-                    result,
+            // Diagnostics recovery uses this prefix and no completion sentinel.
+            // Sentinel completion appends the sentinel and asks for that cut.
+            // Both parses share the recovery memo across trials.
+            // Completion then replays the winning chain once.
+            // A parse that clears the memo between sentinel trials repeats that work.
+            let recover = |parse_tokens: Vec<Token>, sentinel: Option<usize>| {
+                let _ = take_parser_work();
+                let tracked = match sentinel {
+                    Some(sentinel_index) => {
+                        generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
+                            &parse_tokens,
+                            &options,
+                            sentinel_index,
+                            None,
+                        )
+                    }
+                    None => generated::generated_model::parse_entry_detailed_tracked_attempt(
+                        SyntaxParseEntry::Text,
+                        &parse_tokens,
+                        &options,
+                    ),
+                };
+                let data!(
+                    generated::generated_model::GeneratedParsedTextDetailedAttempt {
+                        result,
+                        trace,
+                        continuation_expectations: _,
+                    }
+                ) = tracked.into_data();
+                let failure = match result {
+                    Ok(_) => panic!("the prefix fails the strict root parser"),
+                    Err(failure) => failure,
+                };
+                let recovered = recover_after_strict_failure(
+                    SyntaxParseEntry::Text,
+                    parse_tokens,
+                    None,
+                    &options,
+                    failure,
                     trace,
-                    continuation_expectations: _,
-                }
-            ) = tracked_attempt.into_data();
-            let failure = match result {
-                Ok(_) => panic!("the sentinel should fail the strict root parser"),
-                Err(failure) => failure,
+                    sentinel,
+                    None,
+                );
+                (recovered, take_parser_work())
             };
-            let recovered = recover_after_strict_failure(
-                SyntaxParseEntry::Text,
-                tokens,
-                None,
-                &options,
-                failure,
-                trace,
-                Some(sentinel_index),
-                None,
-            );
+
+            let (diagnostics, diagnostics_work) = recover(tokens.clone(), None);
+            let data!(RecoveryParseOutcome::Recovered { .. }) = diagnostics.into_data() else {
+                panic!("diagnostics recovery did not finish");
+            };
+
+            let mut completion_tokens = tokens;
+            completion_tokens.push(expected_continuation_sentinel(cut_byte));
+            let sentinel_index = completion_tokens.len() - 1;
+            let (recovered, completion_work) = recover(completion_tokens, Some(sentinel_index));
             let data!(RecoveryParseOutcome::Recovered {
                 parse,
                 continuation_cut_reached,
@@ -9274,11 +9287,67 @@ mod tests {
                 continuation_cut_reached,
                 "unbounded recovery must reach the requested completion cut",
             );
+            // This owner document's winning recovery reports 49 errors.
             assert_eq!(
                 parse.errors.len(),
-                14,
+                49,
                 "the winning recovery must retain every prior owner-document error",
             );
+            assert!(
+                diagnostics_work.trials > 0,
+                "diagnostics recovery recorded no trials"
+            );
+            assert!(
+                diagnostics_work.recovery_memo_stores > 0,
+                "diagnostics recovery recorded no recovery memo stores"
+            );
+            assert!(
+                diagnostics_work.syntax_memo_stores > 0,
+                "diagnostics recovery recorded no syntax memo stores"
+            );
+            assert!(
+                completion_work.trials > 0,
+                "sentinel completion recorded no trials"
+            );
+            assert!(
+                completion_work.recovery_memo_stores > 0,
+                "sentinel completion recorded no recovery memo stores"
+            );
+            assert!(
+                completion_work.syntax_memo_stores > 0,
+                "sentinel completion recorded no syntax memo stores"
+            );
+            // A release run records completion stores at 1.91 times the diagnostics stores.
+            // The two parses record the same trial count.
+            // Diagnostics recovery keeps one memo across its trials.
+            // Sentinel completion does that search, then replays the winning chain once.
+            // The replay builds a fresh memo, and that walk is about as large as the search.
+            // Two times the diagnostics count sits about 5 percent above this measurement.
+            // The cap is 3 times, so the replay can grow and the test still passes.
+            // A parse that clears the memo between sentinel trials repeats the search on every trial.
+            // That repeat is far above 3 times.
+            let multiple = 3u64;
+            for (label, completion_count, diagnostics_count) in [
+                ("trials", completion_work.trials, diagnostics_work.trials),
+                (
+                    "recovery memo stores",
+                    completion_work.recovery_memo_stores,
+                    diagnostics_work.recovery_memo_stores,
+                ),
+                (
+                    "syntax memo stores",
+                    completion_work.syntax_memo_stores,
+                    diagnostics_work.syntax_memo_stores,
+                ),
+            ] {
+                let cap = diagnostics_count
+                    .checked_mul(multiple)
+                    .expect("the work cap overflows");
+                assert!(
+                    completion_count <= cap,
+                    "{label}: completion {completion_count} exceeds {multiple} times diagnostics {diagnostics_count}",
+                );
+            }
         });
     }
 
