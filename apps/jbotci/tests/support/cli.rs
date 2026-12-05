@@ -1218,7 +1218,8 @@ fn malformed_trace_specs_are_argument_errors() {
         // A named level keeps a space or a non-ASCII digit in the level text.
         // `--trace=sumti: 3` has a leading space. `--trace=sumti:3 ` has a
         // trailing space. `٣` is U+0663 and `３` is U+FF13.
-        // A bare ` 3`, `3 `, `٣`, or `３` is a filter name, so it is not a row here.
+        // A bare ` 3`, `3 `, `٣`, or `３` is a filter name. Those four inputs
+        // are rows in `explicit_trace_filter_must_exist_in_the_command_and_phase`.
         ("sumti: 3", Some(" 3")),
         ("sumti:3 ", Some("3 ")),
         ("sumti:٣", Some("٣")),
@@ -1542,6 +1543,14 @@ fn explicit_trace_filter_must_exist_in_the_command_and_phase() {
             "morphology display",
             "morphology",
         ),
+        // A bare value with a space or a non-ASCII digit is a filter name.
+        // ` 3` has a leading space. `3 ` has a trailing space.
+        // `٣` is U+0663 and `３` is U+FF13.
+        // These rows fail as unknown filters. They are not trace levels.
+        ("gentufa", None, "--trace= 3", " 3", "syntax"),
+        ("gentufa", None, "--trace=3 ", "3 ", "syntax"),
+        ("gentufa", None, "--trace=٣", "٣", "syntax"),
+        ("gentufa", None, "--trace=３", "３", "syntax"),
     ] {
         let mut args = vec!["jbotci", command, flag];
         if let Some(phase) = phase {
