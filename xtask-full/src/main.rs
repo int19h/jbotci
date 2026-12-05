@@ -27,6 +27,7 @@ use jbotci_cll::{
 };
 use jbotci_diagnostics::{Diagnostic, DiagnosticSeverity};
 use jbotci_dictionary::import::parse_lensisku_json;
+use jbotci_hex::{HexAlphabet, HexDecodeError};
 use jbotci_morphology::{
     MorphologyError, MorphologyOptions, MorphologyWarning, WordLike,
     segment_words_with_modifiers_recovered_with_options_and_source_id,
@@ -2178,29 +2179,14 @@ fn require_json_equality(
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() * 2 == encoded.len()) || ret.is_err())]
+#[ensures(encoded.len() % 2 == 0 || ret.is_err())]
+#[ensures(encoded.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) || ret.is_err())]
 fn decode_lower_hex(encoded: &str) -> Result<Vec<u8>> {
-    if encoded.len() % 2 != 0 {
-        bail!("hexadecimal text must contain complete byte pairs");
-    }
-    encoded
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = lower_hex_nibble(pair[0])?;
-            let low = lower_hex_nibble(pair[1])?;
-            Ok((high << 4) | low)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|nibble| *nibble < 16) || ret.is_err())]
-fn lower_hex_nibble(byte: u8) -> Result<u8> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => bail!("expected lowercase hexadecimal"),
-    }
+    // Fixture text is lowercase. An uppercase letter is not a second spelling.
+    jbotci_hex::decode_hex(encoded.as_bytes(), HexAlphabet::Lower).map_err(|error| match error {
+        HexDecodeError::Length => anyhow!("hexadecimal text must contain complete byte pairs"),
+        HexDecodeError::Encoding => anyhow!("expected lowercase hexadecimal"),
+    })
 }
 
 #[requires(!args.required.is_empty())]
@@ -16170,6 +16156,49 @@ elif 'build-vector-pack.py' in args[0]:
             "embedding_f32le_hex": encoded,
             "embedding_f32le_sha256": sha256_hex(&bytes),
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn decode_lower_hex_accepts_only_lowercase_byte_pairs() {
+        assert_eq!(decode_lower_hex("00ff").unwrap(), vec![0x00, 0xff]);
+        assert_eq!(decode_lower_hex("0a").unwrap(), vec![0x0a]);
+        assert_eq!(decode_lower_hex("").unwrap(), Vec::<u8>::new());
+        for rejected in [
+            "+a",
+            "-a",
+            "a",
+            "abc",
+            "g0",
+            " a",
+            "a ",
+            "aa\n",
+            "0A",
+            "AB",
+            "\u{0660}0",
+            "\u{FF10}\u{FF10}",
+        ] {
+            assert!(decode_lower_hex(rejected).is_err(), "accepted {rejected:?}");
+        }
+        assert!(
+            decode_lower_hex("abc")
+                .unwrap_err()
+                .to_string()
+                .contains("complete byte pairs")
+        );
+        assert!(
+            decode_lower_hex("g0")
+                .unwrap_err()
+                .to_string()
+                .contains("lowercase")
+        );
+        assert!(
+            decode_lower_hex("0A")
+                .unwrap_err()
+                .to_string()
+                .contains("lowercase")
+        );
     }
 
     #[test]

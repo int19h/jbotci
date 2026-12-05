@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 #[allow(unused_imports)]
 use bityzba::{contract_trait, ensures, invariant, new, requires};
 use clap::Args;
+use jbotci_hex::HexAlphabet;
 use md5::{Digest, Md5};
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use rayon::prelude::*;
@@ -330,14 +331,7 @@ fn local_proof_from_reader(
 #[requires(true)]
 #[ensures(ret.is_some() == (etag.len() == 32 && etag.bytes().all(|byte| byte.is_ascii_hexdigit())))]
 fn plain_md5(etag: &str) -> Option<[u8; 16]> {
-    if etag.len() != 32 || !etag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0; 16];
-    for (position, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&etag[position * 2..position * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
+    jbotci_hex::decode_hex_array(etag.as_bytes(), HexAlphabet::Mixed).ok()
 }
 
 #[requires(true)]
@@ -1245,15 +1239,54 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn plain_md5_requires_exactly_32_hex_digits_and_hashes_encoded_bytes() {
-        assert!(plain_md5("d41d8cd98f00b204e9800998ecf8427e").is_some());
-        assert!(plain_md5("D41D8CD98F00B204E9800998ECF8427E").is_some());
+        let expected = [
+            0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04, 0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8,
+            0x42, 0x7e,
+        ];
+        assert_eq!(
+            plain_md5("d41d8cd98f00b204e9800998ecf8427e"),
+            Some(expected)
+        );
+        assert_eq!(
+            plain_md5("D41D8CD98F00B204E9800998ECF8427E"),
+            Some(expected)
+        );
+        let signed = format!("+a{}", "00".repeat(15));
+        let negative = format!("-a{}", "00".repeat(15));
+        let letter = format!("g0{}", "00".repeat(15));
+        let mut spaced = format!(" {}", "ab".repeat(15));
+        spaced.push('c');
+        let fullwidth = format!("\u{FF10}\u{FF10}{}", "00".repeat(13));
+        let arabic = format!("\u{0660}{}", "0".repeat(30));
+        assert_eq!(signed.len(), 32);
+        assert_eq!(negative.len(), 32);
+        assert_eq!(letter.len(), 32);
+        assert_eq!(spaced.len(), 32);
+        assert_eq!(fullwidth.len(), 32);
+        assert_eq!(arabic.len(), 32);
         for wrong in [
             "",
+            "+a",
+            "-a",
+            "a",
+            "abc",
+            "g0",
+            " a",
+            "a ",
+            "aa\n",
+            "\u{0660}0",
+            "\u{FF10}\u{FF10}",
+            signed.as_str(),
+            negative.as_str(),
+            letter.as_str(),
+            spaced.as_str(),
+            fullwidth.as_str(),
+            arabic.as_str(),
             "d41d8cd98f00b204e9800998ecf8427e-1",
             "W/\"d41d8cd98f00b204e9800998ecf8427e\"",
             "gggggggggggggggggggggggggggggggg",
         ] {
-            assert!(plain_md5(wrong).is_none());
+            assert!(plain_md5(wrong).is_none(), "accepted {wrong:?}");
         }
         let files = Files::new();
         let object = files.object("packs/data.f16");
