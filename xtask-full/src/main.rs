@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, new, requires};
+use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use clx::progress::{ProgressJobBuilder, ProgressStatus};
 use jbotci_cll::{
@@ -2172,9 +2172,8 @@ fn require_json_equality(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() * 2 == encoded.len()) || ret.is_err())]
-#[ensures(encoded.len() % 2 == 0 || ret.is_err())]
-#[ensures(encoded.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) || ret.is_err())]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() * 2 == encoded.len()))]
+#[expensive_ensures(ret.is_err() || encoded.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))]
 fn decode_lower_hex(encoded: &str) -> Result<Vec<u8>> {
     // Fixture text is lowercase. An uppercase letter is not a second spelling.
     jbotci_hex::decode_hex(encoded.as_bytes(), HexAlphabet::Lower).map_err(|error| match error {
@@ -16156,40 +16155,28 @@ elif 'build-vector-pack.py' in args[0]:
         assert_eq!(decode_lower_hex("00ff").unwrap(), vec![0x00, 0xff]);
         assert_eq!(decode_lower_hex("0a").unwrap(), vec![0x0a]);
         assert_eq!(decode_lower_hex("").unwrap(), Vec::<u8>::new());
-        for rejected in [
+        for text in ["a", "abc", "aa\n", "\u{0660}0"] {
+            assert_eq!(text.len() % 2, 1, "{text:?}");
+            let error = decode_lower_hex(text).unwrap_err().to_string();
+            assert!(error.contains("complete byte pairs"), "{text:?} -> {error}");
+        }
+        for text in [
             "+a",
             "-a",
-            "a",
-            "abc",
             "g0",
             " a",
             "a ",
-            "aa\n",
+            "\t0",
             "0A",
             "AB",
-            "\u{0660}0",
+            "\u{0660}",
             "\u{FF10}\u{FF10}",
+            "0\u{FF10}",
         ] {
-            assert!(decode_lower_hex(rejected).is_err(), "accepted {rejected:?}");
+            assert_eq!(text.len() % 2, 0, "{text:?}");
+            let error = decode_lower_hex(text).unwrap_err().to_string();
+            assert!(error.contains("lowercase"), "{text:?} -> {error}");
         }
-        assert!(
-            decode_lower_hex("abc")
-                .unwrap_err()
-                .to_string()
-                .contains("complete byte pairs")
-        );
-        assert!(
-            decode_lower_hex("g0")
-                .unwrap_err()
-                .to_string()
-                .contains("lowercase")
-        );
-        assert!(
-            decode_lower_hex("0A")
-                .unwrap_err()
-                .to_string()
-                .contains("lowercase")
-        );
     }
 
     #[test]

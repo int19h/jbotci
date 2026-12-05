@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 #[allow(unused_imports)]
-use bityzba::{contract_trait, ensures, invariant, new, requires};
+use bityzba::{contract_trait, ensures, expensive_ensures, invariant, new, requires};
 use clap::Args;
 use jbotci_hex::HexAlphabet;
 use md5::{Digest, Md5};
@@ -329,7 +329,8 @@ fn local_proof_from_reader(
 }
 
 #[requires(true)]
-#[ensures(ret.is_some() == (etag.len() == 32 && etag.bytes().all(|byte| byte.is_ascii_hexdigit())))]
+#[ensures(ret.is_none() || etag.len() == 32)]
+#[expensive_ensures(ret.is_some() == (etag.len() == 32 && etag.bytes().all(|byte| byte.is_ascii_hexdigit())))]
 fn plain_md5(etag: &str) -> Option<[u8; 16]> {
     jbotci_hex::decode_hex_array(etag.as_bytes(), HexAlphabet::Mixed).ok()
 }
@@ -1258,13 +1259,7 @@ mod tests {
         spaced.push('c');
         let fullwidth = format!("\u{FF10}\u{FF10}{}", "00".repeat(13));
         let arabic = format!("\u{0660}{}", "0".repeat(30));
-        assert_eq!(signed.len(), 32);
-        assert_eq!(negative.len(), 32);
-        assert_eq!(letter.len(), 32);
-        assert_eq!(spaced.len(), 32);
-        assert_eq!(fullwidth.len(), 32);
-        assert_eq!(arabic.len(), 32);
-        for wrong in [
+        for text in [
             "",
             "+a",
             "-a",
@@ -1276,17 +1271,23 @@ mod tests {
             "aa\n",
             "\u{0660}0",
             "\u{FF10}\u{FF10}",
+            "d41d8cd98f00b204e9800998ecf8427e-1",
+            "W/\"d41d8cd98f00b204e9800998ecf8427e\"",
+        ] {
+            assert_ne!(text.len(), 32, "{text:?}");
+            assert!(plain_md5(text).is_none(), "accepted {text:?}");
+        }
+        for text in [
             signed.as_str(),
             negative.as_str(),
             letter.as_str(),
             spaced.as_str(),
             fullwidth.as_str(),
             arabic.as_str(),
-            "d41d8cd98f00b204e9800998ecf8427e-1",
-            "W/\"d41d8cd98f00b204e9800998ecf8427e\"",
             "gggggggggggggggggggggggggggggggg",
         ] {
-            assert!(plain_md5(wrong).is_none(), "accepted {wrong:?}");
+            assert_eq!(text.len(), 32, "{text:?}");
+            assert!(plain_md5(text).is_none(), "accepted {text:?}");
         }
         let files = Files::new();
         let object = files.object("packs/data.f16");

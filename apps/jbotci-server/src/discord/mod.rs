@@ -28,7 +28,7 @@ use axum::extract::Extension;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Response, StatusCode};
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_ensures, invariant, new, requires};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{Value, json};
 
@@ -193,9 +193,9 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() == N) || ret.is_err())]
-#[ensures(input.len() == N * 2 || ret.is_err())]
-#[ensures(input.bytes().all(|byte| byte.is_ascii_hexdigit()) || ret.is_err())]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() == N))]
+#[ensures(ret.is_err() || input.len() == N * 2)]
+#[expensive_ensures(ret.is_err() || input.bytes().all(|byte| byte.is_ascii_hexdigit()))]
 fn decode_hex_fixed<const N: usize>(input: &str) -> Result<[u8; N], String> {
     jbotci_hex::decode_hex_array(input.as_bytes(), HexAlphabet::Mixed).map_err(
         |error| match error {
@@ -256,41 +256,41 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
 
-    const REJECTED: &[&str] = &[
-        "+a",
-        "-a",
-        "a",
-        "abc",
-        "g0",
-        " a",
-        "a ",
-        "aa\n",
-        "\u{0660}0",
-        "\u{FF10}\u{FF10}",
-    ];
+    #[requires(text.len() != N * 2)]
+    #[ensures(true)]
+    fn assert_length<const N: usize>(text: &str) {
+        let error = decode_hex_fixed::<N>(text).unwrap_err();
+        assert!(
+            error.contains(&format!("expected {} hex characters", N * 2)),
+            "{text:?} -> {error}"
+        );
+    }
+
+    #[requires(text.len() == N * 2)]
+    #[ensures(true)]
+    fn assert_encoding<const N: usize>(text: &str) {
+        let error = decode_hex_fixed::<N>(text).unwrap_err();
+        assert!(error.contains("invalid hexadecimal"), "{text:?} -> {error}");
+    }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn signature_hex_rejects_loose_spellings_and_keeps_both_cases() {
-        for text in REJECTED {
-            assert!(decode_hex_fixed::<1>(text).is_err(), "accepted {text:?}");
+        for text in ["a", "abc", "aa\n", "\u{0660}0", "\u{FF10}\u{FF10}"] {
+            assert_length::<1>(text);
         }
+        for text in ["+a", "-a", "g0", " a", "a ", "\t0", "\u{0660}"] {
+            assert_encoding::<1>(text);
+        }
+        assert_encoding::<2>("0\u{FF10}");
         assert_eq!(decode_hex_fixed::<1>("0a").unwrap(), [0x0a]);
         assert_eq!(decode_hex_fixed::<1>("0A").unwrap(), [0x0a]);
         assert_eq!(decode_hex_fixed::<2>("00ff").unwrap(), [0x00, 0xff]);
         assert_eq!(decode_hex_fixed::<2>("00FF").unwrap(), [0x00, 0xff]);
-        assert!(
-            decode_hex_fixed::<1>("a")
-                .unwrap_err()
-                .contains("expected 2 hex characters")
-        );
-        assert!(
-            decode_hex_fixed::<1>("+a")
-                .unwrap_err()
-                .contains("invalid hexadecimal")
-        );
-        assert!(decode_hex_fixed::<32>(&format!("+a{}", "00".repeat(31))).is_err());
+        let wide_sign = format!("+a{}", "00".repeat(31));
+        assert_eq!(wide_sign.len(), 64);
+        assert_encoding::<32>(&wide_sign);
     }
 
     #[test]
@@ -312,6 +312,10 @@ mod tests {
         let error = verify_discord_signature(&"ab".repeat(32), &headers, b"{}").unwrap_err();
         assert!(
             error.contains("Invalid Discord signature"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains("invalid hexadecimal"),
             "unexpected error: {error}"
         );
     }
