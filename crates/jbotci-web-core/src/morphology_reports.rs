@@ -314,6 +314,6 @@ mod tests {
             .and_then(ValsiClassification::plain_word)
             .expect("plain-word classification");
         assert_eq!(word.category, WordKind::Cmavo);
-        assert_eq!(word.selmaho.as_deref(), Some("ZOI"));
+        assert_eq!(word.selmaho, Some(jbotci_morphology::Selmaho::Zoi));
     }
 }
