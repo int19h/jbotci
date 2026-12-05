@@ -1520,10 +1520,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "recovered syntax render model is a zero-sized marker type with no state to validate",
     ),
     (
-        "crates/jbotci-output/src/tree.rs:RenderedPosition",
-        "rendered syntax token end positions are copied directly from validated source spans",
-    ),
-    (
         "crates/jbotci-output/src/tree.rs:SyntaxTreeBuilder",
         "builder validity is governed by traversal enter/exit sequencing",
     ),
