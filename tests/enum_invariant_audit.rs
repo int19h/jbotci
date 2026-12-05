@@ -1272,6 +1272,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
     (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::ForeignPhrase",
+        "The optional role is already a typed CLL phrase role.",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::Phrase",
+        "The required field already enforces the presence of a typed CLL phrase role.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllRenderTarget::Html",
         "the HTML target carries one link mode, and every value of that mode is valid",
     ),
