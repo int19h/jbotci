@@ -96,7 +96,6 @@ impl BondingHyphen {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Extended => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RafsiFormKind {
@@ -132,7 +131,6 @@ pub enum RafsiOnset {
 }
 
 /// Production evidence belongs to one output domain and position.
-#[invariant(true)]
 #[invariant(::BrivlaNonFinal => true)]
 #[invariant(::NameNonFinal => true)]
 #[invariant(::NameFinal => true)]

@@ -282,7 +282,6 @@ pub struct Cli {
     pub command: Command,
 }
 
-#[invariant(true)]
 #[invariant(::Vlasei(..) => true)]
 #[invariant(::Vlatai(..) => true)]
 #[invariant(::Gentufa(..) => true)]

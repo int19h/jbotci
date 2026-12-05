@@ -2520,7 +2520,6 @@ mod tests {
             .unwrap_or_else(|| panic!("missing tool `{name}`"))["inputSchema"]
     }
 
-    #[requires(true)]
     #[requires(!key.is_empty())]
     #[ensures(true)]
     fn json_contains_key(value: &serde_json::Value, key: &str) -> bool {

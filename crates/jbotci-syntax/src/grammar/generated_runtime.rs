@@ -74,7 +74,6 @@ pub(crate) struct SyntaxGrammarEnv {
 
 impl SyntaxGrammarEnv {
     #[requires(true)]
-    #[ensures(true)]
     #[ensures(ret.dialect.features == DialectFeatureSet::from_features(&options.dialect.features))]
     pub(crate) fn from_options(options: &ParseOptions) -> Self {
         Self {

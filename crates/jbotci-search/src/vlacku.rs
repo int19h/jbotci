@@ -2625,7 +2625,6 @@ fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_m
 }
 
 #[derive(Debug, Clone)]
-#[invariant(true)]
 #[invariant(::Glob(_) => true)]
 #[invariant(::Regex(_) => true)]
 enum ExactPattern {
@@ -2659,7 +2658,6 @@ impl GlobPattern {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Literal(_) => true)]
 #[invariant(::Consonant => true)]
 #[invariant(::Vowel => true)]
@@ -2717,7 +2715,6 @@ fn regex_pattern_body(pattern: &str) -> Option<&str> {
 }
 
 #[requires(true)]
-#[ensures(true)]
 #[ensures(ret.as_ref().is_ok_and(|pattern| !pattern.tokens.is_empty()) || ret.is_err())]
 fn compile_glob_pattern(pattern: &str) -> Result<GlobPattern, String> {
     // Tokenize the pattern, then key it as one sequence. The key function

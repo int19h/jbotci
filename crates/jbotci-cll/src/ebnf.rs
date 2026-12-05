@@ -33,7 +33,6 @@ pub struct CllEbnfEntry {
     pub source_anchor_ids: Vec<String>,
 }
 
-#[invariant(true)]
 #[invariant(::Text { .. } => true)]
 #[invariant(::Operator { .. } => true)]
 #[invariant(::Hash { .. } => true)]

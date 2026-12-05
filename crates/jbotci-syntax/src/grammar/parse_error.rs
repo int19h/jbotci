@@ -296,7 +296,6 @@ impl<'tokens> DerefMut for SyntaxParseError<'tokens> {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Token(token) => token.core_word().byte_range().is_some(), "found syntax token must cover source bytes")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SyntaxFound {

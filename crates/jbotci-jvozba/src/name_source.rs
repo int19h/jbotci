@@ -3,7 +3,6 @@
 use super::*;
 use jbotci_morphology::{NameFinalKind, RafsiProof, RecognizedRafsi};
 
-#[invariant(true)]
 #[invariant(::Ordinary => true)]
 #[invariant(::UniqueBorrowing => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

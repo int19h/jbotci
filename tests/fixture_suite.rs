@@ -2562,7 +2562,6 @@ fn recovered_syntax_diagnostics(
 }
 
 #[requires(!id.is_empty())]
-#[requires(true)]
 #[ensures(true)]
 fn assert_jvozba_expectation(id: &str, expectation: &JvozbaExpectation) {
     let inputs = expectation
@@ -2623,7 +2622,6 @@ fn to_jvozba_input(input: &JvozbaFixtureInput) -> jbotci_jvozba::JvozbaInput {
 }
 
 #[requires(!id.is_empty())]
-#[requires(true)]
 #[ensures(true)]
 fn assert_segments_match(
     id: &str,

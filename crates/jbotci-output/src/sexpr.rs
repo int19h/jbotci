@@ -15,7 +15,6 @@ pub enum TextLayout {
     Plain,
 }
 
-#[invariant(true)]
 #[invariant(::Normal => true)]
 #[invariant(::Elided => true)]
 #[invariant(::Error => true)]
@@ -26,7 +25,6 @@ pub(crate) enum LeafRole {
     Error,
 }
 
-#[invariant(true)]
 #[invariant(::Leaf { .. } => true)]
 #[invariant(::Node { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq)]

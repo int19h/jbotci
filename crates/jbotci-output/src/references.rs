@@ -31,7 +31,6 @@ pub struct ReferenceName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[invariant(true)]
 #[invariant(::Numbered(_) => true)]
 #[invariant(::Modal(..) => true)]
 #[invariant(::PlaceQuestion => true)]
@@ -79,7 +78,6 @@ pub struct RichReferenceAnnotation {
     pub source: ReferenceAnnotationSource,
 }
 
-#[invariant(true)]
 #[invariant(::PlaceFrame { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::PlaceAssignment { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::DiscourseEdge { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]

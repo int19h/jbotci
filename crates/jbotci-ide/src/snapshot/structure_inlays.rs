@@ -22,7 +22,6 @@ use crate::LineIndex;
 ///
 /// New decoration systems such as pandi belong here as new profiles; the
 /// fragment traversal and range/anchor logic remain shared.
-#[invariant(true)]
 #[invariant(::RawBrackets { .. } => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "profile")]

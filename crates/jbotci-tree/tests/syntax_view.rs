@@ -53,7 +53,6 @@ tree_model! {
     #[invariant(true)]
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
     pub struct Root { pub children: Vec<Arc<Choice>>, pub optional: Option<Arc<Child>> }
-    #[invariant(true)]
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
     #[invariant(::Child(_) => true)]
     #[invariant(::Named => true)]

@@ -246,7 +246,6 @@ fn validate_chrestomathy_metadata(path: &Path) -> Result<(), Box<dyn std::error:
 /// How a vendored chapter file names its division. An appendix carries no
 /// number: its `aNN` is upstream's stable file id, which may have gaps, and the
 /// book cites appendices by title and stable id rather than by ordinal.
-#[invariant(true)]
 #[invariant(::Chapter => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EmbeddedDivision {

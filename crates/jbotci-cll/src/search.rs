@@ -91,7 +91,6 @@ pub enum CuktaSearchMode {
     Word,
 }
 
-#[invariant(true)]
 #[invariant(::Section { .. } => true)]
 #[invariant(::Example { .. } => true)]
 #[invariant(::Search { .. } => true)]
