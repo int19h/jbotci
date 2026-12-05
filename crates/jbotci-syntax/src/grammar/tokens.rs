@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::{ExperimentalConstruct, Token, WithIndicators, WithIndicatorsData};
-use bityzba::{data, invariant, new, requires};
+use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordKind, WordLike, WordLikeData};
 
@@ -32,12 +32,30 @@ pub(super) fn selmaho_trace_label(selmaho: Selmaho) -> &'static str {
     selmaho.name()
 }
 
-/// Categories that `tanru_unit_relation_word` records, in alternative order.
+/// Categories that `tanru_unit_relation_word` records.
 ///
-/// The brivla alternative is first. The cmevla alternative is second.
-/// The trace registry inserts these same labels for a relation-word terminal.
-pub(super) const TANRU_UNIT_RELATION_WORD_CATEGORIES: [SyntaxWordCategory; 2] =
-    [SyntaxWordCategory::SelbriWord, SyntaxWordCategory::Cmevla];
+/// The brivla alternative reads `selbri_word` for its label and its expected
+/// token. Its predicate stays `is_brivla_relation_word`, because a goha is a
+/// selbri word and not a brivla. The cmevla alternative passes `cmevla` to
+/// `word_category`, so that label and that predicate come from one field.
+/// The trace registry inserts both labels for a relation-word terminal.
+#[invariant(*selbri_word == SyntaxWordCategory::SelbriWord)]
+#[invariant(*cmevla == SyntaxWordCategory::Cmevla)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TanruUnitRelationWordCategories {
+    pub(super) selbri_word: SyntaxWordCategory,
+    pub(super) cmevla: SyntaxWordCategory,
+}
+
+#[requires(true)]
+#[ensures(ret.selbri_word == SyntaxWordCategory::SelbriWord)]
+#[ensures(ret.cmevla == SyntaxWordCategory::Cmevla)]
+pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCategories {
+    new!(TanruUnitRelationWordCategories {
+        selbri_word: SyntaxWordCategory::SelbriWord,
+        cmevla: SyntaxWordCategory::Cmevla,
+    })
+}
 
 #[requires(true)]
 #[ensures(true)]
