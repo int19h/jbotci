@@ -219,7 +219,6 @@ impl std::fmt::Display for GentufaLimit {
 }
 
 #[derive(Debug, Error)]
-#[invariant(true)]
 #[invariant(::Xml(_) => true)]
 #[invariant(::Svg(_) => true)]
 #[invariant(::Png(_) => true)]
@@ -1826,7 +1825,6 @@ struct SvgAttribute {
 }
 
 #[derive(Debug)]
-#[invariant(true)]
 #[invariant(::Element(_) => true)]
 #[invariant(::Text(_) => true)]
 enum SvgNode {

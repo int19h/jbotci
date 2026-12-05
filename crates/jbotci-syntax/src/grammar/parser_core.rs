@@ -686,7 +686,6 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
 ///
 /// It never exposes the error of the probed parser itself. That error can describe input far
 /// past the probe position, which the probe only looked at.
-#[invariant(true)]
 #[invariant(::AtProbePosition(_) => true)]
 pub(crate) enum ProbeFailure<'tokens> {
     /// The probed parser failed at the probe position, so it did not consume the token there.

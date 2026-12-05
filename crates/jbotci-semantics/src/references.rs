@@ -89,7 +89,6 @@ pub struct ReferenceEdgeId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Numbered(_) => true)]
 #[invariant(::Modal(_) => true)]
 #[invariant(::PlaceQuestion => true)]
@@ -234,7 +233,6 @@ pub enum PlaceFrameKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Forward => true)]
 #[invariant(::Conversion => true)]
 #[invariant(::Jai => true)]
@@ -353,7 +351,6 @@ pub enum VagueReferenceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::ResolvedNode(_) => true)]
 #[invariant(::ResolvedFrame(_) => true)]
 #[invariant(::AmbiguousNodes(_) => true)]
@@ -442,7 +439,6 @@ pub struct ReferenceEdge {
     pub rule: ReferenceRule,
 }
 
-#[invariant(true)]
 #[invariant(::NumberedPlaceExhausted { .. } => true)]
 #[invariant(::Interrupted => true)]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -660,7 +656,6 @@ pub struct FixturePlaceFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Forward => true)]
 #[invariant(::Conversion => true)]
 #[invariant(::Jai => true)]
@@ -679,7 +674,6 @@ pub enum FixturePlaceFramePropagation {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::Numbered => true)]
 #[invariant(::Modal => true)]
 #[invariant(::PlaceQuestion => true)]
@@ -725,7 +719,6 @@ pub struct FixtureReferenceEdge {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-#[invariant(true)]
 #[invariant(::ResolvedNode => true)]
 #[invariant(::ResolvedFrame => true)]
 #[invariant(::AmbiguousNodes => true)]
@@ -4134,7 +4127,6 @@ struct GeneratedBridiTailAnalysis<'tree> {
 }
 
 // Exhaustion sorts after every supported place, so minimum-place updates preserve it.
-#[invariant(true)]
 #[invariant(::Numbered(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum NextPlace {

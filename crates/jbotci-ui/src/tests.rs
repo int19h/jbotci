@@ -706,7 +706,6 @@ fn page_find_indexes_a_cmavo_dictionary_link_in_zbalermorna() {
     assert!(build_page_find_index(word, &entries).matches.is_empty());
 }
 
-#[invariant(true)]
 #[invariant(::CmavoBracketFindPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum CmavoBracketFindRoute {
@@ -966,7 +965,6 @@ fn page_find_joins_every_rule_twelve_shape_without_a_space() {
     }
 }
 
-#[invariant(true)]
 #[invariant(::CmavoPartsFindPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum CmavoPartsFindRoute {
@@ -1755,7 +1753,6 @@ thread_local! {
         RefCell::new((String::new(), GentufaScript::Latin));
 }
 
-#[invariant(true)]
 #[invariant(::CompositionFindPage => true)]
 #[derive(Clone, PartialEq, Routable)]
 enum CompositionFindRoute {

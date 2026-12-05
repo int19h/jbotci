@@ -3045,9 +3045,10 @@ fn single_bare_lujvo(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
-    let Ok(Some(word)) =
-        jbotci_morphology::lex_single_word(text, &jbotci_morphology::MorphologyOptions::default())
-    else {
+    let Ok(Some(word)) = jbotci_morphology::lex_single_word_shape(
+        text,
+        &jbotci_morphology::MorphologyOptions::default(),
+    ) else {
         return false;
     };
     if word.kind() != jbotci_morphology::WordKind::Lujvo {
@@ -3585,7 +3586,6 @@ mod tests {
     // fails to parse, an empty expectation fails to match, and a blank
     // `Flattened` reason fails its own assertion. A structural invariant here
     // would restate, more weakly, what that test already enforces per entry.
-    #[invariant(true)]
     #[invariant(::Division { .. } => true)]
     #[invariant(::Block { .. } => true)]
     #[invariant(::Inline { .. } => true)]

@@ -1,9 +1,10 @@
 //! Compact JSON DOM builders over generated tree traversal.
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, requires};
+use bityzba::{data, ensures, invariant, requires};
 use jbotci_morphology::{
-    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, WordLike,
+    Cmavo, PhonemeRenderOptions, Phonemes, TreeNode as MorphologyTreeNode, ValsiUnit,
+    ValsiUnitData, WordLike,
 };
 use jbotci_source::SourceSpan;
 use jbotci_syntax::elidable_terminator_for_absent_field_ref;
@@ -18,7 +19,6 @@ struct JsonEntry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[invariant(true)]
 #[invariant(::Node => true)]
 #[invariant(::Field => true)]
 #[invariant(::Sequence => true)]
@@ -97,13 +97,45 @@ pub(crate) fn morphology_json_value(words: &[WordLike], phonemes: PhonemeRenderO
 }
 
 #[requires(true)]
+#[ensures(ret.as_array().is_some_and(|items| items.len() == words.len()))]
+pub fn compact_valsi_words_json_value(words: &[ValsiUnit]) -> Value {
+    let phonemes = PhonemeRenderOptions::default();
+    Value::Array(
+        words
+            .iter()
+            .map(|unit| match unit.as_data() {
+                data!(ValsiUnit::PlainWord(word)) => {
+                    constructor_value("PlainWord", morphology_node_value(word, phonemes))
+                }
+                data!(ValsiUnit::YLetterWord { word, .. }) => {
+                    morphology_word_like_value(word, phonemes)
+                }
+                data!(ValsiUnit::Hesitation {
+                    phonemes: run,
+                    span
+                }) => constructor_value(
+                    "Hesitation",
+                    serde_json::json!({"phonemes": run.render(phonemes), "span": span_value(span)}),
+                ),
+            })
+            .collect(),
+    )
+}
+
+#[requires(true)]
 #[ensures(true)]
 pub(crate) fn morphology_word_like_value(
     word_like: &WordLike,
     phonemes: PhonemeRenderOptions,
 ) -> Value {
+    morphology_node_value(word_like, phonemes)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn morphology_node_value(node: &impl MorphologyTreeNode, phonemes: PhonemeRenderOptions) -> Value {
     let mut builder = MorphologyJsonBuilder::new(phonemes);
-    word_like.visit_in_order(&mut builder);
+    node.visit_in_order(&mut builder);
     builder.finish()
 }
 

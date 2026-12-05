@@ -11,7 +11,7 @@ use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like};
 use jbotci_morphology::{
     LujvoPart, ModifierSegmentation, MorphologyOptions, Word, WordKey, WordKind, WordLike,
     WordLikeData, canonicalize_text, is_faho_tail_orthography_character,
-    is_headword_gap_orthography_character, lex_single_word,
+    is_headword_gap_orthography_character, lex_single_word_shape,
     segment_words_with_modifiers_and_coverage_with_options_and_source_id,
     segment_words_with_modifiers_with_options_and_source_id,
 };
@@ -995,7 +995,7 @@ fn letteral_lookup_text(base: &WordLike) -> Option<String> {
 }
 
 /// Source expansion needs one plain word. Other morphology errors stay
-/// "not one word", which is `Ok(None)` from `lex_single_word`.
+/// "not one word", which is `Ok(None)` from `lex_single_word_shape`.
 #[requires(true)]
 #[ensures(true)]
 fn lexical_word_for_source_expansion(
@@ -1003,7 +1003,7 @@ fn lexical_word_for_source_expansion(
     cancellation: &CancellationToken,
 ) -> Result<Option<Word>, jbotci_interrupt::Interrupted> {
     let options = MorphologyOptions::default().with_cancellation(cancellation);
-    match lex_single_word(query, &options) {
+    match lex_single_word_shape(query, &options) {
         Ok(word) => Ok(word),
         Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
         Err(_) => Ok(None),
@@ -2250,7 +2250,7 @@ fn exact_query_analysis(
     cancellation: &CancellationToken,
 ) -> Result<ExactQueryAnalysis, jbotci_interrupt::Interrupted> {
     let morphology = MorphologyOptions::default().with_cancellation(cancellation);
-    match lex_single_word(raw_query, &morphology) {
+    match lex_single_word_shape(raw_query, &morphology) {
         Ok(Some(word)) => {
             let source_spans = vec![word.span().clone()];
             let raw_word = word.clone();
@@ -2625,7 +2625,6 @@ fn passes_filters(card: &VlackuCard, options: &VlackuSearchOptions, similarity_m
 }
 
 #[derive(Debug, Clone)]
-#[invariant(true)]
 #[invariant(::Glob(_) => true)]
 #[invariant(::Regex(_) => true)]
 enum ExactPattern {
@@ -2659,7 +2658,6 @@ impl GlobPattern {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Literal(_) => true)]
 #[invariant(::Consonant => true)]
 #[invariant(::Vowel => true)]
@@ -2717,7 +2715,6 @@ fn regex_pattern_body(pattern: &str) -> Option<&str> {
 }
 
 #[requires(true)]
-#[ensures(true)]
 #[ensures(ret.as_ref().is_ok_and(|pattern| !pattern.tokens.is_empty()) || ret.is_err())]
 fn compile_glob_pattern(pattern: &str) -> Result<GlobPattern, String> {
     // Tokenize the pattern, then key it as one sequence. The key function
@@ -6615,7 +6612,7 @@ mod tests {
             apostrophe_identity.diagnostics,
             ["Invalid Lojban word: gaurki'Ú"]
         );
-        let glide_word = lex_single_word("gaurkihu", &MorphologyOptions::default())
+        let glide_word = lex_single_word_shape("gaurkihu", &MorphologyOptions::default())
             .expect("glide word morphology")
             .expect("one word");
         let glide_identity = word_identity(&glide_word);
@@ -6635,7 +6632,7 @@ mod tests {
         )
         .expect("clear cancellation")
         .expect("lujvo classification");
-        let key_word = lex_single_word("lengua'ykla", &MorphologyOptions::default())
+        let key_word = lex_single_word_shape("lengua'ykla", &MorphologyOptions::default())
             .expect("lujvo morphology")
             .expect("one word");
         let exemption = new!(ExactVoteExemption::KeyWord(word_identity(&key_word)));

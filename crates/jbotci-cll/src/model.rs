@@ -92,7 +92,6 @@ pub struct CllMetadata {
 /// appendix with a chapter number unrepresentable rather than merely
 /// discouraged, and `NonZeroU16` keeps a numbered chapter from claiming
 /// chapter 0.
-#[invariant(true)]
 #[invariant(::Chapter => true)]
 #[invariant(::Appendix => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +156,6 @@ impl CllDivision {
 /// section number that disagrees with the chapter it belongs to cannot be
 /// written down - not through a constructor, and not through serde, which
 /// reads and writes these as the strings the book prints (`6.3`, `20`).
-#[invariant(true)]
 #[invariant(::WholeChapter => true)]
 #[invariant(::Section => true)]
 #[invariant(::Subsection => true)]
@@ -271,7 +269,6 @@ impl FromStr for CllSectionNumber {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Invalid => true)]
 pub enum CllSectionNumberError {
     #[error(
@@ -620,7 +617,6 @@ fn cll_site_example_references_are_consistent(
 ///
 /// CLL v1.3.6 adds structured conditions to some notes. Bare notes keep their
 /// generic designation. Conditioned notes preserve the stated authority and date.
-#[invariant(true)]
 #[invariant(::StatusNoteWithCondition => true, "the condition type enforces its own constraints")]
 #[invariant(
     ::Presentation { name } => name.trim() == name.as_str()
@@ -983,7 +979,6 @@ pub struct CllLujvoPart {
 
 use crate::ebnf::CllEbnfEntry;
 
-#[invariant(true)]
 #[invariant(::Paragraph { .. } => true)]
 #[invariant(::List { .. } => true)]
 #[invariant(::Example { .. } => true)]
@@ -1113,7 +1108,6 @@ pub enum CllBlock {
 /// rest of the book uses. `valsi_words` lists each `valsi` element in a word
 /// cell or a rule-12 cell. Word search tags that list. A link or a marked
 /// span of the same word also tags it.
-#[invariant(true)]
 #[invariant(::Word { inlines, .. } => crate::cmavo_table::word_cell_shape(inlines))]
 #[expensive_invariant(
     ::Adjacent { inlines, .. } => crate::cmavo_table::cmavo_word_parts(inlines).is_some()
@@ -1229,7 +1223,6 @@ impl CllCmavoListCell {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Text(_) => true)]
 #[invariant(::Emphasis { .. } => true)]
 #[invariant(::Quote { .. } => true)]
@@ -1485,7 +1478,6 @@ use crate::search::CllSearchChunk;
 /// link mode. GitHub Markdown is what the CLI and the MCP tool emit. Discord
 /// Markdown is what a Discord message shows. Both Markdown dialects omit link
 /// destinations.
-#[invariant(true)]
 #[invariant(::Html(_) => true)]
 #[invariant(::Markdown(_) => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1505,7 +1497,6 @@ pub enum CllMarkdownDialect {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Load(_) => true)]
 #[invariant(::Parse(_) => true)]
 #[invariant(::NotFound(_) => true)]
