@@ -730,9 +730,10 @@ mod generated_model {
     }
 }
 
+// This test uses a lowercase keyword to make the macro generate a raw variant.
 #[allow(non_camel_case_types)]
 mod raw_keyword_model {
-    use crate::{Cmavo, Selmaho};
+    use crate::Cmavo;
 
     #[bityzba::invariant(true)]
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
