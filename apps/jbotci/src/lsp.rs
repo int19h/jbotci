@@ -154,7 +154,6 @@ impl InlayInitializationOptions {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Enabled(_) => true)]
 #[invariant(::Profile { .. } => true)]
 #[derive(Debug, Deserialize)]
@@ -232,7 +231,6 @@ struct AnalysisIdentity {
 }
 
 /// The answer of a wait for one document.
-#[invariant(true)]
 #[invariant(::Ready(_) => true)]
 #[derive(Debug)]
 enum DocumentWait<T> {

@@ -4,8 +4,8 @@ use dioxus::router::Navigator;
 use jbotci_cll::{
     CllBlock, CllCmavoListCell, CllCmavoWordPart, CllEbnfEntry, CllEbnfToken, CllEdition,
     CllInline, CllInterlinearRow, CllLanguageSpanKind, CllLinkKind, CllLojbanizationLine,
-    CllLujvoPart, CllSimpleListOrientation, CllTableCell, cll_link_href, embedded_cll_site,
-    wrap_ebnf_choice_lines,
+    CllLujvoPart, CllPhraseRole, CllSimpleListOrientation, CllTableCell, cll_language_span_classes,
+    cll_link_href, embedded_cll_site, wrap_ebnf_choice_lines,
 };
 use jbotci_diagnostics::{
     Diagnostic, DiagnosticLabel, DiagnosticSeverity, DiagnosticStyledNote, DiagnosticTextLink,
@@ -61,7 +61,10 @@ use jbotci_web_core::{
 use jbotci_web_core::build_page_head;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, invariant, new, requires, try_new};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires, try_new,
+};
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 use serde::{Deserialize, Serialize};
 

@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// A candidate names a requested source before occurrence qualification.
-#[invariant(true)]
 #[invariant(::Dictionary => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum CandidateSource {
@@ -36,7 +35,6 @@ mod name_source;
 mod round16_tests;
 use name_source::{SourceBinding, resolve_name_final_source};
 
-#[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +55,6 @@ impl From<JvozbaMode> for LujvoBuildMode {
     }
 }
 
-#[invariant(true)]
 #[invariant(::Word(_) => true)]
 #[invariant(::DictionaryWord { .. } => true)]
 #[invariant(::FixedRafsi(_) => true)]
@@ -87,7 +84,6 @@ pub struct JvozbaSegment {
     pub text: String,
 }
 
-#[invariant(true)]
 #[invariant(::Rafsi => true)]
 #[invariant(::Hyphen => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +93,6 @@ pub enum JvozbaSegmentKind {
     Hyphen,
 }
 
-#[invariant(true)]
 #[invariant(::RequiresAtLeastTwoInputs => true)]
 #[invariant(::FixedRafsiEmpty => true)]
 #[invariant(::InvalidCharacter { .. } => true)]
@@ -597,7 +592,6 @@ pub struct LujvoDecomposition<'a> {
 
 /// Which path read a decomposition: the morphology as a lujvo, or the
 /// cmevla fallback for a name built from rafsi.
-#[invariant(true)]
 #[invariant(::Lujvo => true)]
 #[invariant(::Cmevla => true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,7 +622,6 @@ pub struct LujvoSegmentInfo<'a> {
 /// form (`iismu`) is the full word only finally; non-finally it is
 /// refused, in `candidate_list_for_input`. A short rafsi (`bau`, `si'o`)
 /// is one rafsi in both positions.
-#[invariant(true)]
 #[invariant(::Gismu => true)]
 #[invariant(::GismuStem => true)]
 #[invariant(::FullBrivla => true)]
@@ -702,7 +695,6 @@ struct FinalPart {
 }
 
 /// The source chosen before the builder generates any candidate spellings.
-#[invariant(true)]
 #[invariant(::FixedRafsi(_) => true)]
 #[invariant(::UnlistedWord(_) => true)]
 #[invariant(::DictionaryWord(_) => true)]
@@ -749,7 +741,6 @@ fn typed_input_error(text: &str, error: &LookupPatternError) -> Option<JvozbaErr
 
 /// A borrowed input, or the pieces of its decomposition, before expanded
 /// strings are allocated.
-#[invariant(true)]
 #[invariant(::Plain { .. } => true)]
 #[invariant(::Decomposed { pieces } => pieces.len() >= 2, "a decomposed input has a piece for each of its two or more rafsi")]
 #[derive(Debug)]

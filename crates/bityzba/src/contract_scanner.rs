@@ -9,10 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Span, TokenStream, TokenTree};
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
-    ItemStruct, ItemTrait, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
+    ItemStruct, ItemTrait, Macro, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
 
@@ -244,7 +245,45 @@ impl FileScanner {
             Item::Trait(item) => self.scan_trait(item),
             Item::Impl(item) => self.scan_impl(item),
             Item::Mod(item) => self.scan_mod(item),
+            Item::Macro(item) => self.scan_tree_model_macro(&item.mac),
             _ => {}
+        }
+    }
+
+    /// Parse one `tree_model!` body and apply the item rules to it.
+    ///
+    /// Call this for an item, including an item in an inline module, and from
+    /// the function-body visitor. The visitor reaches a call that is a
+    /// statement, an expression, or a closure body. Const, static, and
+    /// associated-constant initializers are not walked. Other macro calls stay
+    /// opaque, and `macro_rules!` bodies are not expanded.
+    ///
+    /// A parsed body is scanned once, through its items. This function does not
+    /// walk the same tokens again.
+    fn scan_tree_model_macro(&mut self, mac: &Macro) {
+        let Some(segment) = mac.path.segments.last() else {
+            return;
+        };
+        if segment.ident != "tree_model" {
+            return;
+        }
+        // The closing delimiter is the end-of-input span. `parse2` would
+        // report that error at call site, which is line 1 column 0.
+        match mac.parse_body::<File>() {
+            Ok(file) => self.scan_file(&file),
+            Err(error) => {
+                let start = error.span().start();
+                self.diagnostics.push(Diagnostic::new(
+                    self.path.clone(),
+                    start.line,
+                    format!(
+                        "failed to parse tree_model! body for bityzba contract scan at {line}:{column}: {error}",
+                        line = start.line,
+                        column = start.column,
+                    ),
+                    "fix the tree_model! body so it parses as items before contract scanning can continue",
+                ));
+            }
         }
     }
 
@@ -278,6 +317,12 @@ impl FileScanner {
             &item.ident.to_string(),
             item.ident.span(),
         );
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "struct",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
         if matches!(item.fields, Fields::Named(_)) && !has_type_invariant(&item.attrs) {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
@@ -290,6 +335,12 @@ impl FileScanner {
 
     fn scan_enum(&mut self, item: &ItemEnum) {
         self.require_contract_attribute_order(
+            &item.attrs,
+            "enum",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
+        self.reject_redundant_true_markers(
             &item.attrs,
             "enum",
             &item.ident.to_string(),
@@ -330,6 +381,12 @@ impl FileScanner {
     }
 
     fn scan_trait(&mut self, item: &ItemTrait) {
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "trait",
+            &item.ident.to_string(),
+            item.ident.span(),
+        );
         if !has_attr_named(&item.attrs, "contract_trait") {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
@@ -366,6 +423,15 @@ impl FileScanner {
     }
 
     fn scan_impl(&mut self, item: &ItemImpl) {
+        // Impl-block attributes are copied onto the type's methods. A
+        // whole-item true marker beside another marker of the same kind is
+        // redundant here, the same as on the type itself.
+        self.reject_redundant_true_markers(
+            &item.attrs,
+            "impl",
+            &impl_subject_name(&item.self_ty),
+            item.self_ty.span(),
+        );
         for impl_item in &item.items {
             if let ImplItem::Fn(method) = impl_item {
                 if item.trait_.is_none() {
@@ -378,6 +444,17 @@ impl FileScanner {
                     self.require_function_contracts(
                         &method.attrs,
                         &method.sig.output,
+                        "method",
+                        &method.sig.ident.to_string(),
+                        method.sig.ident.span(),
+                    );
+                } else {
+                    // Trait impl methods do not repeat the missing-contract
+                    // check. The trait states those markers. A copied true
+                    // marker beside a real marker of the same kind is still
+                    // redundant on this item.
+                    self.reject_redundant_true_markers(
+                        &method.attrs,
                         "method",
                         &method.sig.ident.to_string(),
                         method.sig.ident.span(),
@@ -435,6 +512,7 @@ impl FileScanner {
         item_name: &str,
         span: Span,
     ) {
+        self.reject_redundant_true_markers(attrs, item_kind, item_name, span);
         let line = span.start().line;
         if !has_precondition(attrs) {
             self.diagnostics.push(Diagnostic::new(
@@ -473,6 +551,86 @@ impl FileScanner {
             }
         }
     }
+
+    /// Reject a whole-item `true` marker that sits beside another marker of the
+    /// same attribute. `requires` and `expensive_requires` are different kinds.
+    /// The same split applies to `ensures` and to `invariant`.
+    ///
+    /// A variant arm is not a whole-item marker. `#[invariant(::Other => true)]`
+    /// stays even when another arm has a real predicate. A whole-item
+    /// `#[invariant(true)]` does not stay beside those arms, or beside a real
+    /// whole-item predicate of the same kind.
+    fn reject_redundant_true_markers(
+        &mut self,
+        attrs: &[Attribute],
+        item_kind: &str,
+        item_name: &str,
+        span: Span,
+    ) {
+        const KINDS: &[&str] = &[
+            "requires",
+            "expensive_requires",
+            "ensures",
+            "expensive_ensures",
+        ];
+        for kind in KINDS {
+            let mut true_lines = Vec::new();
+            let mut real_markers = 0usize;
+            for attr in attrs {
+                if contract_attr_name(attr) != Some(*kind) {
+                    continue;
+                }
+                if attribute_is_true_marker(attr) {
+                    true_lines.push(attribute_line(attr, span));
+                } else {
+                    real_markers += 1;
+                }
+            }
+            if real_markers == 0 {
+                continue;
+            }
+            for line in true_lines {
+                self.push_redundant_true(kind, item_kind, item_name, line);
+            }
+        }
+
+        // Invariant names stay out of `KINDS`. `attribute_is_true_marker` also
+        // accepts `::Variant => true`, and that arm is a required per-variant
+        // decision. Only a whole-item `true` is redundant.
+        const INVARIANT_KINDS: &[&str] = &["invariant", "expensive_invariant"];
+        for kind in INVARIANT_KINDS {
+            let classes = attrs
+                .iter()
+                .filter(|attr| contract_attr_name(attr) == Some(*kind))
+                .map(|attr| (attr, classify_invariant_attribute(attr)))
+                .collect::<Vec<_>>();
+            let covered = classes
+                .iter()
+                .any(|(_, class)| class.whole_item_real || class.variant_arm);
+            if !covered {
+                continue;
+            }
+            for (attr, class) in classes {
+                if class.whole_item_true && !class.whole_item_real {
+                    self.push_redundant_true(
+                        kind,
+                        item_kind,
+                        item_name,
+                        attribute_line(attr, span),
+                    );
+                }
+            }
+        }
+    }
+
+    fn push_redundant_true(&mut self, kind: &str, item_kind: &str, item_name: &str, line: usize) {
+        self.diagnostics.push(Diagnostic::new(
+            self.path.clone(),
+            line,
+            format!("redundant bityzba `{kind}(true)` marker on {item_kind} `{item_name}`"),
+            "remove this `true` marker because another marker of the same kind already states the contract",
+        ));
+    }
 }
 
 struct FunctionBodyScanner<'scanner> {
@@ -482,6 +640,12 @@ struct FunctionBodyScanner<'scanner> {
 impl<'ast> Visit<'ast> for FunctionBodyScanner<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         self.scanner.scan_item(item);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        // Statement, expression, and closure macro calls arrive here. An item
+        // macro is scanned from `visit_item` and must not be scanned again.
+        self.scanner.scan_tree_model_macro(mac);
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
@@ -518,6 +682,66 @@ fn has_any_attr_named(attrs: &[Attribute], names: &[&str]) -> bool {
 
 fn has_attr_named(attrs: &[Attribute], name: &str) -> bool {
     has_any_attr_named(attrs, &[name])
+}
+
+fn attribute_is_true_marker(attr: &Attribute) -> bool {
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    bityzba_contract_syntax::contract_attribute_is_true_marker(list.tokens.clone())
+}
+
+fn attribute_line(attr: &Attribute, fallback: Span) -> usize {
+    attr.path().segments.last().map_or_else(
+        || fallback.start().line,
+        |segment| segment.ident.span().start().line,
+    )
+}
+
+/// Whole-item and variant-arm parts of one invariant attribute.
+///
+/// A whole-item `true` is the literal predicate `true`, after the optional
+/// description is dropped. `::Variant => true` is a variant arm, never a
+/// whole-item marker.
+struct InvariantAttributeClass {
+    whole_item_true: bool,
+    whole_item_real: bool,
+    variant_arm: bool,
+}
+
+fn classify_invariant_attribute(attr: &Attribute) -> InvariantAttributeClass {
+    let mut class = InvariantAttributeClass {
+        whole_item_true: false,
+        whole_item_real: false,
+        variant_arm: false,
+    };
+    let syn::Meta::List(list) = &attr.meta else {
+        return class;
+    };
+    for segment in bityzba_contract_syntax::predicate_segments(list.tokens.clone()) {
+        if bityzba_contract_syntax::parse_variant_invariant_segment(segment.clone()).is_some() {
+            class.variant_arm = true;
+        } else if bityzba_contract_syntax::segment_is_true_marker(segment) {
+            class.whole_item_true = true;
+        } else {
+            class.whole_item_real = true;
+        }
+    }
+    class
+}
+
+fn impl_subject_name(ty: &Type) -> String {
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .unwrap_or_else(|| "impl".to_owned()),
+        Type::Group(group) => impl_subject_name(&group.elem),
+        Type::Paren(paren) => impl_subject_name(&paren.elem),
+        _ => "impl".to_owned(),
+    }
 }
 
 fn contract_attr_name(attr: &Attribute) -> Option<&'static str> {

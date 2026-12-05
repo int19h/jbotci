@@ -835,20 +835,22 @@ fn join_readback_reader(
 #[requires(!timeout.is_zero())]
 #[ensures(true)]
 fn run_readback(command: &mut Command, timeout: Duration) -> Result<()> {
-    let ReadbackChild { mut child, stderr } = spawn_readback(command)?;
+    let data!(ReadbackChild { mut child, stderr }) = spawn_readback(command)?.into_data();
     let ReadbackResult { child, worker } =
         wait_readback(&mut child, stderr, timeout, &SystemClock)?;
     combine_readback(child, worker)
 }
 
-#[invariant(true)]
+/// The child process and the stderr pipe taken from it.
+/// `child.stderr` is `None` because the pipe is stored in `stderr`.
+#[invariant(child.stderr.is_none())]
 struct ReadbackChild {
     child: std::process::Child,
     stderr: std::process::ChildStderr,
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|child| child.child.stderr.is_none()) || ret.is_err())]
+#[ensures(true)]
 fn spawn_readback(command: &mut Command) -> Result<ReadbackChild> {
     require_unix_host(cfg!(unix))?;
     #[cfg(unix)]
@@ -864,7 +866,7 @@ fn spawn_readback(command: &mut Command) -> Result<ReadbackChild> {
         .stderr
         .take()
         .context("missing read-back stderr pipe")?;
-    Ok(ReadbackChild { child, stderr })
+    Ok(new!(ReadbackChild { child, stderr }))
 }
 
 #[invariant(true)]
@@ -2279,8 +2281,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let timeout = Duration::from_secs(2);
         let clock = TestClock::new();
         let cutoff = clock.now() + timeout;
-        let ReadbackChild { child, stderr } =
-            spawn_readback(Command::new("node").arg(&script)).unwrap();
+        let data!(ReadbackChild { child, stderr }) =
+            spawn_readback(Command::new("node").arg(&script))
+                .unwrap()
+                .into_data();
         let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader = ObservedStderr {
             stderr,
@@ -2496,8 +2500,10 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     fn readback_stops_a_grandchild_that_inherits_stderr() {
         let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
-        let ReadbackChild { child, stderr } =
-            spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"])).unwrap();
+        let data!(ReadbackChild { child, stderr }) =
+            spawn_readback(Command::new("sh").args(["-c", "sleep 300 & exit 0"]))
+                .unwrap()
+                .into_data();
         let mut child = ObservedChild::new(child, |_| {});
         let ReadbackResult {
             child: status,
@@ -2521,7 +2527,7 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
         let clock = TestClock::new();
         let timeout = Duration::from_secs(10);
         let drain_end = clock.now() + timeout + jbotci_interrupt::DRAIN_AFTER_DEADLINE;
-        let ReadbackChild { child, stderr } = spawn_readback(
+        let data!(ReadbackChild { child, stderr }) = spawn_readback(
             Command::new("sh")
                 .args([
                     "-c",
@@ -2529,7 +2535,9 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
                     "readback-detached",
                 ])
                 .arg(&detached.0),
-        ).unwrap();
+        )
+        .unwrap()
+        .into_data();
         let mut child = ObservedChild::new(child, |event| {
             if matches!(event, ChildEvent::GroupSignal) {
                 clock.advance_to(drain_end);

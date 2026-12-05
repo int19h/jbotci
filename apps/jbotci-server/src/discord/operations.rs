@@ -1337,7 +1337,6 @@ fn jvozba_inputs(
 }
 
 /// A parts field that is not a compound, or a segmentation the deadline stopped.
-#[invariant(true)]
 #[invariant(::Invalid(_) => true)]
 #[invariant(::Interrupted => true)]
 #[derive(Debug)]

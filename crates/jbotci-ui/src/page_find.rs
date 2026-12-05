@@ -160,16 +160,19 @@ struct PageFindMatch {
 struct PageFindTextEntry {
     key: PageFindTextKey,
     text: String,
+    joins_previous: bool,
+    crossing_only: bool,
 }
 
 #[invariant(!self.query.is_empty() || self.matches.is_empty())]
-#[invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
-#[invariant(self.matches_by_key.values().map(Vec::len).sum::<usize>() == self.matches.len())]
-#[invariant(self.matches_by_key.values().flatten().all(|page_match| self.matches.get(page_match.index).is_some_and(|indexed| indexed == page_match)))]
-#[invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
+#[expensive_invariant(self.matches.iter().enumerate().all(|(expected, page_match)| page_match.index == expected))]
+#[expensive_invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
+#[expensive_invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
+#[expensive_invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindIndex {
     query: String,
+    // One entry per result in navigation order, even if it has several marks.
     matches: Vec<PageFindMatch>,
     matches_by_key: BTreeMap<PageFindTextKey, Vec<PageFindMatch>>,
     signature: u64,
@@ -266,7 +269,7 @@ impl PageFindContext {
 }
 
 #[requires(true)]
-#[ensures(ret.query == query)]
+#[expensive_ensures(ret.query == query)]
 fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFindIndex {
     let signature = page_find_result_signature(query, entries);
     let mut matches = Vec::<PageFindMatch>::new();
@@ -280,17 +283,8 @@ fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFind
         });
     }
 
-    for entry in entries {
-        let key = entry.key;
-        for range in page_find_match_ranges(&entry.text, query) {
-            let index = matches.len();
-            let page_match = new!(PageFindMatch { key, range, index });
-            matches_by_key
-                .entry(key)
-                .or_default()
-                .push(page_match.clone());
-            matches.push(page_match);
-        }
+    for run in entries.chunk_by(|_, next| next.joins_previous) {
+        index_page_find_run(run, query, &mut matches, &mut matches_by_key);
     }
 
     new!(PageFindIndex {
@@ -299,6 +293,107 @@ fn build_page_find_index(query: &str, entries: &[PageFindTextEntry]) -> PageFind
         matches_by_key,
         signature,
     })
+}
+
+#[requires(!run.is_empty())]
+#[expensive_requires(run.iter().all(|entry| !matches_by_key.contains_key(&entry.key)))]
+#[expensive_requires(run.iter().map(|entry| entry.key).collect::<std::collections::BTreeSet<_>>().len() == run.len())]
+#[ensures(matches.len() >= old(matches.len()))]
+#[expensive_ensures(matches.iter().enumerate().skip(old(matches.len())).all(|(index, hit)| {
+    hit.index == index && matches_by_key.get(&hit.key).is_some_and(|pieces| pieces.contains(hit))
+}))]
+#[expensive_ensures(run.iter().filter_map(|entry| matches_by_key.get(&entry.key)).all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
+fn index_page_find_run(
+    run: &[PageFindTextEntry],
+    query: &str,
+    matches: &mut Vec<PageFindMatch>,
+    matches_by_key: &mut BTreeMap<PageFindTextKey, Vec<PageFindMatch>>,
+) {
+    if let [entry] = run {
+        if !entry.crossing_only {
+            let key = entry.key;
+            for range in page_find_match_ranges(&entry.text, query) {
+                let index = matches.len();
+                let page_match = new!(PageFindMatch { key, range, index });
+                matches_by_key.entry(key).or_default().push(page_match.clone());
+                matches.push(page_match);
+            }
+        }
+        return;
+    }
+
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(run.len() + 1);
+    let mut contained = Vec::new();
+    for entry in run {
+        let start = text.len();
+        starts.push(start);
+        text.push_str(&entry.text);
+        if !entry.crossing_only {
+            contained.extend(page_find_match_ranges(&entry.text, query).into_iter().map(
+                |range| new!(PageFindTextRange {
+                    byte_start: start + range.byte_start,
+                    byte_end: start + range.byte_end,
+                }),
+            ));
+        }
+    }
+    starts.push(text.len());
+
+    // Keep matches inside a single leaf even if a match across a boundary
+    // would overlap them. Search the gaps for those extra matches.
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    for range in contained.into_iter().chain(std::iter::once(new!(PageFindTextRange {
+        byte_start: text.len(),
+        byte_end: text.len(),
+    }))) {
+        let first_cut = starts.partition_point(|start| *start <= cursor);
+        if starts.get(first_cut).is_some_and(|start| *start < range.byte_start) {
+            ranges.extend(
+                page_find_match_ranges_where(&text[cursor..range.byte_start], query, |found| {
+                    let start = cursor + found.byte_start;
+                    let end = cursor + found.byte_end;
+                    let cut = starts.partition_point(|boundary| *boundary <= start);
+                    starts.get(cut).is_some_and(|boundary| *boundary < end)
+                })
+                .into_iter()
+                .map(|found| new!(PageFindTextRange {
+                    byte_start: cursor + found.byte_start,
+                    byte_end: cursor + found.byte_end,
+                })),
+            );
+        }
+        if range.byte_start < range.byte_end {
+            ranges.push(range);
+        }
+        cursor = range.byte_end;
+    }
+
+    for range in ranges {
+        let index = matches.len();
+        let first = starts.partition_point(|start| *start <= range.byte_start) - 1;
+        for (entry, bounds) in run[first..].iter().zip(starts[first..].windows(2)) {
+            let start = range.byte_start.max(bounds[0]);
+            let end = range.byte_end.min(bounds[1]);
+            if start >= end {
+                break;
+            }
+            let key = entry.key;
+            let piece = new!(PageFindMatch {
+                key,
+                range: new!(PageFindTextRange {
+                    byte_start: start - bounds[0],
+                    byte_end: end - bounds[0],
+                }),
+                index,
+            });
+            if matches.len() == index {
+                matches.push(piece.clone());
+            }
+            matches_by_key.entry(key).or_default().push(piece);
+        }
+    }
 }
 
 #[requires(true)]
@@ -310,13 +405,25 @@ fn page_find_result_signature(query: &str, entries: &[PageFindTextEntry]) -> u64
     for entry in entries {
         entry.key.hash(&mut hasher);
         entry.text.hash(&mut hasher);
+        entry.joins_previous.hash(&mut hasher);
+        entry.crossing_only.hash(&mut hasher);
     }
     hasher.finish()
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
+#[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
 fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
+    page_find_match_ranges_where(text, query, |_| true)
+}
+
+#[requires(true)]
+#[expensive_ensures(ret.iter().all(|range| range.byte_start < range.byte_end))]
+fn page_find_match_ranges_where(
+    text: &str,
+    query: &str,
+    accept: impl Fn(PageFindTextRange) -> bool,
+) -> Vec<PageFindTextRange> {
     if text.is_empty() || query.is_empty() {
         return Vec::new();
     }
@@ -326,7 +433,7 @@ fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
         return Vec::new();
     }
 
-    let mut ranges = Vec::new();
+    let mut ranges = Vec::<PageFindTextRange>::new();
     let mut search_start = 0;
     while search_start <= normalized_text.text.len() {
         let Some(relative_start) = normalized_text.text[search_start..].find(&normalized_query)
@@ -339,10 +446,20 @@ fn page_find_match_ranges(text: &str, query: &str) -> Vec<PageFindTextRange> {
             &normalized_text.spans,
             normalized_start,
             normalized_end,
-        ) {
+        ) && ranges.last().is_none_or(|previous| previous.byte_end <= range.byte_start)
+            && accept(range)
+        {
             ranges.push(range);
+            search_start = normalized_end;
+        } else {
+            // An excluded match can overlap a match that starts later.
+            search_start = normalized_start
+                + normalized_text.text[normalized_start..]
+                    .chars()
+                    .next()
+                    .expect("a match of a non-empty query starts with a character")
+                    .len_utf8();
         }
-        search_start = normalized_end;
     }
     ranges
 }
@@ -423,10 +540,25 @@ fn original_range_for_normalized_match(
 #[requires(true)]
 #[ensures(true)]
 fn push_page_find_entry(entries: &mut Vec<PageFindTextEntry>, text: impl Into<String>) {
-    let text = text.into();
+    push_page_find_leaf(entries, text.into(), false, false);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn push_page_find_leaf(
+    entries: &mut Vec<PageFindTextEntry>,
+    text: String,
+    joins_previous: bool,
+    crossing_only: bool,
+) {
     if !text.is_empty() {
         let key = page_find_text_key(entries, &text);
-        entries.push(new!(PageFindTextEntry { key, text }));
+        entries.push(new!(PageFindTextEntry {
+            key,
+            text,
+            joins_previous,
+            crossing_only,
+        }));
     }
 }
 
@@ -453,6 +585,14 @@ fn page_find_text_content_hash(text: &str) -> u64 {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn page_find_pieces_do_not_overlap(matches: &[PageFindMatch]) -> bool {
+    matches
+        .windows(2)
+        .all(|pair| pair[0].range.byte_end <= pair[1].range.byte_start)
+}
+
+#[expensive_requires(page_find_pieces_do_not_overlap(matches))]
 #[ensures(true)]
 fn page_find_render_pieces(text: &str, matches: &[PageFindMatch]) -> Vec<PageFindRenderPiece> {
     if text.is_empty() {
@@ -550,19 +690,26 @@ fn render_page_find_pieces(page_find: &PageFindContext, pieces: &[PageFindRender
         for piece in pieces.iter() {
             if let Some(match_index) = piece.match_index {
                 {
-                    let class_name = page_find_mark_class(page_find.active_index == Some(match_index));
-                    rsx! {
-                        mark {
-                            class: "{class_name}",
-                            "data-page-find-match-index": "{match_index}",
-                            aria_current: if page_find.active_index == Some(match_index) { "true" } else { "false" },
-                            "{piece.text}"
-                        }
-                    }
+                    render_page_find_mark(page_find, match_index, rsx! { "{piece.text}" })
                 }
             } else {
                 "{piece.text}"
             }
+        }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn render_page_find_mark(page_find: &PageFindContext, match_index: usize, child: Element) -> Element {
+    let active = page_find.active_index == Some(match_index);
+    let class_name = page_find_mark_class(active);
+    rsx! {
+        mark {
+            class: "{class_name}",
+            "data-page-find-match-index": "{match_index}",
+            aria_current: if active { "true" } else { "false" },
+            {child}
         }
     }
 }
@@ -842,6 +989,7 @@ fn collect_cll_block_page_find_entries(
             collect_cll_inlines_page_find_entries(entries, body, script, false);
         }
         CllBlock::InterlinearGloss {
+            aligned,
             rows,
             natlang,
             comments,
@@ -849,8 +997,10 @@ fn collect_cll_block_page_find_entries(
         } => {
             for row in rows {
                 let row_context = row.kind.is_lojban();
+                let row_start = entries.len();
                 for cell in &row.cells {
-                    collect_cll_inlines_page_find_entries(entries, cell, script, row_context);
+                    let start = if *aligned { entries.len() } else { row_start };
+                    collect_cll_inline_page_find_leaves(entries, cell, script, row_context, start);
                 }
             }
             for comment in comments {
@@ -957,60 +1107,81 @@ fn collect_cll_inlines_page_find_entries(
     script: GentufaScript,
     lojban_context: bool,
 ) {
+    let first = entries.len();
+    collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
+}
+
+#[requires(first <= entries.len())]
+#[ensures(true)]
+fn collect_cll_inline_page_find_leaves(
+    entries: &mut Vec<PageFindTextEntry>,
+    inlines: &[CllInline],
+    script: GentufaScript,
+    lojban_context: bool,
+    first: usize,
+) {
     for inline in inlines {
-        collect_cll_inline_page_find_entries(entries, inline, script, lojban_context);
+        collect_cll_inline_page_find_entries(entries, inline, script, lojban_context, first);
     }
 }
 
-#[requires(true)]
+#[requires(first <= entries.len())]
 #[ensures(true)]
 fn collect_cll_inline_page_find_entries(
     entries: &mut Vec<PageFindTextEntry>,
     inline: &CllInline,
     script: GentufaScript,
     lojban_context: bool,
+    first: usize,
 ) {
+    let joins_previous = entries.len() > first;
     match inline {
-        CllInline::Text(text) => push_page_find_entry(
+        CllInline::Text(text) => push_page_find_leaf(
             entries,
             display_lojban_text_if(script, text, lojban_context),
+            joins_previous,
+            false,
         ),
         CllInline::Emphasis { language, inlines } | CllInline::Quote { language, inlines } => {
             let child_context = lojban_context || cll_language_is_lojban(language.as_deref());
-            collect_cll_inlines_page_find_entries(entries, inlines, script, child_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
         CllInline::LanguageSpan {
             kind,
             language,
             inlines,
         } => {
-            let child_context = lojban_context
-                || *kind == CllLanguageSpanKind::JboPhrase
-                || *kind == CllLanguageSpanKind::MarkedValsi
-                || cll_language_is_lojban(language.as_deref());
-            collect_cll_inlines_page_find_entries(entries, inlines, script, child_context);
+            let child_context = cll_span_uses_lojban_script(*kind, language.as_deref(), lojban_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
         CllInline::CiteTitle { inlines }
         | CllInline::Subscript { inlines }
         | CllInline::Superscript { inlines } => {
-            collect_cll_inlines_page_find_entries(entries, inlines, script, lojban_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
         }
         CllInline::Link { kind, inlines, .. } => {
             let child_context = lojban_context || cll_link_text_is_lojban(*kind);
-            collect_cll_inlines_page_find_entries(entries, inlines, script, child_context);
+            collect_cll_inline_page_find_leaves(entries, inlines, script, child_context, first);
         }
-        CllInline::Code(text) => push_page_find_entry(entries, text.clone()),
+        CllInline::Code(text) => push_page_find_leaf(entries, text.clone(), joins_previous, false),
         CllInline::Elidable { shown, inlines, .. } => {
             if inlines.is_empty() {
-                push_page_find_entry(
+                push_page_find_leaf(
                     entries,
                     display_lojban_text_if(script, shown, lojban_context),
+                    joins_previous,
+                    false,
                 );
             } else {
-                collect_cll_inlines_page_find_entries(entries, inlines, script, lojban_context);
+                collect_cll_inline_page_find_leaves(entries, inlines, script, lojban_context, first);
             }
         }
-        CllInline::InlineMath { .. } | CllInline::Anchor { .. } => {}
+        CllInline::InlineMath { text, .. } => {
+            // MathML is one rendered object. It can be part of a match
+            // across a boundary, but keeps its old standalone count.
+            push_page_find_leaf(entries, text.clone(), joins_previous, true);
+        }
+        CllInline::Anchor { .. } => {}
     }
 }
 
@@ -1022,6 +1193,11 @@ fn collect_cll_ebnf_tokens_page_find_entries(
 ) {
     let lines = wrap_ebnf_choice_lines(tokens);
     for line in lines {
+        let first = entries.len();
+        let mut push = |text: String| {
+            let joins_previous = entries.len() > first;
+            push_page_find_leaf(entries, text, joins_previous, false);
+        };
         for token in line {
             match token {
                 CllEbnfToken::Text { body }
@@ -1031,11 +1207,11 @@ fn collect_cll_ebnf_tokens_page_find_entries(
                 | CllEbnfToken::ElidableTerminator { body, .. }
                 | CllEbnfToken::Nonterminal { body, .. } => {
                     if let Some((prefix, suffix)) = cll_ebnf_elidable_hash_pieces(&body) {
-                        push_page_find_entry(entries, prefix.to_owned());
-                        push_page_find_entry(entries, "#");
-                        push_page_find_entry(entries, suffix.to_owned());
+                        push(prefix);
+                        push("#".to_owned());
+                        push(suffix);
                     } else {
-                        push_page_find_entry(entries, body.clone());
+                        push(body);
                     }
                 }
             }

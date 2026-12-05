@@ -10,6 +10,7 @@ pub use discord::{
     discord_inline_code_in_scope, escape_discord_markdown, escape_discord_markdown_in_scope,
     escape_discord_markdown_line, escape_discord_markdown_line_in_scope,
 };
+pub use html::cll_language_span_classes;
 #[cfg(test)]
 pub(crate) use html::render_block_html;
 pub(crate) use html::render_block_html_in_scope;

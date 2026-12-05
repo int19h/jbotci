@@ -1338,9 +1338,9 @@ macro_rules! define_selmaho {
     ($( $variant:ident => $name:literal ),+ $(,)?) => {
         #[invariant(true)]
         #[repr(u8)]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
         pub enum Selmaho {
-            $( $variant, )+
+            $( #[serde(rename = $name)] $variant, )+
         }
 
         impl Selmaho {

@@ -56,7 +56,6 @@ fn take_pack_wait_counts() -> (u32, u32) {
 /// `Stopped` means the stop flag is true.
 /// `Broken` carries the socket error text.
 /// That text is not empty.
-#[invariant(true)]
 #[invariant(::Line(text) => !text.is_empty())]
 #[invariant(::Broken(message) => !message.is_empty())]
 enum PackRead {
@@ -71,7 +70,6 @@ enum PackRead {
 /// `Stopped` means the stop flag is true.
 /// `Broken` carries the socket error text.
 /// That text is not empty.
-#[invariant(true)]
 #[invariant(::Broken(message) => !message.is_empty())]
 enum PackWrite {
     Done,
@@ -1345,7 +1343,6 @@ fn pack_test_euid_is_root() -> bool {
 /// `Retry` is an interrupt, a timeout, or a would-block result.
 /// `Failed` carries any other socket error.
 /// That text is not empty.
-#[invariant(true)]
 #[invariant(::Bytes(count) => *count > 0)]
 #[invariant(::Failed(message) => !message.is_empty())]
 enum PackReceiveStep {

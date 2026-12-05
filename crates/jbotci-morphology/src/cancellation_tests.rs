@@ -82,7 +82,7 @@ fn a_late_trip_stops_one_lexical_word_after_recognition() {
     assert_exit_check(
         |token| {
             let options = MorphologyOptions::default().with_cancellation(token);
-            super::lex_single_word("klama", &options)
+            super::lex_single_word_shape("klama", &options)
         },
         MorphologyError::is_interrupted,
     );

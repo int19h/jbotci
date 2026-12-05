@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 
 use super::*;
+use crate::visitor::visit_inline_run_without_phrase_spans;
 
 /// Appends `text` as inert content in the dialect.
 #[requires(true)]
@@ -351,7 +352,7 @@ pub(crate) fn render_inlines_markdown(
     scope: &jbotci_budget::TextScope,
 ) -> String {
     let mut output = scope.buffer();
-    for inline in inlines {
+    visit_inline_run_without_phrase_spans(inlines, |inline| {
         match inline {
             CllInline::Text(text) => push_text(&mut output, text, dialect),
             CllInline::Emphasis { inlines, .. } => {
@@ -447,7 +448,7 @@ pub(crate) fn render_inlines_markdown(
             },
             CllInline::Anchor { .. } => {}
         }
-    }
+    });
     output.into_piece()
 }
 
@@ -1383,6 +1384,34 @@ pub(crate) fn render_block_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn discord_markdown_keeps_role_marked_phrases_plain() {
+        let scope = jbotci_budget::TextScope::new(
+            jbotci_budget::ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        );
+        let inlines = [
+            CllInline::Text("an apostrophe, ".to_owned()),
+            CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase {
+                    role: CllPhraseRole::Ipa,
+                },
+                language: None,
+                inlines: vec![CllInline::Text("[h]".to_owned())],
+            },
+            CllInline::Text(".".to_owned()),
+        ];
+        assert_eq!(
+            render_inlines_markdown(&inlines, CllMarkdownDialect::Discord, &scope),
+            render_inlines_markdown(
+                &[CllInline::Text("an apostrophe, [h].".to_owned())],
+                CllMarkdownDialect::Discord,
+                &scope,
+            ),
+        );
+    }
 
     #[requires(true)]
     #[ensures(true)]

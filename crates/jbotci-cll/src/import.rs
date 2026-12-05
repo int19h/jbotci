@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use bzip2::read::BzDecoder;
 use jbotci_morphology::{normalize_latin_apostrophe, normalize_lojban_input_text};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Error as XmlError, Node, TextPos};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -13,6 +14,7 @@ use crate::cmavo_table::{
     bracketed_dictionary_word, cmavo_or_gismu_cell_inlines, cmavo_valsi_part_inline,
     lujvo_cell_inlines, lujvo_word_inline, marked_unlinked_cell_inlines, marked_valsi_span,
 };
+use crate::visitor::walk_through_phrase_spans;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_cll.rs"));
 
@@ -129,9 +131,8 @@ pub fn load_embedded_cll_site() -> Result<CllSite, CllError> {
 
     for (source_path, division, compressed) in EMBEDDED_CLL_CHAPTERS {
         let xml = decode_chapter_xml(compressed)?;
-        let xml = sanitize_xml_entities(&xml);
-        let document = Document::parse(&xml)
-            .map_err(|error| CllError::Parse(format!("{source_path}: {error}")))?;
+        let sanitized = sanitize_xml_entities(&xml);
+        let document = parse_chapter_document(&xml, &sanitized, source_path)?;
         let root = document.root_element();
         for node in root.descendants().filter(|node| node.has_tag_name("para")) {
             if attr_value(node, "role")
@@ -201,15 +202,113 @@ pub(crate) fn decode_chapter_xml(compressed: &[u8]) -> Result<String, CllError> 
     String::from_utf8(bytes).map_err(|error| CllError::Load(error.to_string()))
 }
 
+// roxmltree does not load a DTD for the named entities in these chapters.
+const CLL_XML_ENTITIES: [(&str, &str); 3] = [
+    ("&ndash;", "\u{2013}"),
+    ("&hellip;", "\u{2026}"),
+    ("&InvisibleTimes;", "\u{2062}"),
+];
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn sanitize_xml_entities(xml: &str) -> String {
-    // These named XML entities appear in the vendored CLL sources but are not
-    // predefined XML entities, and roxmltree deliberately does not load an
-    // external DTD to resolve them for us.
-    xml.replace("&ndash;", "\u{2013}")
-        .replace("&hellip;", "\u{2026}")
-        .replace("&InvisibleTimes;", "\u{2062}")
+    let [(entity, replacement), remaining @ ..] = CLL_XML_ENTITIES;
+    remaining.into_iter().fold(
+        xml.replace(entity, replacement),
+        |text, (entity, replacement)| text.replace(entity, replacement),
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.row == position.row && ret.col >= position.col)]
+fn original_xml_position(xml: &str, position: TextPos) -> TextPos {
+    let Some(mut line) = xml.split('\n').nth(position.row.saturating_sub(1) as usize) else {
+        return position;
+    };
+    // Each entity replacement occupies one column in the parsed text.
+    let mut column = position.col;
+    for _ in 1..position.col {
+        if let Some((entity, rest)) = CLL_XML_ENTITIES
+            .iter()
+            .find_map(|(entity, _)| line.strip_prefix(entity).map(|rest| (entity, rest)))
+        {
+            column += entity.len() as u32 - 1;
+            line = rest;
+        } else if let Some(character) = line.chars().next() {
+            line = &line[character.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    TextPos::new(position.row, column)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn original_xml_error(mut error: XmlError, xml: &str) -> XmlError {
+    match &mut error {
+        XmlError::InvalidXmlPrefixUri(pos)
+        | XmlError::UnexpectedXmlUri(pos)
+        | XmlError::UnexpectedXmlnsUri(pos)
+        | XmlError::InvalidElementNamePrefix(pos)
+        | XmlError::DuplicatedNamespace(_, pos)
+        | XmlError::UnknownNamespace(_, pos)
+        | XmlError::UnexpectedCloseTag(_, _, pos)
+        | XmlError::UnexpectedEntityCloseTag(pos)
+        | XmlError::UnknownEntityReference(_, pos)
+        | XmlError::MalformedEntityReference(pos)
+        | XmlError::EntityReferenceLoop(pos)
+        | XmlError::InvalidAttributeValue(pos)
+        | XmlError::DuplicatedAttribute(_, pos)
+        | XmlError::UnexpectedDeclaration(pos)
+        | XmlError::InvalidName(pos)
+        | XmlError::NonXmlChar(_, pos)
+        | XmlError::InvalidChar(_, _, pos)
+        | XmlError::InvalidChar2(_, _, pos)
+        | XmlError::InvalidString(_, pos)
+        | XmlError::InvalidExternalID(pos)
+        | XmlError::EntityResolver(pos, _)
+        | XmlError::InvalidComment(pos)
+        | XmlError::InvalidCharacterData(pos)
+        | XmlError::UnknownToken(pos) => *pos = original_xml_position(xml, *pos),
+        XmlError::NoRootNode
+        | XmlError::UnclosedRootNode
+        | XmlError::DtdDetected
+        | XmlError::NodesLimitReached
+        | XmlError::AttributesLimitReached
+        | XmlError::NamespacesLimitReached
+        | XmlError::UnexpectedEndOfStream => {}
+    }
+    error
+}
+
+#[requires(!source_path.is_empty())]
+#[bityzba::expensive_requires(sanitized == sanitize_xml_entities(xml))]
+#[ensures(true)]
+fn parse_chapter_document<'a>(
+    xml: &str,
+    sanitized: &'a str,
+    source_path: &str,
+) -> Result<Document<'a>, CllError> {
+    let document = Document::parse(sanitized).map_err(|error| {
+        CllError::Parse(format!("{source_path}: {}", original_xml_error(error, xml)))
+    })?;
+    for node in document
+        .root_element()
+        .descendants()
+        .filter(|node| node.has_tag_name("foreignphrase") || node.has_tag_name("phrase"))
+    {
+        if let Some(value) = node.attribute("role")
+            && CllPhraseRole::parse(value).is_none()
+        {
+            let pos = original_xml_position(xml, document.text_pos_at(node.range().start));
+            return Err(CllError::Parse(format!(
+                "{source_path}:{pos}: unknown role {value:?} on <{}>",
+                node.tag_name().name()
+            )));
+        }
+    }
+    Ok(document)
 }
 
 #[requires(root.is_element())]
@@ -1849,11 +1948,29 @@ fn parse_inline_nodes(nodes: &[Node<'_, '_>]) -> Vec<CllInline> {
                         inlines.push(CllInline::CiteTitle { inlines: nested });
                     }
                 }
-                "foreignphrase" => {
-                    let nested = trim_inline_runs(parse_inlines(*child));
+                "foreignphrase" | "phrase"
+                    if child.has_tag_name("foreignphrase") || child.attribute("role").is_some() =>
+                {
+                    let role = child.attribute("role").map(|value| {
+                        CllPhraseRole::parse(value)
+                            .expect("phrase roles are validated before chapter import")
+                    });
+                    let (kind, nested) = if child.has_tag_name("foreignphrase") {
+                        (
+                            CllLanguageSpanKind::ForeignPhrase { role },
+                            trim_inline_runs(parse_inlines(*child)),
+                        )
+                    } else {
+                        (
+                            CllLanguageSpanKind::Phrase {
+                                role: role.expect("a marked phrase has a role"),
+                            },
+                            parse_inlines(*child),
+                        )
+                    };
                     if !nested.is_empty() {
                         inlines.push(CllInline::LanguageSpan {
-                            kind: CllLanguageSpanKind::ForeignPhrase,
+                            kind,
                             language: attr_string(*child, "lang"),
                             inlines: nested,
                         });
@@ -2124,17 +2241,55 @@ fn attr_usize(node: Node<'_, '_>, name: &str) -> Option<usize> {
 
 #[requires(true)]
 #[ensures(true)]
-fn trim_inline_runs(inlines: Vec<CllInline>) -> Vec<CllInline> {
-    let start = inlines
-        .iter()
-        .position(|inline| !inline_is_whitespace(inline))
-        .unwrap_or(inlines.len());
-    let end = inlines
-        .iter()
-        .rposition(|inline| !inline_is_whitespace(inline))
-        .map(|index| index + 1)
-        .unwrap_or(start);
-    inlines[start..end].to_vec()
+fn trim_inline_runs(mut inlines: Vec<CllInline>) -> Vec<CllInline> {
+    let mut count = 0;
+    let mut first = None;
+    let mut last = None;
+    walk_through_phrase_spans(&inlines, &mut |inline| {
+        if !inline_is_whitespace(inline) {
+            let boundary = (count, matches!(inline, CllInline::Text(_)));
+            first.get_or_insert(boundary);
+            last = Some(boundary);
+        }
+        count += 1;
+    });
+    let (Some((first, first_is_text)), Some((last, last_is_text))) = (first, last) else {
+        return Vec::new();
+    };
+
+    // An ordinary phrase used to merge with adjoining text. Trim around that
+    // same text run so a role span does not consume its neighbor's spaces.
+    let start = if first_is_text { 0 } else { first };
+    let end = if last_is_text { count } else { last + 1 };
+    if start != 0 || end != count {
+        let mut cursor = 0;
+        retain_inline_leaf_range(&mut inlines, &mut cursor, &(start..end));
+    }
+    inlines
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn retain_inline_leaf_range(
+    inlines: &mut Vec<CllInline>,
+    cursor: &mut usize,
+    range: &Range<usize>,
+) {
+    inlines.retain_mut(|inline| {
+        if let CllInline::LanguageSpan {
+            kind: CllLanguageSpanKind::Phrase { .. },
+            inlines,
+            ..
+        } = inline
+        {
+            retain_inline_leaf_range(inlines, cursor, range);
+            !inlines.is_empty()
+        } else {
+            let index = *cursor;
+            *cursor += 1;
+            range.contains(&index)
+        }
+    });
 }
 
 #[requires(true)]
@@ -3431,7 +3586,6 @@ mod tests {
     // fails to parse, an empty expectation fails to match, and a blank
     // `Flattened` reason fails its own assertion. A structural invariant here
     // would restate, more weakly, what that test already enforces per entry.
-    #[invariant(true)]
     #[invariant(::Division { .. } => true)]
     #[invariant(::Block { .. } => true)]
     #[invariant(::Inline { .. } => true)]
@@ -4535,6 +4689,106 @@ mod tests {
     fn probe_inlines(xml: &str) -> Vec<CllInline> {
         let document = Document::parse(xml).unwrap_or_else(|error| panic!("{xml}: {error}"));
         parse_inlines(document.root_element())
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn docbook_phrase_roles_survive_inline_import() {
+        for tag in ["foreignphrase", "phrase"] {
+            for (name, role, lang, text) in [
+                ("IPA", CllPhraseRole::Ipa, "en", "[a]"),
+                ("X-SAMPA", CllPhraseRole::Xsampa, "en", "[a]"),
+                ("logical-vowel", CllPhraseRole::LogicalVowel, "jbo", "A"),
+                ("status-mark", CllPhraseRole::StatusMark, "en", "rule"),
+                ("zbalermorna", CllPhraseRole::Zbalermorna, "jbo", "\u{eda0}"),
+                ("hangul", CllPhraseRole::Hangul, "ko", "자모"),
+            ] {
+                let xml = format!(
+                    "<para>before <{tag} role=\"{name}\" xml:lang=\"{lang}\">{text}</{tag}> after</para>"
+                );
+                let inlines = probe_inlines(&xml);
+                assert_eq!(
+                    inlines,
+                    [
+                        CllInline::Text("before ".to_owned()),
+                        CllInline::LanguageSpan {
+                            kind: if tag == "foreignphrase" {
+                                CllLanguageSpanKind::ForeignPhrase { role: Some(role) }
+                            } else {
+                                CllLanguageSpanKind::Phrase { role }
+                            },
+                            language: Some(lang.to_owned()),
+                            inlines: vec![CllInline::Text(text.to_owned())],
+                        },
+                        CllInline::Text(" after".to_owned()),
+                    ],
+                    "{xml}"
+                );
+            }
+        }
+
+        let baseline = probe_inlines("<para>IPA [a].</para>");
+        let annotated = probe_inlines("<para>IPA <phrase role=\"IPA\">[a]</phrase>.</para>");
+        assert_eq!(inline_plain_text(&baseline), inline_plain_text(&annotated));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_phrase_roles_preserve_adjacent_text_spaces() {
+        let annotated = trim_inline_runs(probe_inlines(
+            "<td><phrase role=\"IPA\">[h]</phrase>\n</td>",
+        ));
+        assert!(matches!(
+            annotated.as_slice(),
+            [CllInline::LanguageSpan {
+                kind: CllLanguageSpanKind::Phrase { role: CllPhraseRole::Ipa }, ..
+            }, CllInline::Text(space)] if space == " "
+        ));
+
+        let semantic_boundary = trim_inline_runs(probe_inlines(
+            "<td><phrase role=\"IPA\"> <emphasis>[h]</emphasis> </phrase></td>",
+        ));
+        assert!(matches!(
+            semantic_boundary.as_slice(),
+            [CllInline::LanguageSpan { inlines, .. }]
+                if matches!(inlines.as_slice(), [CllInline::Emphasis { .. }])
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_reports_unknown_phrase_roles() {
+        for tag in ["foreignphrase", "phrase"] {
+            let xml = format!(
+                "<appendix><title>Probe &hellip;</title>\n<para>a&ndash;b <{tag} role=\"unknown\">x</{tag}></para></appendix>"
+            );
+            let sanitized = sanitize_xml_entities(&xml);
+            let error = parse_chapter_document(&xml, &sanitized, "probe.xml")
+                .expect_err("unknown role must fail the import");
+            let CllError::Parse(message) = error else {
+                panic!("expected an import error, got {error:?}");
+            };
+            assert_eq!(
+                message,
+                format!("probe.xml:2:17: unknown role \"unknown\" on <{tag}>")
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_reports_xml_errors_in_the_original_source() {
+        let xml = "<para>é&ndash;&hellip;&InvisibleTimes; &bogus;</para>";
+        let sanitized = sanitize_xml_entities(xml);
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml").unwrap_err();
+        let column = xml[..xml.find("&bogus;").unwrap()].chars().count() as u32 + 1;
+        let expected =
+            XmlError::UnknownEntityReference("bogus".to_owned(), TextPos::new(1, column));
+        assert_eq!(error, CllError::Parse(format!("probe.xml: {expected}")));
     }
 
     /// The tags a probe places `name` under. A disposition has to be probed in

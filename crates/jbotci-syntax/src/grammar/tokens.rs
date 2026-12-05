@@ -202,7 +202,6 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[invariant(::Label(_) => true)]
 #[invariant(::Selmaho(_) => true)]
 pub(super) enum ExperimentalCmavoContext {
