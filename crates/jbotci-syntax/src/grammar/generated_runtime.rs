@@ -18,9 +18,9 @@ use super::{
         empty as parser_empty,
     },
     tokens::{
-        ExperimentalCmavoContext, TANRU_UNIT_RELATION_WORD_CATEGORIES, cmavo_trace_label,
-        is_brivla_relation_word, is_cmevla_word, is_koha_argument, is_letter_word,
-        is_relation_word, token_matching, token_matching_with_experimental_context,
+        ExperimentalCmavoContext, cmavo_trace_label, is_brivla_relation_word, is_cmevla_word,
+        is_koha_argument, is_letter_word, is_relation_word, tanru_unit_relation_word_categories,
+        token_matching, token_matching_with_experimental_context,
     },
 };
 use crate::{
@@ -2762,26 +2762,25 @@ pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
-    let [selbri_word, cmevla] = TANRU_UNIT_RELATION_WORD_CATEGORIES;
+    let categories = tanru_unit_relation_word_categories();
     let brivla = token_matching(
-        selbri_word.display_name(),
-        selbri_word.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(selbri_word))],
+        categories.selbri_word.display_name(),
+        categories.selbri_word.trace_label(),
+        vec![new!(SyntaxExpectedToken::WordCategory(
+            categories.selbri_word,
+        ))],
         move |token, _state| is_brivla_relation_word(token),
     );
-    let cbm_cmevla = token_matching(
-        cmevla.display_name(),
-        cmevla.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(cmevla))],
-        move |token, _state| is_cmevla_word(token),
-    )
-    .map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
-        extra.state().warn(
-            ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord,
-            &word,
-        );
-        word
-    });
+    // `word_category` supplies the cmevla label and the cmevla predicate.
+    // The warning stays here because only this alternative is experimental.
+    let cbm_cmevla =
+        word_category(categories.cmevla).map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
+            extra.state().warn(
+                ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord,
+                &word,
+            );
+            word
+        });
     let with_cbm = brivla.clone().or(cbm_cmevla);
     // Without the CBM feature, a cmevla is not a selbri word, so its alternative is not tried
     // at all: a failed feature gate would add a "CBM feature" expectation that a reader cannot
@@ -2882,9 +2881,9 @@ mod tests {
             reset_rule_enter_returns, syntax_tokens, take_rule_enter_returns,
             tokens::spanned_tokens,
         },
-        RuleEntry, rule_enter, rule_wrapper,
+        RuleEntry, rule_enter, rule_wrapper, tanru_unit_relation_word,
     };
-    use crate::ParseOptions;
+    use crate::{ParseOptions, SyntaxWordCategory};
 
     #[test]
     #[requires(true)]
@@ -3023,5 +3022,74 @@ mod tests {
             "no construct or replay events for a construct-less rule: {:?}",
             trace.events
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tanru_unit_relation_word_records_its_own_category_label() {
+        // A swap of the two category fields makes the brivla parser record
+        // the cmevla label, or the cmevla parser record the selbri-word label.
+        // The registry stores the labels as a set, so this parse is the check.
+        let selbri_label = SyntaxWordCategory::SelbriWord.trace_label();
+        let cmevla_label = SyntaxWordCategory::Cmevla.trace_label();
+        assert_ne!(selbri_label, cmevla_label);
+
+        let brivla_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100,
+        ));
+        let brivla_label = relation_word_success_label("klama", &brivla_options);
+        assert_eq!(brivla_label, selbri_label);
+        assert_ne!(brivla_label, cmevla_label);
+
+        let dialect = jbotci_dialect::parse_dialect_definition("(+CBM)").expect("CBM dialect");
+        let cmevla_options = ParseOptions::default()
+            .with_dialect_definition(&dialect)
+            .with_trace_options(TraceOptions::enabled(
+                TraceLevel::Primitives,
+                None,
+                TracePhase::Syntax,
+                100,
+            ));
+        let recorded = relation_word_success_label(".alis.", &cmevla_options);
+        assert_eq!(recorded, cmevla_label);
+        assert_ne!(recorded, selbri_label);
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(!ret.is_empty())]
+    fn relation_word_success_label(source: &str, options: &ParseOptions) -> String {
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        assert_eq!(spanned.len(), 1, "{source} is one token");
+        let end = spanned[0].span.end;
+        let eoi = SimpleSpan::from(end..end);
+        let mut state = ParserState::new(&tokens, options);
+        let parsed = tanru_unit_relation_word()
+            .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+            .into_result();
+        assert!(parsed.is_ok(), "{source} matches a relation word");
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced parse reports events");
+        let mut labels = trace
+            .events
+            .iter()
+            .filter(|event| event.kind == TraceEventKind::TerminalSuccess)
+            .map(|event| event.label.as_str());
+        let label = labels
+            .next()
+            .expect("the matching alternative records one success")
+            .to_owned();
+        assert!(
+            labels.next().is_none(),
+            "{source} records one terminal success"
+        );
+        label
     }
 }
