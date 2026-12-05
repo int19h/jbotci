@@ -3685,12 +3685,17 @@ mod tests {
                 work.syntax_memo_stores > 0,
                 "{source} recorded no syntax memo stores"
             );
-            let untraced = parse_syntax_tree_recovered_with_source_and_options(
-                &words,
-                source,
-                &ParseOptions::default(),
-            )
-            .expect("untraced recovered parse");
+            // The comparison parse is the same recovery without a trace.
+            // It uses the same caps. A regression in that parse stops inside the walk.
+            let (untraced, _) =
+                grammar::with_parser_work_budget(Some(54), Some(129_120), Some(149_856), || {
+                    parse_syntax_tree_recovered_with_source_and_options(
+                        &words,
+                        source,
+                        &ParseOptions::default(),
+                    )
+                    .expect("untraced recovered parse")
+                });
             assert_eq!(traced.errors.len(), untraced.errors.len(), "{source}");
             assert_eq!(
                 format!("{:?}", traced.parse_tree),

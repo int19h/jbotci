@@ -2386,17 +2386,23 @@ mod tests {
 
         // Inputs that only grow once dictionary lujvo expand are refused on
         // the expanded count, not the count the user typed.
+        // Dictionary expansion refuses on the piece count, before a search.
+        // The budget is zero. A search charges one and the budget panics.
         let expanding = (0..20)
             .map(|_| JvozbaInput::Word("jbobau".to_owned()))
             .collect::<Vec<_>>();
-        assert_eq!(
+        let (error, searches) = jbotci_morphology::with_lujvo_search_budget(0, || {
             build_best_jvozba_detailed_within(
                 JvozbaMode::Cmevla,
                 dictionary,
                 &expanding,
                 bounded(),
-                &jbotci_interrupt::CancellationToken::never()
-            ),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert_eq!(searches, 0, "the piece check runs before a spelling search");
+        assert_eq!(
+            error,
             Err(JvozbaError::TooMuchWork {
                 measure: JvozbaWorkMeasure::Pieces,
                 amount: 40,

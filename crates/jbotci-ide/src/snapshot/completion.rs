@@ -1256,19 +1256,43 @@ mod tests {
             }
     }
 
+    /// Parse the snapshot, then ask for completions, each under its own budget.
+    ///
+    /// One shared budget lets the completion step spend the snapshot's leftover
+    /// room. A statement-local completion then has room to parse the whole prefix.
     #[requires(true)]
-    #[ensures(
-        work.trials <= limit.trials
-            && work.recovery_memo_stores <= limit.recovery_memo_stores
-            && work.syntax_memo_stores <= limit.syntax_memo_stores
-    )]
-    fn assert_parser_work_at_most(work: ParserWork, limit: ParserWork) {
-        assert!(
-            work.trials <= limit.trials
-                && work.recovery_memo_stores <= limit.recovery_memo_stores
-                && work.syntax_memo_stores <= limit.syntax_memo_stores,
-            "parser work {work:?} exceeds budget {limit:?}"
+    #[ensures(snapshot_trials.is_none_or(|cap| ret.1.trials <= cap))]
+    #[ensures(snapshot_recovery.is_none_or(|cap| ret.1.recovery_memo_stores <= cap))]
+    #[ensures(snapshot_syntax.is_none_or(|cap| ret.1.syntax_memo_stores <= cap))]
+    #[ensures(completion_trials.is_none_or(|cap| ret.2.trials <= cap))]
+    #[ensures(completion_recovery.is_none_or(|cap| ret.2.recovery_memo_stores <= cap))]
+    #[ensures(completion_syntax.is_none_or(|cap| ret.2.syntax_memo_stores <= cap))]
+    fn completion_under_separate_budgets(
+        text: String,
+        cursor: usize,
+        snapshot_trials: Option<u64>,
+        snapshot_recovery: Option<u64>,
+        snapshot_syntax: Option<u64>,
+        completion_trials: Option<u64>,
+        completion_recovery: Option<u64>,
+        completion_syntax: Option<u64>,
+    ) -> (CompletionResult, ParserWork, ParserWork) {
+        let (snapshot, snapshot_work) = jbotci_syntax::with_parser_work_budget(
+            snapshot_trials,
+            snapshot_recovery,
+            snapshot_syntax,
+            || DocumentSnapshot::new(text, 1),
         );
+        let (result, completion_work) = jbotci_syntax::with_parser_work_budget(
+            completion_trials,
+            completion_recovery,
+            completion_syntax,
+            || {
+                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+                snapshot.completions(cursor)
+            },
+        );
+        (result, snapshot_work, completion_work)
     }
 
     #[invariant(!name.is_empty())]
@@ -2061,38 +2085,39 @@ mod tests {
     #[ensures(true)]
     fn two_hundred_word_document_completion_stays_within_work_budget() {
         let text = "mi klama .i ".repeat(67);
-        // #1191 measured 0 trials and 0 recovery stores.
-        // A cap of 0 fails a correct parse that adds one trial.
-        // Those two counters stay uncapped.
-        // The syntax cap is installed before the parse.
-        // The charge panics inside the walk when the store count passes it.
-        let (result, work) =
-            jbotci_syntax::with_parser_work_budget(None, None, Some(176_175), || {
-                let snapshot = DocumentSnapshot::new(text.clone(), 1);
-                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-                snapshot.completions(text.chars().count())
-            });
+        let cursor = text.chars().count();
+        // The snapshot and the completion step have separate budgets.
+        // A moved counter uses the integer midpoint of the normal count and the
+        // regression count. A counter the regression leaves unchanged stays open.
+        // The snapshot records 0 trials, 0 recovery stores, and 58,231 syntax stores.
+        // Commit db0af62b1c (Ref #467) does not move that parse.
+        // The syntax ceiling is 3 times 58,231. A parse that does not reuse the
+        // syntax memo passes 174,693 stores.
+        // The completion step records 0 trials, 0 recovery stores, and 494 syntax stores.
+        // Parsing the whole preceding word list records 58,231 syntax stores.
+        // The syntax cap is the midpoint, 29,362.
+        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+            text,
+            cursor,
+            None,
+            None,
+            Some(174_693),
+            None,
+            None,
+            Some(29_362),
+        );
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 0 trials, 0 recovery stores, and 58,725 syntax stores.
-        // The syntax cap is 3 times that count, which is 176,175.
-        // The recorded trial count is 0.
-        // The recorded recovery store count is 0.
-        // Those counters stay uncapped.
-        // The item count is the size of the completion catalog.
-        // A correct dictionary change breaks an exact count.
-        // The test needs a non-empty completion.
         assert!(
-            work.syntax_memo_stores > 0,
-            "the syntax memo counter recorded no stores"
+            snapshot_work.syntax_memo_stores > 0,
+            "the snapshot syntax memo counter recorded no stores"
         );
         assert!(
-            work.syntax_memo_stores <= 176_175,
-            "syntax stores {} exceed the budget of 176175",
-            work.syntax_memo_stores
+            completion_work.syntax_memo_stores > 0,
+            "the completion syntax memo counter recorded no stores"
         );
         assert!(!items.is_empty(), "the completion returns items");
     }
@@ -2213,43 +2238,37 @@ mod tests {
         let marked = format!("{}mukti l|o nu", "mi ku .i ".repeat(14));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
-        // The caps are installed before the parse.
-        // The charge panics inside the walk when a count passes its cap.
-        let (result, work) =
-            jbotci_syntax::with_parser_work_budget(Some(30), Some(29_010), Some(93_645), || {
-                let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
-                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-                snapshot.completions(cursor)
-            });
+        // The snapshot and the completion step have separate budgets.
+        // A moved counter uses the integer midpoint of the normal count and the
+        // regression count. A counter the regression leaves unchanged stays open.
+        // The snapshot records 15 trials, 9,670 recovery stores, and 30,509 syntax stores.
+        // Forcing every syntax success into the sensitive table (#1191) records
+        // 18,663 recovery stores and 39,502 syntax stores. The trial count stays 15.
+        // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
+        // Parsing the whole preceding word list (Ref #467) records 14 trials,
+        // 18,105 recovery stores, and 19,644 syntax stores.
+        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+            marked.replacen('|', "", 1),
+            cursor,
+            None,
+            Some(14_166),
+            Some(35_005),
+            Some(7),
+            Some(9_052),
+            Some(10_175),
+        );
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 15 trials, 9,670 recovery stores, and 31,215 syntax stores.
-        // The store caps are 3 times those counts.
-        // The trial cap is 2 times the recorded count, which is 30.
-        // One extra trial fails a correct recovery that adds a trial.
-        // The item count is the size of the completion catalog.
-        // A correct dictionary change breaks an exact count.
-        // The grammar-filtered sibling already requires the `lo` candidate.
-        // This test needs that same candidate and the work bounds.
-        assert!(work.trials > 0, "the trial counter recorded no trials");
         assert!(
-            work.recovery_memo_stores > 0,
-            "the recovery memo counter recorded no stores"
+            snapshot_work.syntax_memo_stores > 0,
+            "the snapshot syntax memo counter recorded no stores"
         );
         assert!(
-            work.syntax_memo_stores > 0,
-            "the syntax memo counter recorded no stores"
-        );
-        assert_parser_work_at_most(
-            work,
-            new!(ParserWork {
-                trials: 30,
-                recovery_memo_stores: 29_010,
-                syntax_memo_stores: 93_645,
-            }),
+            completion_work.syntax_memo_stores > 0,
+            "the completion syntax memo counter recorded no stores"
         );
         assert!(items.iter().any(|item| item.label == "lo"));
     }
@@ -2262,43 +2281,40 @@ mod tests {
         let marked = format!("mi ku .i {}mukti l|o nu", "do klama .i ".repeat(250));
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
-        // The caps are installed before the parse.
-        // The charge panics inside the walk when a count passes its cap.
-        let (result, work) =
-            jbotci_syntax::with_parser_work_budget(Some(4), Some(584_853), Some(663_372), || {
-                let snapshot = DocumentSnapshot::new(marked.replacen('|', "", 1), 1);
-                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-                snapshot.completions(cursor)
-            });
+        // The snapshot and the completion step have separate budgets.
+        // A moved counter uses the integer midpoint of the normal count and the
+        // regression count. A counter the regression leaves unchanged stays open.
+        // The snapshot records 2 trials, 194,951 recovery stores, and 220,418 syntax stores.
+        // Forcing every syntax success into the sensitive table records 211,052
+        // recovery stores and 236,519 syntax stores. The trial count stays 2.
+        // That loss of cross-trial reuse is the memoized recovery from 37d17910b5 (Ref #463).
+        // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
+        // Parsing the whole preceding word list (Ref #467) records 1 trial,
+        // 388,758 recovery stores, and 435,017 syntax stores.
+        // The trial counter stays open. A cap of 0 is the only integer below 1,
+        // and that cap fails a correct parse that adds one trial.
+        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+            marked.replacen('|', "", 1),
+            cursor,
+            None,
+            Some(203_001),
+            Some(228_468),
+            None,
+            Some(194_379),
+            Some(217_861),
+        );
         assert!(
             !grammar_timed_out(&result),
             "the frozen clock leaves the product deadline open"
         );
         let items = complete_items(result);
-        // #1191 measured 2 trials, 194,951 recovery stores, and 221,124 syntax stores.
-        // The store caps are 3 times those counts.
-        // The trial cap is 2 times the recorded count, which is 4.
-        // One extra trial fails a correct recovery that adds a trial.
-        // The item count is the size of the completion catalog.
-        // A correct dictionary change breaks an exact count.
-        // The grammar-filtered sibling already requires the `lo` candidate.
-        // This test needs that same candidate and the work bounds.
-        assert!(work.trials > 0, "the trial counter recorded no trials");
         assert!(
-            work.recovery_memo_stores > 0,
-            "the recovery memo counter recorded no stores"
+            snapshot_work.syntax_memo_stores > 0,
+            "the snapshot syntax memo counter recorded no stores"
         );
         assert!(
-            work.syntax_memo_stores > 0,
-            "the syntax memo counter recorded no stores"
-        );
-        assert_parser_work_at_most(
-            work,
-            new!(ParserWork {
-                trials: 4,
-                recovery_memo_stores: 584_853,
-                syntax_memo_stores: 663_372,
-            }),
+            completion_work.syntax_memo_stores > 0,
+            "the completion syntax memo counter recorded no stores"
         );
         assert!(items.iter().any(|item| item.label == "lo"));
     }

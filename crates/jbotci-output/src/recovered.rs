@@ -3048,39 +3048,37 @@ mod tests {
             .expect("plain render of lone-CR quote")
         };
 
-        // Verify both outputs preserve every lone CR line break.
-        let small_out = render(&small_tree, &small_source);
-        let large_out = render(&large_tree, &large_source);
-        assert_eq!(
-            small_out.bytes().filter(|&byte| byte == b'\r').count(),
-            small_lines - 1
-        );
-        assert_eq!(
-            large_out.bytes().filter(|&byte| byte == b'\r').count(),
-            large_lines - 1
-        );
-
         // This count guards line-break scans in function bodies on the render path.
         // It catches a body scan that grows with the remaining text.
         // It cannot see a scan inside a contract predicate.
         // The contract-layer rule covers that case.
-        // Four times the lines is about four times the visits.
-        // The ceiling is ten times.
-        // A scan of the whole remaining text is about sixteen times.
-        // That scan trips the ceiling early.
-        // The floor is two times, so a counter that does not move fails.
+        // The small source is 225,020 bytes and the scan records 225,018 visits.
+        // The ceiling is 4 times the source length, which is linear in the input.
+        // A scan that continues after the first break records 2,812,587,519 visits.
+        // The large input is rendered once, under ten times the small visit count.
+        let small_char_limit = (small_source.len() as u64)
+            .checked_mul(4)
+            .expect("the linear ceiling overflows");
+        let _small_limit = crate::styled::set_line_break_char_limit(small_char_limit);
         let _ = crate::styled::take_line_break_char_visits();
-        let measured_small = render(&small_tree, &small_source);
-        assert_eq!(measured_small.len(), small_out.len());
+        let small_out = render(&small_tree, &small_source);
         let small_visits = crate::styled::take_line_break_char_visits();
+        assert_eq!(
+            small_out.bytes().filter(|&byte| byte == b'\r').count(),
+            small_lines - 1
+        );
         assert!(
             small_visits > 0,
             "the line-break scan recorded no characters"
         );
-        let _limit = crate::styled::set_line_break_char_limit(small_visits.saturating_mul(10));
-        let measured_large = render(&large_tree, &large_source);
-        assert_eq!(measured_large.len(), large_out.len());
+        let _large_limit =
+            crate::styled::set_line_break_char_limit(small_visits.saturating_mul(10));
+        let large_out = render(&large_tree, &large_source);
         let large_visits = crate::styled::take_line_break_char_visits();
+        assert_eq!(
+            large_out.bytes().filter(|&byte| byte == b'\r').count(),
+            large_lines - 1
+        );
         assert!(
             large_visits >= small_visits.saturating_mul(2),
             "4x lines recorded {large_visits} visits after {small_visits}"

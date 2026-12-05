@@ -9223,7 +9223,6 @@ mod tests {
             // Completion then replays the winning chain once.
             // A parse that clears the memo between sentinel trials repeats that work.
             let recover = |parse_tokens: Vec<Token>, sentinel: Option<usize>| {
-                let _ = take_parser_work();
                 let tracked = match sentinel {
                     Some(sentinel_index) => {
                         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
@@ -9250,7 +9249,7 @@ mod tests {
                     Ok(_) => panic!("the prefix fails the strict root parser"),
                     Err(failure) => failure,
                 };
-                let recovered = recover_after_strict_failure(
+                recover_after_strict_failure(
                     SyntaxParseEntry::Text,
                     parse_tokens,
                     None,
@@ -9259,11 +9258,17 @@ mod tests {
                     trace,
                     sentinel,
                     None,
-                );
-                (recovered, take_parser_work())
+                )
             };
 
-            let (diagnostics, diagnostics_work) = recover(tokens.clone(), None);
+            // This release run records 241 trials, 339,587 recovery stores, and
+            // 366,875 syntax stores. The recorded owner run has the same counts.
+            // The ceiling is 2 times the trials and 3 times each store count.
+            // A parse that does not reuse the syntax memo passes 1,100,625 syntax stores.
+            let (diagnostics, diagnostics_work) =
+                with_parser_work_budget(Some(482), Some(1_018_761), Some(1_100_625), || {
+                    recover(tokens.clone(), None)
+                });
             let data!(RecoveryParseOutcome::Recovered { .. }) = diagnostics.into_data() else {
                 panic!("diagnostics recovery did not finish");
             };
@@ -9287,7 +9292,7 @@ mod tests {
             // Those counts are above 0, so the caps are above 0.
             // The completion parse installs them before it walks.
             // The charge panics inside that walk when a count passes its cap.
-            let ((recovered, completion_work), _) = with_parser_work_budget(
+            let (recovered, completion_work) = with_parser_work_budget(
                 Some(
                     diagnostics_work
                         .trials
