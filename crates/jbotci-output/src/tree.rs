@@ -2,7 +2,6 @@
 
 use crate::budget::{BudgetedWriter, ByteLimit, OutputBudget};
 use std::io::Write;
-use std::sync::Arc;
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
@@ -860,10 +859,7 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
     fn has_custom_node_tree_value<'tree>(node: Self::Node<'tree>) -> bool {
         matches!(
             node,
-            GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(_)
-                | GeneratedSyntaxNodeRef::FragmentStatementSyntaxSingleNaFragment(_)
-                | GeneratedSyntaxNodeRef::FragmentStatementSyntaxLinkedSumtiFragment(_)
-                | GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(_)
+            GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(_)
         )
     }
 
@@ -876,35 +872,6 @@ impl SyntaxRenderModel for GeneratedSyntaxRenderModel {
         last_position: &mut Option<RenderedPosition>,
     ) -> Result<Option<TreeValue>, OutputError> {
         match node {
-            GeneratedSyntaxNodeRef::FragmentStatementSyntaxMultipleNaFragment(statement) => {
-                Ok(Some(generated_multiple_na_fragment_tree_value(
-                    statement,
-                    source,
-                    options,
-                    leaf_budget,
-                    last_position,
-                )?))
-            }
-            GeneratedSyntaxNodeRef::FragmentStatementSyntaxSingleNaFragment(statement) => {
-                Ok(Some(generated_single_na_fragment_tree_value(
-                    statement,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?))
-            }
-            GeneratedSyntaxNodeRef::FragmentStatementSyntaxLinkedSumtiFragment(statement) => {
-                Ok(Some(generated_linked_sumti_fragment_tree_value(
-                    statement,
-                    source,
-                    options,
-                    leaf_budget,
-                    syntax_index,
-                    last_position,
-                )?))
-            }
             GeneratedSyntaxNodeRef::StatementBaseSyntaxBridiStatement(statement) => {
                 Ok(Some(generated_bridi_statement_tree_value(
                     statement,
@@ -1134,186 +1101,6 @@ where
     .expect("generated syntax atom tree walk produced a root"))
 }
 
-#[requires(true)]
-#[ensures(true)]
-fn labelled_tree_collection_entry_from_values(
-    label: &'static str,
-    values: Vec<TreeValue>,
-) -> Option<TreeEntry> {
-    if values.is_empty() {
-        return None;
-    }
-    Some(TreeEntry {
-        field: Some(TreeField::ordinary(label)),
-        value: TreeValue::Collection(values),
-    })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_free_modifier_tree_values_with_index(
-    free_modifiers: &[Arc<generated_model::FreeModifierSyntax>],
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<Vec<TreeValue>, OutputError> {
-    free_modifiers
-        .iter()
-        .map(|free_modifier| {
-            required_generated_syntax_subtree_value_with_index(
-                free_modifier,
-                source,
-                options,
-                leaf_budget,
-                syntax_index,
-                last_position,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-}
-
-#[requires(matches!(
-    statement,
-    generated_model::FragmentStatementSyntax::MultipleNaFragment(_)
-))]
-#[ensures(true)]
-fn generated_multiple_na_fragment_tree_value(
-    statement: &generated_model::FragmentStatementSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let generated_model::FragmentStatementSyntax::MultipleNaFragment(statement) = statement else {
-        unreachable!("custom node dispatch guarantees MultipleNaFragment");
-    };
-    let mut entries = vec![
-        TreeEntry {
-            field: None,
-            value: generated_token_tree_value(
-                &statement.first_na,
-                source,
-                options,
-                leaf_budget,
-                last_position,
-            )?,
-        },
-        TreeEntry {
-            field: None,
-            value: generated_token_tree_value(
-                &statement.second_na,
-                source,
-                options,
-                leaf_budget,
-                last_position,
-            )?,
-        },
-    ];
-    for token in &statement.additional_na {
-        entries.push(TreeEntry {
-            field: None,
-            value: generated_token_tree_value(token, source, options, leaf_budget, last_position)?,
-        });
-    }
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "Other",
-        entries,
-    }))
-}
-
-#[requires(matches!(
-    statement,
-    generated_model::FragmentStatementSyntax::SingleNaFragment(_)
-))]
-#[ensures(true)]
-fn generated_single_na_fragment_tree_value(
-    statement: &generated_model::FragmentStatementSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let generated_model::FragmentStatementSyntax::SingleNaFragment(statement) = statement else {
-        unreachable!("custom node dispatch guarantees SingleNaFragment");
-    };
-    let statement = &statement.0;
-    let mut entries = vec![TreeEntry {
-        field: None,
-        value: generated_token_tree_value(
-            &statement.value,
-            source,
-            options,
-            leaf_budget,
-            last_position,
-        )?,
-    }];
-    if let Some(entry) = labelled_tree_collection_entry_from_values(
-        "free_modifiers",
-        generated_free_modifier_tree_values_with_index(
-            &statement.free_modifiers,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-    ) {
-        entries.push(entry);
-    }
-    Ok(TreeValue::Node(TreeNode {
-        constructor: "Other",
-        entries,
-    }))
-}
-
-#[requires(matches!(
-    statement,
-    generated_model::FragmentStatementSyntax::LinkedSumtiFragment(_)
-))]
-#[ensures(true)]
-fn generated_linked_sumti_fragment_tree_value(
-    statement: &generated_model::FragmentStatementSyntax,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    syntax_index: Option<&GeneratedSyntaxIndex<'_>>,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    let generated_model::FragmentStatementSyntax::LinkedSumtiFragment(statement) = statement else {
-        unreachable!("custom node dispatch guarantees LinkedSumtiFragment");
-    };
-    Ok(rename_tree_constructor(
-        required_generated_syntax_subtree_value_with_index(
-            &statement.0,
-            source,
-            options,
-            leaf_budget,
-            syntax_index,
-            last_position,
-        )?,
-        "Linkargs",
-        "LinkedSumti",
-    ))
-}
-
-#[requires(!from.is_empty() && !to.is_empty())]
-#[ensures(true)]
-fn rename_tree_constructor(value: TreeValue, from: &'static str, to: &'static str) -> TreeValue {
-    match value {
-        TreeValue::Node(mut node) if node.constructor == from => {
-            node.constructor = to;
-            TreeValue::Node(node)
-        }
-        TreeValue::Syntax { syntax_ids, value } => {
-            syntax_value(syntax_ids, rename_tree_constructor(*value, from, to))
-        }
-        value => value,
-    }
-}
-
 #[requires(matches!(
     statement,
     generated_model::StatementBaseSyntax::BridiStatement(_)
@@ -1348,21 +1135,6 @@ fn token_end_position(token: &Token) -> Option<RenderedPosition> {
         .into_iter()
         .last()
         .map(span_end_position)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn generated_token_tree_value(
-    token: &Token,
-    source: &str,
-    options: TreeRenderOptions,
-    leaf_budget: &crate::budget::OutputBudget,
-    last_position: &mut Option<RenderedPosition>,
-) -> Result<TreeValue, OutputError> {
-    if let Some(position) = token_end_position(token) {
-        *last_position = Some(position);
-    }
-    with_indicators_tree_value(token.as_indicators(), source, options, leaf_budget)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1648,7 +1420,7 @@ where
             return;
         }
         if self.recovery_errors.is_some() {
-            sort_tree_entries_by_source(&mut entries);
+            sort_spanned_tree_items_by_source(&mut entries, |entry| &entry.value);
         }
         let value = match M::custom_node_tree_value(
             node_ref,
@@ -1699,8 +1471,8 @@ where
             panic!("syntax tree walker exited a field without entering it");
         };
         if self.recovery_errors.is_some() {
-            sort_tree_values_by_source(&mut values);
-            sort_tree_entries_by_source(&mut nested_entries);
+            sort_spanned_tree_items_by_source(&mut values, |value| value);
+            sort_spanned_tree_items_by_source(&mut nested_entries, |entry| &entry.value);
         }
         if values.is_empty() && nested_entries.is_empty() {
             return;
@@ -1730,7 +1502,7 @@ where
             panic!("syntax tree walker exited a collection without entering it");
         };
         if self.recovery_errors.is_some() {
-            sort_tree_values_by_source(&mut items);
+            sort_spanned_tree_items_by_source(&mut items, |value| value);
         }
         if !items.is_empty() {
             self.push_value(TreeValue::Collection(items));
@@ -1750,7 +1522,7 @@ where
             panic!("syntax tree walker exited a chain without entering it");
         };
         if self.recovery_errors.is_some() {
-            sort_tree_values_by_source(&mut items);
+            sort_spanned_tree_items_by_source(&mut items, |value| value);
         }
         let items = flatten_chain_tree_items::<M>(items);
         if !items.is_empty() {
@@ -2546,20 +2318,23 @@ fn tree_node_span(node: &TreeNode) -> Option<(usize, usize)> {
     )
 }
 
+// Recovery items can arrive before the syntax they follow. Sort the
+// items that have source positions. Keep each spanless item in grammar order
+// by sorting the runs on either side separately.
 #[requires(true)]
-#[expensive_ensures(values.windows(2).all(|pair| value_span(&pair[0]).map(|span| span.0).unwrap_or(usize::MAX) <= value_span(&pair[1]).map(|span| span.0).unwrap_or(usize::MAX)))]
-fn sort_tree_values_by_source(values: &mut [TreeValue]) {
-    values.sort_by_key(|value| value_span(value).map(|span| span.0).unwrap_or(usize::MAX));
-}
-
-#[requires(true)]
-#[expensive_ensures(entries.windows(2).all(|pair| value_span(&pair[0].value).map(|span| span.0).unwrap_or(usize::MAX) <= value_span(&pair[1].value).map(|span| span.0).unwrap_or(usize::MAX)))]
-fn sort_tree_entries_by_source(entries: &mut [TreeEntry]) {
-    entries.sort_by_key(|entry| {
-        value_span(&entry.value)
-            .map(|span| span.0)
-            .unwrap_or(usize::MAX)
-    });
+#[expensive_ensures(items.windows(2).all(|pair| {
+    match (value_span(value(&pair[0])), value_span(value(&pair[1]))) {
+        (Some(left), Some(right)) => left.0 <= right.0,
+        _ => true,
+    }
+}))]
+fn sort_spanned_tree_items_by_source<T>(items: &mut [T], value: impl Fn(&T) -> &TreeValue) {
+    if items.len() < 2 {
+        return;
+    }
+    for run in items.split_mut(|item| value_span(value(item)).is_none()) {
+        run.sort_by_key(|item| value_span(value(item)).map(|span| span.0));
+    }
 }
 
 #[requires(true)]
@@ -3691,7 +3466,7 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn custom_projections_preserve_elided_terminator_spans_and_multiple_na_exact_fit() {
+    fn elided_terminator_spans_and_multiple_na_render_with_exact_byte_limit() {
         let options = TreeRenderOptions {
             show_elided: true,
             show_spans: true,
@@ -3702,7 +3477,7 @@ mod tests {
             ("tu'e mi klama", "tuhu: Cmavo @[13‥13) \"tu'u\""),
             ("tu'e", "tuhu: Cmavo @[4‥4) \"tu'u\""),
             ("be zoi gy. hi .gy", "beho: Cmavo @[17‥17) \"be'o\""),
-            ("na na", "Other @[0‥5)"),
+            ("na na", "MultipleNaFragment @[0‥5)"),
         ];
         for (source, expected_fragment) in cases {
             run_on_normal_stack(move || {

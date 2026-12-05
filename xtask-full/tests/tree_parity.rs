@@ -2,63 +2,26 @@
 
 use std::path::Path;
 
-use bityzba::{invariant, requires};
+use bityzba::{new, requires};
 use jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id;
-use jbotci_output::{
-    TreeRenderOptions,
-    fixture_test_support::{TreeRenderPair, fixture_tree_renderings},
-};
+use jbotci_output::{TreeRenderOptions, fixture_test_support::fixture_syntax_renderings};
 use jbotci_source::SourceId;
-use jbotci_syntax::{ParseOptions, parse_syntax_tree_with_source_and_options};
+use jbotci_syntax::{
+    ParseOptions, RecoveredSyntaxParse, generated_model, parse_syntax_tree_with_source_and_options,
+};
 use xtask_common::fixtures::{fixture_morphology_options, fixture_paths, load_fixture_path};
 
 #[test]
-#[ignore = "compares both renderers across the full fixture corpus"]
+#[ignore = "release corpus gate, run explicitly in CI"]
 #[requires(true)]
 #[ensures(true)]
-fn strict_and_recovered_tree_renderers_agree_on_valid_fixtures() {
-    let counts = compare_fixture_trees();
-    assert!(counts.all_compared > 0, "expected a valid fixture");
-    assert_eq!(counts.all_mismatches, 0);
-}
-
-#[test]
-#[ignore = "compares leading I markers across the full fixture corpus"]
-#[requires(true)]
-#[ensures(true)]
-fn strict_and_recovered_leading_i_renderers_agree_on_valid_fixtures() {
-    let counts = compare_fixture_trees();
-    assert!(
-        counts.leading_i_compared > 0,
-        "expected a valid leading I fixture"
-    );
-    assert_eq!(counts.leading_i_mismatches, 0);
-}
-
-#[invariant(all_mismatches <= all_compared
-    && leading_i_mismatches <= leading_i_compared
-    && *leading_i_deferred <= leading_i_compared - leading_i_mismatches
-    && leading_i_compared <= all_compared)]
-#[derive(Default)]
-struct FixtureTreeParityCounts {
-    all_compared: usize,
-    all_mismatches: usize,
-    leading_i_compared: usize,
-    leading_i_mismatches: usize,
-    leading_i_deferred: usize,
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compare_fixture_trees() -> FixtureTreeParityCounts {
+fn strict_and_recovered_renderers_agree_on_valid_fixtures() {
     run_on_normal_stack(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
         let paths = fixture_paths(root).expect("fixture paths");
-        let options = TreeRenderOptions {
-            show_spans: true,
-            ..TreeRenderOptions::default()
-        };
-        let mut counts = FixtureTreeParityCounts::default().into_data();
+        let mut compared = 0;
+        let mut tree_mismatches = 0;
+        let mut json_mismatches = 0;
         let mut morphology_failures = 0;
         let mut syntax_failures = 0;
         for path in paths {
@@ -82,48 +45,60 @@ fn compare_fixture_trees() -> FixtureTreeParityCounts {
                 syntax_failures += 1;
                 continue;
             };
-            let renderings =
-                fixture_tree_renderings(parsed, source, options).expect("fixture tree renderings");
-            counts.all_compared += 1;
-            if tree_render_differs(test_case.id.as_str(), &path, &renderings.full, "full") {
-                counts.all_mismatches += 1;
-            }
-
-            if let Some(markers) = &renderings.leading_i {
-                counts.leading_i_compared += 1;
-                if tree_render_differs(test_case.id.as_str(), &path, markers, "leading-i") {
-                    if renderings.empty_description_order_only {
-                        counts.leading_i_deferred += 1;
-                        eprintln!("Deferred to #1219: {}", test_case.id);
+            // The recovery parser uses this conversion for strictly valid input.
+            let recovered = new!(RecoveredSyntaxParse {
+                parse_tree: Box::new(generated_model::recovered::TextSyntax::from_valid(
+                    parsed.parse_tree.as_ref().clone(),
+                )),
+                errors: Vec::new(),
+                warnings: parsed.warnings.clone(),
+            });
+            compared += 1;
+            for show_elided in [false, true] {
+                let options = TreeRenderOptions {
+                    show_spans: true,
+                    show_elided,
+                    ..TreeRenderOptions::default()
+                };
+                let renderings =
+                    fixture_syntax_renderings(&parsed.parse_tree, &recovered, source, options)
+                        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                tree_mismatches += usize::from(report_mismatch(
+                    if show_elided {
+                        "tree with elision"
                     } else {
-                        counts.leading_i_mismatches += 1;
-                    }
-                }
+                        "tree"
+                    },
+                    &path,
+                    &renderings.strict_tree,
+                    &renderings.recovered_tree,
+                ));
+                json_mismatches += usize::from(report_mismatch(
+                    if show_elided {
+                        "JSON with elision"
+                    } else {
+                        "JSON"
+                    },
+                    &path,
+                    &renderings.strict_json,
+                    &renderings.recovered_json,
+                ));
             }
         }
         println!(
-            "Full tree: {} valid fixtures, {} mismatches, \
-             {morphology_failures} morphology failures, {syntax_failures} syntax failures",
-            counts.all_compared, counts.all_mismatches,
+            "{compared} valid fixtures (with and without elided terminators), \
+             {tree_mismatches} tree mismatches, {json_mismatches} JSON mismatches, \
+             {morphology_failures} morphology failures, \
+             {syntax_failures} syntax failures",
         );
-        println!(
-            "Leading I: {} valid fixtures, {} mismatches, {} deferred to #1219",
-            counts.leading_i_compared, counts.leading_i_mismatches, counts.leading_i_deferred,
-        );
-        FixtureTreeParityCounts::from_data(counts)
-    })
+        assert!(compared > 0, "expected a valid fixture");
+        assert_eq!((tree_mismatches, json_mismatches), (0, 0));
+    });
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn tree_render_differs(
-    id: &str,
-    path: &std::path::Path,
-    renderings: &TreeRenderPair,
-    scope: &str,
-) -> bool {
-    let strict = &renderings.strict;
-    let recovered = &renderings.recovered;
+#[ensures(ret == (strict != recovered))]
+fn report_mismatch(format: &str, path: &Path, strict: &str, recovered: &str) -> bool {
     if strict == recovered {
         return false;
     }
@@ -134,7 +109,7 @@ fn tree_render_differs(
         let recovered_line = recovered_lines.next();
         if strict_line != recovered_line {
             eprintln!(
-                "{scope}\t{id}\t{}\tline {line}\tstrict={strict_line:?}\trecovered={recovered_line:?}",
+                "{format}\t{}\tline {line}\tstrict={strict_line:?}\trecovered={recovered_line:?}",
                 path.display(),
             );
             break;

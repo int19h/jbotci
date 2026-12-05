@@ -1790,6 +1790,44 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovered_empty_quote_body_precedes_terminator_and_error() {
+        let source = "to toi toi";
+        let recovered = parse_recovered_syntax(source);
+        assert_eq!(recovered.errors.len(), 1);
+
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let text = tree.find("text: Text {}").expect("empty quote body");
+        let toi = tree.find("Cmavo @[3‥6)").expect("terminator");
+        let error = tree.find("Error @[7‥10)").expect("extra toi");
+        assert!(text < toi && toi < error, "{tree}");
+
+        let json = compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            JsonRenderOptions::default(),
+        )
+        .expect("JSON");
+        let text = json.find("\"text\":").expect("empty quote body");
+        let toi = json.find("\"toi\":").expect("terminator");
+        assert!(text < toi, "{json}");
+
+        let json: Value = serde_json::from_str(&json).expect("JSON value");
+        let quote = &json[0]["ParentheticalText"];
+        assert_eq!(quote["text"]["Text"], serde_json::json!({}));
+        assert_eq!(quote["toi"][1]["Error"]["span"], serde_json::json!([7, 10]));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_two_errors_link_json_to_diagnostics_in_source_order() {
         let source = "mi ku i do ku i mi klama";
         let recovered = parse_recovered_syntax(source);

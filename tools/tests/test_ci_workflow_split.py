@@ -230,6 +230,10 @@ class CiWorkflowSplitTests(unittest.TestCase):
             self.test_workflow,
         )
         self.assertIn(
+            "cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture",
+            self.test_workflow,
+        )
+        self.assertIn(
             "cargo run -r --locked -p xtask-full -- fixture-test --profile all",
             self.test_workflow,
         )
@@ -603,7 +607,7 @@ class TracedTargetTests(unittest.TestCase):
                                 command=command,
                             ):
                                 self.assertIn("--locked", command)
-        self.assertEqual(checked, 13)
+        self.assertEqual(checked, 14)
 
 
 if __name__ == "__main__":
