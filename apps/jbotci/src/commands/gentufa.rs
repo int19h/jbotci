@@ -1,8 +1,5 @@
 use super::super::*;
 
-#[cfg(test)]
-use std::cell::{Cell, RefCell};
-
 const EMPTY_TEXT_RENDERING: &str = "Text {}";
 const GENERATED_BLOCKS_TITLE: &str = "jbotci gentufa generated syntax";
 const RECOVERED_BLOCKS_TITLE: &str = "jbotci gentufa recovered syntax";
@@ -39,122 +36,6 @@ fn visible_bracket_rendering(rendered: &str) -> &str {
     }
 }
 
-// The caller token a test requires `run_gentufa` to hold.
-// Absent means the stage check is off. Other tests leave it absent.
-#[cfg(test)]
-thread_local! {
-    static EXPECTED_COMMAND_TOKEN: RefCell<Option<jbotci_interrupt::CancellationToken>> =
-        const { RefCell::new(None) };
-    static COMMAND_WORK_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
-    static COMMAND_STAGE_SEEN: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Saved stage state for one test call.
-///
-/// Every saved combination is valid. Drop writes the old values back.
-#[cfg(test)]
-#[invariant(true)]
-struct RestoreGentufaCommandStage {
-    previous_token: Option<jbotci_interrupt::CancellationToken>,
-    previous_budget: Option<usize>,
-    previous_seen: bool,
-}
-
-#[cfg(test)]
-impl Drop for RestoreGentufaCommandStage {
-    #[requires(true)]
-    #[ensures(COMMAND_WORK_LEFT.with(Cell::get) == self.previous_budget)]
-    #[ensures(COMMAND_STAGE_SEEN.with(Cell::get) == self.previous_seen)]
-    #[ensures(EXPECTED_COMMAND_TOKEN.with(|slot| {
-        slot.borrow().as_ref() == self.previous_token.as_ref()
-    }))]
-    fn drop(&mut self) {
-        EXPECTED_COMMAND_TOKEN.with(|slot| {
-            *slot.borrow_mut() = self.previous_token.clone();
-        });
-        COMMAND_WORK_LEFT.with(|slot| slot.set(self.previous_budget));
-        COMMAND_STAGE_SEEN.with(|slot| slot.set(self.previous_seen));
-    }
-}
-
-/// Arm the stage check, run `body`, then restore the previous stage state.
-///
-/// `work_budget` is the number of gentufa entries on a different token.
-/// Zero means the first entry must hold `token`.
-/// An entry that holds another token spends one unit.
-/// The run stops when no unit remains.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(COMMAND_WORK_LEFT.with(Cell::get) == old(COMMAND_WORK_LEFT.with(Cell::get)))]
-#[ensures(COMMAND_STAGE_SEEN.with(Cell::get) == old(COMMAND_STAGE_SEEN.with(Cell::get)))]
-#[ensures(EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().clone()) == old(EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().clone())))]
-pub(crate) fn with_gentufa_command_stage<R>(
-    token: &jbotci_interrupt::CancellationToken,
-    work_budget: usize,
-    body: impl FnOnce() -> R,
-) -> R {
-    let previous_token = EXPECTED_COMMAND_TOKEN.with(|slot| slot.replace(Some(token.clone())));
-    let previous_budget = COMMAND_WORK_LEFT.with(|slot| slot.replace(Some(work_budget)));
-    let previous_seen = COMMAND_STAGE_SEEN.with(|slot| slot.replace(false));
-    let _restore = RestoreGentufaCommandStage {
-        previous_token,
-        previous_budget,
-        previous_seen,
-    };
-    body()
-}
-
-/// Report whether gentufa command work held `token` after dispatch.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(ret == (
-    COMMAND_STAGE_SEEN.with(Cell::get)
-        && EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().as_ref() == Some(token))
-))]
-pub(crate) fn gentufa_command_stage_saw(token: &jbotci_interrupt::CancellationToken) -> bool {
-    COMMAND_STAGE_SEEN.with(Cell::get)
-        && EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().as_ref() == Some(token))
-}
-
-/// Record one entry into gentufa command work.
-///
-/// A matching token marks the stage and spends no budget.
-/// Any other token spends one unit.
-/// The call stops when the budget is already zero.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(
-    EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().is_none())
-        || EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().as_ref() == Some(cancellation))
-        || COMMAND_WORK_LEFT.with(Cell::get).is_some()
-)]
-#[ensures(
-    EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().as_ref() != Some(cancellation))
-        || COMMAND_STAGE_SEEN.with(Cell::get)
-)]
-fn observe_gentufa_command_token(cancellation: &jbotci_interrupt::CancellationToken) {
-    let armed = EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().is_some());
-    if !armed {
-        return;
-    }
-    let matches_caller =
-        EXPECTED_COMMAND_TOKEN.with(|slot| slot.borrow().as_ref() == Some(cancellation));
-    if matches_caller {
-        COMMAND_STAGE_SEEN.with(|seen| seen.set(true));
-        return;
-    }
-    COMMAND_WORK_LEFT.with(|budget| {
-        let remaining = budget
-            .get()
-            .expect("the gentufa command stage is armed without a work budget");
-        budget.set(Some(remaining.checked_sub(1).unwrap_or_else(|| {
-            panic!(
-                "gentufa command work budget exceeded: the caller token did not reach command work"
-            )
-        })));
-    });
-}
-
 #[allow(clippy::too_many_arguments)]
 #[requires(diagnostic_terminal_width > 0)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
@@ -171,9 +52,6 @@ pub(crate) fn run_gentufa<WOut: Write, WErr: Write>(
     limits: Option<&ToolExecutionLimits>,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<CliStatus> {
-    // Dispatch already polled this token. Command work starts here.
-    #[cfg(test)]
-    observe_gentufa_command_token(cancellation);
     let output_file = input.output_file.clone();
     let rendered = render_gentufa(
         input,

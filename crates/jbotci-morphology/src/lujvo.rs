@@ -42,7 +42,10 @@ pub fn with_lujvo_search_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R,
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(match old(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get)) {
+    None => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get).is_none(),
+    Some(left) => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get) == left.checked_sub(1),
+})]
 pub(crate) fn charge_lujvo_search() {
     LUJVO_SEARCHES_LEFT.with(|budget| {
         if let Some(remaining) = budget.get() {

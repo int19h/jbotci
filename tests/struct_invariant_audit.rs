@@ -536,10 +536,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "wall-time stats are derived from non-empty iteration measurements by wall_time_stats",
     ),
     (
-        "apps/jbotci/src/commands/gentufa.rs:RestoreGentufaCommandStage",
-        "The test guard saves the prior gentufa command-stage token, work budget, and seen flag, and restores them on drop.",
-    ),
-    (
         "apps/jbotci/src/commands/setup.rs:CliSetupProgressReporter",
         "CLI setup progress reporter owns rendering state derived from the selected progress policy",
     ),

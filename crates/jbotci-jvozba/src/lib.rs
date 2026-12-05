@@ -2365,17 +2365,21 @@ mod tests {
         );
 
         // Sixty-four words are refused on the piece count, before a search.
+        // The budget is zero. A search charges one and the budget panics.
         let explosive = (0..64)
             .map(|_| JvozbaInput::Word("klama".to_owned()))
             .collect::<Vec<_>>();
-        let error = build_best_jvozba_detailed_within(
-            JvozbaMode::Lujvo,
-            dictionary,
-            &explosive,
-            bounded(),
-            &jbotci_interrupt::CancellationToken::never(),
-        )
-        .expect_err("above the limits");
+        let (error, searches) = jbotci_morphology::with_lujvo_search_budget(0, || {
+            build_best_jvozba_detailed_within(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &explosive,
+                bounded(),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert_eq!(searches, 0, "the piece check runs before a spelling search");
+        let error = error.expect_err("above the limits");
         let message = error.to_string();
         assert!(message.contains("pieces to combine"), "{message}");
         assert!(message.contains("Use fewer or shorter pieces"), "{message}");

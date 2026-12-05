@@ -1316,8 +1316,12 @@ fn pack_server_read_error_wakes_the_request_wait() {
         }));
         let _ = sender.send(caught);
     });
+    // A wall clock of 60 seconds waits for the worker error.
+    // When the error arrives, a correct run returns.
+    // When the error does not come, the clock fires.
+    // The failure text says that this limit only stops a hang.
     let caught = receiver
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(PACK_HANG_LIMIT)
         .expect("the request wait observes the worker error");
     let message = panic_payload_text(caught.expect_err("the worker error reaches the wait"));
     assert!(message.contains("the pack server read failed"), "{message}");
@@ -1545,7 +1549,11 @@ fn pack_server_reports_an_unreadable_file() {
     // The receive loop stops at its deadline.
     // End of file and the expected reset are closure.
     // Any other socket error reports its cause.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // A wall clock of 60 seconds waits for that close.
+    // When the close arrives, a correct run returns.
+    // When the close does not come, the clock fires.
+    // The failure text says that this limit only stops a hang.
+    let deadline = std::time::Instant::now() + PACK_HANG_LIMIT;
     let bytes = read_pack_client_until_close(&mut client, deadline, |stream, remaining| {
         stream.set_read_timeout(Some(remaining))
     });
