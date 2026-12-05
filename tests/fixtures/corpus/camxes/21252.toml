@@ -34,9 +34,9 @@ Text @[0‥5) {
   leading_cmevla: [
     Cmevla @[0‥1) "s",
   ],
-  ParagraphStatement @[2‥5) {
-    i: Cmavo @[2‥3) "i",
-    Cmavo @[3‥5) "ri",
-  },
+  leading_i_statements: [
+    Cmavo @[2‥3) "i",
+  ],
+  Cmavo @[3‥5) "ri",
 }"""
 json = "{\"leading_cmevla\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"s\",\"span\":[0,1]}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[2,3]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ri\",\"span\":[3,5]}}}}}}}}}}}}}]}}}}}}}"

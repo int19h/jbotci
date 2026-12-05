@@ -35,5 +35,38 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cmavo":{"phonemes":"se","span":[2,4]}}},{"PlainWord":{"Cmavo":{"phonemes":"ki'u","span":[4,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[8,10]}}},{"PlainWord":{"Cmavo":{"phonemes":"mi","span":[11,13]}}},{"PlainWord":{"Cmavo":{"phonemes":"ba","span":[14,16]}}},{"PlainWord":{"Cmavo":{"phonemes":"zi","span":[16,18]}}},{"PlainWord":{"Gismu":{"phonemes":"fónxa","span":[19,24]}}},{"PlainWord":{"Gismu":{"phonemes":"pílno","span":[25,30]}}}]"""
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[1‥30) {\n  i: Cmavo @[1‥2) \"i\",\n  connective: StandardParagraphBoConnective @[2‥10) {\n    stag: BareModalTense @[2‥8) {\n      se: Cmavo @[2‥4) \"se\",\n      bai: Cmavo @[4‥8) \"ki'u\",\n    },\n    bo: Cmavo @[8‥10) \"bo\",\n  },\n  BridiWithLeadingTerms @[11‥30) {\n    leading_terms: [\n      Cmavo @[11‥13) \"mi\",\n    ],\n    bridi_tail: TaggedSelbri @[14‥30) {\n      tense_modal: [\n        PuTimeOffsetTense @[14‥18) {\n          pu: Cmavo @[14‥16) \"ba\",\n          distance: Cmavo @[16‥18) \"zi\",\n        },\n      ],\n      inner_selbri: TanruSelbri @[19‥30) {\n        first_selbri: Gismu @[19‥24) \"fónxa\",\n        additional_selbri: [\n          Gismu @[25‥30) \"pílno\",\n        ],\n      },\n    },\n  },\n}"
+tree = """
+Text @[1‥30) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥10) {
+      i: Cmavo @[1‥2) "i",
+      connective: StandardParagraphBoConnective @[2‥10) {
+        stag: BareModalTense @[2‥8) {
+          se: Cmavo @[2‥4) "se",
+          bai: Cmavo @[4‥8) "ki'u",
+        },
+        bo: Cmavo @[8‥10) "bo",
+      },
+    },
+  ],
+  BridiWithLeadingTerms @[11‥30) {
+    leading_terms: [
+      Cmavo @[11‥13) "mi",
+    ],
+    bridi_tail: TaggedSelbri @[14‥30) {
+      tense_modal: [
+        PuTimeOffsetTense @[14‥18) {
+          pu: Cmavo @[14‥16) "ba",
+          distance: Cmavo @[16‥18) "zi",
+        },
+      ],
+      inner_selbri: TanruSelbri @[19‥30) {
+        first_selbri: Gismu @[19‥24) "fónxa",
+        additional_selbri: [
+          Gismu @[25‥30) "pílno",
+        ],
+      },
+    },
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[1,2]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"se\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[2,4]}}}},\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ki'u\",\"span\":[4,8]}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[8,10]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mi\",\"span\":[11,13]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"TaggedSelbri\":{\"tense_modal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"TimeThenSpaceCahaTense\":{\"time\":{\"TimeTenseWithOffset\":{\"offsets\":[{\"pu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ba\",\"span\":[14,16]}}}},\"distance\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"zi\",\"span\":[16,18]}}}}}]}}}}}}}},\"inner_selbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fónxa\",\"span\":[19,24]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"pílno\",\"span\":[25,30]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}}}"

@@ -52,74 +52,74 @@ Text @[0‥91) {
   leading_free_modifiers: [
     Cmavo @[0‥4) "je'e",
   ],
-  ParagraphStatement @[6‥91) {
-    i: WithIndicator @[6‥14) {
+  leading_i_statements: [
+    WithIndicator @[6‥14) {
       WithIndicator @[6‥11) {
         Cmavo @[6‥7) "i",
         indicator: Cmavo @[9‥11) "oĭ",
       },
       indicator: Cmavo @[11‥14) "saĭ",
     },
-    BridiWithLeadingTerms @[15‥91) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[15‥43) {
-          description: Cmavo @[15‥17) "le",
-          tail: DescriptionTail @[18‥43) {
-            leading_tail_elements: Cmavo @[18‥20) "mi",
-            tail: TanruSelbri @[21‥43) {
-              first_selbri: Gismu @[21‥26) "skámi",
-              additional_selbri: [
-                PlainBoTanruUnit @[27‥43) {
-                  leading_unit: Gismu @[27‥32) "krási",
-                  bo_tail: PlainBoSelbriTail @[33‥43) {
-                    bo: Cmavo @[33‥35) "bo",
-                    trailing_selbri: Lujvo @[36‥43) "samrú'e",
-                  },
+  ],
+  BridiWithLeadingTerms @[15‥91) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[15‥43) {
+        description: Cmavo @[15‥17) "le",
+        tail: DescriptionTail @[18‥43) {
+          leading_tail_elements: Cmavo @[18‥20) "mi",
+          tail: TanruSelbri @[21‥43) {
+            first_selbri: Gismu @[21‥26) "skámi",
+            additional_selbri: [
+              PlainBoTanruUnit @[27‥43) {
+                leading_unit: Gismu @[27‥32) "krási",
+                bo_tail: PlainBoSelbriTail @[33‥43) {
+                  bo: Cmavo @[33‥35) "bo",
+                  trailing_selbri: Lujvo @[36‥43) "samrú'e",
                 },
-              ],
+              },
+            ],
+          },
+        },
+      },
+    ],
+    cu: Cmavo @[44‥46) "cu",
+    bridi_tail: SelbriSimpleBridiTail @[47‥91) {
+      selbri: Gismu @[47‥52) "kríci",
+      terms: [
+        DescriptorWithGadriSumti @[53‥91) {
+          description: Cmavo @[53‥55) "le",
+          tail: DescriptionTail @[56‥91) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: AbstractionTanruUnit @[56‥91) {
+              nu: Cmavo @[56‥60) "du'u",
+              subbridi: SelbriSimpleBridiTail @[61‥91) {
+                selbri: NegatedSelbri @[61‥69) {
+                  na: Cmavo @[61‥63) "na",
+                  inner_selbri: Gismu @[64‥69) "pónse",
+                },
+                terms: [
+                  DescriptorWithGadriSumti @[70‥91) {
+                    description: Cmavo @[70‥72) "le",
+                    tail: DescriptionTail @[73‥91) {
+                      leading_tail_elements: LeadingDescriptionTailElements {},
+                      tail: RelationDescriptionTail @[73‥91) {
+                        selbri: AbstractionTanruUnit @[73‥81) {
+                          nu: Cmavo @[73‥75) "ni",
+                          subbridi: Gismu @[76‥81) "mórji",
+                        },
+                        relative_clauses: RestrictiveBridiRelativeClause @[82‥91) {
+                          poi: Cmavo @[82‥85) "poĭ",
+                          subbridi: Gismu @[86‥91) "bánzu",
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
             },
           },
         },
       ],
-      cu: Cmavo @[44‥46) "cu",
-      bridi_tail: SelbriSimpleBridiTail @[47‥91) {
-        selbri: Gismu @[47‥52) "kríci",
-        terms: [
-          DescriptorWithGadriSumti @[53‥91) {
-            description: Cmavo @[53‥55) "le",
-            tail: DescriptionTail @[56‥91) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: AbstractionTanruUnit @[56‥91) {
-                nu: Cmavo @[56‥60) "du'u",
-                subbridi: SelbriSimpleBridiTail @[61‥91) {
-                  selbri: NegatedSelbri @[61‥69) {
-                    na: Cmavo @[61‥63) "na",
-                    inner_selbri: Gismu @[64‥69) "pónse",
-                  },
-                  terms: [
-                    DescriptorWithGadriSumti @[70‥91) {
-                      description: Cmavo @[70‥72) "le",
-                      tail: DescriptionTail @[73‥91) {
-                        leading_tail_elements: LeadingDescriptionTailElements {},
-                        tail: RelationDescriptionTail @[73‥91) {
-                          selbri: AbstractionTanruUnit @[73‥81) {
-                            nu: Cmavo @[73‥75) "ni",
-                            subbridi: Gismu @[76‥81) "mórji",
-                          },
-                          relative_clauses: RestrictiveBridiRelativeClause @[82‥91) {
-                            poi: Cmavo @[82‥85) "poĭ",
-                            subbridi: Gismu @[86‥91) "bánzu",
-                          },
-                        },
-                      },
-                    },
-                  ],
-                },
-              },
-            },
-          },
-        ],
-      },
     },
   },
 }"""

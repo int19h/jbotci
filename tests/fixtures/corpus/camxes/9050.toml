@@ -38,9 +38,11 @@ Text @[1‥14) {
       indicator: Cmavo @[3‥7) "ro'a",
     },
   ],
-  WithIndicator @[9‥14) {
-    Cmavo @[9‥10) "i",
-    indicator: Cmavo @[12‥14) "ĭe",
-  },
+  leading_i_statements: [
+    WithIndicator @[9‥14) {
+      Cmavo @[9‥10) "i",
+      indicator: Cmavo @[12‥14) "ĭe",
+    },
+  ],
 }"""
 json = """{"leading_i_statements":[{"i":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i","span":[9,10]}}}},"indicator":{"Cmavo":{"phonemes":"ĭe","span":[12,14]}}}}}],"leading_indicators":[{"indicator":{"WithIndicator":{"base":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"oĭ","span":[1,3]}}}},"indicator":{"Cmavo":{"phonemes":"ro'a","span":[3,7]}}}}}]}"""

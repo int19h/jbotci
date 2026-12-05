@@ -33,5 +33,26 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"je'e","span":[0,4]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[5,6]}}},{"PlainWord":{"Cmavo":{"phonemes":"je","span":[6,8]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[8,10]}}},{"PlainWord":{"Cmavo":{"phonemes":"do","span":[11,13]}}},{"PlainWord":{"Cmavo":{"phonemes":"ma","span":[14,16]}}},{"PlainWord":{"Gismu":{"phonemes":"pénsi","span":[17,22]}}}]"""
 
 [expectations.output.gentufa]
-tree = "Text @[0‥22) {\n  leading_free_modifiers: [\n    Cmavo @[0‥4) \"je'e\",\n  ],\n  ParagraphStatement @[5‥22) {\n    i: Cmavo @[5‥6) \"i\",\n    connective: StandardParagraphBoConnective @[6‥10) {\n      connective: Cmavo @[6‥8) \"je\",\n      bo: Cmavo @[8‥10) \"bo\",\n    },\n    BridiWithLeadingTerms @[11‥22) {\n      leading_terms: [\n        Cmavo @[11‥13) \"do\",\n        Cmavo @[14‥16) \"ma\",\n      ],\n      bridi_tail: Gismu @[17‥22) \"pénsi\",\n    },\n  },\n}"
+tree = """
+Text @[0‥22) {
+  leading_free_modifiers: [
+    Cmavo @[0‥4) "je'e",
+  ],
+  leading_i_statements: [
+    LeadingIStatement @[5‥10) {
+      i: Cmavo @[5‥6) "i",
+      connective: StandardParagraphBoConnective @[6‥10) {
+        connective: Cmavo @[6‥8) "je",
+        bo: Cmavo @[8‥10) "bo",
+      },
+    },
+  ],
+  BridiWithLeadingTerms @[11‥22) {
+    leading_terms: [
+      Cmavo @[11‥13) "do",
+      Cmavo @[14‥16) "ma",
+    ],
+    bridi_tail: Gismu @[17‥22) "pénsi",
+  },
+}"""
 json = "{\"leading_free_modifiers\":[{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je'e\",\"span\":[0,4]}}}}}}}}],\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[5,6]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"connective\":{\"ParagraphJekConnective\":{\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"je\",\"span\":[6,8]}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[8,10]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[11,13]}}}}}}}}}}}}},{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ma\",\"span\":[14,16]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"pénsi\",\"span\":[17,22]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

@@ -17,8 +17,10 @@ raw = '{"frames":[{"index":0,"node":{"offset":56,"length":5},"kind":"tanru-unit"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥399) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥399) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   TextQuote @[3‥399) {
     lu: Cmavo @[3‥5) "lu",
     free_modifiers: [
@@ -44,11 +46,13 @@ ParagraphStatement @[1‥399) {
         },
       },
     ],
-    text: ParagraphStatement @[45‥394) {
-      i: WithIndicator @[45‥49) {
-        Cmavo @[45‥46) "i",
-        indicator: Cmavo @[47‥49) "xu",
-      },
+    text: Text @[45‥394) {
+      leading_i_statements: [
+        WithIndicator @[45‥49) {
+          Cmavo @[45‥46) "i",
+          indicator: Cmavo @[47‥49) "xu",
+        },
+      ],
       ParagraphStatementSequence @[50‥394) {
         BridiWithLeadingTerms @[50‥61) {
           leading_terms: [

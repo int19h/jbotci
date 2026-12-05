@@ -37,21 +37,21 @@ Text @[0‥22) {
   leading_indicators: [
     Cmavo @[0‥4) "ki'a",
   ],
-  ParagraphStatement @[6‥22) {
-    i: Cmavo @[6‥7) "i",
-    BridiWithLeadingTerms @[8‥22) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[8‥16) {
-          description: Cmavo @[8‥10) "la",
-          tail: DescriptionTail @[11‥16) {
-            leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: Gismu @[11‥16) "pórpi",
-          },
+  leading_i_statements: [
+    Cmavo @[6‥7) "i",
+  ],
+  BridiWithLeadingTerms @[8‥22) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[8‥16) {
+        description: Cmavo @[8‥10) "la",
+        tail: DescriptionTail @[11‥16) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: Gismu @[11‥16) "pórpi",
         },
-      ],
-      cu: Cmavo @[17‥19) "cu",
-      bridi_tail: Cmavo @[20‥22) "mo",
-    },
+      },
+    ],
+    cu: Cmavo @[17‥19) "cu",
+    bridi_tail: Cmavo @[20‥22) "mo",
   },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[8,10]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"pórpi\",\"span\":[11,16]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[17,19]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"GohaWordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"mo\",\"span\":[20,22]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[6,7]}}}}}],\"leading_indicators\":[{\"indicator\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ki'a\",\"span\":[0,4]}}}}}]}"

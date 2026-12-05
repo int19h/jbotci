@@ -41,28 +41,32 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥72) {
-  i: Cmavo @[1‥2) "i",
-  free_modifiers: [
-    SeiFreeModifier @[3‥41) {
-      sei: Cmavo @[3‥6) "seĭ",
-      terms: [
-        NameSumti @[7‥13) {
-          la: Cmavo @[7‥9) "la",
-          names: [
-            Cmevla @[10‥13) "pam",
-          ],
-        },
-      ],
-      selbri: Gismu @[15‥20) "cúsku",
-      sehu: Cmavo @[21‥25) "se'u",
+Text @[1‥72) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥41) {
+      i: Cmavo @[1‥2) "i",
       free_modifiers: [
-        VocativeFreeModifier @[26‥41) {
-          vocative_markers: Cmavo @[26‥30) "pe'u",
-          sumti: [
-            WithIndicator @[32‥41) {
-              Cmevla @[32‥36) "alis",
-              indicator: Cmavo @[39‥41) "xu",
+        SeiFreeModifier @[3‥41) {
+          sei: Cmavo @[3‥6) "seĭ",
+          terms: [
+            NameSumti @[7‥13) {
+              la: Cmavo @[7‥9) "la",
+              names: [
+                Cmevla @[10‥13) "pam",
+              ],
+            },
+          ],
+          selbri: Gismu @[15‥20) "cúsku",
+          sehu: Cmavo @[21‥25) "se'u",
+          free_modifiers: [
+            VocativeFreeModifier @[26‥41) {
+              vocative_markers: Cmavo @[26‥30) "pe'u",
+              sumti: [
+                WithIndicator @[32‥41) {
+                  Cmevla @[32‥36) "alis",
+                  indicator: Cmavo @[39‥41) "xu",
+                },
+              ],
             },
           ],
         },

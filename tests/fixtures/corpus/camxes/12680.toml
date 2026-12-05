@@ -40,32 +40,34 @@ Text @[1‥41) {
   leading_indicators: [
     Cmavo @[1‥3) "ĭe",
   ],
-  ParagraphStatement @[5‥41) {
-    i: Cmavo @[5‥6) "i",
-    connective: Cmavo @[6‥8) "je",
-    BridiWithLeadingTerms @[9‥41) {
-      leading_terms: [
-        TaggedSumtiTerm @[9‥24) {
-          tense_modal: [
-            Cmavo @[9‥11) "ca",
-          ],
-          sumti: DescriptorWithGadriSumti @[12‥24) {
-            description: Cmavo @[12‥14) "le",
-            tail: DescriptionTail @[15‥24) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: Lujvo @[15‥24) "prulámdeĭ",
-            },
+  leading_i_statements: [
+    LeadingIStatement @[5‥8) {
+      i: Cmavo @[5‥6) "i",
+      connective: Cmavo @[6‥8) "je",
+    },
+  ],
+  BridiWithLeadingTerms @[9‥41) {
+    leading_terms: [
+      TaggedSumtiTerm @[9‥24) {
+        tense_modal: [
+          Cmavo @[9‥11) "ca",
+        ],
+        sumti: DescriptorWithGadriSumti @[12‥24) {
+          description: Cmavo @[12‥14) "le",
+          tail: DescriptionTail @[15‥24) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: Lujvo @[15‥24) "prulámdeĭ",
           },
         },
-      ],
-      bridi_tail: TaggedSelbri @[25‥41) {
-        tense_modal: Cmavo @[25‥29) "ca'a",
-        inner_selbri: TanruSelbri @[30‥41) {
-          first_selbri: Gismu @[30‥35) "mílxe",
-          additional_selbri: [
-            Gismu @[36‥41) "gláre",
-          ],
-        },
+      },
+    ],
+    bridi_tail: TaggedSelbri @[25‥41) {
+      tense_modal: Cmavo @[25‥29) "ca'a",
+      inner_selbri: TanruSelbri @[30‥41) {
+        first_selbri: Gismu @[30‥35) "mílxe",
+        additional_selbri: [
+          Gismu @[36‥41) "gláre",
+        ],
       },
     },
   },

@@ -41,37 +41,37 @@ Text @[1‥48) {
   leading_indicators: [
     Cmavo @[1‥3) "ĭe",
   ],
-  ParagraphStatement @[5‥48) {
-    i: WithIndicator @[5‥11) {
+  leading_i_statements: [
+    WithIndicator @[5‥11) {
       Cmavo @[5‥6) "i",
       indicator: Cmavo @[7‥11) "ku'i",
     },
-    BridiWithLeadingTerms @[12‥48) {
-      leading_terms: [
-        DescriptorWithGadriSumti @[12‥27) {
-          description: Cmavo @[12‥14) "le",
-          tail: DescriptionTail @[15‥27) {
+  ],
+  BridiWithLeadingTerms @[12‥48) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[12‥27) {
+        description: Cmavo @[12‥14) "le",
+        tail: DescriptionTail @[15‥27) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: Lujvo @[15‥27) "sevyseljíbri",
+        },
+      },
+    ],
+    cu: Cmavo @[28‥30) "cu",
+    bridi_tail: SelbriSimpleBridiTail @[31‥48) {
+      selbri: Gismu @[31‥36) "jdíka",
+      terms: [
+        DescriptorWithGadriSumti @[37‥48) {
+          description: Cmavo @[37‥39) "le",
+          tail: DescriptionTail @[40‥48) {
             leading_tail_elements: LeadingDescriptionTailElements {},
-            tail: Lujvo @[15‥27) "sevyseljíbri",
+            tail: AbstractionTanruUnit @[40‥48) {
+              nu: Cmavo @[40‥42) "ni",
+              subbridi: Gismu @[43‥48) "ctéki",
+            },
           },
         },
       ],
-      cu: Cmavo @[28‥30) "cu",
-      bridi_tail: SelbriSimpleBridiTail @[31‥48) {
-        selbri: Gismu @[31‥36) "jdíka",
-        terms: [
-          DescriptorWithGadriSumti @[37‥48) {
-            description: Cmavo @[37‥39) "le",
-            tail: DescriptionTail @[40‥48) {
-              leading_tail_elements: LeadingDescriptionTailElements {},
-              tail: AbstractionTanruUnit @[40‥48) {
-                nu: Cmavo @[40‥42) "ni",
-                subbridi: Gismu @[43‥48) "ctéki",
-              },
-            },
-          },
-        ],
-      },
     },
   },
 }"""

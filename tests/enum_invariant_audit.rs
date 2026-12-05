@@ -2004,6 +2004,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic enum records rejected quote input",
     ),
     (
+        "crates/jbotci-morphology/src/lib.rs:ValsiCategory::PlainWord",
+        "Every WordKind is a valid plain-word category.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lib.rs:ValsiClassification::PlainWord",
+        "PlainWordClassification enforces its own field constraints.",
+    ),
+    (
         "crates/jbotci-morphology/src/trace.rs:MorphologyTraceLabel::WordKind",
         "Every WordKind has a trace label. The variant carries only the word kind.",
     ),

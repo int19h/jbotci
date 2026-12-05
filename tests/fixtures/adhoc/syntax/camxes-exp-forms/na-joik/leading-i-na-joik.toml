@@ -19,12 +19,16 @@ raw = '{"frames":[{"index":0,"node":{"offset":13,"length":5},"kind":"tanru-unit"
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[1‥18) {
-  i: Cmavo @[1‥2) "i",
-  connective: NonLogical @[3‥9) {
-    na: Cmavo @[3‥5) "na",
-    Cmavo @[6‥9) "joĭ",
-  },
+Text @[1‥18) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥9) {
+      i: Cmavo @[1‥2) "i",
+      connective: NonLogical @[3‥9) {
+        na: Cmavo @[3‥5) "na",
+        Cmavo @[6‥9) "joĭ",
+      },
+    },
+  ],
   BridiWithLeadingTerms @[10‥18) {
     leading_terms: [
       Cmavo @[10‥12) "mi",

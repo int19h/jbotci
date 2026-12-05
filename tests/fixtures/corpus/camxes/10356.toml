@@ -36,34 +36,34 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 
 [expectations.output.gentufa]
 tree = """
-Paragraph @[1‥44) {
-  ParagraphStatement @[1‥13) {
-    i: Cmavo @[1‥2) "i",
-    free_modifiers: [
-      VocativeFreeModifier @[3‥13) {
-        vocative_markers: Cmavo @[3‥6) "coĭ",
-        sumti: [
-          Cmevla @[7‥13) "slobin",
-        ],
-      },
-    ],
-  },
-  ParagraphStatement @[16‥44) {
-    i: Cmavo @[16‥17) "i",
-    BridiWithLeadingTerms @[18‥44) {
-      leading_terms: [
-        Cmavo @[18‥20) "ko",
-      ],
-      bridi_tail: AfterthoughtBridiTail @[21‥44) {
-        SelbriSimpleBridiTail @[21‥29) {
-          selbri: Gismu @[21‥26) "kúrji",
-          terms: [
-            Cmavo @[27‥29) "ko",
+Text @[1‥44) {
+  leading_i_statements: [
+    LeadingIStatement @[1‥13) {
+      i: Cmavo @[1‥2) "i",
+      free_modifiers: [
+        VocativeFreeModifier @[3‥13) {
+          vocative_markers: Cmavo @[3‥6) "coĭ",
+          sumti: [
+            Cmevla @[7‥13) "slobin",
           ],
         },
-        Cmavo @[30‥34) "gi'e",
-        Lujvo @[35‥44) "jbedétsla",
+      ],
+    },
+    Cmavo @[16‥17) "i",
+  ],
+  BridiWithLeadingTerms @[18‥44) {
+    leading_terms: [
+      Cmavo @[18‥20) "ko",
+    ],
+    bridi_tail: AfterthoughtBridiTail @[21‥44) {
+      SelbriSimpleBridiTail @[21‥29) {
+        selbri: Gismu @[21‥26) "kúrji",
+        terms: [
+          Cmavo @[27‥29) "ko",
+        ],
       },
+      Cmavo @[30‥34) "gi'e",
+      Lujvo @[35‥44) "jbedétsla",
     },
   },
 }"""

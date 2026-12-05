@@ -32,5 +32,25 @@ tree = """
 json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[4,5]}}},{"PlainWord":{"Cmavo":{"phonemes":"se","span":[5,7]}}},{"PlainWord":{"Cmavo":{"phonemes":"ju","span":[7,9]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[9,11]}}},{"PlainWord":{"Cmavo":{"phonemes":"do","span":[12,14]}}},{"PlainWord":{"Gismu":{"phonemes":"mínji","span":[15,20]}}}]'
 
 [expectations.output.gentufa]
-tree = "ParagraphStatement @[4‥20) {\n  i: Cmavo @[4‥5) \"i\",\n  connective: StandardParagraphBoConnective @[5‥11) {\n    connective: Selbri @[5‥9) {\n      se: Cmavo @[5‥7) \"se\",\n      Cmavo @[7‥9) \"ju\",\n    },\n    bo: Cmavo @[9‥11) \"bo\",\n  },\n  BridiWithLeadingTerms @[12‥20) {\n    leading_terms: [\n      Cmavo @[12‥14) \"do\",\n    ],\n    bridi_tail: Gismu @[15‥20) \"mínji\",\n  },\n}"
+tree = """
+Text @[4‥20) {
+  leading_i_statements: [
+    LeadingIStatement @[4‥11) {
+      i: Cmavo @[4‥5) "i",
+      connective: StandardParagraphBoConnective @[5‥11) {
+        connective: Selbri @[5‥9) {
+          se: Cmavo @[5‥7) "se",
+          Cmavo @[7‥9) "ju",
+        },
+        bo: Cmavo @[9‥11) "bo",
+      },
+    },
+  ],
+  BridiWithLeadingTerms @[12‥20) {
+    leading_terms: [
+      Cmavo @[12‥14) "do",
+    ],
+    bridi_tail: Gismu @[15‥20) "mínji",
+  },
+}"""
 json = "{\"leading_i_statements\":[{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[4,5]}}}},\"connective\":{\"ParagraphBoConnective\":{\"StandardParagraphBoConnective\":{\"connective\":{\"ParagraphJekConnective\":{\"se\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[5,7]}}}},\"ja\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ju\",\"span\":[7,9]}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[9,11]}}}}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[12,14]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"mínji\",\"span\":[15,20]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

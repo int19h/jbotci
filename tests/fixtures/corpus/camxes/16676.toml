@@ -30,11 +30,13 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cm
 
 [expectations.output.gentufa]
 tree = """
-ParagraphStatement @[0‥10) {
-  i: WithIndicator @[0‥4) {
-    Cmavo @[0‥1) "i",
-    indicator: Cmavo @[2‥4) "ŭi",
-  },
+Text @[0‥10) {
+  leading_i_statements: [
+    WithIndicator @[0‥4) {
+      Cmavo @[0‥1) "i",
+      indicator: Cmavo @[2‥4) "ŭi",
+    },
+  ],
   Gismu @[5‥10) "xámgu",
 }"""
 json = "{\"leading_i_statements\":[{\"i\":{\"WithIndicator\":{\"base\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[0,1]}}}},\"indicator\":{\"Cmavo\":{\"phonemes\":\"ŭi\",\"span\":[2,4]}}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"xámgu\",\"span\":[5,10]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

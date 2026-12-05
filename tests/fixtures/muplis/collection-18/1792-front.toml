@@ -42,8 +42,10 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"DelimitedNonLoj
 [expectations.output.gentufa]
 brackets = "(.i [{zoĭ gy Mary gy} {cméne (le [mi tíxnu])}])"
 tree = """
-ParagraphStatement @[1‥36) {
-  i: Cmavo @[1‥2) "i",
+Text @[1‥36) {
+  leading_i_statements: [
+    Cmavo @[1‥2) "i",
+  ],
   BridiWithLeadingTerms @[3‥36) {
     leading_terms: [
       DelimitedNonLojbanQuote @[3‥17) {
