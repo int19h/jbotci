@@ -50,15 +50,17 @@ brackets = "([{(.i bi'u) ge'e} ri'e] [mi {térpa (lo'e [nu {mi (kláma [fu {lo (
 tree = """
 Text @[1‥70) {
   leading_i_statements: [
-    WithIndicator @[1‥17) {
-      WithIndicator @[1‥12) {
-        WithIndicator @[1‥7) {
-          Cmavo @[1‥2) "i",
-          indicator: Cmavo @[3‥7) "bi'u",
+    LeadingIStatement @[1‥17) {
+      i: WithIndicator @[1‥17) {
+        WithIndicator @[1‥12) {
+          WithIndicator @[1‥7) {
+            Cmavo @[1‥2) "i",
+            indicator: Cmavo @[3‥7) "bi'u",
+          },
+          indicator: Cmavo @[8‥12) "ge'e",
         },
-        indicator: Cmavo @[8‥12) "ge'e",
+        indicator: Cmavo @[13‥17) "ri'e",
       },
-      indicator: Cmavo @[13‥17) "ri'e",
     },
   ],
   BridiWithLeadingTerms @[18‥70) {

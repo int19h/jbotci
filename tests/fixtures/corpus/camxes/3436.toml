@@ -19,12 +19,16 @@ raw = '{"frames":[{"index":0,"node":{"offset":33,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[0‥47) {
   leading_indicators: [
-    Cmavo @[0‥4) "va'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "va'i",
+    },
   ],
   BridiWithLeadingTerms @[5‥47) {
     leading_terms: [
       TaggedSumtiTerm @[5‥20) {
-        tense_modal: Cmavo @[5‥8) "baĭ",
+        tense_modal: ModalTense @[5‥8) {
+          bai: Cmavo @[5‥8) "baĭ",
+        },
         sumti: NameSumti @[9‥20) {
           la: Cmavo @[9‥11) "la",
           names: [
@@ -45,7 +49,9 @@ Text @[0‥47) {
       selbri: Gismu @[33‥38) "jbíni",
       terms: [
         DescriptorWithoutGadriSumti @[39‥47) {
-          quantifier: Cmavo @[39‥41) "ro",
+          quantifier: NumberWords @[39‥41) {
+            first_number: Cmavo @[39‥41) "ro",
+          },
           Gismu @[42‥47) "válsi",
         },
       ],

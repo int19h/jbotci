@@ -39,12 +39,14 @@ Text @[0‥35) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥13) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥13) {
-          Cmevla @[4‥9) "budis",
-          indicator: Cmavo @[11‥13) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥13) {
+        names: [
+          WithIndicator @[4‥13) {
+            Cmevla @[4‥9) "budis",
+            indicator: Cmavo @[11‥13) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[14‥35) {
@@ -55,7 +57,9 @@ Text @[0‥35) {
       selbri: Gismu @[17‥22) "távla",
       terms: [
         TaggedSumtiTerm @[23‥35) {
-          tense_modal: Cmavo @[23‥26) "baŭ",
+          tense_modal: ModalTense @[23‥26) {
+            bai: Cmavo @[23‥26) "baŭ",
+          },
           sumti: DescriptorWithGadriSumti @[27‥35) {
             description: Cmavo @[27‥29) "la",
             tail: DescriptionTail @[30‥35) {

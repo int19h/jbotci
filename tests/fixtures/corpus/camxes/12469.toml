@@ -47,15 +47,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥73) {
   leading_i_statements: [
-    WithIndicator @[1‥14) {
-      WithIndicator @[1‥10) {
-        WithIndicator @[1‥6) {
-          Cmavo @[1‥2) "i",
-          indicator: Cmavo @[2‥6) "ku'i",
+    LeadingIStatement @[1‥14) {
+      i: WithIndicator @[1‥14) {
+        WithIndicator @[1‥10) {
+          WithIndicator @[1‥6) {
+            Cmavo @[1‥2) "i",
+            indicator: Cmavo @[2‥6) "ku'i",
+          },
+          indicator: Cmavo @[8‥10) "oĭ",
         },
-        indicator: Cmavo @[8‥10) "oĭ",
+        indicator: Cmavo @[10‥14) "ru'e",
       },
-      indicator: Cmavo @[10‥14) "ru'e",
     },
   ],
   BridiWithLeadingTerms @[15‥73) {
@@ -66,7 +68,9 @@ Text @[1‥73) {
       selbri: Gismu @[18‥23) "pónse",
       terms: [
         DescriptorWithoutGadriSumti @[24‥73) {
-          quantifier: Cmavo @[24‥26) "no",
+          quantifier: NumberWords @[24‥26) {
+            first_number: Cmavo @[24‥26) "no",
+          },
           Gismu @[27‥32) "cídja",
           relative_clauses: IncidentalBridiRelativeClause @[33‥73) {
             noi: Cmavo @[33‥36) "noĭ",
@@ -87,7 +91,9 @@ Text @[1‥73) {
                             Cmavo @[57‥61) "ke'a",
                             TaggedSumtiTerm @[62‥73) {
                               tense_modal: [
-                                Cmavo @[62‥64) "ca",
+                                PuTimeOffsetTense @[62‥64) {
+                                  pu: Cmavo @[62‥64) "ca",
+                                },
                               ],
                               sumti: DescriptorWithGadriSumti @[65‥73) {
                                 description: Cmavo @[65‥67) "le",

@@ -41,7 +41,9 @@ ParagraphStatementSequence @[0‥35) {
   TermsFragment @[0‥13) {
     Cmavo @[0‥2) "mi",
     DescriptorWithoutGadriSumti @[3‥13) {
-      quantifier: Cmavo @[3‥5) "mu",
+      quantifier: NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "mu",
+      },
       TanruUnitAtom @[5‥13) {
         conversions: [
           Cmavo @[5‥7) "te",
@@ -65,7 +67,9 @@ ParagraphStatementSequence @[0‥35) {
         ],
         bridi_tail: TaggedSelbri @[27‥35) {
           tense_modal: [
-            Cmavo @[27‥29) "ba",
+            PuTimeOffsetTense @[27‥29) {
+              pu: Cmavo @[27‥29) "ba",
+            },
           ],
           inner_selbri: Gismu @[30‥35) "cítka",
         },

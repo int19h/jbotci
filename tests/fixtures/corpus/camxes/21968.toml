@@ -34,7 +34,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"u'i","span":[0,3]}}},{"PlainWord":
 tree = """
 Text @[0‥20) {
   leading_indicators: [
-    Cmavo @[0‥3) "u'i",
+    LeadingIndicator @[0‥3) {
+      indicator: Cmavo @[0‥3) "u'i",
+    },
   ],
   TextQuote @[4‥20) {
     lu: Cmavo @[4‥6) "lu",

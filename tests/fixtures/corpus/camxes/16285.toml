@@ -19,17 +19,23 @@ raw = '{"frames":[{"index":0,"node":{"offset":25,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[0‥41) {
   leading_free_modifiers: [
-    Cmavo @[0‥4) "ki'e",
+    CoiVocativeMarkerWords @[0‥4) {
+      first_coi: Cmavo @[0‥4) "ki'e",
+    },
   ],
   leading_i_statements: [
     LeadingIStatement @[6‥20) {
       i: Cmavo @[6‥7) "i",
       free_modifiers: [
         VocativeFreeModifier @[8‥20) {
-          vocative_markers: Cmavo @[8‥12) "ki'e",
-          sumti: [
-            Cmevla @[13‥20) "nitcĭon",
-          ],
+          vocative_markers: CoiVocativeMarkerWords @[8‥12) {
+            first_coi: Cmavo @[8‥12) "ki'e",
+          },
+          sumti: CmevlaVocativeSumti @[13‥20) {
+            names: [
+              Cmevla @[13‥20) "nitcĭon",
+            ],
+          },
         },
       ],
     },
@@ -50,7 +56,9 @@ Text @[0‥41) {
       ParagraphStatement @[35‥41) {
         i: Cmavo @[35‥36) "i",
         free_modifiers: [
-          Cmavo @[37‥41) "co'o",
+          CoiVocativeMarkerWords @[37‥41) {
+            first_coi: Cmavo @[37‥41) "co'o",
+          },
         ],
       },
     ],

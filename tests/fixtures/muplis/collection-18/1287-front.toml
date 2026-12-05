@@ -52,12 +52,16 @@ brackets = "(.i [{no'o da} {(ga naĭ) (da zdíle) (gi [ckáji {le ([ka li'a] [mi
 tree = """
 Text @[1‥73) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥73) {
     leading_terms: [
       QuantifiedSumti @[3‥10) {
-        quantifier: Cmavo @[3‥7) "no'o",
+        quantifier: NumberWords @[3‥7) {
+          first_number: Cmavo @[3‥7) "no'o",
+        },
         inner_sumti: Cmavo @[8‥10) "da",
       },
     ],

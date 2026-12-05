@@ -97,12 +97,16 @@ Text @[0‥86) {
           prenex_terms: [
             TaggedSumtiTerm @[46‥51) {
               tense_modal: [
-                Cmavo @[46‥48) "ba",
+                PuTimeOffsetTense @[46‥48) {
+                  pu: Cmavo @[46‥48) "ba",
+                },
               ],
               sumti: Cmavo @[49‥51) "ku",
             },
             TaggedSumtiTerm @[52‥62) {
-              tense_modal: Cmavo @[52‥56) "ze'a",
+              tense_modal: ZehaTimeIntervalTense @[52‥56) {
+                zeha: Cmavo @[52‥56) "ze'a",
+              },
               sumti: LetterString @[57‥62) {
                 first_letter: Cmavo @[57‥59) "cy",
                 continuations: [

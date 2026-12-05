@@ -32,9 +32,13 @@ tree = """
 TaggedSumtiTerm @[0‥6) {
   tense_modal: TimeTenseWithOffset @[0‥6) {
     offsets: [
-      Cmavo @[0‥2) "pu",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "pu",
+      },
     ],
-    zeha: Cmavo @[2‥6) "ze'u",
+    zeha: ZehaTimeIntervalTense @[2‥6) {
+      zeha: Cmavo @[2‥6) "ze'u",
+    },
   },
   sumti: TaggedElidedSumti {},
 }"""

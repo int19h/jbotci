@@ -36,9 +36,11 @@ Text @[0‥24) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[5‥11) "carbon",
-      ],
+      sumti: CmevlaVocativeSumti @[5‥11) {
+        names: [
+          Cmevla @[5‥11) "carbon",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[13‥24) {
@@ -47,7 +49,9 @@ Text @[0‥24) {
     ],
     bridi_tail: TaggedSelbri @[16‥24) {
       tense_modal: [
-        Cmavo @[16‥18) "pu",
+        PuTimeOffsetTense @[16‥18) {
+          pu: Cmavo @[16‥18) "pu",
+        },
       ],
       inner_selbri: Gismu @[19‥24) "tcídu",
     },

@@ -22,7 +22,9 @@ BridiWithLeadingTerms @[0‥23) {
   leading_terms: [
     TaggedSumtiTerm @[0‥2) {
       tense_modal: [
-        Cmavo @[0‥2) "pu",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "pu",
+        },
       ],
       sumti: TaggedElidedSumti {},
     },
@@ -33,7 +35,9 @@ BridiWithLeadingTerms @[0‥23) {
           connective: Cmavo @[6‥9) "joĭ",
           trailing_term: TaggedSumtiTerm @[10‥17) {
             tense_modal: [
-              Cmavo @[10‥12) "ca",
+              PuTimeOffsetTense @[10‥12) {
+                pu: Cmavo @[10‥12) "ca",
+              },
             ],
             sumti: Cmavo @[13‥17) "ko'a",
           },

@@ -59,7 +59,9 @@ BridiWithLeadingTerms @[0‥58) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: TanruSelbri @[18‥32) {
             first_selbri: OrdinalTanruUnit @[18‥23) {
-              number: Cmavo @[18‥20) "pa",
+              number: NumberWords @[18‥20) {
+                first_number: Cmavo @[18‥20) "pa",
+              },
               moi: Cmavo @[20‥23) "moĭ",
             },
             additional_selbri: [
@@ -74,7 +76,9 @@ BridiWithLeadingTerms @[0‥58) {
         },
       },
       TaggedSumtiTerm @[33‥58) {
-        tense_modal: Cmavo @[33‥37) "ki'u",
+        tense_modal: ModalTense @[33‥37) {
+          bai: Cmavo @[33‥37) "ki'u",
+        },
         sumti: DescriptorWithGadriSumti @[38‥58) {
           description: Cmavo @[38‥40) "le",
           tail: DescriptionTail @[41‥58) {

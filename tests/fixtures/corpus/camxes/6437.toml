@@ -31,10 +31,12 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"so'i","span":[0,4]}}},{"PlainWord":{"Gismu":{"phonemes":"mrílu","span":[5,10]}}},{"PlainWord":{"Cmavo":{"phonemes":"jaĭ","span":[11,14]}}},{"PlainWord":{"Gismu":{"phonemes":"cásnu","span":[15,20]}}},{"PlainWord":{"Cmavo":{"phonemes":"ma","span":[21,23]}}}]"""
 
 [expectations.output.gentufa]
-tree = '''
+tree = """
 TermsFragment @[0‥23) {
   DescriptorWithoutGadriSumti @[0‥20) {
-    quantifier: Cmavo @[0‥4) "so'i",
+    quantifier: NumberWords @[0‥4) {
+      first_number: Cmavo @[0‥4) "so'i",
+    },
     TanruSelbri @[5‥20) {
       first_selbri: Gismu @[5‥10) "mrílu",
       additional_selbri: [
@@ -46,5 +48,5 @@ TermsFragment @[0‥23) {
     },
   },
   Cmavo @[21‥23) "ma",
-}'''
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithoutGadriSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"so'i\",\"span\":[0,4]}}}}}}},\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"mrílu\",\"span\":[5,10]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"JaiModalTanruUnit\":{\"jai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"jaĭ\",\"span\":[11,14]}}}},\"inner_unit\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cásnu\",\"span\":[15,20]}}}}}}}}}}}}}}}]}}}}}}}}}}}}}},{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ma\",\"span\":[21,23]}}}}}}}}}}}}}]}}}}}}}"

@@ -34,7 +34,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 Text @[0‥26) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥26) {
     leading_terms: [
@@ -45,9 +47,11 @@ Text @[0‥26) {
       free_modifiers: [
         VocativeFreeModifier @[18‥26) {
           vocative_markers: Cmavo @[18‥21) "doĭ",
-          sumti: [
-            Cmevla @[22‥26) "anis",
-          ],
+          sumti: CmevlaVocativeSumti @[22‥26) {
+            names: [
+              Cmevla @[22‥26) "anis",
+            ],
+          },
         },
       ],
     },

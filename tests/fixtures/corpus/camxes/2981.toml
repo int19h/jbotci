@@ -37,14 +37,18 @@ tree = """
 Text @[0‥28) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
-      vocative_markers: Cmavo @[0‥4) "je'e",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "je'e",
+      },
       sumti: Cmavo @[5‥7) "mi",
     },
   ],
   ParagraphStatementSequence @[8‥28) {
     TaggedSelbri @[8‥16) {
       tense_modal: [
-        Cmavo @[8‥10) "ba",
+        PuTimeOffsetTense @[8‥10) {
+          pu: Cmavo @[8‥10) "ba",
+        },
       ],
       inner_selbri: Gismu @[11‥16) "víska",
     },

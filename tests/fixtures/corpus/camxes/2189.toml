@@ -73,7 +73,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥173) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥173) {
     lu: Cmavo @[3‥5) "lu",
@@ -155,7 +157,9 @@ Text @[1‥173) {
                     },
                   },
                   TaggedSumtiTerm @[105‥129) {
-                    tense_modal: Cmavo @[105‥109) "ze'a",
+                    tense_modal: ZehaTimeIntervalTense @[105‥109) {
+                      zeha: Cmavo @[105‥109) "ze'a",
+                    },
                     sumti: SumtiAfterthought @[110‥129) {
                       leading_sumti: DescriptorWithGadriSumti @[110‥118) {
                         description: Cmavo @[110‥112) "le",
@@ -190,7 +194,9 @@ Text @[1‥173) {
           BridiWithLeadingTerms @[132‥168) {
             leading_terms: [
               TaggedSumtiTerm @[132‥154) {
-                tense_modal: Cmavo @[132‥136) "ze'e",
+                tense_modal: ZehaTimeIntervalTense @[132‥136) {
+                  zeha: Cmavo @[132‥136) "ze'e",
+                },
                 sumti: DescriptorWithGadriSumti @[137‥154) {
                   description: Cmavo @[137‥139) "le",
                   tail: DescriptionTail @[140‥154) {
@@ -201,7 +207,9 @@ Text @[1‥173) {
                         be: Cmavo @[146‥148) "be",
                         first_link: NumberSumti @[149‥154) {
                           li: Cmavo @[149‥151) "li",
-                          Cmavo @[152‥154) "ci",
+                          NumberWords @[152‥154) {
+                            first_number: Cmavo @[152‥154) "ci",
+                          },
                         },
                       },
                     },
@@ -214,7 +222,9 @@ Text @[1‥173) {
               selbri: Gismu @[158‥163) "sípna",
               terms: [
                 QuantifiedSumti @[164‥168) {
-                  quantifier: Cmavo @[164‥166) "no",
+                  quantifier: NumberWords @[164‥166) {
+                    first_number: Cmavo @[164‥166) "no",
+                  },
                   inner_sumti: Cmavo @[166‥168) "da",
                 },
               ],

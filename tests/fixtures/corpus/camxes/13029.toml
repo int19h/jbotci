@@ -42,14 +42,18 @@ tree = """
 Text @[0‥37) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
-      vocative_markers: Cmavo @[0‥4) "je'e",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "je'e",
+      },
       dohu: Cmavo @[4‥8) "do'u",
     },
   ],
   BridiWithLeadingTerms @[9‥37) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[9‥23) {
-        quantifier: Cmavo @[9‥11) "no",
+        quantifier: NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "no",
+        },
         LinkedTanruUnit @[12‥23) {
           base: Gismu @[12‥17) "lánzu",
           linkargs: Linkargs @[18‥23) {

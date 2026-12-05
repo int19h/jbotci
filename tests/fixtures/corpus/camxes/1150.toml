@@ -39,7 +39,9 @@ BridiWithLeadingTerms @[0‥27) {
   leading_terms: [
     NumberSumti @[0‥5) {
       li: Cmavo @[0‥2) "li",
-      Cmavo @[3‥5) "vo",
+      NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "vo",
+      },
     },
   ],
   bridi_tail: SelbriSimpleBridiTail @[6‥27) {
@@ -50,11 +52,15 @@ BridiWithLeadingTerms @[0‥27) {
     terms: [
       NumberSumti @[16‥21) {
         li: Cmavo @[16‥18) "li",
-        Cmavo @[19‥21) "re",
+        NumberWords @[19‥21) {
+          first_number: Cmavo @[19‥21) "re",
+        },
       },
       NumberSumti @[22‥27) {
         li: Cmavo @[22‥24) "li",
-        Cmavo @[25‥27) "re",
+        NumberWords @[25‥27) {
+          first_number: Cmavo @[25‥27) "re",
+        },
       },
     ],
   },

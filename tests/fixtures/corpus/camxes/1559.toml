@@ -48,7 +48,9 @@ ParagraphStatementSequence @[0‥52) {
     bridi_tail: SelbriSimpleBridiTail @[3‥20) {
       selbri: TaggedSelbri @[3‥11) {
         tense_modal: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         inner_selbri: Gismu @[6‥11) "kláma",
       },
@@ -79,8 +81,12 @@ ParagraphStatementSequence @[0‥52) {
         bridi_tail: SelbriSimpleBridiTail @[33‥52) {
           selbri: TaggedSelbri @[33‥43) {
             tense_modal: [
-              Cmavo @[33‥35) "pu",
-              Cmavo @[35‥37) "pu",
+              PuTimeOffsetTense @[33‥35) {
+                pu: Cmavo @[33‥35) "pu",
+              },
+              PuTimeOffsetTense @[35‥37) {
+                pu: Cmavo @[35‥37) "pu",
+              },
             ],
             inner_selbri: Gismu @[38‥43) "bátci",
           },

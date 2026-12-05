@@ -31,7 +31,9 @@ InfixMekso @[0‥53) {
     tail: MeksoPrecedenceTail @[7‥18) {
       bihe: Cmavo @[7‥11) "bi'e",
       operator: Cmavo @[11‥15) "ju'u",
-      right_expression: Cmavo @[16‥18) "re",
+      right_expression: NumberWords @[16‥18) {
+        first_number: Cmavo @[16‥18) "re",
+      },
     },
   },
   continuations: [
@@ -50,13 +52,17 @@ InfixMekso @[0‥53) {
         tail: MeksoPrecedenceTail @[34‥45) {
           bihe: Cmavo @[34‥38) "bi'e",
           operator: Cmavo @[38‥42) "ju'u",
-          right_expression: Cmavo @[43‥45) "re",
+          right_expression: NumberWords @[43‥45) {
+            first_number: Cmavo @[43‥45) "re",
+          },
         },
       },
     },
     InfixMeksoContinuation @[46‥53) {
       operator: Cmavo @[46‥50) "ge'a",
-      right_expression: Cmavo @[51‥53) "re",
+      right_expression: NumberWords @[51‥53) {
+        first_number: Cmavo @[51‥53) "re",
+      },
     },
   ],
 }"""

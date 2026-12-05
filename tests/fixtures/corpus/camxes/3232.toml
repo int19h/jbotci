@@ -33,14 +33,18 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"Cm
 tree = """
 Text @[0‥10) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   DescriptorWithGadriSumti @[2‥10) {
     description: Cmavo @[2‥4) "le",
     tail: DescriptionTail @[5‥10) {
       leading_tail_elements: LeadingDescriptionTailElements {},
       tail: OrdinalTanruUnit @[5‥10) {
-        number: Cmavo @[5‥7) "no",
+        number: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "no",
+        },
         moi: Cmavo @[7‥10) "meĭ",
       },
     },

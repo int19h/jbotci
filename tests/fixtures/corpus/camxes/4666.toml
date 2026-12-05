@@ -37,13 +37,17 @@ Text @[0‥24) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "talis",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "talis",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    Cmavo @[11‥12) "i",
+    LeadingIStatement @[11‥12) {
+      i: Cmavo @[11‥12) "i",
+    },
   ],
   BridiWithLeadingTerms @[13‥24) {
     leading_terms: [
@@ -51,7 +55,9 @@ Text @[0‥24) {
     ],
     bridi_tail: TaggedSelbri @[16‥24) {
       tense_modal: [
-        Cmavo @[16‥18) "ba",
+        PuTimeOffsetTense @[16‥18) {
+          pu: Cmavo @[16‥18) "ba",
+        },
       ],
       inner_selbri: Gismu @[19‥24) "cílre",
     },

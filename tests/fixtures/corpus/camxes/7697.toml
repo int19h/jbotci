@@ -44,7 +44,9 @@ ParagraphStatementSequence @[0‥45) {
   BridiWithLeadingTerms @[0‥17) {
     leading_terms: [
       Cmavo @[0‥2) "mi",
-      Cmavo @[3‥7) "co'a",
+      ZahoIntervalPropertyTense @[3‥7) {
+        zaho: Cmavo @[3‥7) "co'a",
+      },
     ],
     bridi_tail: TaggedSelbri @[7‥17) {
       tense_modal: [
@@ -66,7 +68,9 @@ ParagraphStatementSequence @[0‥45) {
         selbri: Gismu @[26‥31) "cásnu",
         terms: [
           QuantifiedSumti @[32‥36) {
-            quantifier: Cmavo @[32‥34) "no",
+            quantifier: NumberWords @[32‥34) {
+              first_number: Cmavo @[32‥34) "no",
+            },
             inner_sumti: Cmavo @[34‥36) "da",
           },
         ],

@@ -61,7 +61,9 @@ BridiWithLeadingTerms @[0‥61) {
     terms: [
       TaggedSumtiTerm @[17‥21) {
         tense_modal: [
-          Cmavo @[17‥21) "zu'a",
+          FahaSpaceOffsetTense @[17‥21) {
+            faha: Cmavo @[17‥21) "zu'a",
+          },
         ],
         sumti: TaggedElidedSumti {},
       },
@@ -75,7 +77,9 @@ BridiWithLeadingTerms @[0‥61) {
             ],
           },
           TaggedSumtiTerm @[39‥61) {
-            tense_modal: Cmavo @[39‥43) "la'u",
+            tense_modal: ModalTense @[39‥43) {
+              bai: Cmavo @[39‥43) "la'u",
+            },
             sumti: DescriptorWithGadriSumti @[44‥61) {
               description: Cmavo @[44‥46) "lo",
               tail: DescriptionTail @[47‥61) {
@@ -86,7 +90,9 @@ BridiWithLeadingTerms @[0‥61) {
                     be: Cmavo @[53‥55) "be",
                     first_link: NumberSumti @[56‥61) {
                       li: Cmavo @[56‥58) "li",
-                      Cmavo @[59‥61) "mu",
+                      NumberWords @[59‥61) {
+                        first_number: Cmavo @[59‥61) "mu",
+                      },
                     },
                   },
                 },

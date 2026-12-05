@@ -38,12 +38,14 @@ Text @[0‥32) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[5‥12) {
-          Cmevla @[5‥8) "xod",
-          indicator: Cmavo @[10‥12) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[5‥12) {
+        names: [
+          WithIndicator @[5‥12) {
+            Cmevla @[5‥8) "xod",
+            indicator: Cmavo @[10‥12) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[13‥32) {

@@ -37,7 +37,9 @@ tree = """
 TermsFragment @[0‥24) {
   TaggedSumtiTerm @[0‥5) {
     tense_modal: [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
     sumti: Cmavo @[3‥5) "ma",
   },
@@ -53,7 +55,9 @@ TermsFragment @[0‥24) {
           ],
           bridi_tail: TaggedSelbri @[14‥24) {
             tense_modal: [
-              Cmavo @[14‥18) "co'a",
+              ZahoIntervalPropertyTense @[14‥18) {
+                zaho: Cmavo @[14‥18) "co'a",
+              },
             ],
             inner_selbri: Gismu @[19‥24) "tádni",
           },

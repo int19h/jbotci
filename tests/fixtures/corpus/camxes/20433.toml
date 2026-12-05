@@ -38,7 +38,9 @@ tree = """
 BridiWithLeadingTerms @[0‥38) {
   leading_terms: [
     DescriptorWithoutGadriSumti @[0‥8) {
-      quantifier: Cmavo @[0‥2) "xo",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "xo",
+      },
       Gismu @[3‥8) "prénu",
     },
   ],
@@ -47,7 +49,9 @@ BridiWithLeadingTerms @[0‥38) {
     selbri: Gismu @[12‥17) "zváti",
     terms: [
       TaggedSumtiTerm @[18‥38) {
-        tense_modal: Cmavo @[18‥22) "ri'a",
+        tense_modal: ModalTense @[18‥22) {
+          bai: Cmavo @[18‥22) "ri'a",
+        },
         sumti: LaheSumti @[23‥38) {
           lahe: Cmavo @[23‥27) "tu'a",
           NameSumti @[28‥38) {

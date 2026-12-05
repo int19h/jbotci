@@ -44,13 +44,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥51) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥51) {
     BridiWithLeadingTerms @[2‥40) {
       leading_terms: [
         TaggedSumtiTerm @[2‥28) {
-          tense_modal: Cmavo @[2‥6) "ki'u",
+          tense_modal: ModalTense @[2‥6) {
+            bai: Cmavo @[2‥6) "ki'u",
+          },
           sumti: DescriptorWithGadriSumti @[7‥28) {
             description: Cmavo @[7‥9) "lo",
             tail: DescriptionTail @[9‥25) {
@@ -60,7 +64,9 @@ Text @[0‥51) {
                 subbridi: BridiWithLeadingTerms @[12‥25) {
                   leading_terms: [
                     QuantifiedSumti @[12‥16) {
-                      quantifier: Cmavo @[12‥14) "no",
+                      quantifier: NumberWords @[12‥14) {
+                        first_number: Cmavo @[12‥14) "no",
+                      },
                       inner_sumti: Cmavo @[14‥16) "da",
                     },
                   ],
@@ -78,7 +84,9 @@ Text @[0‥51) {
       ],
       bridi_tail: TaggedSelbri @[32‥40) {
         tense_modal: [
-          Cmavo @[32‥34) "ba",
+          PuTimeOffsetTense @[32‥34) {
+            pu: Cmavo @[32‥34) "ba",
+          },
         ],
         inner_selbri: Gismu @[35‥40) "clíva",
       },
@@ -90,7 +98,9 @@ Text @[0‥51) {
           tense_modal: ModalTense @[42‥51) {
             bai: Cmavo @[42‥46) "ja'e",
             free_modifiers: [
-              Cmavo @[47‥51) "co'o",
+              CoiVocativeMarkerWords @[47‥51) {
+                first_coi: Cmavo @[47‥51) "co'o",
+              },
             ],
           },
           sumti: TaggedElidedSumti {},

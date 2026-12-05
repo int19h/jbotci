@@ -49,27 +49,33 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"u'u","span":[1,4]}}},{"PlainWord":
 tree = """
 Text @[1‥81) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'u",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'u",
+    },
   ],
   leading_i_statements: [
-    WithIndicator @[6‥21) {
-      WithIndicator @[6‥17) {
-        WithIndicator @[6‥12) {
-          Cmavo @[6‥7) "i",
-          indicator: Cmavo @[9‥12) "u'i",
+    LeadingIStatement @[6‥21) {
+      i: WithIndicator @[6‥21) {
+        WithIndicator @[6‥17) {
+          WithIndicator @[6‥12) {
+            Cmavo @[6‥7) "i",
+            indicator: Cmavo @[9‥12) "u'i",
+          },
+          indicator: Cmavo @[13‥17) "zo'o",
         },
-        indicator: Cmavo @[13‥17) "zo'o",
+        indicator: Cmavo @[17‥21) "ru'e",
       },
-      indicator: Cmavo @[17‥21) "ru'e",
     },
   ],
   BridiWithLeadingTerms @[22‥81) {
     leading_terms: [
       TaggedSumtiTerm @[22‥31) {
         tense_modal: [
-          Emphasized @[22‥29) {
-            bahe: Cmavo @[22‥26) "ba'e",
-            Cmavo @[27‥29) "ca",
+          PuTimeOffsetTense @[22‥29) {
+            pu: Emphasized @[22‥29) {
+              bahe: Cmavo @[22‥26) "ba'e",
+              Cmavo @[27‥29) "ca",
+            },
           },
         ],
         sumti: Cmavo @[29‥31) "ku",

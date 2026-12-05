@@ -47,7 +47,9 @@ Text @[1‥48) {
     LeadingIStatement @[1‥8) {
       i: Cmavo @[1‥2) "i",
       connective: StandardParagraphBoConnective @[2‥8) {
-        stag: Cmavo @[2‥6) "mu'i",
+        stag: BareModalTense @[2‥6) {
+          bai: Cmavo @[2‥6) "mu'i",
+        },
         bo: Cmavo @[6‥8) "bo",
       },
     },
@@ -61,7 +63,9 @@ Text @[1‥48) {
           tail: JaiModalTanruUnit @[12‥24) {
             jai: Cmavo @[12‥15) "jaĭ",
             tense_modal: [
-              Cmavo @[16‥18) "ca",
+              PuTimeOffsetTense @[16‥18) {
+                pu: Cmavo @[16‥18) "ca",
+              },
             ],
             inner_unit: Gismu @[19‥24) "bróda",
           },
@@ -73,7 +77,9 @@ Text @[1‥48) {
       selbri: TaggedSelbri @[28‥39) {
         tense_modal: [
           NumberedIntervalPropertyTense @[28‥33) {
-            number: Cmavo @[28‥29) "pa",
+            number: NumberWords @[28‥29) {
+              first_number: Cmavo @[28‥29) "pa",
+            },
             roi: Cmavo @[29‥33) "re'u",
           },
         ],

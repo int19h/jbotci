@@ -51,7 +51,9 @@ BridiWithLeadingTerms @[0‥54) {
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥54) {
     selbri: OrdinalTanruUnit @[3‥9) {
-      number: Cmavo @[3‥5) "no",
+      number: NumberWords @[3‥5) {
+        first_number: Cmavo @[3‥5) "no",
+      },
       moi: Cmavo @[5‥9) "va'e",
     },
     terms: [
@@ -87,7 +89,9 @@ BridiWithLeadingTerms @[0‥54) {
                             TaggedSumtiTerm @[46‥54) {
                               tense_modal: [
                                 NumberedIntervalPropertyTense @[46‥54) {
-                                  number: Cmavo @[46‥50) "za'u",
+                                  number: NumberWords @[46‥50) {
+                                    first_number: Cmavo @[46‥50) "za'u",
+                                  },
                                   roi: Cmavo @[50‥54) "re'u",
                                 },
                               ],

@@ -51,7 +51,9 @@ PrenexStatement @[0‥65) {
     SimpleSumti @[0‥43) {
       base_sumti: QuantifiedSumti @[0‥9) {
         quantifier: PaRunQuantifier @[0‥6) {
-          number: Cmavo @[0‥2) "xo",
+          number: NumberWords @[0‥2) {
+            first_number: Cmavo @[0‥2) "xo",
+          },
           boi: Cmavo @[3‥6) "boĭ",
         },
         inner_sumti: Cmavo @[7‥9) "da",
@@ -77,7 +79,9 @@ PrenexStatement @[0‥65) {
       },
     },
     TaggedSumtiTerm @[44‥51) {
-      tense_modal: Cmavo @[44‥48) "ze'e",
+      tense_modal: ZehaTimeIntervalTense @[44‥48) {
+        zeha: Cmavo @[44‥48) "ze'e",
+      },
       sumti: Cmavo @[49‥51) "ku",
     },
   ],

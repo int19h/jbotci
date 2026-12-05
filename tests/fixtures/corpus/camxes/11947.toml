@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ca","span":[0,2]}}},{"PlainWord":{
 tree = """
 BridiWithLeadingTerms @[0‥27) {
   leading_terms: [
-    Cmavo @[0‥2) "ca",
+    PuBeforeNaheLeadingTermTagTense @[0‥2) {
+      pu: Cmavo @[0‥2) "ca",
+    },
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥27) {
     selbri: TaggedSelbri @[3‥17) {

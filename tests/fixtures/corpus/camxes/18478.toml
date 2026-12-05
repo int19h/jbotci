@@ -45,15 +45,19 @@ Text @[0‥67) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[9‥67) {
     leading_terms: [
       TaggedSumtiTerm @[9‥25) {
-        tense_modal: Cmavo @[9‥13) "ra'a",
+        tense_modal: ModalTense @[9‥13) {
+          bai: Cmavo @[9‥13) "ra'a",
+        },
         sumti: DescriptorWithGadriSumti @[14‥25) {
           description: Cmavo @[14‥16) "le",
           tail: DescriptionTail @[17‥25) {

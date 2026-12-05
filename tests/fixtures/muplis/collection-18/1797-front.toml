@@ -53,19 +53,25 @@ brackets = "(.i [{(ma'i [le {pa moĭ}]) cu ckápe} {(.i [{ma'i (le [ro moĭ])} c
 tree = """
 Text @[1‥75) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥75) {
     BridiWithLeadingTerms @[3‥26) {
       leading_terms: [
         TaggedSumtiTerm @[3‥17) {
-          tense_modal: Cmavo @[3‥7) "ma'i",
+          tense_modal: ModalTense @[3‥7) {
+            bai: Cmavo @[3‥7) "ma'i",
+          },
           sumti: DescriptorWithGadriSumti @[8‥17) {
             description: Cmavo @[8‥10) "le",
             tail: DescriptionTail @[11‥17) {
               leading_tail_elements: LeadingDescriptionTailElements {},
               tail: OrdinalTanruUnit @[11‥17) {
-                number: Cmavo @[11‥13) "pa",
+                number: NumberWords @[11‥13) {
+                  first_number: Cmavo @[11‥13) "pa",
+                },
                 moi: Cmavo @[14‥17) "moĭ",
               },
             },
@@ -81,13 +87,17 @@ Text @[1‥75) {
         BridiWithLeadingTerms @[30‥53) {
           leading_terms: [
             TaggedSumtiTerm @[30‥44) {
-              tense_modal: Cmavo @[30‥34) "ma'i",
+              tense_modal: ModalTense @[30‥34) {
+                bai: Cmavo @[30‥34) "ma'i",
+              },
               sumti: DescriptorWithGadriSumti @[35‥44) {
                 description: Cmavo @[35‥37) "le",
                 tail: DescriptionTail @[38‥44) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: OrdinalTanruUnit @[38‥44) {
-                    number: Cmavo @[38‥40) "ro",
+                    number: NumberWords @[38‥40) {
+                      first_number: Cmavo @[38‥40) "ro",
+                    },
                     moi: Cmavo @[41‥44) "moĭ",
                   },
                 },
@@ -103,13 +113,17 @@ Text @[1‥75) {
         BridiWithLeadingTerms @[56‥75) {
           leading_terms: [
             TaggedSumtiTerm @[56‥69) {
-              tense_modal: Cmavo @[56‥60) "ma'i",
+              tense_modal: ModalTense @[56‥60) {
+                bai: Cmavo @[56‥60) "ma'i",
+              },
               sumti: DescriptorWithGadriSumti @[61‥69) {
                 description: Cmavo @[61‥63) "le",
                 tail: DescriptionTail @[64‥69) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: QuantifierSumtiDescriptionTail @[64‥69) {
-                    quantifier: Cmavo @[64‥66) "re",
+                    quantifier: NumberWords @[64‥66) {
+                      first_number: Cmavo @[64‥66) "re",
+                    },
                     sumti: Cmavo @[67‥69) "da",
                   },
                 },

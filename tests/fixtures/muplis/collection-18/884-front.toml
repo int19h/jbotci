@@ -43,25 +43,31 @@ brackets = "([{.a'o .a'u} cu'i] [{ro da} {(ba [se jálge]) (lo zábna)}])"
 tree = """
 Text @[1‥40) {
   leading_indicators: [
-    WithIndicator @[1‥13) {
-      WithIndicator @[1‥9) {
-        Cmavo @[1‥4) "a'o",
-        indicator: Cmavo @[6‥9) "a'u",
+    LeadingIndicator @[1‥13) {
+      indicator: WithIndicator @[1‥13) {
+        WithIndicator @[1‥9) {
+          Cmavo @[1‥4) "a'o",
+          indicator: Cmavo @[6‥9) "a'u",
+        },
+        indicator: Cmavo @[9‥13) "cu'i",
       },
-      indicator: Cmavo @[9‥13) "cu'i",
     },
   ],
   BridiWithLeadingTerms @[14‥40) {
     leading_terms: [
       QuantifiedSumti @[14‥19) {
-        quantifier: Cmavo @[14‥16) "ro",
+        quantifier: NumberWords @[14‥16) {
+          first_number: Cmavo @[14‥16) "ro",
+        },
         inner_sumti: Cmavo @[17‥19) "da",
       },
     ],
     bridi_tail: SelbriSimpleBridiTail @[20‥40) {
       selbri: TaggedSelbri @[20‥31) {
         tense_modal: [
-          Cmavo @[20‥22) "ba",
+          PuTimeOffsetTense @[20‥22) {
+            pu: Cmavo @[20‥22) "ba",
+          },
         ],
         inner_selbri: TanruUnitAtom @[23‥31) {
           conversions: [

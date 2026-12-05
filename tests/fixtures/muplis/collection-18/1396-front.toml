@@ -40,20 +40,26 @@ tree = """
 BridiWithLeadingTerms @[0‥30) {
   leading_terms: [
     DescriptorWithoutGadriSumti @[0‥12) {
-      quantifier: Cmavo @[0‥2) "pa",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       Fuhivla @[3‥12) "krokodílo",
     },
   ],
   bridi_tail: SelbriSimpleBridiTail @[13‥30) {
     selbri: TaggedSelbri @[13‥21) {
       tense_modal: [
-        Cmavo @[13‥15) "pu",
+        PuTimeOffsetTense @[13‥15) {
+          pu: Cmavo @[13‥15) "pu",
+        },
       ],
       inner_selbri: Gismu @[16‥21) "cítka",
     },
     terms: [
       DescriptorWithoutGadriSumti @[22‥30) {
-        quantifier: Cmavo @[22‥24) "pa",
+        quantifier: NumberWords @[22‥24) {
+          first_number: Cmavo @[22‥24) "pa",
+        },
         Gismu @[25‥30) "gérku",
       },
     ],

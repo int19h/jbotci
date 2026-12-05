@@ -42,13 +42,17 @@ Text @[0‥35) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥8) "frac",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥8) {
+        names: [
+          Cmevla @[4‥8) "frac",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    Cmavo @[10‥11) "i",
+    LeadingIStatement @[10‥11) {
+      i: Cmavo @[10‥11) "i",
+    },
   ],
   BridiWithLeadingTerms @[12‥35) {
     leading_terms: [
@@ -62,7 +66,9 @@ Text @[0‥35) {
           Cmavo @[24‥27) "vaŭ",
         },
         TaggedSumtiTerm @[28‥35) {
-          tense_modal: Cmavo @[28‥32) "mu'i",
+          tense_modal: ModalTense @[28‥32) {
+            bai: Cmavo @[28‥32) "mu'i",
+          },
           sumti: Cmavo @[33‥35) "ma",
         },
       ],

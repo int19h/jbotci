@@ -49,7 +49,9 @@ brackets = "(.i [{(leĭ [za'u da]) pu (na ku)} {tínbe (le [ckáji {be (le [ka {
 tree = """
 Text @[1‥61) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥61) {
     leading_terms: [
@@ -58,14 +60,18 @@ Text @[1‥61) {
         tail: DescriptionTail @[7‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[7‥14) {
-            quantifier: Cmavo @[7‥11) "za'u",
+            quantifier: NumberWords @[7‥11) {
+              first_number: Cmavo @[7‥11) "za'u",
+            },
             sumti: Cmavo @[12‥14) "da",
           },
         },
       },
       TaggedSumtiTerm @[15‥17) {
         tense_modal: [
-          Cmavo @[15‥17) "pu",
+          PuTimeOffsetTense @[15‥17) {
+            pu: Cmavo @[15‥17) "pu",
+          },
         ],
         sumti: TaggedElidedSumti {},
       },
@@ -97,7 +103,9 @@ Text @[1‥61) {
                         ],
                         bridi_tail: TaggedSelbri @[53‥61) {
                           tense_modal: [
-                            Cmavo @[53‥55) "pu",
+                            PuTimeOffsetTense @[53‥55) {
+                              pu: Cmavo @[53‥55) "pu",
+                            },
                           ],
                           inner_selbri: Gismu @[56‥61) "núpre",
                         },

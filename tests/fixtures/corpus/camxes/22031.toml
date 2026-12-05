@@ -104,11 +104,15 @@ ParagraphStatementSequence @[0‥118) {
                           bridi_tail: TaggedSelbri @[46‥60) {
                             tense_modal: TimeTenseWithOffset @[46‥54) {
                               offsets: [
-                                Cmavo @[46‥48) "pu",
+                                PuTimeOffsetTense @[46‥48) {
+                                  pu: Cmavo @[46‥48) "pu",
+                                },
                               ],
                               properties: [
                                 NumberedIntervalPropertyTense @[49‥54) {
-                                  number: Cmavo @[49‥51) "no",
+                                  number: NumberWords @[49‥51) {
+                                    first_number: Cmavo @[49‥51) "no",
+                                  },
                                   roi: Cmavo @[51‥54) "roĭ",
                                 },
                               ],
@@ -137,7 +141,9 @@ ParagraphStatementSequence @[0‥118) {
         bridi_tail: SelbriSimpleBridiTail @[67‥118) {
           selbri: TaggedSelbri @[67‥75) {
             tense_modal: [
-              Cmavo @[67‥69) "ba",
+              PuTimeOffsetTense @[67‥69) {
+                pu: Cmavo @[67‥69) "ba",
+              },
             ],
             inner_selbri: Gismu @[70‥75) "cúxna",
           },

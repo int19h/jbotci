@@ -56,7 +56,9 @@ brackets = "(.i [{(le [mámta {be do}]) cu (taĭ plána)} {(.i da'i) (se ri'a) b
 tree = """
 Text @[0‥92) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BoStatementConnection @[2‥92) {
     leading_statement: BridiWithLeadingTerms @[2‥29) {
@@ -77,7 +79,9 @@ Text @[0‥92) {
       ],
       cu: Cmavo @[17‥19) "cu",
       bridi_tail: TaggedSelbri @[20‥29) {
-        tense_modal: Cmavo @[20‥23) "taĭ",
+        tense_modal: ModalTense @[20‥23) {
+          bai: Cmavo @[20‥23) "taĭ",
+        },
         inner_selbri: Gismu @[24‥29) "plána",
       },
     },
@@ -99,7 +103,9 @@ Text @[0‥92) {
       bridi_tail: SelbriSimpleBridiTail @[51‥92) {
         selbri: JaiModalTanruUnit @[51‥65) {
           jai: Cmavo @[51‥54) "jaĭ",
-          tense_modal: Cmavo @[55‥58) "gaŭ",
+          tense_modal: ModalTense @[55‥58) {
+            bai: Cmavo @[55‥58) "gaŭ",
+          },
           inner_unit: Lujvo @[59‥65) "spófaŭ",
         },
         terms: [

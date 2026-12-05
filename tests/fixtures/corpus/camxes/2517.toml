@@ -214,7 +214,9 @@ Text @[1‥552) {
                                   leading_terms: [
                                     Cmavo @[71‥73) "ko",
                                     TaggedSumtiTerm @[74‥116) {
-                                      tense_modal: Cmavo @[74‥78) "va'o",
+                                      tense_modal: ModalTense @[74‥78) {
+                                        bai: Cmavo @[74‥78) "va'o",
+                                      },
                                       sumti: DescriptorWithGadriSumti @[79‥116) {
                                         description: Cmavo @[79‥81) "le",
                                         tail: DescriptionTail @[82‥116) {
@@ -405,7 +407,9 @@ Text @[1‥552) {
                       selbri: Gismu @[293‥298) "jítro",
                       terms: [
                         DescriptorWithoutGadriSumti @[299‥328) {
-                          quantifier: Cmavo @[299‥303) "so'o",
+                          quantifier: NumberWords @[299‥303) {
+                            first_number: Cmavo @[299‥303) "so'o",
+                          },
                           Lujvo @[304‥312) "nuncátra",
                           relative_clauses: IncidentalBridiRelativeClause @[313‥328) {
                             noi: Cmavo @[313‥316) "noĭ",
@@ -415,7 +419,9 @@ Text @[1‥552) {
                               ],
                               bridi_tail: TaggedSelbri @[320‥328) {
                                 tense_modal: [
-                                  Cmavo @[320‥322) "pu",
+                                  PuTimeOffsetTense @[320‥322) {
+                                    pu: Cmavo @[320‥322) "pu",
+                                  },
                                 ],
                                 inner_selbri: Gismu @[323‥328) "mínde",
                               },

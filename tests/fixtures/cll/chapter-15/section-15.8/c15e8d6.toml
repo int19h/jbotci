@@ -39,7 +39,9 @@ brackets = "(ba [na go'i])"
 tree = """
 TaggedSelbri @[0‥10) {
   tense_modal: [
-    Cmavo @[0‥2) "ba",
+    PuTimeOffsetTense @[0‥2) {
+      pu: Cmavo @[0‥2) "ba",
+    },
   ],
   inner_selbri: NegatedSelbri @[3‥10) {
     na: Cmavo @[3‥5) "na",

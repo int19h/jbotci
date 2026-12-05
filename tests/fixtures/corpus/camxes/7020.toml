@@ -41,12 +41,14 @@ Text @[0‥38) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥10) {
-          Cmevla @[4‥7) "zed",
-          indicator: Cmavo @[8‥10) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          WithIndicator @[4‥10) {
+            Cmevla @[4‥7) "zed",
+            indicator: Cmavo @[8‥10) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[11‥38) {
@@ -57,7 +59,9 @@ Text @[0‥38) {
       selbri: Gismu @[14‥19) "cínmo",
       terms: [
         QuantifiedSumti @[20‥24) {
-          quantifier: Cmavo @[20‥22) "no",
+          quantifier: NumberWords @[20‥22) {
+            first_number: Cmavo @[20‥22) "no",
+          },
           inner_sumti: Cmavo @[22‥24) "da",
         },
         DescriptorWithGadriSumti @[25‥38) {

@@ -45,7 +45,9 @@ tree = """
 BridiWithLeadingTerms @[0‥61) {
   leading_terms: [
     DescriptorWithOuterQuantifierSumti @[0‥11) {
-      outer_quantifier: Cmavo @[0‥2) "ro",
+      outer_quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "ro",
+      },
       description: Cmavo @[3‥5) "le",
       tail: DescriptionTail @[6‥11) {
         leading_tail_elements: LeadingDescriptionTailElements {},
@@ -58,7 +60,9 @@ BridiWithLeadingTerms @[0‥61) {
     selbri: TaggedSelbri @[15‥35) {
       tense_modal: [
         NumberedIntervalPropertyTense @[15‥20) {
-          number: Cmavo @[15‥17) "ro",
+          number: NumberWords @[15‥17) {
+            first_number: Cmavo @[15‥17) "ro",
+          },
           roi: Cmavo @[17‥20) "roĭ",
         },
       ],
@@ -72,13 +76,17 @@ BridiWithLeadingTerms @[0‥61) {
     },
     terms: [
       DescriptorWithOuterQuantifierSumti @[36‥61) {
-        outer_quantifier: Cmavo @[36‥38) "ro",
+        outer_quantifier: NumberWords @[36‥38) {
+          first_number: Cmavo @[36‥38) "ro",
+        },
         description: Cmavo @[39‥41) "le",
         tail: DescriptionTail @[42‥61) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: TaggedSelbri @[42‥61) {
             tense_modal: [
-              Cmavo @[42‥44) "ca",
+              PuTimeOffsetTense @[42‥44) {
+                pu: Cmavo @[42‥44) "ca",
+              },
             ],
             inner_selbri: TanruSelbri @[45‥61) {
               first_selbri: ScalarNegatedTanruUnit @[45‥55) {

@@ -39,12 +39,16 @@ Text @[0‥23) {
       vocative_markers: CoiVocativeMarkerWords @[0‥7) {
         first_coi: Cmavo @[0‥3) "coĭ",
         additional_coi: [
-          Cmavo @[4‥7) "coĭ",
+          AdditionalCoiVocativeMarker @[4‥7) {
+            coi: Cmavo @[4‥7) "coĭ",
+          },
         ],
       },
-      sumti: [
-        Cmevla @[8‥14) "bancus",
-      ],
+      sumti: CmevlaVocativeSumti @[8‥14) {
+        names: [
+          Cmevla @[8‥14) "bancus",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[15‥23) {
@@ -53,7 +57,9 @@ Text @[0‥23) {
     ],
     bridi_tail: TaggedSelbri @[18‥23) {
       tense_modal: [
-        Cmavo @[18‥20) "ca",
+        PuTimeOffsetTense @[18‥20) {
+          pu: Cmavo @[18‥20) "ca",
+        },
       ],
       inner_selbri: Cmavo @[21‥23) "mo",
     },

@@ -52,7 +52,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ti'e","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥97) {
   leading_indicators: [
-    Cmavo @[0‥4) "ti'e",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ti'e",
+    },
   ],
   ParagraphStatementSequence @[5‥97) {
     TermsFragment @[5‥51) {

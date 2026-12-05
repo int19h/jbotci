@@ -37,15 +37,21 @@ brackets = "(.i [{pu ca'o} cárvi])"
 tree = """
 Text @[1‥16) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TaggedSelbri @[3‥16) {
     tense_modal: TimeTenseWithOffset @[3‥10) {
       offsets: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       properties: [
-        Cmavo @[6‥10) "ca'o",
+        ZahoIntervalPropertyTense @[6‥10) {
+          zaho: Cmavo @[6‥10) "ca'o",
+        },
       ],
     },
     inner_selbri: Gismu @[11‥16) "cárvi",

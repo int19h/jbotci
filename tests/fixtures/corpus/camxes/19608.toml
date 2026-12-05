@@ -36,7 +36,9 @@ tree = """
 ParagraphStatementSequence @[0‥23) {
   TaggedSelbri @[0‥10) {
     tense_modal: [
-      Cmavo @[0‥4) "mo'u",
+      ZahoIntervalPropertyTense @[0‥4) {
+        zaho: Cmavo @[0‥4) "mo'u",
+      },
     ],
     inner_selbri: Gismu @[5‥10) "gúnka",
   },
@@ -45,9 +47,13 @@ ParagraphStatementSequence @[0‥23) {
       i: Cmavo @[12‥13) "i",
       free_modifiers: [
         VocativeFreeModifier @[14‥23) {
-          vocative_markers: Cmavo @[14‥18) "co'o",
+          vocative_markers: CoiVocativeMarkerWords @[14‥18) {
+            first_coi: Cmavo @[14‥18) "co'o",
+          },
           sumti: QuantifiedSumti @[19‥23) {
-            quantifier: Cmavo @[19‥21) "ro",
+            quantifier: NumberWords @[19‥21) {
+              first_number: Cmavo @[19‥21) "ro",
+            },
             inner_sumti: Cmavo @[21‥23) "do",
           },
         },

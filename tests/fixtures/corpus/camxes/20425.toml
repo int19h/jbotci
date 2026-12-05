@@ -42,15 +42,19 @@ Text @[0‥36) {
       indicator: Cmavo @[0‥2) "ŭa",
       nai: Cmavo @[2‥5) "naĭ",
     },
-    WithIndicator @[6‥13) {
-      Cmavo @[6‥10) "pe'i",
-      indicator: Cmavo @[10‥13) "daĭ",
+    LeadingIndicator @[6‥13) {
+      indicator: WithIndicator @[6‥13) {
+        Cmavo @[6‥10) "pe'i",
+        indicator: Cmavo @[10‥13) "daĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[14‥36) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[14‥24) {
-        quantifier: Cmavo @[14‥18) "so'a",
+        quantifier: NumberWords @[14‥18) {
+          first_number: Cmavo @[14‥18) "so'a",
+        },
         Gismu @[19‥24) "prénu",
       },
     ],

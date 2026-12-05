@@ -43,7 +43,9 @@ tree = """
 BridiWithLeadingTerms @[0‥59) {
   leading_terms: [
     DescriptorWithOuterQuantifierSumti @[0‥20) {
-      outer_quantifier: Cmavo @[0‥2) "so",
+      outer_quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "so",
+      },
       description: Cmavo @[6‥8) "le",
       tail: DescriptionTail @[9‥20) {
         leading_tail_elements: LeadingDescriptionTailElements {},
@@ -69,7 +71,9 @@ BridiWithLeadingTerms @[0‥59) {
         },
       },
       TaggedSumtiTerm @[39‥59) {
-        tense_modal: Cmavo @[39‥43) "ri'a",
+        tense_modal: ModalTense @[39‥43) {
+          bai: Cmavo @[39‥43) "ri'a",
+        },
         sumti: DescriptorWithGadriSumti @[44‥59) {
           description: Cmavo @[44‥46) "le",
           tail: DescriptionTail @[47‥59) {

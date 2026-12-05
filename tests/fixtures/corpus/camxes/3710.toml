@@ -43,15 +43,19 @@ Text @[0‥29) {
         doi: Cmavo @[5‥8) "doĭ",
       },
       sumti: QuantifiedSumti @[9‥13) {
-        quantifier: Cmavo @[9‥11) "ro",
+        quantifier: NumberWords @[9‥11) {
+          first_number: Cmavo @[9‥11) "ro",
+        },
         inner_sumti: Cmavo @[11‥13) "do",
       },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[16‥20) {
-      Cmavo @[16‥17) "i",
-      indicator: Cmavo @[18‥20) "xu",
+    LeadingIStatement @[16‥20) {
+      i: WithIndicator @[16‥20) {
+        Cmavo @[16‥17) "i",
+        indicator: Cmavo @[18‥20) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[21‥29) {

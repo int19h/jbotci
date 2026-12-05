@@ -31,6 +31,8 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"me'o","span":[0,4]}}},{"PlainWord"
 tree = """
 NumberSumti @[0‥7) {
   li: Cmavo @[0‥4) "me'o",
-  Cmavo @[5‥7) "vo",
+  NumberWords @[5‥7) {
+    first_number: Cmavo @[5‥7) "vo",
+  },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NumberSumti\":{\"li\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"me'o\",\"span\":[0,4]}}}},\"expression\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vo\",\"span\":[5,7]}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

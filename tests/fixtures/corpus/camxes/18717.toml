@@ -30,7 +30,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"re","span":[3,5]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 OrdinalTanruUnit @[3‥8) {
-  number: Cmavo @[3‥5) "re",
+  number: NumberWords @[3‥5) {
+    first_number: Cmavo @[3‥5) "re",
+  },
   moi: Cmavo @[5‥8) "meĭ",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"OrdinalTanruUnit\":{\"number\":{\"NumberWords\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[3,5]}}}}}},\"moi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"meĭ\",\"span\":[5,8]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

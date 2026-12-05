@@ -38,14 +38,18 @@ Text @[1‥20) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         VocativeFreeModifier @[3‥10) {
-          vocative_markers: Cmavo @[3‥7) "pe'u",
+          vocative_markers: CoiVocativeMarkerWords @[3‥7) {
+            first_coi: Cmavo @[3‥7) "pe'u",
+          },
           sumti: Cmavo @[8‥10) "ko",
         },
       ],
     },
   ],
   TaggedSelbri @[11‥20) {
-    tense_modal: Cmavo @[11‥14) "gaŭ",
+    tense_modal: ModalTense @[11‥14) {
+      bai: Cmavo @[11‥14) "gaŭ",
+    },
     inner_selbri: Gismu @[15‥20) "ránji",
   },
 }"""

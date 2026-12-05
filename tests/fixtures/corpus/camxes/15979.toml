@@ -34,7 +34,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 ParagraphStatementSequence @[0‥16) {
   QuantifiedSumti @[0‥4) {
-    quantifier: Cmavo @[0‥2) "no",
+    quantifier: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "no",
+    },
     inner_sumti: Cmavo @[2‥4) "da",
   },
   following: [

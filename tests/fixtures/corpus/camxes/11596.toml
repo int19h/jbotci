@@ -41,7 +41,9 @@ tree = """
 LeadingIStatement @[1‥43) {
   i: Cmavo @[1‥2) "i",
   free_modifiers: [
-    Cmavo @[3‥7) "co'o",
+    CoiVocativeMarkerWords @[3‥7) {
+      first_coi: Cmavo @[3‥7) "co'o",
+    },
     ParentheticalText @[8‥43) {
       to: Cmavo @[8‥10) "to",
       text: SelbriSimpleBridiTail @[11‥39) {
@@ -50,7 +52,9 @@ LeadingIStatement @[1‥43) {
           Cmavo @[17‥19) "mi",
           TaggedSumtiTerm @[20‥39) {
             tense_modal: [
-              Cmavo @[20‥22) "ca",
+              PuTimeOffsetTense @[20‥22) {
+                pu: Cmavo @[20‥22) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[23‥39) {
               description: Cmavo @[23‥25) "le",
@@ -60,7 +64,9 @@ LeadingIStatement @[1‥43) {
                   nu: Cmavo @[26‥28) "nu",
                   subbridi: TaggedSelbri @[29‥39) {
                     tense_modal: [
-                      Cmavo @[29‥33) "mo'u",
+                      ZahoIntervalPropertyTense @[29‥33) {
+                        zaho: Cmavo @[29‥33) "mo'u",
+                      },
                     ],
                     inner_selbri: Gismu @[34‥39) "kláma",
                   },

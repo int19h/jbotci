@@ -42,12 +42,16 @@ brackets = "(.i [{ro da} zo'u {do ([{no roĭ} jímpe] da)}])"
 tree = """
 Text @[1‥32) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   PrenexStatement @[3‥32) {
     prenex_terms: [
       QuantifiedSumti @[3‥8) {
-        quantifier: Cmavo @[3‥5) "ro",
+        quantifier: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "ro",
+        },
         inner_sumti: Cmavo @[6‥8) "da",
       },
     ],
@@ -60,7 +64,9 @@ Text @[1‥32) {
         selbri: TaggedSelbri @[17‥29) {
           tense_modal: [
             NumberedIntervalPropertyTense @[17‥23) {
-              number: Cmavo @[17‥19) "no",
+              number: NumberWords @[17‥19) {
+                first_number: Cmavo @[17‥19) "no",
+              },
               roi: Cmavo @[20‥23) "roĭ",
             },
           ],

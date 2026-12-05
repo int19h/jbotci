@@ -43,8 +43,46 @@ pub struct GeneratedReferenceDisplay<'tree> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 pub(crate) struct TreeEntry {
-    pub(crate) label: Option<&'static str>,
+    field: Option<TreeField>,
     pub(crate) value: TreeValue,
+}
+
+impl TreeEntry {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn label(&self) -> Option<&'static str> {
+        self.field.map(|field| field.name)
+    }
+}
+
+#[invariant(!name.is_empty())]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TreeField {
+    name: &'static str,
+    terminal_words: bool,
+}
+
+impl TreeField {
+    #[requires(!name.is_empty())]
+    #[ensures(ret.name == name && !ret.terminal_words)]
+    fn ordinary(name: &'static str) -> Self {
+        new!(TreeField {
+            name: name,
+            terminal_words: false,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.map(|value| value.name) == field.name.filter(|_| !field.primary))]
+    #[ensures(ret.is_none_or(|value| value.terminal_words == (contents == FieldContents::TerminalWords)))]
+    fn from_visit(field: FieldRef, contents: FieldContents) -> Option<Self> {
+        field.name.filter(|_| !field.primary).map(|name| {
+            new!(TreeField {
+                name: name,
+                terminal_words: contents == FieldContents::TerminalWords,
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,14 +367,15 @@ fn project_text_names_and_fields(value: TreeValue) -> TreeValue {
             node.entries = std::mem::take(&mut node.entries)
                 .into_iter()
                 .map(|entry| {
+                    let label = entry.label();
                     let value = project_text_names_and_fields(entry.value);
-                    let value = if entry.label == Some("text") {
+                    let value = if label == Some("text") {
                         generated_singleton_collection_projection(value)
                     } else {
                         value
                     };
                     TreeEntry {
-                        label: entry.label,
+                        field: entry.field,
                         value,
                     }
                 })
@@ -562,12 +601,12 @@ pub(crate) fn with_indicators_tree_value(
             word_like,
         }) => {
             let mut entries = vec![TreeEntry {
-                label: Some("bahe"),
+                field: Some(TreeField::ordinary("bahe")),
                 value: word_tree_value(bahe, source, options, leaf_budget)?,
             }];
             if !extra_bahe.is_empty() {
                 entries.push(TreeEntry {
-                    label: Some("extra_bahe"),
+                    field: Some(TreeField::ordinary("extra_bahe")),
                     value: TreeValue::Collection(
                         extra_bahe
                             .iter()
@@ -577,7 +616,7 @@ pub(crate) fn with_indicators_tree_value(
                 });
             }
             entries.push(TreeEntry {
-                label: None,
+                field: None,
                 value: morphology_tree_value(word_like, source, options, leaf_budget)?,
             });
             Ok(TreeValue::Node(TreeNode {
@@ -594,11 +633,11 @@ pub(crate) fn with_indicators_tree_value(
         }) => {
             let mut entries = vec![
                 TreeEntry {
-                    label: None,
+                    field: None,
                     value: with_indicators_tree_value(base, source, options, leaf_budget)?,
                 },
                 TreeEntry {
-                    label: Some("indicator"),
+                    field: Some(TreeField::ordinary("indicator")),
                     value: modified_word_tree_value(
                         indicator_bahe,
                         indicator,
@@ -610,7 +649,7 @@ pub(crate) fn with_indicators_tree_value(
             ];
             if let Some(nai) = nai {
                 entries.push(TreeEntry {
-                    label: Some("nai"),
+                    field: Some(TreeField::ordinary("nai")),
                     value: modified_word_tree_value(nai_bahe, nai, source, options, leaf_budget)?,
                 });
             }
@@ -635,12 +674,12 @@ fn modified_word_tree_value(
         word_tree_value(word, source, options, leaf_budget)
     } else {
         let mut entries = vec![TreeEntry {
-            label: Some("bahe"),
+            field: Some(TreeField::ordinary("bahe")),
             value: word_tree_value(&bahe[0], source, options, leaf_budget)?,
         }];
         if bahe.len() > 1 {
             entries.push(TreeEntry {
-                label: Some("extra_bahe"),
+                field: Some(TreeField::ordinary("extra_bahe")),
                 value: TreeValue::Collection(
                     bahe[1..]
                         .iter()
@@ -650,7 +689,7 @@ fn modified_word_tree_value(
             });
         }
         entries.push(TreeEntry {
-            label: None,
+            field: None,
             value: word_tree_value(word, source, options, leaf_budget)?,
         });
         Ok(TreeValue::Node(TreeNode {
@@ -1104,7 +1143,7 @@ fn labelled_tree_collection_entry_from_values(
         return None;
     }
     Some(TreeEntry {
-        label: Some(label),
+        field: Some(TreeField::ordinary(label)),
         value: TreeValue::Collection(values),
     })
 }
@@ -1151,7 +1190,7 @@ fn generated_multiple_na_fragment_tree_value(
     };
     let mut entries = vec![
         TreeEntry {
-            label: None,
+            field: None,
             value: generated_token_tree_value(
                 &statement.first_na,
                 source,
@@ -1161,7 +1200,7 @@ fn generated_multiple_na_fragment_tree_value(
             )?,
         },
         TreeEntry {
-            label: None,
+            field: None,
             value: generated_token_tree_value(
                 &statement.second_na,
                 source,
@@ -1173,7 +1212,7 @@ fn generated_multiple_na_fragment_tree_value(
     ];
     for token in &statement.additional_na {
         entries.push(TreeEntry {
-            label: None,
+            field: None,
             value: generated_token_tree_value(token, source, options, leaf_budget, last_position)?,
         });
     }
@@ -1201,7 +1240,7 @@ fn generated_single_na_fragment_tree_value(
     };
     let statement = &statement.0;
     let mut entries = vec![TreeEntry {
-        label: None,
+        field: None,
         value: generated_token_tree_value(
             &statement.value,
             source,
@@ -1338,8 +1377,8 @@ enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
         entries: Vec<TreeEntry>,
     },
     Field {
-        name: Option<&'static str>,
-        primary: bool,
+        field: FieldRef,
+        contents: FieldContents,
         values: Vec<TreeValue>,
         nested_entries: Vec<TreeEntry>,
     },
@@ -1349,6 +1388,24 @@ enum SyntaxFrame<'tree, M: SyntaxRenderModel> {
     Chain {
         items: Vec<TreeValue>,
     },
+}
+
+#[invariant(true)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldContents {
+    RecoveryOnlyOrEmpty,
+    TerminalWords,
+    Syntax,
+}
+
+impl FieldContents {
+    #[requires(child != Self::RecoveryOnlyOrEmpty)]
+    #[ensures(*self == if old(*self) == Self::Syntax { Self::Syntax } else { child })]
+    fn observe(&mut self, child: Self) {
+        if *self != Self::Syntax {
+            *self = child;
+        }
+    }
 }
 
 #[invariant(true)]
@@ -1453,7 +1510,7 @@ where
             Some(SyntaxFrame::Collection { items }) => items.push(value),
             Some(SyntaxFrame::Chain { items }) => items.push(value),
             Some(SyntaxFrame::Node { entries, .. }) => {
-                entries.push(TreeEntry { label: None, value })
+                entries.push(TreeEntry { field: None, value })
             }
             None => self.root = Some(value),
         }
@@ -1461,19 +1518,19 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_labelled_entry_to_nearest_node(&mut self, label: &'static str, value: TreeValue) {
+    fn push_labelled_entry_to_nearest_node(&mut self, field: TreeField, value: TreeValue) {
         for frame in self.stack.iter_mut().rev() {
             match frame {
                 SyntaxFrame::Field { nested_entries, .. } => {
                     nested_entries.push(TreeEntry {
-                        label: Some(label),
+                        field: Some(field),
                         value,
                     });
                     return;
                 }
                 SyntaxFrame::Node { entries, .. } => {
                     entries.push(TreeEntry {
-                        label: Some(label),
+                        field: Some(field),
                         value,
                     });
                     return;
@@ -1511,8 +1568,8 @@ where
     #[ensures(true)]
     fn push_entries_in_order(&mut self, entries: Vec<TreeEntry>) {
         for entry in entries {
-            match entry.label {
-                Some(label) => self.push_labelled_entry_to_nearest_node(label, entry.value),
+            match entry.field {
+                Some(field) => self.push_labelled_entry_to_nearest_node(field, entry.value),
                 None => self.push_value(entry.value),
             }
         }
@@ -1520,7 +1577,7 @@ where
 
     #[requires(true)]
     #[ensures(true)]
-    fn push_labelled_field_value(&mut self, label: &'static str, values: Vec<TreeValue>) {
+    fn push_labelled_field_value(&mut self, field: TreeField, values: Vec<TreeValue>) {
         if values.is_empty() {
             return;
         }
@@ -1529,7 +1586,22 @@ where
         } else {
             TreeValue::Collection(values)
         };
-        self.push_labelled_entry_to_nearest_node(label, value);
+        self.push_labelled_entry_to_nearest_node(field, value);
+    }
+
+    // Collections keep their field's child type. A nested node or modifier
+    // field owns its own visits. Recovery errors do not establish a child type.
+    #[requires(child != FieldContents::RecoveryOnlyOrEmpty)]
+    #[ensures(true)]
+    fn observe_field_child(&mut self, child: FieldContents) {
+        if let Some(SyntaxFrame::Field { contents, .. }) = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|frame| !matches!(frame, SyntaxFrame::Collection { .. }))
+        {
+            contents.observe(child);
+        }
     }
 }
 
@@ -1594,6 +1666,7 @@ where
                 TreeValue::Text(String::new())
             }
         };
+        self.observe_field_child(FieldContents::Syntax);
         self.push_value(match syntax_id {
             Some(id) => syntax_value(vec![id], value),
             None => value,
@@ -1604,8 +1677,8 @@ where
     #[ensures(true)]
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(SyntaxFrame::Field {
-            name: field.name,
-            primary: field.primary,
+            field,
+            contents: FieldContents::RecoveryOnlyOrEmpty,
             values: Vec::new(),
             nested_entries: Vec::new(),
         });
@@ -1615,8 +1688,8 @@ where
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
         let Some(SyntaxFrame::Field {
-            name,
-            primary,
+            field,
+            contents,
             mut values,
             mut nested_entries,
         }) = self.stack.pop()
@@ -1630,10 +1703,13 @@ where
         if values.is_empty() && nested_entries.is_empty() {
             return;
         }
-        if primary || name.is_none() {
-            self.push_values_in_order(values);
+        if let Some(field) = TreeField::from_visit(field, contents) {
+            self.push_labelled_field_value(field, values);
         } else {
-            self.push_labelled_field_value(name.expect("checked above"), values);
+            if contents != FieldContents::RecoveryOnlyOrEmpty {
+                self.observe_field_child(contents);
+            }
+            self.push_values_in_order(values);
         }
         self.push_entries_in_order(nested_entries);
     }
@@ -1676,6 +1752,7 @@ where
         }
         let items = flatten_chain_tree_items::<M>(items);
         if !items.is_empty() {
+            self.observe_field_child(FieldContents::Syntax);
             self.push_value(TreeValue::Collection(items));
         }
     }
@@ -1689,7 +1766,10 @@ where
         self.last_position = M::atom_end_position(atom);
         self.recovery_projection.separate();
         match M::atom_tree_value(atom, self.source, self.options, &self.leaf_budget) {
-            Ok(value) => self.push_value(value),
+            Ok(value) => {
+                self.observe_field_child(FieldContents::TerminalWords);
+                self.push_value(value);
+            }
             Err(error) => {
                 self.render_error = Some(error);
                 self.push_value(TreeValue::Text(String::new()));
@@ -1713,6 +1793,7 @@ where
             return;
         };
         self.recovery_projection.separate();
+        self.observe_field_child(FieldContents::TerminalWords);
         self.push_value(elided_cmavo_tree_value(cmavo, position, self.options));
     }
 
@@ -1785,7 +1866,7 @@ where
         TreeValue::Node(node) => {
             if !node.entries.iter().any(|entry| {
                 entry
-                    .label
+                    .label()
                     .is_some_and(|label| M::chain_link_element_field(node.constructor, label))
             }) {
                 return vec![TreeValue::Node(node)];
@@ -1805,7 +1886,7 @@ fn split_chain_link_node_tree_value(
     let constructor = node.constructor;
     let Some(element_index) = node.entries.iter().position(|entry| {
         entry
-            .label
+            .label()
             .is_some_and(|label| is_element_field(constructor, label))
     }) else {
         return vec![TreeValue::Node(node)];
@@ -1927,7 +2008,7 @@ fn syntax_value(syntax_ids: Vec<RawSyntaxNodeId>, value: TreeValue) -> TreeValue
 
 #[invariant(true)]
 struct CollapseFrame {
-    output_label: Option<&'static str>,
+    output_field: Option<TreeField>,
     constructor: Option<&'static str>,
     syntax_ids: Vec<RawSyntaxNodeId>,
     remaining: Vec<TreeEntry>,
@@ -1937,7 +2018,7 @@ struct CollapseFrame {
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
-    let mut next = Some(TreeEntry { label: None, value });
+    let mut next = Some(TreeEntry { field: None, value });
     let mut frames = Vec::<CollapseFrame>::new();
     let mut completed = None;
 
@@ -1948,7 +2029,7 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                     let mut remaining = std::mem::take(&mut node.entries);
                     remaining.reverse();
                     frames.push(CollapseFrame {
-                        output_label: entry.label,
+                        output_field: entry.field,
                         constructor: Some(node.constructor),
                         syntax_ids: Vec::new(),
                         remaining,
@@ -1959,11 +2040,11 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                 TreeValue::Collection(items) => {
                     let mut remaining = items
                         .into_iter()
-                        .map(|value| TreeEntry { label: None, value })
+                        .map(|value| TreeEntry { field: None, value })
                         .collect::<Vec<_>>();
                     remaining.reverse();
                     frames.push(CollapseFrame {
-                        output_label: entry.label,
+                        output_field: entry.field,
                         constructor: None,
                         syntax_ids: Vec::new(),
                         remaining,
@@ -1974,16 +2055,16 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
                 TreeValue::Syntax { syntax_ids, value } => {
                     if syntax_ids.is_empty() {
                         next = Some(TreeEntry {
-                            label: entry.label,
+                            field: entry.field,
                             value: *value,
                         });
                     } else {
                         frames.push(CollapseFrame {
-                            output_label: entry.label,
+                            output_field: entry.field,
                             constructor: None,
                             syntax_ids,
                             remaining: vec![TreeEntry {
-                                label: None,
+                                field: None,
                                 value: *value,
                             }],
                             collapsed: Vec::new(),
@@ -2019,7 +2100,8 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
 
         let value = if let Some(constructor) = frame.constructor {
             let mut entries = frame.collapsed;
-            if entries.len() == 1 {
+            if matches!(entries.as_slice(), [entry] if !entry.field.is_some_and(|field| field.terminal_words))
+            {
                 entries
                     .pop()
                     .expect("length check guarantees one entry")
@@ -2047,7 +2129,7 @@ pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
             syntax_value(frame.syntax_ids, value)
         };
         completed = Some(TreeEntry {
-            label: frame.output_label,
+            field: frame.output_field,
             value,
         });
     }
@@ -2216,7 +2298,7 @@ impl TreeRenderer<'_> {
             self.stop_if_cancelled()?;
             self.output.write_all(b"\n")?;
             self.push_indent(child_indent)?;
-            if let Some(label) = entry.label {
+            if let Some(label) = entry.label() {
                 self.output.write_all(self.field_token(label).as_bytes())?;
                 self.output
                     .write_all(self.punctuation_token(":").as_bytes())?;
@@ -2238,7 +2320,7 @@ impl TreeRenderer<'_> {
                 self.output
                     .write_all(self.punctuation_token(",").as_bytes())?;
             }
-            if let Some(label) = entry.label {
+            if let Some(label) = entry.label() {
                 self.output.write_all(self.field_token(label).as_bytes())?;
                 self.output
                     .write_all(self.punctuation_token(":").as_bytes())?;
@@ -2520,8 +2602,8 @@ enum MorphologyFrame {
         entries: Vec<TreeEntry>,
     },
     Field {
-        name: Option<&'static str>,
-        primary: bool,
+        field: FieldRef,
+        contents: FieldContents,
         values: Vec<TreeValue>,
     },
 }
@@ -2570,7 +2652,7 @@ impl<'source> MorphologyTreeBuilder<'source> {
         match self.stack.last_mut() {
             Some(MorphologyFrame::Field { values, .. }) => values.push(value),
             Some(MorphologyFrame::Node { entries, .. }) => {
-                entries.push(TreeEntry { label: None, value })
+                entries.push(TreeEntry { field: None, value })
             }
             None => self.root = Some(value),
         }
@@ -2616,7 +2698,7 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn exit_node(&mut self, _node: Self::Node) {
+    fn exit_node(&mut self, node: Self::Node) {
         let Some(MorphologyFrame::Node {
             constructor,
             entries,
@@ -2635,6 +2717,19 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
                 entries,
             }),
         };
+        if let Some(MorphologyFrame::Field { contents, .. }) = self.stack.last_mut() {
+            use jbotci_morphology::NodeRef;
+
+            let child = match node {
+                NodeRef::WordCmavo(_)
+                | NodeRef::WordGismu(_)
+                | NodeRef::WordLujvo(_)
+                | NodeRef::WordFuhivla(_)
+                | NodeRef::WordCmevla(_) => FieldContents::TerminalWords,
+                _ => FieldContents::Syntax,
+            };
+            contents.observe(child);
+        }
         self.push_value(value);
     }
 
@@ -2642,8 +2737,8 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     #[ensures(true)]
     fn enter_field(&mut self, field: FieldRef) {
         self.stack.push(MorphologyFrame::Field {
-            name: field.name,
-            primary: field.primary,
+            field,
+            contents: FieldContents::RecoveryOnlyOrEmpty,
             values: Vec::new(),
         });
     }
@@ -2652,8 +2747,8 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
     #[ensures(true)]
     fn exit_field(&mut self, _field: FieldRef) {
         let Some(MorphologyFrame::Field {
-            name,
-            primary,
+            field,
+            contents,
             values,
         }) = self.stack.pop()
         else {
@@ -2665,17 +2760,17 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
         let Some(MorphologyFrame::Node { entries, .. }) = self.stack.last_mut() else {
             panic!("morphology tree field has no containing node");
         };
-        if primary {
+        if field.primary {
             for value in values {
                 match value {
                     TreeValue::Collection(items) => {
                         entries.extend(
                             items
                                 .into_iter()
-                                .map(|value| TreeEntry { label: None, value }),
+                                .map(|value| TreeEntry { field: None, value }),
                         );
                     }
-                    value => entries.push(TreeEntry { label: None, value }),
+                    value => entries.push(TreeEntry { field: None, value }),
                 }
             }
         } else {
@@ -2684,7 +2779,10 @@ impl<'tree> TreeVisitor<'tree> for MorphologyTreeBuilder<'_> {
             } else {
                 TreeValue::Collection(values)
             };
-            entries.push(TreeEntry { label: name, value });
+            entries.push(TreeEntry {
+                field: TreeField::from_visit(field, contents),
+                value,
+            });
         }
     }
 
@@ -2768,7 +2866,7 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
         return None;
     }
     for entry in entries {
-        if let (Some("text"), TreeValue::Text(text)) = (entry.label, &entry.value) {
+        if let (Some("text"), TreeValue::Text(text)) = (entry.label(), &entry.value) {
             return Some(TreeValue::Verbatim {
                 text: text.trim().to_owned(),
                 span: span_from_labelled_entries(entries),
@@ -2782,7 +2880,7 @@ fn verbatim_node_value(constructor: &'static str, entries: &[TreeEntry]) -> Opti
 #[ensures(true)]
 fn phonemes_from_labelled_entries(entries: &[TreeEntry]) -> Option<Phonemes> {
     for entry in entries {
-        if let (Some("phonemes") | None, TreeValue::Text(text)) = (entry.label, &entry.value) {
+        if let (Some("phonemes") | None, TreeValue::Text(text)) = (entry.label(), &entry.value) {
             return Phonemes::from_canonical(text.clone()).ok();
         }
     }
@@ -2824,7 +2922,7 @@ fn lujvo_phoneme_text_from_entries(
 fn span_from_labelled_entries(entries: &[TreeEntry]) -> Option<(usize, usize)> {
     entries
         .iter()
-        .find_map(|entry| match (&entry.label, &entry.value) {
+        .find_map(|entry| match (entry.label(), &entry.value) {
             (
                 Some("span"),
                 TreeValue::Span {
@@ -2966,21 +3064,98 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn morphology_keeps_replacement_quote_and_empty_run_markers() {
+        for (source, expected) in [
+            (
+                "le'ai",
+                "[\n  ReplacementQuote @[0‥5) {\n    lehai: Cmavo @[0‥5) \"le'aĭ\",\n  },\n]",
+            ),
+            (
+                "lo'ai le'ai",
+                concat!(
+                    "[\n",
+                    "  ReplacementQuote @[0‥11) {\n",
+                    "    ReplacementQuoteRun @[0‥5) {\n",
+                    "      marker: Cmavo @[0‥5) \"lo'aĭ\",\n",
+                    "    },\n",
+                    "    lehai: Cmavo @[6‥11) \"le'aĭ\",\n",
+                    "  },\n",
+                    "]",
+                ),
+            ),
+        ] {
+            let words = segment_words_with_modifiers(source).expect("morphology");
+            let tree = pretty_morphology_tree_with_options(
+                &words,
+                source,
+                TreeRenderOptions {
+                    show_spans: true,
+                    ..TreeRenderOptions::default()
+                },
+            )
+            .expect("morphology tree");
+            assert_eq!(tree, expected, "{source}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn marker_only_paragraph_keeps_niho_in_tree_and_recovered_json() {
+        let source = "mi klama ni'o";
+        let strict = render(source, false);
+        assert!(strict.contains("Paragraph {\n      niho: [\n        Cmavo \"ni'o\","));
+
+        let source = "mi klama ni'o toi";
+        let words = segment_words_with_modifiers(source).expect("morphology");
+        let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &jbotci_syntax::ParseOptions::default(),
+        )
+        .expect("recovered syntax");
+        assert_eq!(recovered.errors.len(), 1);
+        let tree = crate::pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions::default(),
+        )
+        .expect("recovered tree");
+        assert!(tree.contains("Paragraph {"), "{tree}");
+        assert!(tree.contains("niho: ["), "{tree}");
+        assert!(tree.contains("Cmavo \"ni'o\""), "{tree}");
+        let json = crate::compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            crate::JsonRenderOptions::default(),
+        )
+        .expect("recovered JSON");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let paragraph = &value["Text"][0]["TextParagraphWithAdditionalNiho"]["additional_niho"][0];
+        assert_eq!(
+            paragraph["Paragraph"]["niho"],
+            serde_json::json!([{ "Cmavo": { "phonemes": "ni'o", "span": [9, 13] } }]),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn chain_link_split_preserves_prefix_element_suffix_order() {
         let parts = split_chain_link_node_tree_value(
             TreeNode {
                 constructor: "Link",
                 entries: vec![
                     TreeEntry {
-                        label: Some("prefix"),
+                        field: Some(TreeField::ordinary("prefix")),
                         value: TreeValue::Text("before".to_owned()),
                     },
                     TreeEntry {
-                        label: Some("element"),
+                        field: Some(TreeField::ordinary("element")),
                         value: TreeValue::Text("middle".to_owned()),
                     },
                     TreeEntry {
-                        label: Some("suffix"),
+                        field: Some(TreeField::ordinary("suffix")),
                         value: TreeValue::Text("after".to_owned()),
                     },
                 ],
@@ -2994,7 +3169,7 @@ mod tests {
                 TreeValue::Node(TreeNode {
                     constructor: "Link",
                     entries: vec![TreeEntry {
-                        label: Some("prefix"),
+                        field: Some(TreeField::ordinary("prefix")),
                         value: TreeValue::Text("before".to_owned()),
                     }],
                 }),
@@ -3002,7 +3177,7 @@ mod tests {
                 TreeValue::Node(TreeNode {
                     constructor: "Link",
                     entries: vec![TreeEntry {
-                        label: Some("suffix"),
+                        field: Some(TreeField::ordinary("suffix")),
                         value: TreeValue::Text("after".to_owned()),
                     }],
                 }),
@@ -3391,15 +3566,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn leading_i_before_niho_keeps_each_markers_connective_in_source_order() {
+        let plain = "    LeadingIStatement {\n      i: Cmavo \"i\",\n    },";
+        let connected = "    LeadingIStatement {\n      i: Cmavo \"i\",\n      connective: Cmavo \"je\",\n    },";
         let cases = [
-            (
-                "i i je ni'o mi klama",
-                "    Cmavo \"i\",\n    LeadingIStatement {\n      i: Cmavo \"i\",\n      connective: Cmavo \"je\",\n    },",
-            ),
-            (
-                "i je i ni'o mi klama",
-                "    LeadingIStatement {\n      i: Cmavo \"i\",\n      connective: Cmavo \"je\",\n    },\n    Cmavo \"i\",",
-            ),
+            ("i i je ni'o mi klama", format!("{plain}\n{connected}")),
+            ("i je i ni'o mi klama", format!("{connected}\n{plain}")),
         ];
         for (source, expected_markers) in cases {
             let output = render(source, false);
@@ -3422,7 +3593,7 @@ mod tests {
             (
                 "i i je mi klama",
                 &[
-                    "leading_i_statements: [\n    Cmavo \"i\",\n    LeadingIStatement {",
+                    "leading_i_statements: [\n    LeadingIStatement {",
                     "connective: Cmavo \"je\"",
                 ],
             ),
@@ -3441,10 +3612,10 @@ mod tests {
                 "tu'e i i je mi klama tu'u",
                 &["Text {", "leading_i_statements: ["],
             ),
-            ("lu i li'u", &["text: Cmavo \"i\""]),
+            ("lu i li'u", &["text: LeadingIStatement {"]),
             ("lu i je li'u", &["text: LeadingIStatement {"]),
             ("to i je toi mi klama", &["text: LeadingIStatement {"]),
-            ("i", &["[\n  Cmavo \"i\","]),
+            ("i", &["LeadingIStatement {"]),
             ("i je", &["LeadingIStatement {"]),
         ];
         for (source, expected) in cases {

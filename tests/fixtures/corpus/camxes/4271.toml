@@ -45,7 +45,9 @@ DescriptorWithGadriSumti @[0‥22) {
           TaggedSumtiTerm @[5‥13) {
             tense_modal: [
               NumberedIntervalPropertyTense @[5‥10) {
-                number: Cmavo @[5‥7) "no",
+                number: NumberWords @[5‥7) {
+                  first_number: Cmavo @[5‥7) "no",
+                },
                 roi: Cmavo @[7‥10) "roĭ",
               },
             ],
@@ -54,7 +56,9 @@ DescriptorWithGadriSumti @[0‥22) {
         ],
         bridi_tail: TaggedSelbri @[14‥22) {
           tense_modal: [
-            Cmavo @[14‥16) "pu",
+            PuTimeOffsetTense @[14‥16) {
+              pu: Cmavo @[14‥16) "pu",
+            },
           ],
           inner_selbri: Gismu @[17‥22) "kláma",
         },

@@ -19,13 +19,17 @@ raw = '{"frames":[{"index":0,"node":{"offset":6,"length":5},"kind":"tanru-unit",
 tree = """
 Text @[1‥260) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥260) {
     SelbriSimpleBridiTail @[3‥114) {
       selbri: TaggedSelbri @[3‥17) {
         tense_modal: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         inner_selbri: TanruSelbri @[6‥17) {
           first_selbri: Gismu @[6‥11) "mápti",
@@ -47,7 +51,9 @@ Text @[1‥260) {
           },
         },
         TaggedSumtiTerm @[34‥114) {
-          tense_modal: Cmavo @[34‥38) "ki'u",
+          tense_modal: ModalTense @[34‥38) {
+            bai: Cmavo @[34‥38) "ki'u",
+          },
           sumti: DescriptorWithGadriSumti @[39‥114) {
             description: Cmavo @[39‥41) "le",
             tail: DescriptionTail @[42‥114) {
@@ -67,7 +73,9 @@ Text @[1‥260) {
                   bridi_tail: SelbriSimpleBridiTail @[54‥114) {
                     selbri: TaggedSelbri @[54‥64) {
                       tense_modal: [
-                        Cmavo @[54‥58) "ca'o",
+                        ZahoIntervalPropertyTense @[54‥58) {
+                          zaho: Cmavo @[54‥58) "ca'o",
+                        },
                       ],
                       inner_selbri: Gismu @[59‥64) "tísna",
                     },
@@ -102,7 +110,9 @@ Text @[1‥260) {
                             subbridi: SelbriSimpleBridiTail @[101‥114) {
                               selbri: TaggedSelbri @[101‥111) {
                                 tense_modal: [
-                                  Cmavo @[101‥105) "ba'o",
+                                  ZahoIntervalPropertyTense @[101‥105) {
+                                    zaho: Cmavo @[101‥105) "ba'o",
+                                  },
                                 ],
                                 inner_selbri: Gismu @[106‥111) "fárlu",
                               },
@@ -155,7 +165,9 @@ Text @[1‥260) {
             },
           },
           DescriptorWithoutGadriSumti @[168‥203) {
-            quantifier: Cmavo @[168‥172) "so'o",
+            quantifier: NumberWords @[168‥172) {
+              first_number: Cmavo @[168‥172) "so'o",
+            },
             Gismu @[173‥178) "dráta",
             relative_clauses: IncidentalBridiRelativeClause @[179‥203) {
               noi: Cmavo @[179‥182) "noĭ",

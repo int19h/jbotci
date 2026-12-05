@@ -42,7 +42,9 @@ brackets = "(.i [{ra (voĭ nínmu)} cu {([ba zi] di'a) zváti}])"
 tree = """
 Text @[1‥35) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥35) {
     leading_terms: [
@@ -64,7 +66,9 @@ Text @[1‥35) {
           },
         ],
         properties: [
-          Cmavo @[25‥29) "di'a",
+          ZahoIntervalPropertyTense @[25‥29) {
+            zaho: Cmavo @[25‥29) "di'a",
+          },
         ],
       },
       inner_selbri: Gismu @[30‥35) "zváti",

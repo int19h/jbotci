@@ -48,7 +48,9 @@ brackets = "(xu [{la .djan.} cu {(na [pu kláma]) ([la .paris.] [.e {la .rom.}])
 tree = """
 Text @[0‥46) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥46) {
     leading_terms: [
@@ -65,7 +67,9 @@ Text @[0‥46) {
         na: Cmavo @[15‥17) "na",
         inner_selbri: TaggedSelbri @[18‥26) {
           tense_modal: [
-            Cmavo @[18‥20) "pu",
+            PuTimeOffsetTense @[18‥20) {
+              pu: Cmavo @[18‥20) "pu",
+            },
           ],
           inner_selbri: Gismu @[21‥26) "kláma",
         },

@@ -37,11 +37,15 @@ brackets = "(.a'e [ba {vlíle tcíma}])"
 tree = """
 Text @[1‥19) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'e",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'e",
+    },
   ],
   TaggedSelbri @[5‥19) {
     tense_modal: [
-      Cmavo @[5‥7) "ba",
+      PuTimeOffsetTense @[5‥7) {
+        pu: Cmavo @[5‥7) "ba",
+      },
     ],
     inner_selbri: TanruSelbri @[8‥19) {
       first_selbri: Gismu @[8‥13) "vlíle",

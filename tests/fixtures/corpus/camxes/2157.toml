@@ -63,7 +63,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥130) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥130) {
     BridiWithLeadingTerms @[3‥57) {
@@ -73,13 +75,17 @@ Text @[1‥130) {
       bridi_tail: SelbriSimpleBridiTail @[6‥57) {
         selbri: TaggedSelbri @[6‥16) {
           tense_modal: [
-            Cmavo @[6‥10) "ba'o",
+            ZahoIntervalPropertyTense @[6‥10) {
+              zaho: Cmavo @[6‥10) "ba'o",
+            },
           ],
           inner_selbri: Gismu @[11‥16) "spúda",
         },
         terms: [
           DescriptorWithoutGadriSumti @[17‥57) {
-            quantifier: Cmavo @[17‥19) "ci",
+            quantifier: NumberWords @[17‥19) {
+              first_number: Cmavo @[17‥19) "ci",
+            },
             Gismu @[20‥25) "préti",
             relative_clauses: IncidentalBridiRelativeClause @[26‥57) {
               noi: Cmavo @[26‥29) "noĭ",
@@ -133,15 +139,19 @@ Text @[1‥130) {
           bridi_tail: SelbriSimpleBridiTail @[85‥101) {
             selbri: TaggedSelbri @[85‥93) {
               tense_modal: [
-                Cmavo @[85‥87) "ba",
+                PuTimeOffsetTense @[85‥87) {
+                  pu: Cmavo @[85‥87) "ba",
+                },
               ],
               inner_selbri: Gismu @[88‥93) "tírna",
             },
             terms: [
               TaggedSumtiTerm @[94‥101) {
-                tense_modal: WithIndicator @[94‥101) {
-                  Cmavo @[94‥98) "ze'e",
-                  indicator: Cmavo @[98‥101) "saĭ",
+                tense_modal: ZehaTimeIntervalTense @[94‥101) {
+                  zeha: WithIndicator @[94‥101) {
+                    Cmavo @[94‥98) "ze'e",
+                    indicator: Cmavo @[98‥101) "saĭ",
+                  },
                 },
                 sumti: TaggedElidedSumti {},
               },

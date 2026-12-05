@@ -62,15 +62,19 @@ Text @[0‥138) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥13) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥13) "camgusmis",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥13) {
+        names: [
+          Cmevla @[4‥13) "camgusmis",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[15‥21) {
-      Cmavo @[15‥16) "i",
-      indicator: Cmavo @[17‥21) "li'a",
+    LeadingIStatement @[15‥21) {
+      i: WithIndicator @[15‥21) {
+        Cmavo @[15‥16) "i",
+        indicator: Cmavo @[17‥21) "li'a",
+      },
     },
   ],
   ParagraphStatementSequence @[22‥138) {
@@ -85,7 +89,9 @@ Text @[0‥138) {
         },
         terms: [
           DescriptorWithoutGadriSumti @[34‥48) {
-            quantifier: Cmavo @[34‥36) "ro",
+            quantifier: NumberWords @[34‥36) {
+              first_number: Cmavo @[34‥36) "ro",
+            },
             TanruSelbri @[37‥48) {
               first_selbri: Gismu @[37‥42) "márna",
               additional_selbri: [
@@ -159,7 +165,9 @@ Text @[0‥138) {
         BridiWithLeadingTerms @[111‥138) {
           leading_terms: [
             DescriptorWithoutGadriSumti @[111‥119) {
-              quantifier: Cmavo @[111‥113) "ro",
+              quantifier: NumberWords @[111‥113) {
+                first_number: Cmavo @[111‥113) "ro",
+              },
               Gismu @[114‥119) "prénu",
             },
           ],

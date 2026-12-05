@@ -39,11 +39,17 @@ BridiWithLeadingTerms @[0‥22) {
   bridi_tail: TaggedSelbri @[3‥22) {
     tense_modal: SpaceTenseWithOffset @[3‥16) {
       offsets: [
-        Cmavo @[3‥7) "ri'u",
+        FahaSpaceOffsetTense @[3‥7) {
+          faha: Cmavo @[3‥7) "ri'u",
+        },
       ],
       interval: SpaceIntervalWithExtentTense @[8‥16) {
-        extent: Cmavo @[8‥12) "ve'i",
-        direction: Cmavo @[12‥16) "ca'u",
+        extent: VehaSpaceIntervalTense @[8‥12) {
+          veha: Cmavo @[8‥12) "ve'i",
+        },
+        direction: FahaIntervalDirectionTense @[12‥16) {
+          faha: Cmavo @[12‥16) "ca'u",
+        },
       },
     },
     inner_selbri: Gismu @[17‥22) "fínpe",

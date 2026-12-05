@@ -250,7 +250,9 @@ Text @[0‥438) {
         PrenexStatement @[120‥208) {
           prenex_terms: [
             QuantifiedSumti @[120‥125) {
-              quantifier: Cmavo @[120‥122) "ro",
+              quantifier: NumberWords @[120‥122) {
+                first_number: Cmavo @[120‥122) "ro",
+              },
               inner_sumti: Cmavo @[123‥125) "da",
             },
           ],
@@ -314,7 +316,9 @@ Text @[0‥438) {
                   },
                 ],
                 bridi_tail: OrdinalTanruUnit @[200‥208) {
-                  number: Cmavo @[200‥204) "za'u",
+                  number: NumberWords @[200‥204) {
+                    first_number: Cmavo @[200‥204) "za'u",
+                  },
                   moi: Cmavo @[205‥208) "meĭ",
                 },
               },
@@ -344,7 +348,9 @@ Text @[0‥438) {
         PrenexStatement @[237‥438) {
           prenex_terms: [
             TaggedSumtiTerm @[237‥247) {
-              tense_modal: Cmavo @[237‥241) "ma'i",
+              tense_modal: ModalTense @[237‥241) {
+                bai: Cmavo @[237‥241) "ma'i",
+              },
               sumti: LetterString @[242‥247) {
                 first_letter: Cmavo @[242‥244) "cy",
                 continuations: [
@@ -354,12 +360,16 @@ Text @[0‥438) {
             },
             TaggedSumtiTerm @[248‥253) {
               tense_modal: [
-                Cmavo @[248‥250) "ba",
+                PuTimeOffsetTense @[248‥250) {
+                  pu: Cmavo @[248‥250) "ba",
+                },
               ],
               sumti: Cmavo @[251‥253) "ku",
             },
             QuantifiedSumti @[254‥261) {
-              quantifier: Cmavo @[254‥258) "su'o",
+              quantifier: NumberWords @[254‥258) {
+                first_number: Cmavo @[254‥258) "su'o",
+              },
               inner_sumti: Cmavo @[259‥261) "da",
             },
           ],
@@ -397,7 +407,9 @@ Text @[0‥438) {
                 ],
                 bridi_tail: SelbriSimpleBridiTail @[303‥318) {
                   selbri: OrdinalTanruUnit @[303‥312) {
-                    number: Cmavo @[303‥307) "du'e",
+                    number: NumberWords @[303‥307) {
+                      first_number: Cmavo @[303‥307) "du'e",
+                    },
                     moi: Cmavo @[308‥312) "va'e",
                   },
                   terms: [

@@ -40,9 +40,13 @@ tree = """
 Text @[0‥41) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
-      vocative_markers: Cmavo @[0‥4) "co'o",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "co'o",
+      },
       sumti: QuantifiedSumti @[5‥9) {
-        quantifier: Cmavo @[5‥7) "ro",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "ro",
+        },
         inner_sumti: Cmavo @[7‥9) "do",
       },
     },
@@ -55,7 +59,9 @@ Text @[0‥41) {
       selbri: Gismu @[13‥18) "clíva",
       terms: [
         TaggedSumtiTerm @[19‥41) {
-          tense_modal: Cmavo @[19‥23) "mu'i",
+          tense_modal: ModalTense @[19‥23) {
+            bai: Cmavo @[19‥23) "mu'i",
+          },
           sumti: DescriptorWithGadriSumti @[24‥41) {
             description: Cmavo @[24‥26) "le",
             tail: DescriptionTail @[27‥41) {

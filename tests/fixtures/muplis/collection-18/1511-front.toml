@@ -49,7 +49,9 @@ brackets = "(.i [{ra (voĭ fétsi)} cu {ckáji (le [ka {mi ([ca djíca] [le {nu 
 tree = """
 Text @[1‥62) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥62) {
     leading_terms: [
@@ -78,7 +80,9 @@ Text @[1‥62) {
                 bridi_tail: SelbriSimpleBridiTail @[34‥62) {
                   selbri: TaggedSelbri @[34‥42) {
                     tense_modal: [
-                      Cmavo @[34‥36) "ca",
+                      PuTimeOffsetTense @[34‥36) {
+                        pu: Cmavo @[34‥36) "ca",
+                      },
                     ],
                     inner_selbri: Gismu @[37‥42) "djíca",
                   },

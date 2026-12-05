@@ -76,7 +76,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥176) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   IStatementConnection @[3‥176) {
     leading_statement: BridiWithLeadingTerms @[3‥75) {
@@ -125,7 +127,9 @@ Text @[1‥176) {
                       bai: Cmavo @[62‥66) "pi'o",
                     },
                     sumti: DescriptorWithoutGadriSumti @[67‥75) {
-                      quantifier: Cmavo @[67‥69) "pa",
+                      quantifier: NumberWords @[67‥69) {
+                        first_number: Cmavo @[67‥69) "pa",
+                      },
                       Gismu @[70‥75) "dégji",
                     },
                   },
@@ -147,7 +151,9 @@ Text @[1‥176) {
               tail: DescriptionTail @[83‥88) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: OrdinalTanruUnit @[83‥88) {
-                  number: Cmavo @[83‥85) "ro",
+                  number: NumberWords @[83‥85) {
+                    first_number: Cmavo @[83‥85) "ro",
+                  },
                   moi: Cmavo @[85‥88) "meĭ",
                 },
               },

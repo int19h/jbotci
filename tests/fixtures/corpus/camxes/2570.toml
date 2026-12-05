@@ -52,13 +52,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥97) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥97) {
     lu: Cmavo @[3‥5) "lu",
     free_modifiers: [
       VocativeFreeModifier @[6‥40) {
-        vocative_markers: Cmavo @[6‥10) "ta'a",
+        vocative_markers: CoiVocativeMarkerWords @[6‥10) {
+          first_coi: Cmavo @[6‥10) "ta'a",
+        },
         dohu: Cmavo @[11‥15) "do'u",
         free_modifiers: [
           SeiFreeModifier @[16‥40) {
@@ -84,7 +88,9 @@ Text @[1‥97) {
           i: Cmavo @[41‥42) "i",
           free_modifiers: [
             MaiFreeModifier @[43‥48) {
-              number: Cmavo @[43‥45) "pa",
+              number: NumberWords @[43‥45) {
+                first_number: Cmavo @[43‥45) "pa",
+              },
               mai: Cmavo @[45‥48) "maĭ",
             },
           ],
@@ -100,7 +106,9 @@ Text @[1‥97) {
             },
           },
           QuantifiedSumti @[59‥63) {
-            quantifier: Cmavo @[59‥61) "pa",
+            quantifier: NumberWords @[59‥61) {
+              first_number: Cmavo @[59‥61) "pa",
+            },
             inner_sumti: Cmavo @[61‥63) "da",
           },
         ],
@@ -113,7 +121,9 @@ Text @[1‥97) {
           },
           terms: [
             TaggedSumtiTerm @[73‥92) {
-              tense_modal: Cmavo @[73‥77) "pa'a",
+              tense_modal: ModalTense @[73‥77) {
+                bai: Cmavo @[73‥77) "pa'a",
+              },
               sumti: DescriptorWithGadriSumti @[78‥92) {
                 description: Cmavo @[78‥80) "le",
                 tail: DescriptionTail @[81‥92) {

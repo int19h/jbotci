@@ -43,7 +43,9 @@ tree = """
 PrenexStatement @[0‥36) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥22) {
-      tense_modal: Cmavo @[0‥4) "ti'u",
+      tense_modal: ModalTense @[0‥4) {
+        bai: Cmavo @[0‥4) "ti'u",
+      },
       sumti: NumberSumti @[5‥22) {
         li: Cmavo @[5‥7) "li",
         LerfuStringMekso @[8‥17) {

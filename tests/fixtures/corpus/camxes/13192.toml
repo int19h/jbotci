@@ -43,13 +43,17 @@ Text @[0‥48) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "rlp",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "rlp",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    Cmavo @[10‥11) "i",
+    LeadingIStatement @[10‥11) {
+      i: Cmavo @[10‥11) "i",
+    },
   ],
   BridiWithLeadingTerms @[12‥48) {
     leading_terms: [

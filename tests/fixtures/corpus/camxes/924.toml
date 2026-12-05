@@ -45,11 +45,15 @@ DescriptorWithGadriSumti @[0‥34) {
           NumberSumti @[7‥20) {
             li: Cmavo @[7‥9) "li",
             InfixMekso @[10‥20) {
-              first_expression: Cmavo @[10‥12) "re",
+              first_expression: NumberWords @[10‥12) {
+                first_number: Cmavo @[10‥12) "re",
+              },
               continuations: [
                 InfixMeksoContinuation @[13‥20) {
                   operator: Cmavo @[13‥17) "su'i",
-                  right_expression: Cmavo @[18‥20) "re",
+                  right_expression: NumberWords @[18‥20) {
+                    first_number: Cmavo @[18‥20) "re",
+                  },
                 },
               ],
             },
@@ -60,7 +64,9 @@ DescriptorWithGadriSumti @[0‥34) {
           terms: [
             NumberSumti @[24‥29) {
               li: Cmavo @[24‥26) "li",
-              Cmavo @[27‥29) "mu",
+              NumberWords @[27‥29) {
+                first_number: Cmavo @[27‥29) "mu",
+              },
             },
           ],
         },

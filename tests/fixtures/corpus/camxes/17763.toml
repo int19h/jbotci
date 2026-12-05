@@ -43,7 +43,9 @@ BridiWithLeadingTerms @[0‥35) {
   bridi_tail: SelbriSimpleBridiTail @[3‥35) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: [
-        Cmavo @[3‥7) "za'o",
+        ZahoIntervalPropertyTense @[3‥7) {
+          zaho: Cmavo @[3‥7) "za'o",
+        },
       ],
       inner_selbri: NegatedSelbri @[8‥16) {
         na: Cmavo @[8‥10) "na",

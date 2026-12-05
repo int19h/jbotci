@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥171) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥171) {
     TextQuote @[3‥97) {
@@ -98,7 +100,9 @@ Text @[1‥171) {
             terms: [
               TaggedSumtiTerm @[31‥92) {
                 tense_modal: [
-                  Cmavo @[31‥35) "bu'u",
+                  FahaSpaceOffsetTense @[31‥35) {
+                    faha: Cmavo @[31‥35) "bu'u",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[36‥92) {
                   description: Cmavo @[36‥38) "le",
@@ -120,7 +124,9 @@ Text @[1‥171) {
                             PlaceTaggedSumtiTerm @[63‥77) {
                               fa: Cmavo @[63‥65) "fi",
                               sumti: DescriptorWithOuterQuantifierSumti @[66‥77) {
-                                outer_quantifier: Cmavo @[66‥68) "pa",
+                                outer_quantifier: NumberWords @[66‥68) {
+                                  first_number: Cmavo @[66‥68) "pa",
+                                },
                                 description: Cmavo @[69‥71) "le",
                                 tail: DescriptionTail @[72‥77) {
                                   leading_tail_elements: LeadingDescriptionTailElements {},
@@ -180,7 +186,9 @@ Text @[1‥171) {
             terms: [
               TaggedSumtiTerm @[133‥171) {
                 tense_modal: [
-                  Cmavo @[133‥135) "pu",
+                  PuTimeOffsetTense @[133‥135) {
+                    pu: Cmavo @[133‥135) "pu",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[136‥171) {
                   description: Cmavo @[136‥138) "le",

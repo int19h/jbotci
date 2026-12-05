@@ -43,7 +43,9 @@ Text @[0‥41) {
       indicator: Cmavo @[0‥3) "e'e",
       nai: Cmavo @[3‥6) "naĭ",
     },
-    Cmavo @[6‥10) "ru'e",
+    LeadingIndicator @[6‥10) {
+      indicator: Cmavo @[6‥10) "ru'e",
+    },
   ],
   BridiWithLeadingTerms @[11‥41) {
     leading_terms: [
@@ -52,7 +54,9 @@ Text @[0‥41) {
     bridi_tail: SelbriSimpleBridiTail @[14‥41) {
       selbri: TaggedSelbri @[14‥22) {
         tense_modal: [
-          Cmavo @[14‥16) "ca",
+          PuTimeOffsetTense @[14‥16) {
+            pu: Cmavo @[14‥16) "ca",
+          },
         ],
         inner_selbri: Gismu @[17‥22) "pájni",
       },

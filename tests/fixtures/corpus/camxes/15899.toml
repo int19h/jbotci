@@ -50,7 +50,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥66) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥66) {
     Cmavo @[3‥5) "mo",
@@ -89,7 +91,9 @@ Text @[1‥66) {
             bo_tail: PlainBoSelbriTail @[36‥66) {
               bo: Cmavo @[36‥38) "bo",
               trailing_selbri: LinkedTanruUnit @[39‥66) {
-                base: Cmavo @[39‥41) "mo",
+                base: ProBridiTanruUnit @[39‥41) {
+                  goha: Cmavo @[39‥41) "mo",
+                },
                 linkargs: Linkargs @[42‥66) {
                   be: Cmavo @[42‥44) "be",
                   first_link: Cmavo @[45‥47) "ma",

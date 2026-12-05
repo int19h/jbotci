@@ -41,7 +41,9 @@ brackets = "(.i [{(fe ma) (fa [la .tom.])} {ca térpa}])"
 tree = """
 Text @[1‥28) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥28) {
     leading_terms: [
@@ -61,7 +63,9 @@ Text @[1‥28) {
     ],
     bridi_tail: TaggedSelbri @[20‥28) {
       tense_modal: [
-        Cmavo @[20‥22) "ca",
+        PuTimeOffsetTense @[20‥22) {
+          pu: Cmavo @[20‥22) "ca",
+        },
       ],
       inner_selbri: Gismu @[23‥28) "térpa",
     },

@@ -39,14 +39,18 @@ BridiWithLeadingTerms @[0‥41) {
   leading_terms: [
     Cmavo @[0‥2) "mi",
     TaggedSumtiTerm @[3‥10) {
-      tense_modal: Cmavo @[3‥7) "pa'a",
+      tense_modal: ModalTense @[3‥7) {
+        bai: Cmavo @[3‥7) "pa'a",
+      },
       sumti: Cmavo @[8‥10) "do",
     },
   ],
   bridi_tail: SelbriSimpleBridiTail @[11‥41) {
     selbri: TaggedSelbri @[11‥19) {
       tense_modal: [
-        Cmavo @[11‥13) "pu",
+        PuTimeOffsetTense @[11‥13) {
+          pu: Cmavo @[11‥13) "pu",
+        },
       ],
       inner_selbri: Gismu @[14‥19) "císka",
     },

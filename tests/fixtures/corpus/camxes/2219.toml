@@ -66,9 +66,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥146) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "li'a",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "li'a",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥146) {
@@ -154,7 +156,9 @@ Text @[1‥146) {
             BridiWithLeadingTerms @[98‥118) {
               leading_terms: [
                 DescriptorWithOuterQuantifierSumti @[98‥109) {
-                  outer_quantifier: Cmavo @[98‥100) "ro",
+                  outer_quantifier: NumberWords @[98‥100) {
+                    first_number: Cmavo @[98‥100) "ro",
+                  },
                   description: Cmavo @[101‥103) "le",
                   tail: DescriptionTail @[104‥109) {
                     leading_tail_elements: LeadingDescriptionTailElements {},

@@ -40,7 +40,9 @@ brackets = "(.i [ko {co'a (cíkna [doĭ {la .tom.}])}])"
 tree = """
 Text @[1‥27) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥27) {
     leading_terms: [
@@ -48,7 +50,9 @@ Text @[1‥27) {
     ],
     bridi_tail: TaggedSelbri @[6‥27) {
       tense_modal: [
-        Cmavo @[6‥10) "co'a",
+        ZahoIntervalPropertyTense @[6‥10) {
+          zaho: Cmavo @[6‥10) "co'a",
+        },
       ],
       inner_selbri: WordTanruUnit @[11‥27) {
         Gismu @[11‥16) "cíkna",

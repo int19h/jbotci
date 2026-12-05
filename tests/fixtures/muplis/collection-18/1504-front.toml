@@ -42,7 +42,9 @@ brackets = "(.i [mi {cu da'i} {([no roĭ] [fétsi spéni]) do}])"
 tree = """
 Text @[1‥35) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥35) {
     leading_terms: [
@@ -56,7 +58,9 @@ Text @[1‥35) {
       selbri: TaggedSelbri @[14‥32) {
         tense_modal: [
           NumberedIntervalPropertyTense @[14‥20) {
-            number: Cmavo @[14‥16) "no",
+            number: NumberWords @[14‥16) {
+              first_number: Cmavo @[14‥16) "no",
+            },
             roi: Cmavo @[17‥20) "roĭ",
           },
         ],

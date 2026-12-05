@@ -42,9 +42,11 @@ brackets = "([.i .u'u] [lérci {fa (le [nu {mi (mo'u kláma)}])}])"
 tree = """
 Text @[1‥36) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "u'u",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "u'u",
+      },
     },
   ],
   SelbriSimpleBridiTail @[8‥36) {
@@ -64,7 +66,9 @@ Text @[1‥36) {
                 ],
                 bridi_tail: TaggedSelbri @[26‥36) {
                   tense_modal: [
-                    Cmavo @[26‥30) "mo'u",
+                    ZahoIntervalPropertyTense @[26‥30) {
+                      zaho: Cmavo @[26‥30) "mo'u",
+                    },
                   ],
                   inner_selbri: Gismu @[31‥36) "kláma",
                 },

@@ -39,7 +39,9 @@ brackets = "(.i [mi {zífre (ca [lo cábdeĭ])}])"
 tree = """
 Text @[1‥24) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥24) {
     leading_terms: [
@@ -50,7 +52,9 @@ Text @[1‥24) {
       terms: [
         TaggedSumtiTerm @[12‥24) {
           tense_modal: [
-            Cmavo @[12‥14) "ca",
+            PuTimeOffsetTense @[12‥14) {
+              pu: Cmavo @[12‥14) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[15‥24) {
             description: Cmavo @[15‥17) "lo",

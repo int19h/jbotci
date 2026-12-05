@@ -41,7 +41,9 @@ brackets = "(.e'e [mi {lífri (tu'a do)}])"
 tree = """
 Text @[1‥21) {
   leading_indicators: [
-    Cmavo @[1‥4) "e'e",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "e'e",
+    },
   ],
   BridiWithLeadingTerms @[5‥21) {
     leading_terms: [

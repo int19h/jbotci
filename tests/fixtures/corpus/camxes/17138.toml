@@ -41,9 +41,11 @@ Text @[0‥36) {
       indicator: Cmavo @[0‥4) "bi'u",
       nai: Cmavo @[4‥7) "naĭ",
     },
-    WithIndicator @[8‥15) {
-      Cmavo @[8‥10) "ŭi",
-      indicator: Cmavo @[11‥15) "ja'o",
+    LeadingIndicator @[8‥15) {
+      indicator: WithIndicator @[8‥15) {
+        Cmavo @[8‥10) "ŭi",
+        indicator: Cmavo @[11‥15) "ja'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[16‥36) {

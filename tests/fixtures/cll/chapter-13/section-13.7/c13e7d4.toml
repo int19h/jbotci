@@ -41,7 +41,9 @@ brackets = "(ga'i [{lo xárju} {pu cítka}])"
 tree = """
 Text @[0‥22) {
   leading_indicators: [
-    Cmavo @[0‥4) "ga'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ga'i",
+    },
   ],
   BridiWithLeadingTerms @[5‥22) {
     leading_terms: [
@@ -55,7 +57,9 @@ Text @[0‥22) {
     ],
     bridi_tail: TaggedSelbri @[14‥22) {
       tense_modal: [
-        Cmavo @[14‥16) "pu",
+        PuTimeOffsetTense @[14‥16) {
+          pu: Cmavo @[14‥16) "pu",
+        },
       ],
       inner_selbri: Gismu @[17‥22) "cítka",
     },

@@ -34,7 +34,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"co'o","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 [
-  Cmavo @[0‥4) "co'o",
+  CoiVocativeMarkerWords @[0‥4) {
+    first_coi: Cmavo @[0‥4) "co'o",
+  },
   ParentheticalText @[5‥22) {
     to: Cmavo @[5‥7) "to",
     text: DescriptorWithGadriSumti @[8‥18) {

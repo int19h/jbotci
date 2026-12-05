@@ -84,7 +84,9 @@ ParagraphStatementSequence @[0‥77) {
           },
           NumberSumti @[45‥50) {
             li: Cmavo @[45‥47) "li",
-            Cmavo @[48‥50) "mu",
+            NumberWords @[48‥50) {
+              first_number: Cmavo @[48‥50) "mu",
+            },
           },
         ],
       },
@@ -94,9 +96,11 @@ ParagraphStatementSequence @[0‥77) {
       free_modifiers: [
         VocativeFreeModifier @[54‥63) {
           vocative_markers: Cmavo @[54‥57) "doĭ",
-          sumti: [
-            Cmevla @[58‥63) "kreĭg",
-          ],
+          sumti: CmevlaVocativeSumti @[58‥63) {
+            names: [
+              Cmevla @[58‥63) "kreĭg",
+            ],
+          },
         },
       ],
       BridiWithLeadingTerms @[65‥77) {

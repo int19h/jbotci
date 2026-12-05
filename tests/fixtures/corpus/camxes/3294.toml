@@ -33,7 +33,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"re","span":[0,2]}}},{"PlainWord":{
 tree = """
 TanruSelbri @[0‥16) {
   first_selbri: OrdinalTanruUnit @[0‥10) {
-    number: Cmavo @[0‥2) "re",
+    number: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "re",
+    },
     moi: WithIndicator @[2‥10) {
       Cmavo @[2‥5) "moĭ",
       indicator: Cmavo @[6‥10) "ki'a",

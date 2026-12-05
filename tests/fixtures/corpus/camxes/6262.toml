@@ -43,9 +43,11 @@ Text @[0‥46) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   TermsFragment @[8‥46) {
@@ -64,7 +66,9 @@ Text @[0‥46) {
                 selbri: Gismu @[17‥22) "mórji",
                 terms: [
                   DescriptorWithOuterQuantifierSumti @[23‥37) {
-                    outer_quantifier: Cmavo @[23‥25) "ro",
+                    outer_quantifier: NumberWords @[23‥25) {
+                      first_number: Cmavo @[23‥25) "ro",
+                    },
                     description: Cmavo @[26‥28) "le",
                     tail: DescriptionTail @[29‥34) {
                       leading_tail_elements: LeadingDescriptionTailElements {},

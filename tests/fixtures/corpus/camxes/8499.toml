@@ -33,10 +33,14 @@ tree = """
 TaggedSumtiTerm @[0‥9) {
   tense_modal: [
     NumberedIntervalPropertyTense @[0‥9) {
-      number: Cmavo @[0‥2) "ci",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "ci",
+      },
       roi: Cmavo @[2‥5) "roĭ",
       free_modifiers: [
-        Cmavo @[6‥9) "coĭ",
+        CoiVocativeMarkerWords @[6‥9) {
+          first_coi: Cmavo @[6‥9) "coĭ",
+        },
       ],
     },
   ],

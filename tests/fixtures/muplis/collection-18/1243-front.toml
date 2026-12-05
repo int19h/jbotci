@@ -40,9 +40,11 @@ brackets = "([.i .e'o] [do {(ze'i dénpa) (tu'a mi'a)}])"
 tree = """
 Text @[1‥31) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "e'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "e'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥31) {
@@ -51,7 +53,9 @@ Text @[1‥31) {
     ],
     bridi_tail: SelbriSimpleBridiTail @[11‥31) {
       selbri: TaggedSelbri @[11‥21) {
-        tense_modal: Cmavo @[11‥15) "ze'i",
+        tense_modal: ZehaTimeIntervalTense @[11‥15) {
+          zeha: Cmavo @[11‥15) "ze'i",
+        },
         inner_selbri: Gismu @[16‥21) "dénpa",
       },
       terms: [

@@ -55,9 +55,13 @@ ParagraphStatementSequence @[0‥25) {
       i: Cmavo @[14‥15) "i",
       free_modifiers: [
         VocativeFreeModifier @[16‥25) {
-          vocative_markers: Cmavo @[16‥20) "co'o",
+          vocative_markers: CoiVocativeMarkerWords @[16‥20) {
+            first_coi: Cmavo @[16‥20) "co'o",
+          },
           sumti: QuantifiedSumti @[21‥25) {
-            quantifier: Cmavo @[21‥23) "ro",
+            quantifier: NumberWords @[21‥23) {
+              first_number: Cmavo @[21‥23) "ro",
+            },
             inner_sumti: Cmavo @[23‥25) "do",
           },
         },

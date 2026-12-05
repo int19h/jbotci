@@ -37,7 +37,9 @@ tree = """
 Text @[0‥28) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -45,7 +47,9 @@ Text @[0‥28) {
     selbri: Lujvo @[6‥13) "bíxygaŭ",
     terms: [
       QuantifiedSumti @[14‥18) {
-        quantifier: Cmavo @[14‥16) "ro",
+        quantifier: NumberWords @[14‥16) {
+          first_number: Cmavo @[14‥16) "ro",
+        },
         inner_sumti: Cmavo @[16‥18) "da",
       },
       DescriptorWithGadriSumti @[19‥28) {

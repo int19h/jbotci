@@ -47,12 +47,16 @@ BridiWithLeadingTerms @[0‥47) {
   leading_terms: [
     TaggedSumtiTerm @[0‥5) {
       tense_modal: [
-        Cmavo @[0‥2) "pu",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "pu",
+        },
       ],
       sumti: Cmavo @[3‥5) "ku",
     },
     TaggedSumtiTerm @[6‥26) {
-      tense_modal: Cmavo @[6‥10) "ki'u",
+      tense_modal: ModalTense @[6‥10) {
+        bai: Cmavo @[6‥10) "ki'u",
+      },
       sumti: DescriptorWithGadriSumti @[11‥26) {
         description: Cmavo @[11‥13) "le",
         tail: DescriptionTail @[14‥26) {

@@ -46,9 +46,11 @@ brackets = "([.i xu] [do {(pu djúno) (le [du'u {(la .maris.) ([pu cátra] [la .
 tree = """
 Text @[1‥51) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥51) {
@@ -58,7 +60,9 @@ Text @[1‥51) {
     bridi_tail: SelbriSimpleBridiTail @[9‥51) {
       selbri: TaggedSelbri @[9‥17) {
         tense_modal: [
-          Cmavo @[9‥11) "pu",
+          PuTimeOffsetTense @[9‥11) {
+            pu: Cmavo @[9‥11) "pu",
+          },
         ],
         inner_selbri: Gismu @[12‥17) "djúno",
       },
@@ -81,7 +85,9 @@ Text @[1‥51) {
                 bridi_tail: SelbriSimpleBridiTail @[35‥51) {
                   selbri: TaggedSelbri @[35‥43) {
                     tense_modal: [
-                      Cmavo @[35‥37) "pu",
+                      PuTimeOffsetTense @[35‥37) {
+                        pu: Cmavo @[35‥37) "pu",
+                      },
                     ],
                     inner_selbri: Gismu @[38‥43) "cátra",
                   },

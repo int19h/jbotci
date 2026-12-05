@@ -88,14 +88,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥223) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥223) {
     BridiWithLeadingTerms @[3‥81) {
       leading_terms: [
         TaggedSumtiTerm @[3‥7) {
           tense_modal: [
-            Cmavo @[3‥5) "ca",
+            PuTimeOffsetTense @[3‥5) {
+              pu: Cmavo @[3‥5) "ca",
+            },
           ],
           sumti: Cmavo @[5‥7) "ku",
         },
@@ -126,7 +130,9 @@ Text @[1‥223) {
                       },
                       TaggedSumtiTerm @[45‥81) {
                         tense_modal: [
-                          Cmavo @[45‥49) "co'u",
+                          ZahoIntervalPropertyTense @[45‥49) {
+                            zaho: Cmavo @[45‥49) "co'u",
+                          },
                         ],
                         sumti: DescriptorWithGadriSumti @[50‥81) {
                           description: Cmavo @[50‥52) "le",
@@ -183,10 +189,16 @@ Text @[1‥223) {
           bridi_tail: AfterthoughtBridiTail @[88‥223) {
             TaggedSelbri @[88‥118) {
               tense_modal: [
-                Cmavo @[88‥92) "ca'o",
-                Cmavo @[93‥97) "co'a",
+                ZahoIntervalPropertyTense @[88‥92) {
+                  zaho: Cmavo @[88‥92) "ca'o",
+                },
+                ZahoIntervalPropertyTense @[93‥97) {
+                  zaho: Cmavo @[93‥97) "co'a",
+                },
                 NumberedIntervalPropertyTense @[98‥106) {
-                  number: Cmavo @[98‥102) "za'u",
+                  number: NumberWords @[98‥102) {
+                    first_number: Cmavo @[98‥102) "za'u",
+                  },
                   roi: Cmavo @[102‥106) "re'u",
                 },
               ],
@@ -201,7 +213,9 @@ Text @[1‥223) {
               Cmavo @[119‥123) "gi'e",
               free_modifiers: [
                 MaiFreeModifier @[124‥129) {
-                  number: Cmavo @[124‥126) "pa",
+                  number: NumberWords @[124‥126) {
+                    first_number: Cmavo @[124‥126) "pa",
+                  },
                   mai: Cmavo @[126‥129) "maĭ",
                 },
               ],
@@ -240,7 +254,9 @@ Text @[1‥223) {
               },
               free_modifiers: [
                 MaiFreeModifier @[171‥176) {
-                  number: Cmavo @[171‥173) "re",
+                  number: NumberWords @[171‥173) {
+                    first_number: Cmavo @[171‥173) "re",
+                  },
                   mai: Cmavo @[173‥176) "maĭ",
                 },
               ],
@@ -258,7 +274,9 @@ Text @[1‥223) {
                         selbri: Gismu @[189‥194) "stáli",
                         terms: [
                           TaggedSumtiTerm @[195‥223) {
-                            tense_modal: Cmavo @[195‥199) "ze'a",
+                            tense_modal: ZehaTimeIntervalTense @[195‥199) {
+                              zeha: Cmavo @[195‥199) "ze'a",
+                            },
                             sumti: DescriptorWithGadriSumti @[200‥223) {
                               description: Cmavo @[200‥202) "le",
                               tail: DescriptionTail @[203‥223) {

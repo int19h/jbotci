@@ -43,7 +43,9 @@ brackets = "(.i [{le (ka [gúnka {bu'u (la .milán.)}])} cu {jíbri mi}])"
 tree = """
 Text @[1‥42) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥42) {
     leading_terms: [
@@ -58,7 +60,9 @@ Text @[1‥42) {
               terms: [
                 TaggedSumtiTerm @[15‥29) {
                   tense_modal: [
-                    Cmavo @[15‥19) "bu'u",
+                    FahaSpaceOffsetTense @[15‥19) {
+                      faha: Cmavo @[15‥19) "bu'u",
+                    },
                   ],
                   sumti: NameSumti @[20‥29) {
                     la: Cmavo @[20‥22) "la",

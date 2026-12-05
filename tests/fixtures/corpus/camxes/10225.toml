@@ -53,7 +53,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥100) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BoStatementConnection @[3‥100) {
     leading_statement: BridiWithLeadingTerms @[3‥37) {
@@ -83,7 +85,9 @@ Text @[1‥100) {
     },
     connective: StandardBoStatementConnective @[39‥51) {
       i: Cmavo @[39‥40) "i",
-      stag: Cmavo @[41‥45) "ja'e",
+      stag: BareModalTense @[41‥45) {
+        bai: Cmavo @[41‥45) "ja'e",
+      },
       bo: WithIndicator @[45‥51) {
         Cmavo @[45‥47) "bo",
         indicator: Cmavo @[49‥51) "eĭ",
@@ -93,7 +97,9 @@ Text @[1‥100) {
       selbri: Gismu @[52‥57) "jímpe",
       terms: [
         TaggedSumtiTerm @[58‥71) {
-          tense_modal: Cmavo @[58‥61) "baŭ",
+          tense_modal: ModalTense @[58‥61) {
+            bai: Cmavo @[58‥61) "baŭ",
+          },
           sumti: DescriptorWithGadriSumti @[62‥71) {
             description: Cmavo @[62‥64) "le",
             tail: DescriptionTail @[65‥71) {
@@ -104,7 +110,9 @@ Text @[1‥100) {
         },
         TaggedSumtiTerm @[72‥100) {
           tense_modal: [
-            Cmavo @[72‥74) "pu",
+            PuTimeOffsetTense @[72‥74) {
+              pu: Cmavo @[72‥74) "pu",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[75‥100) {
             description: Cmavo @[75‥77) "le",
@@ -116,7 +124,9 @@ Text @[1‥100) {
                   selbri: Gismu @[81‥86) "pílno",
                   terms: [
                     TaggedSumtiTerm @[87‥100) {
-                      tense_modal: Cmavo @[87‥90) "baŭ",
+                      tense_modal: ModalTense @[87‥90) {
+                        bai: Cmavo @[87‥90) "baŭ",
+                      },
                       sumti: NameSumti @[91‥100) {
                         la: Cmavo @[91‥93) "la",
                         names: [

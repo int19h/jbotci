@@ -42,7 +42,9 @@ brackets = "(.i [{le (mi [pa lánka])} cu {cúlno (za'u cúkta)}])"
 tree = """
 Text @[1‥37) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥37) {
     leading_terms: [
@@ -51,7 +53,9 @@ Text @[1‥37) {
         tail: DescriptionTail @[6‥17) {
           leading_tail_elements: Cmavo @[6‥8) "mi",
           tail: QuantifierRelationDescriptionTail @[9‥17) {
-            quantifier: Cmavo @[9‥11) "pa",
+            quantifier: NumberWords @[9‥11) {
+              first_number: Cmavo @[9‥11) "pa",
+            },
             selbri: Gismu @[12‥17) "lánka",
           },
         },
@@ -62,7 +66,9 @@ Text @[1‥37) {
       selbri: Gismu @[21‥26) "cúlno",
       terms: [
         DescriptorWithoutGadriSumti @[27‥37) {
-          quantifier: Cmavo @[27‥31) "za'u",
+          quantifier: NumberWords @[27‥31) {
+            first_number: Cmavo @[27‥31) "za'u",
+          },
           Gismu @[32‥37) "cúkta",
         },
       ],

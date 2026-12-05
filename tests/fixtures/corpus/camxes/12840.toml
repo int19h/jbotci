@@ -57,11 +57,15 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥117) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TermsFragment @[3‥117) {
     TaggedSumtiTerm @[3‥66) {
-      tense_modal: Cmavo @[3‥7) "va'o",
+      tense_modal: ModalTense @[3‥7) {
+        bai: Cmavo @[3‥7) "va'o",
+      },
       sumti: DescriptorWithGadriSumti @[8‥66) {
         description: Cmavo @[8‥10) "le",
         tail: DescriptionTail @[11‥66) {
@@ -122,7 +126,9 @@ Text @[1‥117) {
               terms: [
                 TaggedSumtiTerm @[82‥117) {
                   tense_modal: [
-                    Cmavo @[82‥84) "ca",
+                    PuTimeOffsetTense @[82‥84) {
+                      pu: Cmavo @[82‥84) "ca",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[85‥117) {
                     description: Cmavo @[85‥87) "le",
@@ -130,7 +136,9 @@ Text @[1‥117) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: JaiModalTanruUnit @[88‥117) {
                         jai: Cmavo @[88‥91) "jaĭ",
-                        tense_modal: Cmavo @[92‥96) "va'o",
+                        tense_modal: ModalTense @[92‥96) {
+                          bai: Cmavo @[92‥96) "va'o",
+                        },
                         inner_unit: ProBridiTanruUnit @[97‥117) {
                           goha: Cmavo @[97‥101) "go'i",
                           free_modifiers: [

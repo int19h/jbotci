@@ -35,11 +35,15 @@ VocativeFreeModifier @[0‥12) {
   vocative_markers: CoiVocativeMarkerWords @[0‥7) {
     first_coi: Cmavo @[0‥3) "coĭ",
     additional_coi: [
-      Cmavo @[4‥7) "coĭ",
+      AdditionalCoiVocativeMarker @[4‥7) {
+        coi: Cmavo @[4‥7) "coĭ",
+      },
     ],
   },
   sumti: QuantifiedSumti @[8‥12) {
-    quantifier: Cmavo @[8‥10) "ro",
+    quantifier: NumberWords @[8‥10) {
+      first_number: Cmavo @[8‥10) "ro",
+    },
     inner_sumti: Cmavo @[10‥12) "do",
   },
 }"""

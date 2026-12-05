@@ -38,12 +38,16 @@ brackets = "([pi gláre] [ca {le dónri}])"
 tree = """
 TermsFragment @[0‥20) {
   DescriptorWithoutGadriSumti @[0‥8) {
-    quantifier: Cmavo @[0‥2) "pi",
+    quantifier: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "pi",
+    },
     Gismu @[3‥8) "gláre",
   },
   TaggedSumtiTerm @[9‥20) {
     tense_modal: [
-      Cmavo @[9‥11) "ca",
+      PuTimeOffsetTense @[9‥11) {
+        pu: Cmavo @[9‥11) "ca",
+      },
     ],
     sumti: DescriptorWithGadriSumti @[12‥20) {
       description: Cmavo @[12‥14) "le",

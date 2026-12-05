@@ -38,12 +38,16 @@ ParentheticalText @[0‥29) {
   to: Cmavo @[0‥2) "to",
   free_modifiers: [
     VocativeFreeModifier @[3‥12) {
-      vocative_markers: Cmavo @[3‥7) "pe'u",
+      vocative_markers: CoiVocativeMarkerWords @[3‥7) {
+        first_coi: Cmavo @[3‥7) "pe'u",
+      },
       sumti: Cmavo @[8‥12) "go'i",
     },
   ],
   text: TaggedSumtiTerm @[13‥25) {
-    tense_modal: Cmavo @[13‥16) "baŭ",
+    tense_modal: ModalTense @[13‥16) {
+      bai: Cmavo @[13‥16) "baŭ",
+    },
     sumti: DescriptorWithGadriSumti @[17‥25) {
       description: Cmavo @[17‥19) "la",
       tail: DescriptionTail @[20‥25) {

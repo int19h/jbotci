@@ -45,14 +45,20 @@ Text @[1‥47) {
       indicator: Cmavo @[1‥4) "a'e",
       nai: Cmavo @[4‥7) "naĭ",
     },
-    Cmavo @[7‥11) "ro'o",
+    LeadingIndicator @[7‥11) {
+      indicator: Cmavo @[7‥11) "ro'o",
+    },
   ],
   leading_i_statements: [
-    WithIndicator @[13‥18) {
-      Cmavo @[13‥14) "i",
-      indicator: Cmavo @[16‥18) "ŭo",
+    LeadingIStatement @[13‥18) {
+      i: WithIndicator @[13‥18) {
+        Cmavo @[13‥14) "i",
+        indicator: Cmavo @[16‥18) "ŭo",
+      },
     },
-    Cmavo @[20‥21) "i",
+    LeadingIStatement @[20‥21) {
+      i: Cmavo @[20‥21) "i",
+    },
   ],
   BridiWithLeadingTerms @[22‥47) {
     leading_terms: [
@@ -60,7 +66,9 @@ Text @[1‥47) {
     ],
     bridi_tail: TaggedSelbri @[25‥47) {
       tense_modal: [
-        Cmavo @[25‥29) "ba'o",
+        ZahoIntervalPropertyTense @[25‥29) {
+          zaho: Cmavo @[25‥29) "ba'o",
+        },
       ],
       inner_selbri: TanruSelbri @[30‥47) {
         first_selbri: LinkedTanruUnit @[30‥41) {

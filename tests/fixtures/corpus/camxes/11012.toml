@@ -61,7 +61,9 @@ ParagraphStatementSequence @[0‥104) {
       selbri: Gismu @[3‥8) "clíva",
       terms: [
         TaggedSumtiTerm @[9‥89) {
-          tense_modal: Cmavo @[9‥13) "mu'i",
+          tense_modal: ModalTense @[9‥13) {
+            bai: Cmavo @[9‥13) "mu'i",
+          },
           sumti: DescriptorWithGadriSumti @[14‥89) {
             description: Cmavo @[14‥16) "le",
             tail: DescriptionTail @[17‥89) {
@@ -75,7 +77,9 @@ ParagraphStatementSequence @[0‥104) {
                   bridi_tail: SelbriSimpleBridiTail @[23‥89) {
                     selbri: TaggedSelbri @[23‥34) {
                       tense_modal: [
-                        Cmavo @[23‥25) "ba",
+                        PuTimeOffsetTense @[23‥25) {
+                          pu: Cmavo @[23‥25) "ba",
+                        },
                       ],
                       inner_selbri: TanruUnitAtom @[26‥34) {
                         conversions: [
@@ -146,7 +150,9 @@ ParagraphStatementSequence @[0‥104) {
       SelbriSimpleBridiTail @[93‥104) {
         selbri: TaggedSelbri @[93‥101) {
           tense_modal: [
-            Cmavo @[93‥95) "ba",
+            PuTimeOffsetTense @[93‥95) {
+              pu: Cmavo @[93‥95) "ba",
+            },
           ],
           inner_selbri: Gismu @[96‥101) "xrúti",
         },

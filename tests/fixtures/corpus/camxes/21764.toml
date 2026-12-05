@@ -43,13 +43,17 @@ BridiWithLeadingTerms @[0‥41) {
   bridi_tail: SelbriSimpleBridiTail @[3‥41) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "slábu",
     },
     terms: [
       DescriptorWithOuterQuantifierSumti @[12‥41) {
-        outer_quantifier: Cmavo @[12‥14) "pa",
+        outer_quantifier: NumberWords @[12‥14) {
+          first_number: Cmavo @[12‥14) "pa",
+        },
         description: Cmavo @[15‥17) "le",
         tail: DescriptionTail @[18‥41) {
           leading_tail_elements: LeadingDescriptionTailElements {},

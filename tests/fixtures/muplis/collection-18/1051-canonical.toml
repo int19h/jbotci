@@ -74,7 +74,9 @@ Text @[0‥78) {
         ke: Cmavo @[15‥17) "ke",
         selbri: TanruSelbri @[18‥33) {
           first_selbri: OrdinalTanruUnit @[18‥27) {
-            number: Cmavo @[18‥22) "du'e",
+            number: NumberWords @[18‥22) {
+              first_number: Cmavo @[18‥22) "du'e",
+            },
             moi: Cmavo @[23‥27) "va'e",
           },
           additional_selbri: [
@@ -95,13 +97,17 @@ Text @[0‥78) {
             },
             TaggedSumtiTerm @[48‥53) {
               tense_modal: [
-                Cmavo @[48‥50) "pu",
+                PuTimeOffsetTense @[48‥50) {
+                  pu: Cmavo @[48‥50) "pu",
+                },
               ],
               sumti: Cmavo @[51‥53) "ku",
             },
             TaggedSumtiTerm @[54‥61) {
               tense_modal: [
-                Cmavo @[54‥58) "co'a",
+                ZahoIntervalPropertyTense @[54‥58) {
+                  zaho: Cmavo @[54‥58) "co'a",
+                },
               ],
               sumti: Cmavo @[59‥61) "ku",
             },

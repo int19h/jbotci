@@ -33,7 +33,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"je'e","span":[0,4]}}},{"QuotedWord
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥13) {
-  vocative_markers: Cmavo @[0‥4) "je'e",
+  vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+    first_coi: Cmavo @[0‥4) "je'e",
+  },
   sumti: QuotedWord @[5‥13) {
     zo: Cmavo @[5‥7) "zo",
     Gismu @[8‥13) "párbi",

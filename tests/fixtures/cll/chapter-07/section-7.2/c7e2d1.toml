@@ -48,7 +48,9 @@ tree = """
 Text @[0‥52) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥22) {
-      vocative_markers: Cmavo @[0‥4) "mi'e",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "mi'e",
+      },
       sumti: CmevlaVocativeSumti @[6‥22) {
         names: [
           Cmevla @[6‥10) "djan",
@@ -56,9 +58,11 @@ Text @[0‥52) {
         free_modifiers: [
           VocativeFreeModifier @[12‥22) {
             vocative_markers: Cmavo @[12‥15) "doĭ",
-            sumti: [
-              Cmevla @[17‥22) "frank",
-            ],
+            sumti: CmevlaVocativeSumti @[17‥22) {
+              names: [
+                Cmevla @[17‥22) "frank",
+              ],
+            },
           },
         ],
       },

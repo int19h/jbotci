@@ -21,15 +21,19 @@ Text @[0‥98) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥12) "talĭesin",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥12) {
+        names: [
+          Cmevla @[4‥12) "talĭesin",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[14‥98) {
     leading_terms: [
       TaggedSumtiTerm @[14‥21) {
-        tense_modal: Cmavo @[14‥18) "va'o",
+        tense_modal: ModalTense @[14‥18) {
+          bai: Cmavo @[14‥18) "va'o",
+        },
         sumti: Cmavo @[19‥21) "do",
       },
     ],
@@ -86,7 +90,9 @@ Text @[0‥98) {
                   selbri: Gismu @[79‥84) "cúsku",
                   terms: [
                     TaggedSumtiTerm @[85‥98) {
-                      tense_modal: Cmavo @[85‥88) "baŭ",
+                      tense_modal: ModalTense @[85‥88) {
+                        bai: Cmavo @[85‥88) "baŭ",
+                      },
                       sumti: NameSumti @[89‥98) {
                         la: Cmavo @[89‥91) "la",
                         names: [

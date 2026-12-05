@@ -46,15 +46,17 @@ brackets = "([{(.i ju'o) saĭ} peĭ] [{la .tom.} {(ba djíca) (le [nu {ri (káns
 tree = """
 Text @[1‥54) {
   leading_i_statements: [
-    WithIndicator @[1‥15) {
-      WithIndicator @[1‥11) {
-        WithIndicator @[1‥7) {
-          Cmavo @[1‥2) "i",
-          indicator: Cmavo @[3‥7) "ju'o",
+    LeadingIStatement @[1‥15) {
+      i: WithIndicator @[1‥15) {
+        WithIndicator @[1‥11) {
+          WithIndicator @[1‥7) {
+            Cmavo @[1‥2) "i",
+            indicator: Cmavo @[3‥7) "ju'o",
+          },
+          indicator: Cmavo @[8‥11) "saĭ",
         },
-        indicator: Cmavo @[8‥11) "saĭ",
+        indicator: Cmavo @[12‥15) "peĭ",
       },
-      indicator: Cmavo @[12‥15) "peĭ",
     },
   ],
   BridiWithLeadingTerms @[16‥54) {
@@ -69,7 +71,9 @@ Text @[1‥54) {
     bridi_tail: SelbriSimpleBridiTail @[25‥54) {
       selbri: TaggedSelbri @[25‥33) {
         tense_modal: [
-          Cmavo @[25‥27) "ba",
+          PuTimeOffsetTense @[25‥27) {
+            pu: Cmavo @[25‥27) "ba",
+          },
         ],
         inner_selbri: Gismu @[28‥33) "djíca",
       },

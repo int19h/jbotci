@@ -34,7 +34,9 @@ TaggedSumtiTerm @[0‥8) {
   tense_modal: Cmavo @[0‥2) "vi",
   sumti: NumberSumti @[3‥8) {
     li: Cmavo @[3‥5) "li",
-    Cmavo @[6‥8) "no",
+    NumberWords @[6‥8) {
+      first_number: Cmavo @[6‥8) "no",
+    },
   },
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"SpaceThenTimeCahaTense\":{\"space\":{\"SpaceTenseWithVa\":{\"va\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"vi\",\"span\":[0,2]}}}}}}}}}}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NumberSumti\":{\"li\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li\",\"span\":[3,5]}}}},\"expression\":{\"InfixMekso\":{\"first_expression\":{\"left_expression\":{\"MeksoOperand\":{\"connected_expression\":{\"first\":{\"SimpleMeksoOperand\":{\"NumberMekso\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"no\",\"span\":[6,8]}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

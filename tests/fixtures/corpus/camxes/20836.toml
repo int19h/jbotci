@@ -39,12 +39,16 @@ BridiWithLeadingTerms @[0‥31) {
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥31) {
     selbri: TaggedSelbri @[3‥13) {
-      tense_modal: Cmavo @[3‥7) "ze'a",
+      tense_modal: ZehaTimeIntervalTense @[3‥7) {
+        zeha: Cmavo @[3‥7) "ze'a",
+      },
       inner_selbri: Gismu @[8‥13) "clíva",
     },
     terms: [
       TaggedSumtiTerm @[14‥31) {
-        tense_modal: Cmavo @[14‥18) "mu'i",
+        tense_modal: ModalTense @[14‥18) {
+          bai: Cmavo @[14‥18) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[19‥31) {
           description: Cmavo @[19‥21) "le",
           tail: DescriptionTail @[22‥31) {

@@ -36,9 +36,11 @@ brackets = "([.i ba'a] xájmi)"
 tree = """
 Text @[1‥13) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ba'a",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ba'a",
+      },
     },
   ],
   Gismu @[8‥13) "xájmi",

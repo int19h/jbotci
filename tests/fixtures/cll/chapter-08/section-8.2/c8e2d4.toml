@@ -44,7 +44,9 @@ brackets = "(xu [do {víska (lo [mi {kárce (noĭ blábi)}])}])"
 tree = """
 Text @[0‥33) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥33) {
     leading_terms: [

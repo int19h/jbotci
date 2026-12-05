@@ -40,15 +40,19 @@ Text @[0‥35) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥8) "ceĭn",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥8) {
+        names: [
+          Cmevla @[4‥8) "ceĭn",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[10‥14) {
-      Cmavo @[10‥11) "i",
-      indicator: Cmavo @[12‥14) "xu",
+    LeadingIStatement @[10‥14) {
+      i: WithIndicator @[10‥14) {
+        Cmavo @[10‥11) "i",
+        indicator: Cmavo @[12‥14) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[15‥35) {

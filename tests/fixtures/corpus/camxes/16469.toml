@@ -36,7 +36,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"so'i","span":[0,4]}}},{"PlainWord"
 tree = """
 TermsFragment @[0‥29) {
   DescriptorWithoutGadriSumti @[0‥16) {
-    quantifier: Cmavo @[0‥4) "so'i",
+    quantifier: NumberWords @[0‥4) {
+      first_number: Cmavo @[0‥4) "so'i",
+    },
     TanruSelbri @[5‥16) {
       first_selbri: Gismu @[5‥10) "prénu",
       additional_selbri: [
@@ -50,7 +52,9 @@ TermsFragment @[0‥29) {
       indicator: Cmavo @[20‥24) "da'o",
     },
     sumti: QuantifiedSumti @[25‥29) {
-      quantifier: Cmavo @[25‥27) "ro",
+      quantifier: NumberWords @[25‥27) {
+        first_number: Cmavo @[25‥27) "ro",
+      },
       inner_sumti: Cmavo @[27‥29) "da",
     },
   },

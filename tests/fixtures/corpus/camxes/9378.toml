@@ -54,7 +54,9 @@ Text @[0‥89) {
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
       sumti: QuantifiedSumti @[4‥11) {
-        quantifier: Cmavo @[4‥6) "ro",
+        quantifier: NumberWords @[4‥6) {
+          first_number: Cmavo @[4‥6) "ro",
+        },
         inner_sumti: WithIndicator @[6‥11) {
           Cmavo @[6‥8) "do",
           indicator: Cmavo @[9‥11) "xu",
@@ -100,7 +102,9 @@ Text @[0‥89) {
                           selbri: Gismu @[54‥59) "távla",
                           terms: [
                             TaggedSumtiTerm @[60‥73) {
-                              tense_modal: Cmavo @[60‥63) "baŭ",
+                              tense_modal: ModalTense @[60‥63) {
+                                bai: Cmavo @[60‥63) "baŭ",
+                              },
                               sumti: NameSumti @[64‥73) {
                                 la: Cmavo @[64‥66) "la",
                                 names: [
@@ -116,7 +120,9 @@ Text @[0‥89) {
                   },
                   TaggedSumtiTerm @[77‥89) {
                     tense_modal: [
-                      Cmavo @[77‥79) "ca",
+                      PuTimeOffsetTense @[77‥79) {
+                        pu: Cmavo @[77‥79) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[80‥89) {
                       description: Cmavo @[80‥82) "le",

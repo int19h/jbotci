@@ -37,7 +37,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"baĭ","span":[0,3]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 TextGroupStatement @[0‥53) {
-  tense_modal: Cmavo @[0‥3) "baĭ",
+  tense_modal: ModalTense @[0‥3) {
+    bai: Cmavo @[0‥3) "baĭ",
+  },
   tuhe: Cmavo @[4‥8) "tu'e",
   ParagraphStatementSequence @[9‥47) {
     BridiWithLeadingTerms @[9‥26) {

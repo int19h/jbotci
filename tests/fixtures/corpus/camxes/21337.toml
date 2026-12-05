@@ -57,10 +57,14 @@ ParagraphStatementSequence @[0‥29) {
       i: Cmavo @[19‥20) "i",
       free_modifiers: [
         VocativeFreeModifier @[21‥29) {
-          vocative_markers: Cmavo @[21‥24) "coĭ",
-          sumti: [
-            Cmevla @[25‥29) "trid",
-          ],
+          vocative_markers: CoiVocativeMarkerWords @[21‥24) {
+            first_coi: Cmavo @[21‥24) "coĭ",
+          },
+          sumti: CmevlaVocativeSumti @[25‥29) {
+            names: [
+              Cmevla @[25‥29) "trid",
+            ],
+          },
         },
       ],
     },

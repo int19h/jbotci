@@ -42,7 +42,9 @@ brackets = "(.i [{(leĭ [za'u da]) (na ku)} {kánsa (no da)}])"
 tree = """
 Text @[1‥32) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥32) {
     leading_terms: [
@@ -51,7 +53,9 @@ Text @[1‥32) {
         tail: DescriptionTail @[7‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[7‥14) {
-            quantifier: Cmavo @[7‥11) "za'u",
+            quantifier: NumberWords @[7‥11) {
+              first_number: Cmavo @[7‥11) "za'u",
+            },
             sumti: Cmavo @[12‥14) "da",
           },
         },
@@ -65,7 +69,9 @@ Text @[1‥32) {
       selbri: Gismu @[21‥26) "kánsa",
       terms: [
         QuantifiedSumti @[27‥32) {
-          quantifier: Cmavo @[27‥29) "no",
+          quantifier: NumberWords @[27‥29) {
+            first_number: Cmavo @[27‥29) "no",
+          },
           inner_sumti: Cmavo @[30‥32) "da",
         },
       ],

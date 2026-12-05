@@ -39,9 +39,11 @@ brackets = "([.i xu] [mi {(pu'o co'a) mórsi}])"
 tree = """
 Text @[1‥24) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥24) {
@@ -50,8 +52,12 @@ Text @[1‥24) {
     ],
     bridi_tail: TaggedSelbri @[9‥24) {
       tense_modal: [
-        Cmavo @[9‥13) "pu'o",
-        Cmavo @[14‥18) "co'a",
+        ZahoIntervalPropertyTense @[9‥13) {
+          zaho: Cmavo @[9‥13) "pu'o",
+        },
+        ZahoIntervalPropertyTense @[14‥18) {
+          zaho: Cmavo @[14‥18) "co'a",
+        },
       ],
       inner_selbri: Gismu @[19‥24) "mórsi",
     },

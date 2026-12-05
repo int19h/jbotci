@@ -53,7 +53,9 @@ ParentheticalText @[0‥35) {
               lu: Cmavo @[17‥19) "lu",
               text: TaggedSumtiTerm @[20‥24) {
                 tense_modal: [
-                  Cmavo @[20‥24) "to'o",
+                  FahaSpaceOffsetTense @[20‥24) {
+                    faha: Cmavo @[20‥24) "to'o",
+                  },
                 ],
                 sumti: TaggedElidedSumti {},
               },
@@ -66,7 +68,9 @@ ParentheticalText @[0‥35) {
   },
   toi: Cmavo @[28‥31) "toĭ",
   free_modifiers: [
-    Cmavo @[31‥35) "co'o",
+    CoiVocativeMarkerWords @[31‥35) {
+      first_coi: Cmavo @[31‥35) "co'o",
+    },
   ],
 }"""
 json = "{\"leading_free_modifiers\":[{\"ParentheticalText\":{\"to\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"to\",\"span\":[0,2]}}}},\"text\":{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[3,5]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"AbstractionTanruUnit\":{\"nu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ka\",\"span\":[5,7]}}}},\"subbridi\":{\"BridiSubbridi\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"pílno\",\"span\":[8,13]}}}}}},\"linkargs\":{\"be\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"be\",\"span\":[14,16]}}}},\"first_link\":{\"PlainLinkedSumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"QuotedSumti\":{\"TextQuote\":{\"lu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"lu\",\"span\":[17,19]}}}},\"text\":{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"CompositeTense\":{\"TimeSpaceCahaKiTense\":{\"tense\":{\"SpaceThenTimeCahaTense\":{\"space\":{\"SpaceTenseWithOffset\":{\"offsets\":[{\"faha\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"to'o\",\"span\":[20,24]}}}}}]}}}}}}}}},\"sumti\":{}}}]}}}}}}},\"lihu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"li'u\",\"span\":[24,28]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}},\"toi\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"toĭ\",\"span\":[28,31]}}}},{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"co'o\",\"span\":[31,35]}}}}}}}}]}}]}"

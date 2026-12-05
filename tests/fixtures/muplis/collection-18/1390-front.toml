@@ -40,7 +40,9 @@ brackets = "(.i [{le (za'u da)} {(pu co'a) xánka}])"
 tree = """
 Text @[1‥27) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥27) {
     leading_terms: [
@@ -49,7 +51,9 @@ Text @[1‥27) {
         tail: DescriptionTail @[6‥13) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[6‥13) {
-            quantifier: Cmavo @[6‥10) "za'u",
+            quantifier: NumberWords @[6‥10) {
+              first_number: Cmavo @[6‥10) "za'u",
+            },
             sumti: Cmavo @[11‥13) "da",
           },
         },
@@ -58,10 +62,14 @@ Text @[1‥27) {
     bridi_tail: TaggedSelbri @[14‥27) {
       tense_modal: TimeTenseWithOffset @[14‥21) {
         offsets: [
-          Cmavo @[14‥16) "pu",
+          PuTimeOffsetTense @[14‥16) {
+            pu: Cmavo @[14‥16) "pu",
+          },
         ],
         properties: [
-          Cmavo @[17‥21) "co'a",
+          ZahoIntervalPropertyTense @[17‥21) {
+            zaho: Cmavo @[17‥21) "co'a",
+          },
         ],
       },
       inner_selbri: Gismu @[22‥27) "xánka",

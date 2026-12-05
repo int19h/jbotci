@@ -40,7 +40,9 @@ BridiWithLeadingTerms @[0‥28) {
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥28) {
     selbri: TaggedSelbri @[3‥16) {
-      tense_modal: Cmavo @[3‥7) "ze'e",
+      tense_modal: ZehaTimeIntervalTense @[3‥7) {
+        zeha: Cmavo @[3‥7) "ze'e",
+      },
       inner_selbri: NegatedSelbri @[8‥16) {
         na: Cmavo @[8‥10) "na",
         inner_selbri: Gismu @[11‥16) "nítcu",

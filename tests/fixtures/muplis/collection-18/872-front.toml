@@ -38,7 +38,9 @@ brackets = "(ba'a [{le cábdeĭ} {zu zábna}])"
 tree = """
 Text @[0‥23) {
   leading_indicators: [
-    Cmavo @[0‥4) "ba'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ba'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥23) {
     leading_terms: [

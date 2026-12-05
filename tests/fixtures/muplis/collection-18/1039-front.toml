@@ -39,12 +39,16 @@ brackets = "(.u'e [{ze prénu} cu {zváti ti}])"
 tree = """
 Text @[1‥25) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'e",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'e",
+    },
   ],
   BridiWithLeadingTerms @[5‥25) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[5‥13) {
-        quantifier: Cmavo @[5‥7) "ze",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "ze",
+        },
         Gismu @[8‥13) "prénu",
       },
     ],

@@ -1878,7 +1878,13 @@ fn dictionary_tooltip_renders_the_missing_morphology_notice() {
         let mut dom = VirtualDom::new(|| {
             let card = consume_context::<DictionaryTooltipCard>();
             let script = consume_context::<GentufaScript>();
-            render_dictionary_tooltip_card(&card, false, "", script, "rich-dictionary-tooltip")
+            render_dictionary_tooltip_card(
+                &card,
+                TooltipHeadwordTrigger::for_link("", &card.href, &card),
+                "",
+                script,
+                "rich-dictionary-tooltip",
+            )
         })
         .with_root_context(card.clone())
         .with_root_context(script);
@@ -3295,6 +3301,29 @@ fn cll_link_kinds_identify_lojban_link_text() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
+fn dictionary_prose_blocks_keep_the_text_cursor() {
+    let css = include_str!("../assets/main.css");
+    let note = css_rule(css, ".dictionary-page .dictionary-note-copy {");
+    let etymology = css_rule(css, ".dictionary-page .dictionary-etymology-copy {");
+    let gloss = css_rule(css, ".dictionary-page .dictionary-gloss-pill {");
+    let meta = css_rule(css, ".dictionary-page .dictionary-meta-tooltip {");
+
+    assert!(!note.contains("cursor:"), "{note}");
+    assert!(!etymology.contains("cursor:"), "{etymology}");
+    assert!(!css.contains("data-note-tooltip"));
+    assert!(!css.contains(".dictionary-note-copy:hover::after"));
+    assert_eq!(css.matches("cursor: help").count(), 2);
+    assert!(gloss.contains("cursor: help;"));
+    assert!(meta.contains("cursor: help;"));
+    let chip_link = css_rule(css, ".rich-dictionary-tooltip a.tooltip-rafsi-piece,");
+    assert!(chip_link.contains("a.tooltip-rafsi-source"));
+    assert!(chip_link.contains("a.tooltip-word"));
+    assert!(chip_link.contains("cursor: pointer;"));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
 fn diagnostic_input_tooltip_card_uses_opaque_background_variable() {
     let css = include_str!("../assets/main.css");
     let selector = ".parse-page .gentufa-diagnostic-input-tooltip .gentufa-diagnostic-card";
@@ -3849,6 +3878,18 @@ fn cukta_ebnf_section_links_use_v1_routes() {
 
     assert_eq!(href, "/jbotci/cukta/section/section-index#BAI");
     assert_eq!(cukta_anchor_from_href(&href), Some("BAI".to_owned()));
+    assert_eq!(
+        cll_ebnf_href("/jbotci", "../vlacku/klama"),
+        "/jbotci/vlacku/klama"
+    );
+    assert_eq!(
+        cll_ebnf_href("/jbotci", "../vlacku?mode=rafsi&q=kla"),
+        "/jbotci/vlacku?mode=rafsi&q=kla"
+    );
+    assert_eq!(
+        cll_ebnf_href("", "../vlacku?mode=rafsi&q=zma"),
+        "/vlacku?mode=rafsi&q=zma"
+    );
 }
 
 #[test]

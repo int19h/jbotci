@@ -7,5 +7,8 @@ raw = """TextSyntax { leading_nai: [], leading_cmevla: [], leading_indicators: [
 diagnostics = []
 
 [expectations.output.gentufa]
-tree = """Cmavo @[0‥4) "fu'o""""
+tree = """
+LeadingIndicator @[0‥4) {
+  indicator: Cmavo @[0‥4) "fu'o",
+}"""
 json = """{"leading_indicators":[{"indicator":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"fu'o","span":[0,4]}}}}}]}"""

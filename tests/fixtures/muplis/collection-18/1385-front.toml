@@ -42,7 +42,9 @@ brackets = "(.i [{(le [za'u da]) (ca ku)} {cítno (gi'e kánro)}])"
 tree = """
 Text @[1‥36) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥36) {
     leading_terms: [
@@ -51,14 +53,18 @@ Text @[1‥36) {
         tail: DescriptionTail @[6‥13) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[6‥13) {
-            quantifier: Cmavo @[6‥10) "za'u",
+            quantifier: NumberWords @[6‥10) {
+              first_number: Cmavo @[6‥10) "za'u",
+            },
             sumti: Cmavo @[11‥13) "da",
           },
         },
       },
       TaggedSumtiTerm @[14‥19) {
         tense_modal: [
-          Cmavo @[14‥16) "ca",
+          PuTimeOffsetTense @[14‥16) {
+            pu: Cmavo @[14‥16) "ca",
+          },
         ],
         sumti: Cmavo @[17‥19) "ku",
       },

@@ -44,7 +44,9 @@ PrenexStatement @[0‥35) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥5) {
       tense_modal: [
-        Cmavo @[0‥2) "ba",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "ba",
+        },
       ],
       sumti: Cmavo @[3‥5) "ku",
     },
@@ -58,7 +60,9 @@ PrenexStatement @[0‥35) {
       ke: Cmavo @[14‥16) "ke",
       selbri: TanruSelbri @[17‥30) {
         first_selbri: OrdinalTanruUnit @[17‥24) {
-          number: Cmavo @[17‥19) "ro",
+          number: NumberWords @[17‥19) {
+            first_number: Cmavo @[17‥19) "ro",
+          },
           moi: Cmavo @[20‥24) "va'e",
         },
         additional_selbri: [

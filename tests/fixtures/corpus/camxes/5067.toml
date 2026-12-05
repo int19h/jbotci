@@ -45,7 +45,9 @@ ParagraphStatementSequence @[0‥37) {
     bridi_tail: SelbriSimpleBridiTail @[3‥24) {
       selbri: TaggedSelbri @[3‥11) {
         tense_modal: [
-          Cmavo @[3‥5) "ba",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ba",
+          },
         ],
         inner_selbri: Gismu @[6‥11) "clíva",
       },
@@ -68,9 +70,13 @@ ParagraphStatementSequence @[0‥37) {
       i: Cmavo @[26‥27) "i",
       free_modifiers: [
         VocativeFreeModifier @[28‥37) {
-          vocative_markers: Cmavo @[28‥32) "co'o",
+          vocative_markers: CoiVocativeMarkerWords @[28‥32) {
+            first_coi: Cmavo @[28‥32) "co'o",
+          },
           sumti: QuantifiedSumti @[33‥37) {
-            quantifier: Cmavo @[33‥35) "ro",
+            quantifier: NumberWords @[33‥35) {
+              first_number: Cmavo @[33‥35) "ro",
+            },
             inner_sumti: Cmavo @[35‥37) "do",
           },
         },

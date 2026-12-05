@@ -38,13 +38,17 @@ tree = """
 TaggedSelbri @[0‥18) {
   tense_modal: ConnectedTenseModal @[0‥12) {
     first: [
-      Cmavo @[0‥4) "co'u",
+      ZahoIntervalPropertyTense @[0‥4) {
+        zaho: Cmavo @[0‥4) "co'u",
+      },
     ],
     continuations: [
       ConnectedTenseModalContinuation @[5‥12) {
         connective: Cmavo @[5‥7) "je",
         tense_modal: [
-          Cmavo @[8‥12) "za'o",
+          ZahoIntervalPropertyTense @[8‥12) {
+            zaho: Cmavo @[8‥12) "za'o",
+          },
         ],
       },
     ],

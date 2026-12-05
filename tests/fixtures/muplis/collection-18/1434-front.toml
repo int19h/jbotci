@@ -39,7 +39,9 @@ brackets = "(.i [mi {císka (pa [ve xátra])}])"
 tree = """
 Text @[1‥23) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥23) {
     leading_terms: [
@@ -49,7 +51,9 @@ Text @[1‥23) {
       selbri: Gismu @[6‥11) "císka",
       terms: [
         DescriptorWithoutGadriSumti @[12‥23) {
-          quantifier: Cmavo @[12‥14) "pa",
+          quantifier: NumberWords @[12‥14) {
+            first_number: Cmavo @[12‥14) "pa",
+          },
           TanruUnitAtom @[15‥23) {
             conversions: [
               Cmavo @[15‥17) "ve",

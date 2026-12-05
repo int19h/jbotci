@@ -40,14 +40,18 @@ ParentheticalText @[0‥32) {
   text: BridiWithLeadingTerms @[3‥28) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[3‥11) {
-        quantifier: Cmavo @[3‥5) "ro",
+        quantifier: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "ro",
+        },
         Gismu @[6‥11) "bróda",
       },
     ],
     bridi_tail: SelbriSimpleBridiTail @[12‥28) {
       selbri: TaggedSelbri @[12‥20) {
         tense_modal: [
-          Cmavo @[12‥14) "ca",
+          PuTimeOffsetTense @[12‥14) {
+            pu: Cmavo @[12‥14) "ca",
+          },
         ],
         inner_selbri: Gismu @[15‥20) "tcána",
       },

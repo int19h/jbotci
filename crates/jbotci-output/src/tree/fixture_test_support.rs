@@ -97,7 +97,7 @@ fn root_leading_i_projection(value: &TreeValue) -> &TreeValue {
         && let Some(entry) = node
             .entries
             .iter()
-            .find(|entry| entry.label == Some("leading_i_statements"))
+            .find(|entry| entry.label() == Some("leading_i_statements"))
     {
         return &entry.value;
     }
@@ -114,7 +114,7 @@ fn order_empty_description_fields_last(value: &mut TreeValue) {
         TreeValue::Node(node) => {
             if node.constructor == "DescriptionTail" {
                 node.entries.sort_by_key(|entry| {
-                    entry.label == Some("leading_tail_elements")
+                    entry.label() == Some("leading_tail_elements")
                         && matches!(
                             &entry.value,
                             TreeValue::Node(lead)

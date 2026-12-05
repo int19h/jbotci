@@ -46,13 +46,17 @@ ParentheticalText @[0‥33) {
       selbri: TaggedSelbri @[6‥20) {
         tense_modal: ConnectedTenseModal @[6‥14) {
           first: [
-            Cmavo @[6‥8) "pu",
+            PuTimeOffsetTense @[6‥8) {
+              pu: Cmavo @[6‥8) "pu",
+            },
           ],
           continuations: [
             ConnectedTenseModalContinuation @[9‥14) {
               connective: Cmavo @[9‥11) "je",
               tense_modal: [
-                Cmavo @[12‥14) "ca",
+                PuTimeOffsetTense @[12‥14) {
+                  pu: Cmavo @[12‥14) "ca",
+                },
               ],
             },
           ],

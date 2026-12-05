@@ -37,15 +37,19 @@ brackets = "([be'u cu'i] [.i peĭ])"
 tree = """
 Text @[0‥15) {
   leading_indicators: [
-    WithIndicator @[0‥9) {
-      Cmavo @[0‥4) "be'u",
-      indicator: Cmavo @[5‥9) "cu'i",
+    LeadingIndicator @[0‥9) {
+      indicator: WithIndicator @[0‥9) {
+        Cmavo @[0‥4) "be'u",
+        indicator: Cmavo @[5‥9) "cu'i",
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[10‥15) {
-      Cmavo @[10‥11) "i",
-      indicator: Cmavo @[12‥15) "peĭ",
+    LeadingIStatement @[10‥15) {
+      i: WithIndicator @[10‥15) {
+        Cmavo @[10‥11) "i",
+        indicator: Cmavo @[12‥15) "peĭ",
+      },
     },
   ],
 }"""

@@ -49,16 +49,22 @@ BridiWithLeadingTerms @[0‥35) {
     NumberSumti @[0‥26) {
       li: Cmavo @[0‥2) "li",
       InfixMekso @[3‥26) {
-        first_expression: Cmavo @[3‥5) "re",
+        first_expression: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "re",
+        },
         continuations: [
           InfixMeksoContinuation @[6‥26) {
             operator: ForethoughtMeksoOperator @[6‥23) {
-              guhek: Cmavo @[6‥10) "gu'e",
+              guhek: OperatorGuhekConnective @[6‥10) {
+                guha: Cmavo @[6‥10) "gu'e",
+              },
               left_operator: Cmavo @[11‥15) "su'i",
               gik: Cmavo @[16‥18) "gi",
               right_operator: Cmavo @[19‥23) "pi'i",
             },
-            right_expression: Cmavo @[24‥26) "re",
+            right_expression: NumberWords @[24‥26) {
+              first_number: Cmavo @[24‥26) "re",
+            },
           },
         ],
       },
@@ -69,7 +75,9 @@ BridiWithLeadingTerms @[0‥35) {
     terms: [
       NumberSumti @[30‥35) {
         li: Cmavo @[30‥32) "li",
-        Cmavo @[33‥35) "vo",
+        NumberWords @[33‥35) {
+          first_number: Cmavo @[33‥35) "vo",
+        },
       },
     ],
   },

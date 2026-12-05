@@ -144,7 +144,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"LerfuWord":{"
 tree = """
 Text @[1‥469) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥469) {
     BridiWithLeadingTerms @[3‥147) {
@@ -183,7 +185,9 @@ Text @[1‥469) {
                 bridi_tail: TaggedSelbri @[42‥56) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[42‥50) {
-                      number: Cmavo @[42‥46) "za'u",
+                      number: NumberWords @[42‥46) {
+                        first_number: Cmavo @[42‥46) "za'u",
+                      },
                       roi: Cmavo @[46‥50) "re'u",
                     },
                   ],
@@ -195,7 +199,9 @@ Text @[1‥469) {
                   i: Cmavo @[57‥58) "i",
                   free_modifiers: [
                     VocativeFreeModifier @[59‥67) {
-                      vocative_markers: Cmavo @[59‥63) "nu'e",
+                      vocative_markers: CoiVocativeMarkerWords @[59‥63) {
+                        first_coi: Cmavo @[59‥63) "nu'e",
+                      },
                       dohu: Cmavo @[63‥67) "do'u",
                     },
                   ],
@@ -206,7 +212,9 @@ Text @[1‥469) {
                     bridi_tail: SelbriSimpleBridiTail @[73‥142) {
                       selbri: TaggedSelbri @[73‥81) {
                         tense_modal: [
-                          Cmavo @[73‥75) "ba",
+                          PuTimeOffsetTense @[73‥75) {
+                            pu: Cmavo @[73‥75) "ba",
+                          },
                         ],
                         inner_selbri: Gismu @[76‥81) "cásnu",
                       },
@@ -241,7 +249,9 @@ Text @[1‥469) {
                           },
                         },
                         TaggedSumtiTerm @[120‥142) {
-                          tense_modal: Cmavo @[120‥124) "va'o",
+                          tense_modal: ModalTense @[120‥124) {
+                            bai: Cmavo @[120‥124) "va'o",
+                          },
                           sumti: DescriptorWithGadriSumti @[125‥142) {
                             description: Cmavo @[125‥127) "le",
                             tail: DescriptionTail @[128‥142) {
@@ -279,7 +289,9 @@ Text @[1‥469) {
           leading_terms: [
             TaggedSumtiTerm @[150‥182) {
               tense_modal: [
-                Cmavo @[150‥152) "ca",
+                PuTimeOffsetTense @[150‥152) {
+                  pu: Cmavo @[150‥152) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[153‥182) {
                 description: Cmavo @[153‥155) "le",
@@ -356,7 +368,9 @@ Text @[1‥469) {
                         ParentheticalText @[259‥300) {
                           to: Cmavo @[259‥261) "to",
                           text: TaggedSumtiTerm @[262‥296) {
-                            tense_modal: Cmavo @[262‥266) "ja'e",
+                            tense_modal: ModalTense @[262‥266) {
+                              bai: Cmavo @[262‥266) "ja'e",
+                            },
                             sumti: DescriptorWithGadriSumti @[267‥296) {
                               description: Cmavo @[267‥269) "le",
                               tail: DescriptionTail @[270‥296) {
@@ -445,7 +459,9 @@ Text @[1‥469) {
                     connective: StandardBoStatementConnective @[361‥366) {
                       i: Cmavo @[361‥362) "i",
                       stag: [
-                        Cmavo @[362‥364) "ba",
+                        BarePuTimeOffsetTense @[362‥364) {
+                          pu: Cmavo @[362‥364) "ba",
+                        },
                       ],
                       bo: Cmavo @[364‥366) "bo",
                     },
@@ -478,7 +494,9 @@ Text @[1‥469) {
                         bridi_tail: SelbriSimpleBridiTail @[397‥464) {
                           selbri: TaggedSelbri @[397‥405) {
                             tense_modal: [
-                              Cmavo @[397‥399) "ba",
+                              PuTimeOffsetTense @[397‥399) {
+                                pu: Cmavo @[397‥399) "ba",
+                              },
                             ],
                             inner_selbri: Gismu @[400‥405) "jímpe",
                           },

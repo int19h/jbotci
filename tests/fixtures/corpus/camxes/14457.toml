@@ -43,9 +43,11 @@ Text @[0‥51) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥8) "ceĭn",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥8) {
+        names: [
+          Cmevla @[4‥8) "ceĭn",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[10‥51) {
@@ -78,7 +80,9 @@ Text @[0‥51) {
           cu: Cmavo @[40‥42) "cu",
           bridi_tail: TaggedSelbri @[43‥51) {
             tense_modal: [
-              Cmavo @[43‥45) "pu",
+              PuTimeOffsetTense @[43‥45) {
+                pu: Cmavo @[43‥45) "pu",
+              },
             ],
             inner_selbri: Gismu @[46‥51) "kúkte",
           },

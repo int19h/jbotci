@@ -30,7 +30,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"re","span":[2,4]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 QuantifiedSumti @[2‥7) {
-  quantifier: Cmavo @[2‥4) "re",
+  quantifier: NumberWords @[2‥4) {
+    first_number: Cmavo @[2‥4) "re",
+  },
   inner_sumti: Cmavo @[5‥7) "do",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"QuantifiedSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[2,4]}}}}}}},\"inner_sumti\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"do\",\"span\":[5,7]}}}}}}}}}}}}}}]}}}}}}}"

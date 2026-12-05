@@ -41,7 +41,9 @@ BridiWithLeadingTerms @[0‥28) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: TaggedSelbri @[3‥13) {
           tense_modal: [
-            Cmavo @[3‥7) "zu'a",
+            FahaSpaceOffsetTense @[3‥7) {
+              faha: Cmavo @[3‥7) "zu'a",
+            },
           ],
           inner_selbri: Gismu @[8‥13) "nánmu",
         },
@@ -51,7 +53,9 @@ BridiWithLeadingTerms @[0‥28) {
   bridi_tail: TaggedSelbri @[14‥28) {
     tense_modal: MohiSpaceOffsetTense @[14‥22) {
       mohi: Cmavo @[14‥18) "mo'i",
-      offset: Cmavo @[18‥22) "ri'u",
+      offset: FahaSpaceOffsetTense @[18‥22) {
+        faha: Cmavo @[18‥22) "ri'u",
+      },
     },
     inner_selbri: Gismu @[23‥28) "kláma",
   },

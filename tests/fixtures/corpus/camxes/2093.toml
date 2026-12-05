@@ -68,7 +68,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥154) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥154) {
     lu: WithIndicator @[3‥8) {
@@ -102,7 +104,9 @@ Text @[1‥154) {
               },
               terms: [
                 TaggedSumtiTerm @[46‥53) {
-                  tense_modal: Cmavo @[46‥50) "ta'i",
+                  tense_modal: ModalTense @[46‥50) {
+                    bai: Cmavo @[46‥50) "ta'i",
+                  },
                   sumti: Cmavo @[51‥53) "ma",
                 },
                 Cmavo @[54‥56) "do",
@@ -117,7 +121,9 @@ Text @[1‥154) {
       TaggedSelbri @[60‥75) {
         tense_modal: SpaceThenTimeCahaTense @[60‥69) {
           space: [
-            Cmavo @[60‥64) "bu'u",
+            FahaSpaceOffsetTense @[60‥64) {
+              faha: Cmavo @[60‥64) "bu'u",
+            },
           ],
           caha: Cmavo @[65‥69) "ka'e",
         },
@@ -161,14 +167,18 @@ Text @[1‥154) {
           BridiWithLeadingTerms @[115‥149) {
             leading_terms: [
               QuantifiedSumti @[115‥119) {
-                quantifier: Cmavo @[115‥117) "no",
+                quantifier: NumberWords @[115‥117) {
+                  first_number: Cmavo @[115‥117) "no",
+                },
                 inner_sumti: Cmavo @[117‥119) "da",
               },
             ],
             bridi_tail: SelbriSimpleBridiTail @[120‥149) {
               selbri: TaggedSelbri @[120‥130) {
                 tense_modal: [
-                  Cmavo @[120‥124) "bu'u",
+                  FahaSpaceOffsetTense @[120‥124) {
+                    faha: Cmavo @[120‥124) "bu'u",
+                  },
                 ],
                 inner_selbri: Gismu @[125‥130) "cánlu",
               },

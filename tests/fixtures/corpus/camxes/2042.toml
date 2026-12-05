@@ -19,7 +19,9 @@ raw = '{"frames":[{"index":0,"node":{"offset":15,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[1‥344) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   IStatementConnection @[3‥344) {
     leading_statement: BridiWithLeadingTerms @[3‥34) {
@@ -200,7 +202,9 @@ Text @[1‥344) {
                             },
                             TaggedSumtiTerm @[209‥223) {
                               tense_modal: [
-                                Cmavo @[209‥211) "ca",
+                                PuTimeOffsetTense @[209‥211) {
+                                  pu: Cmavo @[209‥211) "ca",
+                                },
                               ],
                               sumti: DescriptorWithGadriSumti @[212‥223) {
                                 description: Cmavo @[212‥214) "le",
@@ -277,14 +281,18 @@ Text @[1‥344) {
                               ],
                               selbri: TaggedSelbri @[304‥339) {
                                 tense_modal: [
-                                  Cmavo @[304‥308) "ca'o",
+                                  ZahoIntervalPropertyTense @[304‥308) {
+                                    zaho: Cmavo @[304‥308) "ca'o",
+                                  },
                                 ],
                                 inner_selbri: BoundSelbri @[309‥339) {
                                   leading_selbri: Gismu @[309‥314) "cúsku",
                                   bo_tail: BoundSelbriTail @[315‥339) {
                                     connective: Cmavo @[315‥317) "je",
                                     tense_modal: [
-                                      Cmavo @[317‥319) "ca",
+                                      PuTimeOffsetTense @[317‥319) {
+                                        pu: Cmavo @[317‥319) "ca",
+                                      },
                                     ],
                                     bo: Cmavo @[319‥321) "bo",
                                     trailing_selbri: LinkedTanruUnit @[322‥339) {

@@ -50,16 +50,20 @@ Text @[0‥83) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥13) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥13) "camgusmis",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥13) {
+        names: [
+          Cmevla @[4‥13) "camgusmis",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[14‥83) {
     leading_terms: [
       SimpleSumti @[14‥38) {
         base_sumti: QuantifiedSumti @[14‥19) {
-          quantifier: Cmavo @[14‥16) "ro",
+          quantifier: NumberWords @[14‥16) {
+            first_number: Cmavo @[14‥16) "ro",
+          },
           inner_sumti: Cmavo @[17‥19) "da",
         },
         relative_clauses: RestrictiveBridiRelativeClause @[20‥38) {
@@ -94,7 +98,9 @@ Text @[0‥83) {
                 terms: [
                   TaggedSumtiTerm @[60‥83) {
                     tense_modal: [
-                      Cmavo @[60‥62) "ca",
+                      PuTimeOffsetTense @[60‥62) {
+                        pu: Cmavo @[60‥62) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[63‥83) {
                       description: Cmavo @[63‥65) "le",

@@ -43,7 +43,9 @@ brackets = "(.i [{leĭ (za'u [va xrúla])} cu {(se pánci) (su'o títla)}])"
 tree = """
 Text @[1‥43) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥43) {
     leading_terms: [
@@ -52,7 +54,9 @@ Text @[1‥43) {
         tail: DescriptionTail @[7‥20) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[7‥20) {
-            quantifier: Cmavo @[7‥11) "za'u",
+            quantifier: NumberWords @[7‥11) {
+              first_number: Cmavo @[7‥11) "za'u",
+            },
             selbri: TaggedSelbri @[12‥20) {
               tense_modal: Cmavo @[12‥14) "va",
               inner_selbri: Gismu @[15‥20) "xrúla",
@@ -71,7 +75,9 @@ Text @[1‥43) {
       },
       terms: [
         DescriptorWithoutGadriSumti @[33‥43) {
-          quantifier: Cmavo @[33‥37) "su'o",
+          quantifier: NumberWords @[33‥37) {
+            first_number: Cmavo @[33‥37) "su'o",
+          },
           Gismu @[38‥43) "títla",
         },
       ],

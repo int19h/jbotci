@@ -44,7 +44,9 @@ BridiWithLeadingTerms @[0‥37) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: RelationDescriptionTail @[3‥27) {
           selbri: OrdinalTanruUnit @[3‥8) {
-            number: Cmavo @[3‥5) "ze",
+            number: NumberWords @[3‥5) {
+              first_number: Cmavo @[3‥5) "ze",
+            },
             moi: Cmavo @[5‥8) "meĭ",
           },
           relative_clauses: RestrictiveBridiRelativeClause @[9‥27) {
@@ -67,7 +69,9 @@ BridiWithLeadingTerms @[0‥37) {
   ],
   bridi_tail: TaggedSelbri @[29‥37) {
     tense_modal: [
-      Cmavo @[29‥31) "pu",
+      PuTimeOffsetTense @[29‥31) {
+        pu: Cmavo @[29‥31) "pu",
+      },
     ],
     inner_selbri: Gismu @[32‥37) "nánmu",
   },

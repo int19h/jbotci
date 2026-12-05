@@ -51,13 +51,17 @@ BridiWithLeadingTerms @[0‥51) {
   bridi_tail: SelbriSimpleBridiTail @[9‥51) {
     selbri: TaggedSelbri @[9‥19) {
       tense_modal: [
-        Cmavo @[9‥11) "pu",
+        PuTimeOffsetTense @[9‥11) {
+          pu: Cmavo @[9‥11) "pu",
+        },
       ],
       inner_selbri: Lujvo @[12‥19) "mrobí'o",
     },
     terms: [
       TaggedSumtiTerm @[20‥51) {
-        tense_modal: Cmavo @[20‥24) "ri'a",
+        tense_modal: ModalTense @[20‥24) {
+          bai: Cmavo @[20‥24) "ri'a",
+        },
         sumti: DescriptorWithGadriSumti @[25‥51) {
           description: Cmavo @[25‥27) "le",
           tail: DescriptionTail @[28‥51) {

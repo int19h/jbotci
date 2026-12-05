@@ -54,7 +54,9 @@ brackets = "(.i [{le nánmu} {(pu [jaĭ gaŭ spófu]) ([faĭ {lo (túple [be {le
 tree = """
 Text @[1‥84) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥84) {
     leading_terms: [
@@ -69,11 +71,15 @@ Text @[1‥84) {
     bridi_tail: SelbriSimpleBridiTail @[12‥84) {
       selbri: TaggedSelbri @[12‥28) {
         tense_modal: [
-          Cmavo @[12‥14) "pu",
+          PuTimeOffsetTense @[12‥14) {
+            pu: Cmavo @[12‥14) "pu",
+          },
         ],
         inner_selbri: JaiModalTanruUnit @[15‥28) {
           jai: Cmavo @[15‥18) "jaĭ",
-          tense_modal: Cmavo @[19‥22) "gaŭ",
+          tense_modal: ModalTense @[19‥22) {
+            bai: Cmavo @[19‥22) "gaŭ",
+          },
           inner_unit: Gismu @[23‥28) "spófu",
         },
       },
@@ -101,7 +107,9 @@ Text @[1‥84) {
           },
         },
         TaggedSumtiTerm @[52‥84) {
-          tense_modal: Cmavo @[52‥56) "ze'a",
+          tense_modal: ZehaTimeIntervalTense @[52‥56) {
+            zeha: Cmavo @[52‥56) "ze'a",
+          },
           sumti: DescriptorWithGadriSumti @[57‥84) {
             description: Cmavo @[57‥59) "lo",
             tail: DescriptionTail @[60‥84) {

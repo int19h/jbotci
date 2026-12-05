@@ -45,9 +45,11 @@ brackets = "([.i .aĭ] [mi {stáli ([vi ku] [ze'a {le (djédi [be {li ci}])}])}]
 tree = """
 Text @[0‥43) {
   leading_i_statements: [
-    WithIndicator @[0‥5) {
-      Cmavo @[0‥1) "i",
-      indicator: Cmavo @[3‥5) "aĭ",
+    LeadingIStatement @[0‥5) {
+      i: WithIndicator @[0‥5) {
+        Cmavo @[0‥1) "i",
+        indicator: Cmavo @[3‥5) "aĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥43) {
@@ -62,7 +64,9 @@ Text @[0‥43) {
           sumti: Cmavo @[18‥20) "ku",
         },
         TaggedSumtiTerm @[21‥43) {
-          tense_modal: Cmavo @[21‥25) "ze'a",
+          tense_modal: ZehaTimeIntervalTense @[21‥25) {
+            zeha: Cmavo @[21‥25) "ze'a",
+          },
           sumti: DescriptorWithGadriSumti @[26‥43) {
             description: Cmavo @[26‥28) "le",
             tail: DescriptionTail @[29‥43) {
@@ -73,7 +77,9 @@ Text @[0‥43) {
                   be: Cmavo @[35‥37) "be",
                   first_link: NumberSumti @[38‥43) {
                     li: Cmavo @[38‥40) "li",
-                    Cmavo @[41‥43) "ci",
+                    NumberWords @[41‥43) {
+                      first_number: Cmavo @[41‥43) "ci",
+                    },
                   },
                 },
               },

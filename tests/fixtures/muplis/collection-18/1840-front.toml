@@ -50,7 +50,9 @@ brackets = "(.i [{([la .alis.] [ze'a {lo (djédi [be {li (za'u re)}])}] [na ku])
 tree = """
 Text @[0‥67) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥67) {
     BridiWithLeadingTerms @[2‥49) {
@@ -62,7 +64,9 @@ Text @[0‥67) {
           ],
         },
         TaggedSumtiTerm @[10‥37) {
-          tense_modal: Cmavo @[10‥14) "ze'a",
+          tense_modal: ZehaTimeIntervalTense @[10‥14) {
+            zeha: Cmavo @[10‥14) "ze'a",
+          },
           sumti: DescriptorWithGadriSumti @[15‥37) {
             description: Cmavo @[15‥17) "lo",
             tail: DescriptionTail @[18‥37) {

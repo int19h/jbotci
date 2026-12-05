@@ -41,5 +41,64 @@ tree = """
 json = """[{"PlainWord":{"Cmavo":{"phonemes":"le","span":[0,2]}}},{"PlainWord":{"Gismu":{"phonemes":"glíco","span":[3,8]}}},{"PlainWord":{"Gismu":{"phonemes":"bángu","span":[9,14]}}},{"PlainWord":{"Cmavo":{"phonemes":"cu","span":[15,17]}}},{"PlainWord":{"Gismu":{"phonemes":"cfíka","span":[18,23]}}},{"PlainWord":{"Gismu":{"phonemes":"bángu","span":[24,29]}}},{"PlainWord":{"Cmavo":{"phonemes":"i","span":[31,32]}}},{"PlainWord":{"Cmavo":{"phonemes":"ki'u","span":[32,36]}}},{"PlainWord":{"Cmavo":{"phonemes":"bo","span":[36,38]}}},{"PlainWord":{"Cmavo":{"phonemes":"ra","span":[39,41]}}},{"PlainWord":{"Cmavo":{"phonemes":"se","span":[42,44]}}},{"PlainWord":{"Gismu":{"phonemes":"pílno","span":[45,50]}}},{"PlainWord":{"Cmavo":{"phonemes":"le","span":[51,53]}}},{"PlainWord":{"Gismu":{"phonemes":"lísri","span":[54,59]}}},{"PlainWord":{"Gismu":{"phonemes":"císka","span":[60,65]}}}]"""
 
 [expectations.output.gentufa]
-tree = "BoStatementConnection @[0‥65) {\n  leading_statement: BridiWithLeadingTerms @[0‥29) {\n    leading_terms: [\n      DescriptorWithGadriSumti @[0‥14) {\n        description: Cmavo @[0‥2) \"le\",\n        tail: DescriptionTail @[3‥14) {\n          leading_tail_elements: LeadingDescriptionTailElements {},\n          tail: TanruSelbri @[3‥14) {\n            first_selbri: Gismu @[3‥8) \"glíco\",\n            additional_selbri: [\n              Gismu @[9‥14) \"bángu\",\n            ],\n          },\n        },\n      },\n    ],\n    cu: Cmavo @[15‥17) \"cu\",\n    bridi_tail: TanruSelbri @[18‥29) {\n      first_selbri: Gismu @[18‥23) \"cfíka\",\n      additional_selbri: [\n        Gismu @[24‥29) \"bángu\",\n      ],\n    },\n  },\n  connective: StandardBoStatementConnective @[31‥38) {\n    i: Cmavo @[31‥32) \"i\",\n    stag: Cmavo @[32‥36) \"ki'u\",\n    bo: Cmavo @[36‥38) \"bo\",\n  },\n  trailing_statement: BridiWithLeadingTerms @[39‥65) {\n    leading_terms: [\n      Cmavo @[39‥41) \"ra\",\n    ],\n    bridi_tail: SelbriSimpleBridiTail @[42‥65) {\n      selbri: TanruUnitAtom @[42‥50) {\n        conversions: [\n          Cmavo @[42‥44) \"se\",\n        ],\n        base: Gismu @[45‥50) \"pílno\",\n      },\n      terms: [\n        DescriptorWithGadriSumti @[51‥65) {\n          description: Cmavo @[51‥53) \"le\",\n          tail: DescriptionTail @[54‥65) {\n            leading_tail_elements: LeadingDescriptionTailElements {},\n            tail: TanruSelbri @[54‥65) {\n              first_selbri: Gismu @[54‥59) \"lísri\",\n              additional_selbri: [\n                Gismu @[60‥65) \"císka\",\n              ],\n            },\n          },\n        },\n      ],\n    },\n  },\n}"
+tree = """
+BoStatementConnection @[0‥65) {
+  leading_statement: BridiWithLeadingTerms @[0‥29) {
+    leading_terms: [
+      DescriptorWithGadriSumti @[0‥14) {
+        description: Cmavo @[0‥2) "le",
+        tail: DescriptionTail @[3‥14) {
+          leading_tail_elements: LeadingDescriptionTailElements {},
+          tail: TanruSelbri @[3‥14) {
+            first_selbri: Gismu @[3‥8) "glíco",
+            additional_selbri: [
+              Gismu @[9‥14) "bángu",
+            ],
+          },
+        },
+      },
+    ],
+    cu: Cmavo @[15‥17) "cu",
+    bridi_tail: TanruSelbri @[18‥29) {
+      first_selbri: Gismu @[18‥23) "cfíka",
+      additional_selbri: [
+        Gismu @[24‥29) "bángu",
+      ],
+    },
+  },
+  connective: StandardBoStatementConnective @[31‥38) {
+    i: Cmavo @[31‥32) "i",
+    stag: BareModalTense @[32‥36) {
+      bai: Cmavo @[32‥36) "ki'u",
+    },
+    bo: Cmavo @[36‥38) "bo",
+  },
+  trailing_statement: BridiWithLeadingTerms @[39‥65) {
+    leading_terms: [
+      Cmavo @[39‥41) "ra",
+    ],
+    bridi_tail: SelbriSimpleBridiTail @[42‥65) {
+      selbri: TanruUnitAtom @[42‥50) {
+        conversions: [
+          Cmavo @[42‥44) "se",
+        ],
+        base: Gismu @[45‥50) "pílno",
+      },
+      terms: [
+        DescriptorWithGadriSumti @[51‥65) {
+          description: Cmavo @[51‥53) "le",
+          tail: DescriptionTail @[54‥65) {
+            leading_tail_elements: LeadingDescriptionTailElements {},
+            tail: TanruSelbri @[54‥65) {
+              first_selbri: Gismu @[54‥59) "lísri",
+              additional_selbri: [
+                Gismu @[60‥65) "císka",
+              ],
+            },
+          },
+        },
+      ],
+    },
+  },
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"BoStatementConnection\":{\"leading_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[0,2]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"glíco\",\"span\":[3,8]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bángu\",\"span\":[9,14]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[15,17]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"cfíka\",\"span\":[18,23]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"bángu\",\"span\":[24,29]}}}}}}}}}}}}]}}}}}}}}}}}}},\"connective\":{\"StandardBoStatementConnective\":{\"i\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"i\",\"span\":[31,32]}}}},\"stag\":{\"BareSimpleStatementStag\":{\"first\":{\"BareModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ki'u\",\"span\":[32,36]}}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[36,38]}}}}}},\"trailing_statement\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ra\",\"span\":[39,41]}}}}}}}}}}}}}],\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"conversions\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[42,44]}}}}],\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"pílno\",\"span\":[45,50]}}}}}}}}}}}}}}}},\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithGadriSumti\":{\"description\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"le\",\"span\":[51,53]}}}},\"tail\":{\"leading_tail_elements\":{},\"tail\":{\"RelationDescriptionTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"lísri\",\"span\":[54,59]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"císka\",\"span\":[60,65]}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}"

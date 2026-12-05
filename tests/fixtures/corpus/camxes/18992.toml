@@ -42,7 +42,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Cm
 tree = """
 Text @[1‥42) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   DirectForethoughtBridiConnection @[3‥42) {
     gek: Cmavo @[3‥5) "ge",
@@ -76,7 +78,9 @@ Text @[1‥42) {
                 free_modifiers: [
                   XiNumberFreeModifier @[38‥42) {
                     xi: Cmavo @[38‥40) "xi",
-                    expression: Cmavo @[40‥42) "re",
+                    expression: NumberWords @[40‥42) {
+                      first_number: Cmavo @[40‥42) "re",
+                    },
                   },
                 ],
               },

@@ -51,7 +51,9 @@ Text @[0‥65) {
         doi: Cmavo @[8‥11) "doĭ",
       },
       sumti: QuantifiedSumti @[12‥16) {
-        quantifier: Cmavo @[12‥14) "re",
+        quantifier: NumberWords @[12‥14) {
+          first_number: Cmavo @[12‥14) "re",
+        },
         inner_sumti: Cmavo @[14‥16) "do",
       },
     },
@@ -81,7 +83,9 @@ Text @[0‥65) {
                   ],
                   bridi_tail: TaggedSelbri @[49‥65) {
                     tense_modal: [
-                      Cmavo @[49‥51) "ca",
+                      PuTimeOffsetTense @[49‥51) {
+                        pu: Cmavo @[49‥51) "ca",
+                      },
                     ],
                     inner_selbri: Lujvo @[52‥65) "pilnykáknykaĭ",
                   },

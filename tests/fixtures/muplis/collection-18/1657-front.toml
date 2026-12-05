@@ -44,9 +44,11 @@ brackets = "([.i ti'e] [{le (pátfu [be {re (ca zváti)}])} {lo (dráta gúgde)}
 tree = """
 Text @[1‥46) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ti'e",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ti'e",
+      },
     },
   ],
   TermsFragment @[8‥46) {
@@ -59,10 +61,14 @@ Text @[1‥46) {
           linkargs: Linkargs @[17‥31) {
             be: Cmavo @[17‥19) "be",
             first_link: DescriptorWithoutGadriSumti @[20‥31) {
-              quantifier: Cmavo @[20‥22) "re",
+              quantifier: NumberWords @[20‥22) {
+                first_number: Cmavo @[20‥22) "re",
+              },
               TaggedSelbri @[23‥31) {
                 tense_modal: [
-                  Cmavo @[23‥25) "ca",
+                  PuTimeOffsetTense @[23‥25) {
+                    pu: Cmavo @[23‥25) "ca",
+                  },
                 ],
                 inner_selbri: Gismu @[26‥31) "zváti",
               },

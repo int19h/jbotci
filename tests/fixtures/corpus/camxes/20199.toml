@@ -41,11 +41,15 @@ ParentheticalText @[0‥27) {
   },
   text: TermsFragment @[7‥23) {
     TaggedSumtiTerm @[7‥14) {
-      tense_modal: Cmavo @[7‥11) "mu'i",
+      tense_modal: ModalTense @[7‥11) {
+        bai: Cmavo @[7‥11) "mu'i",
+      },
       sumti: Cmavo @[12‥14) "ma",
     },
     DescriptorWithoutGadriSumti @[15‥23) {
-      quantifier: Cmavo @[15‥17) "no",
+      quantifier: NumberWords @[15‥17) {
+        first_number: Cmavo @[15‥17) "no",
+      },
       Gismu @[18‥23) "válsi",
     },
   },

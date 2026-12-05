@@ -73,7 +73,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥188) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥188) {
     BridiWithLeadingTerms @[3‥108) {
@@ -87,7 +89,9 @@ Text @[1‥188) {
         },
         TaggedSumtiTerm @[17‥54) {
           tense_modal: [
-            Cmavo @[17‥19) "ca",
+            PuTimeOffsetTense @[17‥19) {
+              pu: Cmavo @[17‥19) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[20‥54) {
             description: Cmavo @[20‥22) "le",
@@ -104,7 +108,9 @@ Text @[1‥188) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: LinkedTanruUnit @[35‥54) {
                           base: OrdinalTanruUnit @[35‥40) {
-                            number: Cmavo @[35‥37) "re",
+                            number: NumberWords @[35‥37) {
+                              first_number: Cmavo @[35‥37) "re",
+                            },
                             moi: Cmavo @[37‥40) "moĭ",
                           },
                           linkargs: Linkargs @[41‥54) {
@@ -131,7 +137,9 @@ Text @[1‥188) {
       bridi_tail: SelbriSimpleBridiTail @[58‥108) {
         selbri: TaggedSelbri @[58‥74) {
           tense_modal: [
-            Cmavo @[58‥62) "ca'o",
+            ZahoIntervalPropertyTense @[58‥62) {
+              zaho: Cmavo @[58‥62) "ca'o",
+            },
           ],
           inner_selbri: TanruSelbri @[63‥74) {
             first_selbri: Gismu @[63‥68) "vlíle",
@@ -199,12 +207,16 @@ Text @[1‥188) {
           cu: Cmavo @[129‥131) "cu",
           bridi_tail: SelbriSimpleBridiTail @[132‥188) {
             selbri: TaggedSelbri @[132‥141) {
-              tense_modal: Cmavo @[132‥135) "taĭ",
+              tense_modal: ModalTense @[132‥135) {
+                bai: Cmavo @[132‥135) "taĭ",
+              },
               inner_selbri: Gismu @[136‥141) "kríxa",
             },
             terms: [
               TaggedSumtiTerm @[142‥188) {
-                tense_modal: Cmavo @[142‥146) "ja'e",
+                tense_modal: ModalTense @[142‥146) {
+                  bai: Cmavo @[142‥146) "ja'e",
+                },
                 sumti: DescriptorWithGadriSumti @[147‥188) {
                   description: Cmavo @[147‥149) "le",
                   tail: DescriptionTail @[150‥188) {

@@ -31,10 +31,14 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"go'i","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 SelbriSimpleBridiTail @[0‥13) {
-  selbri: Cmavo @[0‥4) "go'i",
+  selbri: ProBridiTanruUnit @[0‥4) {
+    goha: Cmavo @[0‥4) "go'i",
+  },
   terms: [
     DescriptorWithoutGadriSumti @[5‥13) {
-      quantifier: Cmavo @[5‥7) "ci",
+      quantifier: NumberWords @[5‥7) {
+        first_number: Cmavo @[5‥7) "ci",
+      },
       Gismu @[8‥13) "nánca",
     },
   ],

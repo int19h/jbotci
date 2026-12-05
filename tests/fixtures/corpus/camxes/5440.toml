@@ -34,7 +34,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"ro","span":[0,2]}}},{"PlainWord":{"C
 tree = """
 SimpleSumti @[0‥20) {
   base_sumti: QuantifiedSumti @[0‥4) {
-    quantifier: Cmavo @[0‥2) "ro",
+    quantifier: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "ro",
+    },
     inner_sumti: Cmavo @[2‥4) "da",
   },
   relative_clauses: RestrictiveBridiRelativeClause @[5‥20) {

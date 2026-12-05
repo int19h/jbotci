@@ -34,7 +34,9 @@ Text @[0‥9) {
     Cmevla @[0‥7) "capital",
   ],
   leading_i_statements: [
-    Cmavo @[8‥9) "i",
+    LeadingIStatement @[8‥9) {
+      i: Cmavo @[8‥9) "i",
+    },
   ],
 }"""
 json = """{"leading_cmevla":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"capital","span":[0,7]}}}}],"leading_i_statements":[{"i":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i","span":[8,9]}}}}}]}"""

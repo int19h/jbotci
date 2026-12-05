@@ -41,9 +41,11 @@ brackets = "([.i ba'a] [{na (ba ku)} fásnu])"
 tree = """
 Text @[1‥22) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ba'a",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ba'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥22) {
@@ -51,7 +53,9 @@ Text @[1‥22) {
       Cmavo @[8‥10) "na",
       TaggedSumtiTerm @[11‥16) {
         tense_modal: [
-          Cmavo @[11‥13) "ba",
+          PuTimeOffsetTense @[11‥13) {
+            pu: Cmavo @[11‥13) "ba",
+          },
         ],
         sumti: Cmavo @[14‥16) "ku",
       },

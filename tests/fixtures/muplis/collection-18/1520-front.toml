@@ -39,7 +39,9 @@ brackets = "(.i [mi {pónse ([no sa'e] jdíni)}])"
 tree = """
 Text @[1‥25) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥25) {
     leading_terms: [
@@ -49,9 +51,11 @@ Text @[1‥25) {
       selbri: Gismu @[6‥11) "pónse",
       terms: [
         DescriptorWithoutGadriSumti @[12‥25) {
-          quantifier: WithIndicator @[12‥19) {
-            Cmavo @[12‥14) "no",
-            indicator: Cmavo @[15‥19) "sa'e",
+          quantifier: NumberWords @[12‥19) {
+            first_number: WithIndicator @[12‥19) {
+              Cmavo @[12‥14) "no",
+              indicator: Cmavo @[15‥19) "sa'e",
+            },
           },
           Gismu @[20‥25) "jdíni",
         },

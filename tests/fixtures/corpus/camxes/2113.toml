@@ -88,7 +88,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥239) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥239) {
     TaggedSelbri @[3‥17) {
@@ -128,7 +130,9 @@ Text @[1‥239) {
                     ],
                     bridi_tail: TaggedSelbri @[47‥55) {
                       tense_modal: [
-                        Cmavo @[47‥49) "ba",
+                        PuTimeOffsetTense @[47‥49) {
+                          pu: Cmavo @[47‥49) "ba",
+                        },
                       ],
                       inner_selbri: Gismu @[50‥55) "zúkte",
                     },
@@ -142,7 +146,9 @@ Text @[1‥239) {
                       BridiWithLeadingTerms @[61‥95) {
                         leading_terms: [
                           TaggedSumtiTerm @[61‥77) {
-                            tense_modal: Cmavo @[61‥65) "va'o",
+                            tense_modal: ModalTense @[61‥65) {
+                              bai: Cmavo @[61‥65) "va'o",
+                            },
                             sumti: DescriptorWithGadriSumti @[66‥77) {
                               description: Cmavo @[66‥68) "le",
                               tail: DescriptionTail @[69‥77) {
@@ -215,14 +221,20 @@ Text @[1‥239) {
           bridi_tail: TaggedSelbri @[130‥154) {
             tense_modal: TimeThenSpaceCahaTense @[130‥148) {
               time: [
-                Cmavo @[130‥134) "co'a",
+                ZahoIntervalPropertyTense @[130‥134) {
+                  zaho: Cmavo @[130‥134) "co'a",
+                },
                 NumberedIntervalPropertyTense @[135‥143) {
-                  number: Cmavo @[135‥139) "za'u",
+                  number: NumberWords @[135‥139) {
+                    first_number: Cmavo @[135‥139) "za'u",
+                  },
                   roi: Cmavo @[139‥143) "re'u",
                 },
               ],
               space: [
-                Cmavo @[144‥148) "ru'u",
+                FahaSpaceOffsetTense @[144‥148) {
+                  faha: Cmavo @[144‥148) "ru'u",
+                },
               ],
             },
             inner_selbri: Gismu @[149‥154) "múvdu",
@@ -268,7 +280,9 @@ Text @[1‥239) {
                             text: BridiWithLeadingTerms @[198‥234) {
                               leading_terms: [
                                 DescriptorWithoutGadriSumti @[198‥209) {
-                                  quantifier: Cmavo @[198‥200) "pa",
+                                  quantifier: NumberWords @[198‥200) {
+                                    first_number: Cmavo @[198‥200) "pa",
+                                  },
                                   Lujvo @[201‥209) "cárcylaĭ",
                                 },
                               ],
@@ -284,7 +298,9 @@ Text @[1‥239) {
                                         nu: Cmavo @[222‥224) "nu",
                                         subbridi: TaggedSelbri @[225‥234) {
                                           tense_modal: [
-                                            Cmavo @[225‥229) "co'a",
+                                            ZahoIntervalPropertyTense @[225‥229) {
+                                              zaho: Cmavo @[225‥229) "co'a",
+                                            },
                                           ],
                                           inner_selbri: Cmavo @[230‥234) "co'e",
                                         },

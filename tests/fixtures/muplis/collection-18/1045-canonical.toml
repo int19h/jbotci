@@ -78,14 +78,18 @@ ParagraphStatementSequence @[0‥64) {
         prenex_terms: [
           TaggedSumtiTerm @[29‥34) {
             tense_modal: [
-              Cmavo @[29‥31) "pu",
+              PuTimeOffsetTense @[29‥31) {
+                pu: Cmavo @[29‥31) "pu",
+              },
             ],
             sumti: Cmavo @[32‥34) "ku",
           },
           TaggedSumtiTerm @[35‥44) {
             tense_modal: [
               NumberedIntervalPropertyTense @[35‥41) {
-                number: Cmavo @[35‥37) "no",
+                number: NumberWords @[35‥37) {
+                  first_number: Cmavo @[35‥37) "no",
+                },
                 roi: Cmavo @[38‥41) "roĭ",
               },
             ],

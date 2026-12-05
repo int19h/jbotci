@@ -60,7 +60,9 @@ ParagraphStatementSequence @[0‥67) {
         bridi_tail: SelbriSimpleBridiTail @[14‥67) {
           selbri: TaggedSelbri @[14‥22) {
             tense_modal: [
-              Cmavo @[14‥16) "pu",
+              PuTimeOffsetTense @[14‥16) {
+                pu: Cmavo @[14‥16) "pu",
+              },
             ],
             inner_selbri: Gismu @[17‥22) "víska",
           },
@@ -82,7 +84,9 @@ ParagraphStatementSequence @[0‥67) {
                     },
                     additional_selbri: [
                       OrdinalTanruUnit @[41‥48) {
-                        number: Cmavo @[41‥45) "ji'i",
+                        number: NumberWords @[41‥45) {
+                          first_number: Cmavo @[41‥45) "ji'i",
+                        },
                         moi: Cmavo @[45‥48) "moĭ",
                       },
                       Gismu @[49‥54) "dúnli",

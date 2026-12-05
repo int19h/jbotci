@@ -51,13 +51,17 @@ Text @[1‥72) {
       free_modifiers: [
         VocativeFreeModifier @[3‥12) {
           vocative_markers: Cmavo @[3‥6) "doĭ",
-          sumti: [
-            Cmevla @[7‥12) "robin",
-          ],
+          sumti: CmevlaVocativeSumti @[7‥12) {
+            names: [
+              Cmevla @[7‥12) "robin",
+            ],
+          },
         },
       ],
     },
-    Cmavo @[15‥16) "i",
+    LeadingIStatement @[15‥16) {
+      i: Cmavo @[15‥16) "i",
+    },
   ],
   BridiWithLeadingTerms @[17‥72) {
     leading_terms: [
@@ -73,13 +77,17 @@ Text @[1‥72) {
     ],
     bridi_tail: SelbriSimpleBridiTail @[27‥72) {
       selbri: TaggedSelbri @[27‥36) {
-        tense_modal: Cmavo @[27‥30) "taĭ",
+        tense_modal: ModalTense @[27‥30) {
+          bai: Cmavo @[27‥30) "taĭ",
+        },
         inner_selbri: Gismu @[31‥36) "távla",
       },
       terms: [
         TaggedSumtiTerm @[37‥63) {
           tense_modal: [
-            Cmavo @[37‥39) "ca",
+            PuTimeOffsetTense @[37‥39) {
+              pu: Cmavo @[37‥39) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[40‥63) {
             description: Cmavo @[40‥42) "lo",

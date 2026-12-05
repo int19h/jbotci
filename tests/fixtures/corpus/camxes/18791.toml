@@ -34,10 +34,14 @@ ProBridiTanruUnit @[0‥18) {
   goha: Cmavo @[0‥4) "go'i",
   free_modifiers: [
     VocativeFreeModifier @[5‥18) {
-      vocative_markers: Cmavo @[5‥9) "ki'e",
-      sumti: [
-        Cmevla @[11‥18) "araĭzen",
-      ],
+      vocative_markers: CoiVocativeMarkerWords @[5‥9) {
+        first_coi: Cmavo @[5‥9) "ki'e",
+      },
+      sumti: CmevlaVocativeSumti @[11‥18) {
+        names: [
+          Cmevla @[11‥18) "araĭzen",
+        ],
+      },
     },
   ],
 }"""

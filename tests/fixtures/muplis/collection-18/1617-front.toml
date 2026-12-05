@@ -37,10 +37,12 @@ brackets = "([.i xu naĭ] jétnu)"
 tree = """
 Text @[1‥15) {
   leading_i_statements: [
-    WithIndicator @[1‥9) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
-      nai: Cmavo @[6‥9) "naĭ",
+    LeadingIStatement @[1‥9) {
+      i: WithIndicator @[1‥9) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+        nai: Cmavo @[6‥9) "naĭ",
+      },
     },
   ],
   Gismu @[10‥15) "jétnu",

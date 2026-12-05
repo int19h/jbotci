@@ -102,7 +102,9 @@ brackets = "(.i [{([pu ki] [le tsáni]) cu (ckáji [lo {ka ([so'i da] [tárci {b
 tree = """
 Text @[0‥276) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BoStatementConnection @[2‥276) {
     leading_statement: BridiWithLeadingTerms @[2‥64) {
@@ -110,7 +112,9 @@ Text @[0‥276) {
         TaggedSumtiTerm @[2‥15) {
           tense_modal: TimeSpaceCahaKiTense @[2‥6) {
             tense: [
-              Cmavo @[2‥4) "pu",
+              PuTimeOffsetTense @[2‥4) {
+                pu: Cmavo @[2‥4) "pu",
+              },
             ],
             ki: Cmavo @[4‥6) "ki",
           },
@@ -136,7 +140,9 @@ Text @[0‥276) {
                 subbridi: BridiWithLeadingTerms @[31‥64) {
                   leading_terms: [
                     QuantifiedSumti @[31‥38) {
-                      quantifier: Cmavo @[31‥35) "so'i",
+                      quantifier: NumberWords @[31‥35) {
+                        first_number: Cmavo @[31‥35) "so'i",
+                      },
                       inner_sumti: Cmavo @[36‥38) "da",
                     },
                   ],
@@ -145,7 +151,9 @@ Text @[0‥276) {
                     terms: [
                       TaggedSumtiTerm @[45‥64) {
                         tense_modal: [
-                          Cmavo @[45‥49) "bu'u",
+                          FahaSpaceOffsetTense @[45‥49) {
+                            faha: Cmavo @[45‥49) "bu'u",
+                          },
                         ],
                         sumti: SimpleSumti @[50‥64) {
                           base_sumti: Cmavo @[50‥54) "ce'u",
@@ -166,7 +174,9 @@ Text @[0‥276) {
     },
     connective: StandardBoStatementConnective @[65‥73) {
       i: Cmavo @[65‥66) "i",
-      stag: Cmavo @[67‥70) "taĭ",
+      stag: BareModalTense @[67‥70) {
+        bai: Cmavo @[67‥70) "taĭ",
+      },
       bo: Cmavo @[71‥73) "bo",
     },
     trailing_statement: BridiWithLeadingTerms @[74‥276) {
@@ -179,7 +189,9 @@ Text @[0‥276) {
           },
         },
         TaggedSumtiTerm @[85‥116) {
-          tense_modal: Cmavo @[85‥88) "faŭ",
+          tense_modal: ModalTense @[85‥88) {
+            bai: Cmavo @[85‥88) "faŭ",
+          },
           sumti: DescriptorWithGadriSumti @[89‥116) {
             description: Cmavo @[89‥91) "le",
             tail: DescriptionTail @[92‥116) {
@@ -224,7 +236,9 @@ Text @[0‥276) {
       bridi_tail: SelbriSimpleBridiTail @[137‥276) {
         selbri: TaggedSelbri @[137‥148) {
           tense_modal: [
-            Cmavo @[137‥141) "co'a",
+            ZahoIntervalPropertyTense @[137‥141) {
+              zaho: Cmavo @[137‥141) "co'a",
+            },
           ],
           inner_selbri: Lujvo @[142‥148) "rétsku",
         },
@@ -298,7 +312,9 @@ Text @[0‥276) {
                                                     fa: Cmavo @[227‥229) "fi",
                                                     sumti: NumberSumti @[230‥237) {
                                                       li: Cmavo @[230‥232) "li",
-                                                      Cmavo @[233‥237) "so'u",
+                                                      NumberWords @[233‥237) {
+                                                        first_number: Cmavo @[233‥237) "so'u",
+                                                      },
                                                     },
                                                   },
                                                 },
@@ -335,7 +351,9 @@ Text @[0‥276) {
                                     tail: DescriptionTail @[267‥276) {
                                       leading_tail_elements: LeadingDescriptionTailElements {},
                                       tail: TaggedSelbri @[267‥276) {
-                                        tense_modal: Cmavo @[267‥270) "taĭ",
+                                        tense_modal: ModalTense @[267‥270) {
+                                          bai: Cmavo @[267‥270) "taĭ",
+                                        },
                                         inner_selbri: Gismu @[271‥276) "tsáni",
                                       },
                                     },

@@ -130,7 +130,9 @@ Text @[1‥439) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         MaiFreeModifier @[3‥8) {
-          number: Cmavo @[3‥5) "ro",
+          number: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "ro",
+          },
           mai: Cmavo @[5‥8) "maĭ",
         },
       ],
@@ -170,7 +172,9 @@ Text @[1‥439) {
                   },
                   TaggedSumtiTerm @[45‥56) {
                     tense_modal: [
-                      Cmavo @[45‥47) "ca",
+                      PuTimeOffsetTense @[45‥47) {
+                        pu: Cmavo @[45‥47) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[48‥56) {
                       description: Cmavo @[48‥50) "le",
@@ -194,7 +198,9 @@ Text @[1‥439) {
                     selbri: Gismu @[77‥82) "rálte",
                     terms: [
                       TaggedSumtiTerm @[83‥103) {
-                        tense_modal: Cmavo @[83‥87) "ze'a",
+                        tense_modal: ZehaTimeIntervalTense @[83‥87) {
+                          zeha: Cmavo @[83‥87) "ze'a",
+                        },
                         sumti: DescriptorWithGadriSumti @[88‥103) {
                           description: Cmavo @[88‥91) "leĭ",
                           tail: DescriptionTail @[92‥103) {
@@ -304,7 +310,9 @@ Text @[1‥439) {
                                 terms: [
                                   SumtiAfterthought @[228‥298) {
                                     leading_sumti: DescriptorWithoutGadriSumti @[228‥244) {
-                                      quantifier: Cmavo @[228‥232) "so'i",
+                                      quantifier: NumberWords @[228‥232) {
+                                        first_number: Cmavo @[228‥232) "so'i",
+                                      },
                                       TanruSelbri @[233‥244) {
                                         first_selbri: Gismu @[233‥238) "cízra",
                                         additional_selbri: [

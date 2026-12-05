@@ -38,7 +38,9 @@ Text @[0‥40) {
     Cmevla @[0‥4) "clsn",
   ],
   leading_i_statements: [
-    Cmavo @[6‥7) "i",
+    LeadingIStatement @[6‥7) {
+      i: Cmavo @[6‥7) "i",
+    },
   ],
   ParagraphStatementSequence @[8‥40) {
     BridiWithLeadingTerms @[8‥19) {
@@ -52,7 +54,9 @@ Text @[0‥40) {
       ParagraphStatement @[20‥40) {
         i: Cmavo @[20‥21) "i",
         TaggedSelbri @[21‥40) {
-          tense_modal: Cmavo @[21‥25) "ja'e",
+          tense_modal: ModalTense @[21‥25) {
+            bai: Cmavo @[21‥25) "ja'e",
+          },
           inner_selbri: TanruSelbri @[26‥40) {
             first_selbri: Gismu @[26‥31) "xámgu",
             additional_selbri: [

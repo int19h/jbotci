@@ -36,9 +36,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥28) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥7) "ku'i",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥7) "ku'i",
+      },
     },
   ],
   ParagraphStatementSequence @[8‥28) {
@@ -50,7 +52,9 @@ Text @[1‥28) {
           na: Cmavo @[17‥19) "na",
           inner_selbri: TaggedSelbri @[20‥28) {
             tense_modal: [
-              Cmavo @[20‥22) "ba",
+              PuTimeOffsetTense @[20‥22) {
+                pu: Cmavo @[20‥22) "ba",
+              },
             ],
             inner_selbri: Gismu @[23‥28) "fásnu",
           },

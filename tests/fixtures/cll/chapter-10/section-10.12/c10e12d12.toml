@@ -57,14 +57,18 @@ BridiWithLeadingTerms @[0‥35) {
     selbri: Gismu @[13‥18) "cárvi",
     terms: [
       TaggedSumtiTerm @[19‥35) {
-        tense_modal: Cmavo @[19‥23) "ze'u",
+        tense_modal: ZehaTimeIntervalTense @[19‥23) {
+          zeha: Cmavo @[19‥23) "ze'u",
+        },
         sumti: DescriptorWithGadriSumti @[24‥35) {
           description: Cmavo @[24‥26) "lo",
           tail: DescriptionTail @[27‥35) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TaggedSelbri @[27‥35) {
               tense_modal: [
-                Cmavo @[27‥29) "ca",
+                PuTimeOffsetTense @[27‥29) {
+                  pu: Cmavo @[27‥29) "ca",
+                },
               ],
               inner_selbri: Gismu @[30‥35) "dúnra",
             },

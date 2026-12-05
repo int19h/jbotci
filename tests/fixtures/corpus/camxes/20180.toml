@@ -35,6 +35,8 @@ tree = """
     indicator: Cmavo @[0‥3) "i'e",
     nai: Cmavo @[3‥6) "naĭ",
   },
-  Cmavo @[6‥10) "ro'a",
+  LeadingIndicator @[6‥10) {
+    indicator: Cmavo @[6‥10) "ro'a",
+  },
 ]"""
 json = """{"leading_indicators":[{"indicator":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"i'e","span":[0,3]}}}},"nai":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"naĭ","span":[3,6]}}}}},{"indicator":{"Plain":{"PlainWord":{"Cmavo":{"phonemes":"ro'a","span":[6,10]}}}}}]}"""

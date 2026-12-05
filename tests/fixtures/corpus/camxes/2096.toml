@@ -90,14 +90,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥256) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥256) {
     BridiWithLeadingTerms @[3‥64) {
       leading_terms: [
         TaggedSumtiTerm @[3‥7) {
           tense_modal: [
-            Cmavo @[3‥5) "ca",
+            PuTimeOffsetTense @[3‥5) {
+              pu: Cmavo @[3‥5) "ca",
+            },
           ],
           sumti: Cmavo @[5‥7) "ku",
         },
@@ -155,7 +159,9 @@ Text @[1‥256) {
         BridiWithLeadingTerms @[72‥178) {
           leading_terms: [
             TaggedSumtiTerm @[72‥154) {
-              tense_modal: Cmavo @[72‥76) "ki'u",
+              tense_modal: ModalTense @[72‥76) {
+                bai: Cmavo @[72‥76) "ki'u",
+              },
               sumti: DescriptorWithGadriSumti @[77‥154) {
                 description: Cmavo @[77‥79) "le",
                 tail: DescriptionTail @[80‥154) {
@@ -179,8 +185,12 @@ Text @[1‥256) {
                         ],
                         bridi_tail: TaggedSelbri @[99‥115) {
                           tense_modal: [
-                            Cmavo @[99‥103) "fa'a",
-                            Cmavo @[103‥107) "ne'i",
+                            FahaSpaceOffsetTense @[99‥103) {
+                              faha: Cmavo @[99‥103) "fa'a",
+                            },
+                            FahaSpaceOffsetTense @[103‥107) {
+                              faha: Cmavo @[103‥107) "ne'i",
+                            },
                           ],
                           inner_selbri: Lujvo @[108‥115) "karbí'o",
                         },

@@ -43,7 +43,9 @@ tree = """
 BridiWithLeadingTerms @[0‥51) {
   leading_terms: [
     TaggedSumtiTerm @[0‥7) {
-      tense_modal: Cmavo @[0‥4) "mu'i",
+      tense_modal: ModalTense @[0‥4) {
+        bai: Cmavo @[0‥4) "mu'i",
+      },
       sumti: Cmavo @[5‥7) "ma",
     },
     DescriptorWithGadriSumti @[8‥19) {
@@ -52,7 +54,9 @@ BridiWithLeadingTerms @[0‥51) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: TaggedSelbri @[11‥19) {
           tense_modal: [
-            Cmavo @[11‥13) "ca",
+            PuTimeOffsetTense @[11‥13) {
+              pu: Cmavo @[11‥13) "ca",
+            },
           ],
           inner_selbri: Gismu @[14‥19) "dámba",
         },
@@ -64,7 +68,9 @@ BridiWithLeadingTerms @[0‥51) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: TaggedSelbri @[23‥31) {
           tense_modal: [
-            Cmavo @[23‥25) "pu",
+            PuTimeOffsetTense @[23‥25) {
+              pu: Cmavo @[23‥25) "pu",
+            },
           ],
           inner_selbri: Gismu @[26‥31) "dámba",
         },

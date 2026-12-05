@@ -43,16 +43,22 @@ BridiWithLeadingTerms @[0‥37) {
     NumberSumti @[0‥26) {
       li: Cmavo @[0‥2) "li",
       InfixMekso @[3‥26) {
-        first_expression: Cmavo @[3‥5) "ci",
+        first_expression: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "ci",
+        },
         continuations: [
           InfixMeksoContinuation @[6‥26) {
             operator: Cmavo @[6‥10) "su'i",
             right_expression: MeksoPrecedence @[11‥26) {
-              left_expression: Cmavo @[11‥13) "vo",
+              left_expression: NumberWords @[11‥13) {
+                first_number: Cmavo @[11‥13) "vo",
+              },
               tail: MeksoPrecedenceTail @[14‥26) {
                 bihe: Cmavo @[14‥18) "bi'e",
                 operator: Cmavo @[19‥23) "pi'i",
-                right_expression: Cmavo @[24‥26) "mu",
+                right_expression: NumberWords @[24‥26) {
+                  first_number: Cmavo @[24‥26) "mu",
+                },
               },
             },
           },

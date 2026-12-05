@@ -39,12 +39,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[3,4]}}},{"PlainWord":{"
 tree = """
 Text @[3‥39) {
   leading_i_statements: [
-    Cmavo @[3‥4) "i",
+    LeadingIStatement @[3‥4) {
+      i: Cmavo @[3‥4) "i",
+    },
   ],
   PrenexStatement @[5‥39) {
     prenex_terms: [
       QuantifiedSumti @[5‥10) {
-        quantifier: Cmavo @[5‥7) "pa",
+        quantifier: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "pa",
+        },
         inner_sumti: Cmavo @[8‥10) "da",
       },
     ],
@@ -56,7 +60,9 @@ Text @[3‥39) {
       selbri: TaggedSelbri @[19‥33) {
         tense_modal: [
           NumberedIntervalPropertyTense @[19‥27) {
-            number: Cmavo @[19‥23) "za'u",
+            number: NumberWords @[19‥23) {
+              first_number: Cmavo @[19‥23) "za'u",
+            },
             roi: Cmavo @[23‥27) "re'u",
           },
         ],

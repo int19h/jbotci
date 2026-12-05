@@ -46,12 +46,14 @@ Text @[0‥68) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥13) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥13) {
-          Cmevla @[4‥8) "frac",
-          indicator: Cmavo @[11‥13) "ŭi",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥13) {
+        names: [
+          WithIndicator @[4‥13) {
+            Cmevla @[4‥8) "frac",
+            indicator: Cmavo @[11‥13) "ŭi",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[14‥68) {
@@ -63,7 +65,9 @@ Text @[0‥68) {
       terms: [
         SimpleSumti @[23‥68) {
           base_sumti: QuantifiedSumti @[23‥28) {
-            quantifier: Cmavo @[23‥25) "ro",
+            quantifier: NumberWords @[23‥25) {
+              first_number: Cmavo @[23‥25) "ro",
+            },
             inner_sumti: Cmavo @[26‥28) "da",
           },
           relative_clauses: RelativeClauseList @[29‥68) {

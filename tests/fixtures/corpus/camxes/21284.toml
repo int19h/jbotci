@@ -41,7 +41,9 @@ tree = """
 Text @[0‥43) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
-      vocative_markers: Cmavo @[0‥4) "pe'u",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "pe'u",
+      },
       sumti: Cmavo @[5‥7) "ko",
     },
   ],
@@ -68,7 +70,9 @@ Text @[0‥43) {
           ],
           bridi_tail: TaggedSelbri @[35‥43) {
             tense_modal: [
-              Cmavo @[35‥37) "ca",
+              PuTimeOffsetTense @[35‥37) {
+                pu: Cmavo @[35‥37) "ca",
+              },
             ],
             inner_selbri: Gismu @[38‥43) "tcídu",
           },

@@ -51,7 +51,9 @@ BridiWithLeadingTerms @[0‥70) {
     SelbriSimpleBridiTail @[3‥50) {
       selbri: TaggedSelbri @[3‥13) {
         tense_modal: [
-          Cmavo @[3‥7) "ba'o",
+          ZahoIntervalPropertyTense @[3‥7) {
+            zaho: Cmavo @[3‥7) "ba'o",
+          },
         ],
         inner_selbri: Gismu @[8‥13) "víska",
       },
@@ -64,7 +66,9 @@ BridiWithLeadingTerms @[0‥70) {
           },
         },
         TaggedSumtiTerm @[23‥50) {
-          tense_modal: Cmavo @[23‥27) "me'e",
+          tense_modal: ModalTense @[23‥27) {
+            bai: Cmavo @[23‥27) "me'e",
+          },
           sumti: DelimitedNonLojbanQuote @[28‥50) {
             zoi: Cmavo @[28‥31) "zoĭ",
             opening_delimiter: Cmavo @[32‥34) "gy",

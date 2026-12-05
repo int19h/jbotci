@@ -88,13 +88,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥258) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥258) {
     BridiWithLeadingTerms @[2‥108) {
       leading_terms: [
         DescriptorWithOuterQuantifierSumti @[2‥13) {
-          outer_quantifier: Cmavo @[2‥4) "ro",
+          outer_quantifier: NumberWords @[2‥4) {
+            first_number: Cmavo @[2‥4) "ro",
+          },
           description: Cmavo @[5‥7) "le",
           tail: DescriptionTail @[8‥13) {
             leading_tail_elements: LeadingDescriptionTailElements {},
@@ -109,7 +113,9 @@ Text @[0‥258) {
           terms: [
             TaggedSumtiTerm @[23‥34) {
               tense_modal: [
-                Cmavo @[23‥25) "ca",
+                PuTimeOffsetTense @[23‥25) {
+                  pu: Cmavo @[23‥25) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[26‥34) {
                 description: Cmavo @[26‥28) "le",
@@ -144,7 +150,9 @@ Text @[0‥258) {
         Cmavo @[62‥66) "gi'e",
         TaggedSelbri @[67‥80) {
           tense_modal: [
-            Cmavo @[67‥71) "ru'i",
+            TaheIntervalPropertyTense @[67‥71) {
+              tahe: Cmavo @[67‥71) "ru'i",
+            },
           ],
           inner_selbri: Lujvo @[72‥80) "toltúgni",
         },
@@ -199,7 +207,9 @@ Text @[0‥258) {
             Cmavo @[147‥151) "gi'e",
             TaggedSelbri @[152‥168) {
               tense_modal: [
-                Cmavo @[152‥156) "ca'o",
+                ZahoIntervalPropertyTense @[152‥156) {
+                  zaho: Cmavo @[152‥156) "ca'o",
+                },
               ],
               inner_selbri: TanruSelbri @[157‥168) {
                 first_selbri: Gismu @[157‥162) "márxa",
@@ -268,7 +278,9 @@ Text @[0‥258) {
                     },
                   ],
                   sumti: DescriptorWithoutGadriSumti @[250‥258) {
-                    quantifier: Cmavo @[250‥252) "ro",
+                    quantifier: NumberWords @[250‥252) {
+                      first_number: Cmavo @[250‥252) "ro",
+                    },
                     Gismu @[253‥258) "méntu",
                   },
                 },

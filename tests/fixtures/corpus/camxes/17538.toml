@@ -55,15 +55,19 @@ Text @[0‥101) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[5‥10) "kreĭg",
-      ],
+      sumti: CmevlaVocativeSumti @[5‥10) {
+        names: [
+          Cmevla @[5‥10) "kreĭg",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[13‥19) {
-      Cmavo @[13‥14) "i",
-      indicator: Cmavo @[15‥19) "zo'o",
+    LeadingIStatement @[13‥19) {
+      i: WithIndicator @[13‥19) {
+        Cmavo @[13‥14) "i",
+        indicator: Cmavo @[15‥19) "zo'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[20‥101) {
@@ -71,7 +75,9 @@ Text @[0‥101) {
       TaggedSumtiTerm @[20‥27) {
         tense_modal: [
           NumberedIntervalPropertyTense @[20‥25) {
-            number: Cmavo @[20‥22) "ro",
+            number: NumberWords @[20‥22) {
+              first_number: Cmavo @[20‥22) "ro",
+            },
             roi: Cmavo @[22‥25) "roĭ",
           },
         ],
@@ -79,7 +85,9 @@ Text @[0‥101) {
       },
       TaggedSumtiTerm @[28‥62) {
         tense_modal: [
-          Cmavo @[28‥30) "ca",
+          PuTimeOffsetTense @[28‥30) {
+            pu: Cmavo @[28‥30) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[31‥62) {
           description: Cmavo @[31‥35) "lo'e",

@@ -43,7 +43,9 @@ BridiWithLeadingTerms @[0‥28) {
       na: Cmavo @[3‥5) "na",
       inner_selbri: TaggedSelbri @[6‥20) {
         tense_modal: [
-          Cmavo @[6‥8) "ba",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "ba",
+          },
         ],
         inner_selbri: TanruSelbri @[9‥20) {
           first_selbri: Gismu @[9‥14) "cfári",
@@ -55,7 +57,9 @@ BridiWithLeadingTerms @[0‥28) {
     },
     terms: [
       TaggedSumtiTerm @[21‥28) {
-        tense_modal: Cmavo @[21‥25) "ri'a",
+        tense_modal: ModalTense @[21‥25) {
+          bai: Cmavo @[21‥25) "ri'a",
+        },
         sumti: Cmavo @[26‥28) "ma",
       },
     ],

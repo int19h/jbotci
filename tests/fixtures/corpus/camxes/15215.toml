@@ -34,7 +34,9 @@ tree = """
 VocativeFreeModifier @[0‥11) {
   vocative_markers: Cmavo @[0‥3) "doĭ",
   sumti: QuantifiedSumti @[3‥11) {
-    quantifier: Cmavo @[3‥5) "ro",
+    quantifier: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "ro",
+    },
     inner_sumti: WithIndicator @[5‥11) {
       Cmavo @[5‥7) "ma",
       indicator: Cmavo @[8‥11) "peĭ",

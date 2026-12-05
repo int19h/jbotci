@@ -51,7 +51,9 @@ PrenexStatement @[1‥79) {
   prenex_terms: [
     SimpleSumti @[1‥20) {
       base_sumti: QuantifiedSumti @[1‥6) {
-        quantifier: Cmavo @[1‥3) "ci",
+        quantifier: NumberWords @[1‥3) {
+          first_number: Cmavo @[1‥3) "ci",
+        },
         inner_sumti: Cmavo @[4‥6) "da",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[7‥20) {
@@ -64,7 +66,9 @@ PrenexStatement @[1‥79) {
     },
     SimpleSumti @[21‥40) {
       base_sumti: QuantifiedSumti @[21‥26) {
-        quantifier: Cmavo @[21‥23) "pa",
+        quantifier: NumberWords @[21‥23) {
+          first_number: Cmavo @[21‥23) "pa",
+        },
         inner_sumti: Cmavo @[24‥26) "de",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[27‥40) {
@@ -77,7 +81,9 @@ PrenexStatement @[1‥79) {
     },
     SimpleSumti @[41‥56) {
       base_sumti: QuantifiedSumti @[41‥46) {
-        quantifier: Cmavo @[41‥43) "pa",
+        quantifier: NumberWords @[41‥43) {
+          first_number: Cmavo @[41‥43) "pa",
+        },
         inner_sumti: Cmavo @[44‥46) "di",
       },
       relative_clauses: RestrictiveBridiRelativeClause @[47‥56) {
@@ -91,7 +97,9 @@ PrenexStatement @[1‥79) {
     leading_terms: [
       TaggedSumtiTerm @[62‥67) {
         tense_modal: [
-          Cmavo @[62‥64) "ca",
+          PuTimeOffsetTense @[62‥64) {
+            pu: Cmavo @[62‥64) "ca",
+          },
         ],
         sumti: Cmavo @[65‥67) "da",
       },

@@ -87,7 +87,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥247) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥247) {
     BridiWithLeadingTerms @[3‥119) {
@@ -98,7 +100,9 @@ Text @[1‥247) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TanruSelbri @[6‥17) {
               first_selbri: OrdinalTanruUnit @[6‥11) {
-                number: Cmavo @[6‥8) "pa",
+                number: NumberWords @[6‥8) {
+                  first_number: Cmavo @[6‥8) "pa",
+                },
                 moi: Cmavo @[8‥11) "moĭ",
               },
               additional_selbri: [
@@ -215,7 +219,9 @@ Text @[1‥247) {
                             ],
                             selbri: TaggedSelbri @[156‥166) {
                               tense_modal: [
-                                Cmavo @[156‥160) "co'a",
+                                ZahoIntervalPropertyTense @[156‥160) {
+                                  zaho: Cmavo @[156‥160) "co'a",
+                                },
                               ],
                               inner_selbri: Gismu @[161‥166) "cúsku",
                             },
@@ -260,7 +266,9 @@ Text @[1‥247) {
                       na: Cmavo @[198‥200) "na",
                       inner_selbri: TaggedSelbri @[201‥211) {
                         tense_modal: [
-                          Cmavo @[201‥205) "mo'u",
+                          ZahoIntervalPropertyTense @[201‥205) {
+                            zaho: Cmavo @[201‥205) "mo'u",
+                          },
                         ],
                         inner_selbri: Gismu @[206‥211) "pínxe",
                       },
@@ -275,7 +283,9 @@ Text @[1‥247) {
                       },
                       TaggedSumtiTerm @[221‥242) {
                         tense_modal: [
-                          Cmavo @[221‥223) "ca",
+                          PuTimeOffsetTense @[221‥223) {
+                            pu: Cmavo @[221‥223) "ca",
+                          },
                         ],
                         sumti: DescriptorWithGadriSumti @[224‥242) {
                           description: Cmavo @[224‥226) "le",

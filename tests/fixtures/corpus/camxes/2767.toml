@@ -96,7 +96,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥248) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥248) {
     lu: Cmavo @[3‥5) "lu",
@@ -105,7 +107,9 @@ Text @[1‥248) {
         leading_terms: [
           Cmavo @[6‥8) "mi",
           TaggedSumtiTerm @[9‥158) {
-            tense_modal: Cmavo @[9‥13) "va'o",
+            tense_modal: ModalTense @[9‥13) {
+              bai: Cmavo @[9‥13) "va'o",
+            },
             sumti: DescriptorWithGadriSumti @[14‥158) {
               description: Cmavo @[14‥16) "le",
               tail: DescriptionTail @[17‥158) {
@@ -152,13 +156,17 @@ Text @[1‥248) {
                                           tail: DescriptionTail @[73‥82) {
                                             leading_tail_elements: LeadingDescriptionTailElements {},
                                             tail: TaggedSelbri @[73‥82) {
-                                              tense_modal: Cmavo @[73‥76) "taĭ",
+                                              tense_modal: ModalTense @[73‥76) {
+                                                bai: Cmavo @[73‥76) "taĭ",
+                                              },
                                               inner_selbri: Gismu @[77‥82) "bárda",
                                             },
                                           },
                                         },
                                         TaggedSumtiTerm @[83‥112) {
-                                          tense_modal: Cmavo @[83‥87) "ze'a",
+                                          tense_modal: ZehaTimeIntervalTense @[83‥87) {
+                                            zeha: Cmavo @[83‥87) "ze'a",
+                                          },
                                           sumti: DescriptorWithGadriSumti @[88‥112) {
                                             description: Cmavo @[88‥90) "le",
                                             tail: DescriptionTail @[91‥112) {
@@ -176,7 +184,9 @@ Text @[1‥248) {
                                                     be: Cmavo @[102‥104) "be",
                                                     first_link: NumberSumti @[105‥112) {
                                                       li: Cmavo @[105‥107) "li",
-                                                      Cmavo @[108‥112) "so'u",
+                                                      NumberWords @[108‥112) {
+                                                        first_number: Cmavo @[108‥112) "so'u",
+                                                      },
                                                     },
                                                   },
                                                 },
@@ -185,7 +195,9 @@ Text @[1‥248) {
                                           },
                                         },
                                         TaggedSumtiTerm @[113‥154) {
-                                          tense_modal: Cmavo @[113‥117) "ja'e",
+                                          tense_modal: ModalTense @[113‥117) {
+                                            bai: Cmavo @[113‥117) "ja'e",
+                                          },
                                           sumti: DescriptorWithGadriSumti @[118‥154) {
                                             description: Cmavo @[118‥120) "le",
                                             tail: DescriptionTail @[121‥154) {

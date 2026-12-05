@@ -52,14 +52,18 @@ BridiWithLeadingTerms @[0‥52) {
     },
     terms: [
       TaggedSumtiTerm @[18‥52) {
-        tense_modal: Cmavo @[18‥22) "do'e",
+        tense_modal: ModalTense @[18‥22) {
+          bai: Cmavo @[18‥22) "do'e",
+        },
         sumti: DescriptorWithGadriSumti @[23‥52) {
           description: Cmavo @[23‥25) "le",
           tail: DescriptionTail @[26‥52) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TaggedSelbri @[26‥52) {
               tense_modal: [
-                Cmavo @[26‥28) "ba",
+                PuTimeOffsetTense @[26‥28) {
+                  pu: Cmavo @[26‥28) "ba",
+                },
               ],
               inner_selbri: TanruSelbri @[29‥52) {
                 first_selbri: Gismu @[29‥34) "ckúle",

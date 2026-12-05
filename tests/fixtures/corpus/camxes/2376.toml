@@ -51,7 +51,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥104) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥104) {
     leading_terms: [
@@ -68,7 +70,9 @@ Text @[1‥104) {
         selbri: TaggedSelbri @[15‥29) {
           tense_modal: [
             NumberedIntervalPropertyTense @[15‥23) {
-              number: Cmavo @[15‥19) "za'u",
+              number: NumberWords @[15‥19) {
+                first_number: Cmavo @[15‥19) "za'u",
+              },
               roi: Cmavo @[19‥23) "re'u",
             },
           ],
@@ -76,7 +80,9 @@ Text @[1‥104) {
         },
         terms: [
           TaggedSumtiTerm @[30‥56) {
-            tense_modal: Cmavo @[30‥34) "ze'a",
+            tense_modal: ZehaTimeIntervalTense @[30‥34) {
+              zeha: Cmavo @[30‥34) "ze'a",
+            },
             sumti: DescriptorWithGadriSumti @[35‥56) {
               description: Cmavo @[35‥37) "lo",
               tail: DescriptionTail @[38‥56) {
@@ -104,7 +110,9 @@ Text @[1‥104) {
       bo_continuation: BridiTailBoJoint @[57‥104) {
         connective: Cmavo @[57‥61) "gi'e",
         tense_modal: [
-          Cmavo @[62‥64) "ba",
+          PuTimeOffsetTense @[62‥64) {
+            pu: Cmavo @[62‥64) "ba",
+          },
         ],
         bo: Cmavo @[65‥67) "bo",
         bridi_tail: SelbriSimpleBridiTail @[68‥104) {

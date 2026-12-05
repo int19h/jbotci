@@ -43,7 +43,9 @@ brackets = "(.a'a [seĭ ko {di'a co'e}] [{ma (ba [la'e do'i])} fásnu])"
 tree = """
 Text @[1‥43) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'a",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'a",
+    },
   ],
   leading_free_modifiers: [
     SeiFreeModifier @[5‥21) {
@@ -53,7 +55,9 @@ Text @[1‥43) {
       ],
       selbri: TaggedSelbri @[12‥21) {
         tense_modal: [
-          Cmavo @[12‥16) "di'a",
+          ZahoIntervalPropertyTense @[12‥16) {
+            zaho: Cmavo @[12‥16) "di'a",
+          },
         ],
         inner_selbri: Cmavo @[17‥21) "co'e",
       },
@@ -64,7 +68,9 @@ Text @[1‥43) {
       Cmavo @[22‥24) "ma",
       TaggedSumtiTerm @[25‥37) {
         tense_modal: [
-          Cmavo @[25‥27) "ba",
+          PuTimeOffsetTense @[25‥27) {
+            pu: Cmavo @[25‥27) "ba",
+          },
         ],
         sumti: LaheSumti @[28‥37) {
           lahe: Cmavo @[28‥32) "la'e",

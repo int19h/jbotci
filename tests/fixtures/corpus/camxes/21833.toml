@@ -45,12 +45,14 @@ Text @[1‥40) {
       free_modifiers: [
         VocativeFreeModifier @[3‥13) {
           vocative_markers: Cmavo @[3‥6) "doĭ",
-          sumti: [
-            WithIndicator @[7‥13) {
-              Cmevla @[7‥10) "tal",
-              indicator: Cmavo @[11‥13) "xu",
-            },
-          ],
+          sumti: CmevlaVocativeSumti @[7‥13) {
+            names: [
+              WithIndicator @[7‥13) {
+                Cmevla @[7‥10) "tal",
+                indicator: Cmavo @[11‥13) "xu",
+              },
+            ],
+          },
         },
       ],
     },
@@ -68,7 +70,9 @@ Text @[1‥40) {
             leading_tail_elements: Cmavo @[26‥28) "mi",
             tail: TaggedSelbri @[29‥40) {
               tense_modal: [
-                Cmavo @[29‥31) "pu",
+                PuTimeOffsetTense @[29‥31) {
+                  pu: Cmavo @[29‥31) "pu",
+                },
               ],
               inner_selbri: TanruUnitAtom @[32‥40) {
                 conversions: [

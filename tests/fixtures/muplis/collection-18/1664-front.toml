@@ -40,7 +40,9 @@ brackets = "(xu [do {([ba ca'o] zváti) (le zdáni)}])"
 tree = """
 Text @[0‥28) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   BridiWithLeadingTerms @[3‥28) {
     leading_terms: [
@@ -50,10 +52,14 @@ Text @[0‥28) {
       selbri: TaggedSelbri @[6‥19) {
         tense_modal: TimeTenseWithOffset @[6‥13) {
           offsets: [
-            Cmavo @[6‥8) "ba",
+            PuTimeOffsetTense @[6‥8) {
+              pu: Cmavo @[6‥8) "ba",
+            },
           ],
           properties: [
-            Cmavo @[9‥13) "ca'o",
+            ZahoIntervalPropertyTense @[9‥13) {
+              zaho: Cmavo @[9‥13) "ca'o",
+            },
           ],
         },
         inner_selbri: Gismu @[14‥19) "zváti",

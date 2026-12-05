@@ -16,10 +16,14 @@ diagnostics = []
 tree = """
 BridiWithLeadingTerms @[0‥16) {
   leading_terms: [
-    Cmavo @[0‥4) "mu'i",
+    ModalTense @[0‥4) {
+      bai: Cmavo @[0‥4) "mu'i",
+    },
     TaggedSumtiTerm @[5‥10) {
       tense_modal: [
-        Cmavo @[5‥7) "pu",
+        PuTimeOffsetTense @[5‥7) {
+          pu: Cmavo @[5‥7) "pu",
+        },
       ],
       sumti: Cmavo @[8‥10) "ku",
     },

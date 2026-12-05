@@ -53,7 +53,9 @@ Text @[1‥66) {
       },
       free_modifiers: [
         VocativeFreeModifier @[7‥14) {
-          vocative_markers: Cmavo @[7‥11) "pe'u",
+          vocative_markers: CoiVocativeMarkerWords @[7‥11) {
+            first_coi: Cmavo @[7‥11) "pe'u",
+          },
           sumti: Cmavo @[12‥14) "do",
         },
       ],
@@ -64,10 +66,14 @@ Text @[1‥66) {
     terms: [
       TaggedSumtiTerm @[21‥48) {
         tense_modal: [
-          Cmavo @[21‥25) "ca'o",
+          ZahoIntervalPropertyTense @[21‥25) {
+            zaho: Cmavo @[21‥25) "ca'o",
+          },
         ],
         sumti: DescriptorWithOuterQuantifierSumti @[26‥48) {
-          outer_quantifier: Cmavo @[26‥30) "za'u",
+          outer_quantifier: NumberWords @[26‥30) {
+            first_number: Cmavo @[26‥30) "za'u",
+          },
           description: Cmavo @[31‥33) "le",
           tail: DescriptionTail @[34‥48) {
             leading_tail_elements: LeadingDescriptionTailElements {},
@@ -77,7 +83,9 @@ Text @[1‥66) {
                 be: Cmavo @[40‥42) "be",
                 first_link: NumberSumti @[43‥48) {
                   li: Cmavo @[43‥45) "li",
-                  Cmavo @[46‥48) "ci",
+                  NumberWords @[46‥48) {
+                    first_number: Cmavo @[46‥48) "ci",
+                  },
                 },
               },
             },

@@ -49,12 +49,14 @@ Text @[0‥70) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥11) {
-          Cmevla @[4‥7) "rlp",
-          indicator: Cmavo @[9‥11) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥11) {
+        names: [
+          WithIndicator @[4‥11) {
+            Cmevla @[4‥7) "rlp",
+            indicator: Cmavo @[9‥11) "xu",
+          },
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[12‥70) {
@@ -101,13 +103,17 @@ Text @[0‥70) {
             inner_selbri: TaggedSelbri @[58‥70) {
               tense_modal: ConnectedTenseModal @[58‥64) {
                 first: [
-                  Cmavo @[58‥60) "pu",
+                  PuTimeOffsetTense @[58‥60) {
+                    pu: Cmavo @[58‥60) "pu",
+                  },
                 ],
                 continuations: [
                   ConnectedTenseModalContinuation @[60‥64) {
                     connective: Cmavo @[60‥62) "je",
                     tense_modal: [
-                      Cmavo @[62‥64) "ca",
+                      PuTimeOffsetTense @[62‥64) {
+                        pu: Cmavo @[62‥64) "ca",
+                      },
                     ],
                   },
                 ],

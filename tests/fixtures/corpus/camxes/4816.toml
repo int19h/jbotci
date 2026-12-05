@@ -36,9 +36,13 @@ BridiWithLeadingTerms @[0‥18) {
     TaggedSumtiTerm @[0‥9) {
       tense_modal: TimeTenseWithOffset @[0‥6) {
         offsets: [
-          Cmavo @[0‥2) "ba",
+          PuTimeOffsetTense @[0‥2) {
+            pu: Cmavo @[0‥2) "ba",
+          },
         ],
-        zeha: Cmavo @[2‥6) "ze'a",
+        zeha: ZehaTimeIntervalTense @[2‥6) {
+          zeha: Cmavo @[2‥6) "ze'a",
+        },
       },
       sumti: Cmavo @[7‥9) "mi",
     },

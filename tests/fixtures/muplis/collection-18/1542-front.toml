@@ -39,14 +39,18 @@ brackets = "(.i [{mi za'o (na ku)} jdíce])"
 tree = """
 Text @[1‥22) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥22) {
     leading_terms: [
       Cmavo @[3‥5) "mi",
       TaggedSumtiTerm @[6‥10) {
         tense_modal: [
-          Cmavo @[6‥10) "za'o",
+          ZahoIntervalPropertyTense @[6‥10) {
+            zaho: Cmavo @[6‥10) "za'o",
+          },
         ],
         sumti: TaggedElidedSumti {},
       },

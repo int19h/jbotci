@@ -50,7 +50,9 @@ Text @[0‥29) {
     bridi_tail: SelbriSimpleBridiTail @[7‥29) {
       selbri: TaggedSelbri @[7‥15) {
         tense_modal: [
-          Cmavo @[7‥9) "ca",
+          PuTimeOffsetTense @[7‥9) {
+            pu: Cmavo @[7‥9) "ca",
+          },
         ],
         inner_selbri: Gismu @[10‥15) "zváti",
       },
@@ -61,7 +63,9 @@ Text @[0‥29) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: TanruSelbri @[19‥29) {
               first_selbri: OrdinalTanruUnit @[19‥23) {
-                number: Cmavo @[19‥20) "re",
+                number: NumberWords @[19‥20) {
+                  first_number: Cmavo @[19‥20) "re",
+                },
                 moi: Cmavo @[20‥23) "moĭ",
               },
               additional_selbri: [
