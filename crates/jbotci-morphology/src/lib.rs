@@ -66,6 +66,10 @@ pub mod tree;
 #[doc(hidden)]
 pub use grammar::with_cmevla_boundary_budget;
 
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[doc(hidden)]
+pub use lujvo::with_lujvo_search_budget;
+
 #[cfg(test)]
 mod cancellation_tests;
 
