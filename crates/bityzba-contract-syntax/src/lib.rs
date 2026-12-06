@@ -2,8 +2,138 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use proc_macro2::{Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use syn::ext::IdentExt;
+use syn::parse::Parser;
 use syn::{Expr, ExprLit, Ident, Lit};
+
+/// Get the name for comparison, display, or use as part of a generated name.
+pub fn unraw(ident: &Ident) -> Ident {
+    ident.unraw()
+}
+
+/// Compare a single-segment path with an identifier name.
+pub fn path_is_ident(path: &syn::Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| unraw(ident) == name)
+}
+
+/// Get the name of a bare attribute or an attribute qualified by `bityzba`.
+pub fn bityzba_attribute_name(path: &syn::Path) -> Option<Ident> {
+    let mut segments = path.segments.iter();
+    let first = segments.next()?;
+    let second = segments.next();
+    if segments.next().is_some() {
+        return None;
+    }
+
+    match second {
+        None => Some(unraw(&first.ident)),
+        Some(name) if unraw(&first.ident) == "bityzba" => Some(unraw(&name.ident)),
+        Some(_) => None,
+    }
+}
+
+// Rust 2024 strict and reserved keywords.
+// https://doc.rust-lang.org/reference/keywords.html
+const RUST_2024_KEYWORDS: &[&str] = &[
+    "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "gen",
+    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+// Rust also reserves these raw spellings.
+// https://doc.rust-lang.org/reference/identifiers.html#raw-identifiers
+const FORBIDDEN_RAW_NAMES: &[&str] = &["_", "crate", "self", "Self", "super"];
+
+/// Turn a standalone name into a Rust 2024 identifier at the given span.
+pub fn ident_from_name(name: &str, span: Span) -> syn::Result<Ident> {
+    if FORBIDDEN_RAW_NAMES.contains(&name) {
+        return Err(syn::Error::new(
+            span,
+            format!("cannot generate an identifier named `{name}` because Rust reserves it"),
+        ));
+    }
+    if RUST_2024_KEYWORDS.contains(&name) {
+        Ok(Ident::new_raw(name, span))
+    } else {
+        let mut ident = Ident::parse_any.parse_str(name).map_err(|_| {
+            syn::Error::new(
+                span,
+                format!("`{name}` is not a valid generated identifier"),
+            )
+        })?;
+        ident.set_span(span);
+        Ok(ident)
+    }
+}
+
+/// Spell Rust tokens for comparison. Keep raw keywords and opaque macro inputs.
+pub fn token_key(tokens: TokenStream) -> String {
+    normalize_tokens(tokens).to_string()
+}
+
+fn normalize_tokens(tokens: TokenStream) -> TokenStream {
+    let mut input = tokens.clone().into_iter().peekable();
+    let mut output = TokenStream::new();
+    let mut after_apostrophe = false;
+    while let Some(token) = input.next() {
+        let mut macro_name = false;
+        let mut macro_rules = false;
+        let token = match token {
+            TokenTree::Ident(ident) => {
+                let spelling = ident.to_string();
+                if spelling == "macro" {
+                    return tokens;
+                }
+                let raw_name = spelling.strip_prefix("r#");
+                let keyword = RUST_2024_KEYWORDS.contains(&raw_name.unwrap_or(&spelling));
+                macro_name = !after_apostrophe && (raw_name.is_some() || !keyword);
+                macro_rules = spelling == "macro_rules";
+                if raw_name.is_some() && !keyword {
+                    TokenTree::Ident(unraw(&ident))
+                } else {
+                    TokenTree::Ident(ident)
+                }
+            }
+            TokenTree::Group(group) => {
+                // A forwarded macro path can be in a group with no delimiter.
+                macro_name = group.delimiter() == Delimiter::None
+                    && matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+                    && syn::parse2::<syn::Path>(group.stream()).is_ok();
+                let mut normalized =
+                    Group::new(group.delimiter(), normalize_tokens(group.stream()));
+                normalized.set_span(group.span());
+                TokenTree::Group(normalized)
+            }
+            TokenTree::Punct(punct)
+                if punct.as_char() == '#'
+                    && (matches!(input.peek(), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+                        || matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')) =>
+            {
+                // An attribute macro can inspect the item it annotates.
+                return tokens;
+            }
+            other => other,
+        };
+        after_apostrophe = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '\'' && punct.spacing() == Spacing::Joint);
+        output.extend([token]);
+        if macro_name
+            && matches!(input.peek(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+        {
+            output.extend(input.next());
+            if macro_rules && matches!(input.peek(), Some(TokenTree::Ident(_))) {
+                output.extend(input.next());
+            }
+            // Macro matchers and expansions can inspect raw identifier spelling.
+            if matches!(input.peek(), Some(TokenTree::Group(_))) {
+                output.extend(input.next());
+            }
+        }
+    }
+    output
+}
 
 /// Parsed token shape for `::Variant => expr` invariant arms.
 #[derive(Debug, Clone)]
@@ -149,8 +279,148 @@ fn top_level_fat_arrow_index(tokens: &[TokenTree]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
     use super::*;
     use quote::quote;
+
+    #[test]
+    fn token_keys_normalize_ordinary_names() {
+        assert_eq!(token_key(quote!(Vec<r#Name>)), token_key(quote!(Vec<Name>)));
+        assert_eq!(
+            token_key(quote!({
+                return !(r#name);
+            })),
+            token_key(quote!({
+                return !(name);
+            })),
+        );
+        assert_eq!(
+            token_key(quote!(r#value!(r#name))),
+            token_key(quote!(value!(r#name))),
+        );
+    }
+
+    #[test]
+    fn token_keys_preserve_keywords_and_macro_inputs() {
+        let forwarded = Group::new(Delimiter::None, quote!(module::value));
+        for (left, right) in [
+            (quote!(Flag<{ true }>), quote!(Flag<{ r#true }>)),
+            (quote!(Flag<{ false }>), quote!(Flag<{ r#false }>)),
+            (quote!(value!(name)), quote!(value!(r#name))),
+            (quote!(path::value![(name)]), quote!(path::value![(r#name)])),
+            (quote!(value! {name}), quote!(value! {r#name})),
+            (quote!(#forwarded!(name)), quote!(#forwarded!(r#name))),
+            (
+                quote! { macro_rules! value { (name) => {} } },
+                quote! { macro_rules! value { (r#name) => {} } },
+            ),
+            (
+                quote!({
+                    #[inspect]
+                    const VALUE: bool = name;
+                    VALUE
+                }),
+                quote!({
+                    #[inspect]
+                    const VALUE: bool = r#name;
+                    VALUE
+                }),
+            ),
+            (
+                quote!(
+                    {
+                        #![inspect]
+                        name
+                    }
+                ),
+                quote!(
+                    {
+                        #![inspect]
+                        r#name
+                    }
+                ),
+            ),
+            (
+                quote! { macro value(name) {} },
+                quote! { macro value(r#name) {} },
+            ),
+        ] {
+            assert_ne!(token_key(left), token_key(right));
+        }
+    }
+
+    #[test]
+    fn bityzba_attribute_paths_accept_only_bare_and_bityzba_names() {
+        for path in [
+            quote!(invariant),
+            quote!(r#invariant),
+            quote!(bityzba::invariant),
+            quote!(bityzba::r#invariant),
+            quote!(::r#bityzba::r#invariant),
+        ] {
+            let path = syn::parse2(path).unwrap();
+            assert_eq!(bityzba_attribute_name(&path).unwrap(), "invariant");
+        }
+        for path in [
+            quote!(other::r#invariant),
+            quote!(other::bityzba::invariant),
+            quote!(bityzba::other::invariant),
+        ] {
+            let path = syn::parse2(path).unwrap();
+            assert!(bityzba_attribute_name(&path).is_none());
+        }
+    }
+
+    #[test]
+    fn rust_2024_keyword_identifiers_compile() {
+        let mut definitions = TokenStream::new();
+        for name in RUST_2024_KEYWORDS {
+            let result = ident_from_name(name, Span::call_site());
+            if FORBIDDEN_RAW_NAMES.contains(name) {
+                let error = result.expect_err("Rust reserves this raw spelling too");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "cannot generate an identifier named `{name}` because Rust reserves it"
+                    )
+                );
+            } else {
+                let ident = result.expect("Rust accepts this raw spelling");
+                assert_eq!(unraw(&ident), *name);
+                definitions.extend(quote!(pub fn #ident() {}));
+            }
+        }
+        assert_eq!(
+            ident_from_name("union", Span::call_site()).unwrap(),
+            "union"
+        );
+        let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args([
+                "--edition=2024",
+                "--crate-type=lib",
+                "--emit=metadata=-",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start rustc");
+        rustc
+            .stdin
+            .take()
+            .expect("rustc source input")
+            .write_all(definitions.to_string().as_bytes())
+            .expect("write generated definitions");
+        let output = rustc.wait_with_output().expect("wait for rustc");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn true_marker_allows_trailing_description() {

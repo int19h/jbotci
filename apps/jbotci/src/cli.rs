@@ -393,6 +393,47 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn gentufa_strict_expansion_keeps_the_main_json_shape() {
+        let cli = Cli::try_parse_from([
+            "jbotci",
+            "gentufa",
+            "--turtai",
+            "json",
+            "--indent",
+            "0",
+            "--dialect",
+            "((ko'oi -> lo mlatu ku))",
+            "mi viska ko'oi",
+        ])
+        .expect("valid gentufa options");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+        let status = run_cli_command_with_tool_context(
+            cli.command,
+            &mut stdout,
+            &mut stderr,
+            CliColorPolicy::never(),
+            DEFAULT_DIAGNOSTIC_TERMINAL_WIDTH,
+            None,
+            CliProgressPolicy::disabled(),
+            None,
+            None,
+            None,
+            &cancellation,
+        )
+        .expect("strict gentufa output");
+        assert_eq!(status, CliStatus::Success);
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+        assert_eq!(
+            stdout,
+            include_bytes!("../tests/support/fixtures/gentufa-expanded-main.json"),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn trace_benchmark_stdin_follows_parsed_text() {
         for (command, filter, unavailable) in [
             ("gentufa", "--trace=doi", "--trace=GISMU"),

@@ -8,12 +8,13 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bityzba_contract_syntax::{bityzba_attribute_name, unraw};
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Fields, File, ImplItem, Item, ItemEnum, ItemFn, ItemImpl, ItemMod,
-    ItemStruct, ItemTrait, Macro, Path as SynPath, ReturnType, TraitItem, TraitItemFn, Type,
+    ItemStruct, ItemTrait, Macro, ReturnType, TraitItem, TraitItemFn, Type,
 };
 use walkdir::WalkDir;
 
@@ -264,7 +265,7 @@ impl FileScanner {
         let Some(segment) = mac.path.segments.last() else {
             return;
         };
-        if segment.ident != "tree_model" {
+        if unraw(&segment.ident) != "tree_model" {
             return;
         }
         // The closing delimiter is the end-of-input span. `parse2` would
@@ -297,55 +298,37 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &item.attrs,
             "function",
-            &item.sig.ident.to_string(),
+            &unraw(&item.sig.ident).to_string(),
             item.sig.ident.span(),
         );
         self.require_function_contracts(
             &item.attrs,
             &item.sig.output,
             "function",
-            &item.sig.ident.to_string(),
+            &unraw(&item.sig.ident).to_string(),
             item.sig.ident.span(),
         );
         self.scan_block(&item.block);
     }
 
     fn scan_struct(&mut self, item: &ItemStruct) {
-        self.require_contract_attribute_order(
-            &item.attrs,
-            "struct",
-            &item.ident.to_string(),
-            item.ident.span(),
-        );
-        self.reject_redundant_true_markers(
-            &item.attrs,
-            "struct",
-            &item.ident.to_string(),
-            item.ident.span(),
-        );
+        let name = unraw(&item.ident).to_string();
+        self.require_contract_attribute_order(&item.attrs, "struct", &name, item.ident.span());
+        self.reject_redundant_true_markers(&item.attrs, "struct", &name, item.ident.span());
         if matches!(item.fields, Fields::Named(_)) && !has_type_invariant(&item.attrs) {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba type invariant on struct `{}`", item.ident),
+                format!("missing bityzba type invariant on struct `{name}`"),
                 "add `#[invariant(...)]`; reason carefully about what the type invariant must be, and only use `#[invariant(true)]` when the field types already express the invariant",
             ));
         }
     }
 
     fn scan_enum(&mut self, item: &ItemEnum) {
-        self.require_contract_attribute_order(
-            &item.attrs,
-            "enum",
-            &item.ident.to_string(),
-            item.ident.span(),
-        );
-        self.reject_redundant_true_markers(
-            &item.attrs,
-            "enum",
-            &item.ident.to_string(),
-            item.ident.span(),
-        );
+        let name = unraw(&item.ident).to_string();
+        self.require_contract_attribute_order(&item.attrs, "enum", &name, item.ident.span());
+        self.reject_redundant_true_markers(&item.attrs, "enum", &name, item.ident.span());
         let has_data_variants = item
             .variants
             .iter()
@@ -355,7 +338,7 @@ impl FileScanner {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba type invariant on enum `{}`", item.ident),
+                format!("missing bityzba type invariant on enum `{name}`"),
                 "add `#[invariant(...)]`; reason carefully about what the type invariant must be, and only use `#[invariant(true)]` when the variant data already expresses the invariant",
             ));
         }
@@ -365,14 +348,13 @@ impl FileScanner {
             if matches!(variant.fields, Fields::Unit) {
                 continue;
             }
-            let variant_name = variant.ident.to_string();
+            let variant_name = unraw(&variant.ident).to_string();
             if !variant_invariants.contains(&variant_name) {
                 self.diagnostics.push(Diagnostic::new(
                     self.path.clone(),
                     variant.ident.span().start().line,
                     format!(
-                        "missing bityzba invariant on data-carrying enum variant `{}::{variant_name}`",
-                        item.ident
+                        "missing bityzba invariant on data-carrying enum variant `{name}::{variant_name}`"
                     ),
                     "add `#[invariant(::Variant => ...)]`; use `#[invariant(::Variant => true)]` only when the variant data already expresses the invariant",
                 ));
@@ -381,24 +363,20 @@ impl FileScanner {
     }
 
     fn scan_trait(&mut self, item: &ItemTrait) {
-        self.reject_redundant_true_markers(
-            &item.attrs,
-            "trait",
-            &item.ident.to_string(),
-            item.ident.span(),
-        );
+        let name = unraw(&item.ident).to_string();
+        self.reject_redundant_true_markers(&item.attrs, "trait", &name, item.ident.span());
         if !has_attr_named(&item.attrs, "contract_trait") {
             self.diagnostics.push(Diagnostic::new(
                 self.path.clone(),
                 item.ident.span().start().line,
-                format!("missing bityzba contract_trait on trait `{}`", item.ident),
+                format!("missing bityzba contract_trait on trait `{name}`"),
                 "add `#[contract_trait]` and explicit contracts to each trait method",
             ));
         }
 
         for trait_item in &item.items {
             if let TraitItem::Fn(method) = trait_item {
-                self.scan_trait_method(&item.ident.to_string(), method);
+                self.scan_trait_method(&name, method);
             }
         }
     }
@@ -407,14 +385,14 @@ impl FileScanner {
         self.require_contract_attribute_order(
             &method.attrs,
             "trait method",
-            &format!("{trait_name}::{}", method.sig.ident),
+            &format!("{trait_name}::{}", unraw(&method.sig.ident)),
             method.sig.ident.span(),
         );
         self.require_function_contracts(
             &method.attrs,
             &method.sig.output,
             "trait method",
-            &format!("{trait_name}::{}", method.sig.ident),
+            &format!("{trait_name}::{}", unraw(&method.sig.ident)),
             method.sig.ident.span(),
         );
         if let Some(block) = &method.default {
@@ -438,14 +416,14 @@ impl FileScanner {
                     self.require_contract_attribute_order(
                         &method.attrs,
                         "method",
-                        &method.sig.ident.to_string(),
+                        &unraw(&method.sig.ident).to_string(),
                         method.sig.ident.span(),
                     );
                     self.require_function_contracts(
                         &method.attrs,
                         &method.sig.output,
                         "method",
-                        &method.sig.ident.to_string(),
+                        &unraw(&method.sig.ident).to_string(),
                         method.sig.ident.span(),
                     );
                 } else {
@@ -456,7 +434,7 @@ impl FileScanner {
                     self.reject_redundant_true_markers(
                         &method.attrs,
                         "method",
-                        &method.sig.ident.to_string(),
+                        &unraw(&method.sig.ident).to_string(),
                         method.sig.ident.span(),
                     );
                 }
@@ -736,7 +714,7 @@ fn impl_subject_name(ty: &Type) -> String {
             .path
             .segments
             .last()
-            .map(|segment| segment.ident.to_string())
+            .map(|segment| unraw(&segment.ident).to_string())
             .unwrap_or_else(|| "impl".to_owned()),
         Type::Group(group) => impl_subject_name(&group.elem),
         Type::Paren(paren) => impl_subject_name(&paren.elem),
@@ -755,24 +733,8 @@ fn contract_attr_name(attr: &Attribute) -> Option<&'static str> {
         "expensive_invariant",
     ];
 
-    bityzba_attr_name(attr.path(), NAMES)
-}
-
-fn bityzba_attr_name(path: &SynPath, names: &[&'static str]) -> Option<&'static str> {
-    let mut segments = path.segments.iter();
-    let first = segments.next()?;
-    let second = segments.next();
-    if segments.next().is_some() {
-        return None;
-    }
-
-    match second {
-        None => names.iter().copied().find(|name| first.ident == *name),
-        Some(second) if first.ident == "bityzba" => {
-            names.iter().copied().find(|name| second.ident == *name)
-        }
-        Some(_) => None,
-    }
+    let name = bityzba_attribute_name(attr.path())?;
+    NAMES.iter().copied().find(|&candidate| name == candidate)
 }
 
 fn is_result_return_type(output: &ReturnType) -> bool {
@@ -790,7 +752,7 @@ fn type_ends_with_result(ty: &Type) -> bool {
             .path
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "Result"),
+            .is_some_and(|segment| unraw(&segment.ident) == "Result"),
         _ => false,
     }
 }
@@ -822,7 +784,7 @@ fn token_stream_has_ret_method(tokens: TokenStream, name: &str) -> bool {
     let tokens = tokens.into_iter().collect::<Vec<_>>();
     tokens.iter().enumerate().any(|(index, token)| match token {
         TokenTree::Ident(ident)
-            if ident == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
+            if unraw(ident) == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
         {
             true
         }
@@ -839,7 +801,7 @@ fn token_stream_has_ret_method_outside_method_args(
     let tokens = tokens.into_iter().collect::<Vec<_>>();
     tokens.iter().enumerate().any(|(index, token)| match token {
         TokenTree::Ident(ident)
-            if ident == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
+            if unraw(ident) == "ret" && ret_chain_has_method(&tokens[index + 1..], name) =>
         {
             true
         }
@@ -859,7 +821,7 @@ fn group_is_method_args(tokens: &[TokenTree], index: usize, method_names: &[&str
     else {
         return false;
     };
-    if !method_names.iter().any(|name| method == *name) {
+    if !method_names.iter().any(|name| unraw(method) == *name) {
         return false;
     }
     matches!(
@@ -880,7 +842,7 @@ fn ret_chain_has_method(tokens: &[TokenTree], name: &str) -> bool {
         let Some(TokenTree::Ident(method)) = tokens.get(index) else {
             return false;
         };
-        if method == name {
+        if unraw(method) == name {
             return true;
         }
         index += 1;
@@ -915,7 +877,7 @@ fn enum_variant_invariants(attrs: &[Attribute]) -> BTreeSet<String> {
 fn variant_invariant_name(segment: TokenStream) -> Option<String> {
     bityzba_contract_syntax::parse_variant_invariant_segment(segment)
         .and_then(Result::ok)
-        .map(|parsed| parsed.variant_ident.to_string())
+        .map(|parsed| unraw(&parsed.variant_ident).to_string())
 }
 
 fn display_path(manifest_dir: &Path, path: &Path) -> String {
@@ -929,7 +891,24 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::ContractScanner;
+    use super::{ContractScanner, FileScanner};
+
+    #[test]
+    fn raw_and_plain_variant_spellings_satisfy_the_same_contract() {
+        let mut scanner = FileScanner::new("raw.rs".to_owned());
+        scanner.scan_file(&syn::parse_quote! {
+            #[bityzba::r#invariant(::Present => *value > 0)]
+            enum r#Choice {
+                r#Present { value: usize },
+            }
+        });
+        let messages = scanner
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>();
+        assert!(messages.is_empty(), "{messages:?}");
+    }
 
     #[test]
     fn rerun_paths_track_existing_source_roots_and_build_script() {

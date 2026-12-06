@@ -220,9 +220,21 @@ impl std::fmt::Write for BudgetedWriter {
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 pub fn bounded_format(arguments: std::fmt::Arguments<'_>, limit: ByteLimit) -> io::Result<String> {
+    bounded_format_with(limit, |output| output.write_fmt(arguments))
+}
+
+/// Write UTF-8 text within the byte limit. Return an error for invalid UTF-8.
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn bounded_format_with(
+    limit: ByteLimit,
+    write: impl FnOnce(&mut BudgetedWriter) -> io::Result<()>,
+) -> io::Result<String> {
     let mut output = OutputBudget::new(limit).writer();
-    std::io::Write::write_fmt(&mut output, arguments)?;
-    Ok(output.into_string().expect("formatting writes UTF-8"))
+    write(&mut output)?;
+    output
+        .into_string()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl BudgetedWriter {

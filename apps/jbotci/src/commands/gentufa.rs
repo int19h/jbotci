@@ -172,11 +172,12 @@ fn analyze_gentufa_input(
         &text,
         &parse_options,
     );
-    if matches!(
-        syntax_attempt.result.as_data(),
-        data!(SyntaxRecoveryParse::Interrupted)
-    ) {
-        return Err(jbotci_interrupt::Interrupted.into());
+    match syntax_attempt.result.as_data() {
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+            return Err((*error).into());
+        }
+        data!(SyntaxRecoveryParse::Interrupted) => return Err(jbotci_interrupt::Interrupted.into()),
+        _ => {}
     }
     trace_stderr.push_str(&render_cli_trace(
         syntax_attempt.trace.as_ref(),
@@ -294,6 +295,9 @@ fn render_gentufa(
                     stdout,
                     stderr,
                 }));
+            }
+            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+                return Err(error.into());
             }
             data!(SyntaxRecoveryParse::Interrupted) => {
                 return Err(jbotci_interrupt::Interrupted.into());
@@ -655,6 +659,7 @@ mod tests {
                 recovered_gentufa_blocks_projection(&parse, &text, &words, &options)
                     .into_blocks_layout()
             }
+            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => panic!("{error}"),
             data!(SyntaxRecoveryParse::Interrupted) => {
                 panic!("cli layout fixtures are not cancelled")
             }

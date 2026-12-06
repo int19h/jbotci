@@ -2339,7 +2339,10 @@ mod tests {
             .word,
             "klaklaklaklaklaklaklaklakla"
         );
-        assert!(matches!(
+        // Ten words are past the placement limit before any spelling is scored.
+        // The budget allows 32 completed spellings. A refusal scores none.
+        // The charge panics when a search passes that budget.
+        let (error, _) = jbotci_morphology::with_lujvo_search_budget(32, || {
             build_best_jvozba_detailed_within(
                 JvozbaMode::Lujvo,
                 dictionary,
@@ -2347,48 +2350,57 @@ mod tests {
                     .map(|_| JvozbaInput::Word("klama".to_owned()))
                     .collect::<Vec<_>>(),
                 bounded(),
-                &jbotci_interrupt::CancellationToken::never()
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert!(
+            matches!(
+                error,
+                Err(JvozbaError::TooMuchWork {
+                    measure: JvozbaWorkMeasure::Placements,
+                    ..
+                })
             ),
-            Err(JvozbaError::TooMuchWork {
-                measure: JvozbaWorkMeasure::Placements,
-                ..
-            })
-        ));
+            "ten words must be refused for placements, got {error:?}"
+        );
 
-        // Sixty-four are refused before any spelling is compared.
+        // Sixty-four words are refused on the piece count, before a search.
+        // The budget is zero. A search charges one and the budget panics.
         let explosive = (0..64)
             .map(|_| JvozbaInput::Word("klama".to_owned()))
             .collect::<Vec<_>>();
-        let started = std::time::Instant::now();
-        let error = build_best_jvozba_detailed_within(
-            JvozbaMode::Lujvo,
-            dictionary,
-            &explosive,
-            bounded(),
-            &jbotci_interrupt::CancellationToken::never(),
-        )
-        .expect_err("above the limits");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "the refusal does not depend on searching"
-        );
+        let (error, _) = jbotci_morphology::with_lujvo_search_budget(0, || {
+            build_best_jvozba_detailed_within(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &explosive,
+                bounded(),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        let error = error.expect_err("above the limits");
         let message = error.to_string();
         assert!(message.contains("pieces to combine"), "{message}");
         assert!(message.contains("Use fewer or shorter pieces"), "{message}");
 
         // Inputs that only grow once dictionary lujvo expand are refused on
         // the expanded count, not the count the user typed.
+        // Dictionary expansion refuses on the piece count, before a search.
+        // The budget is zero. A search charges one and the budget panics.
         let expanding = (0..20)
             .map(|_| JvozbaInput::Word("jbobau".to_owned()))
             .collect::<Vec<_>>();
-        assert_eq!(
+        let (error, _) = jbotci_morphology::with_lujvo_search_budget(0, || {
             build_best_jvozba_detailed_within(
                 JvozbaMode::Cmevla,
                 dictionary,
                 &expanding,
                 bounded(),
-                &jbotci_interrupt::CancellationToken::never()
-            ),
+                &jbotci_interrupt::CancellationToken::never(),
+            )
+        });
+        assert_eq!(
+            error,
             Err(JvozbaError::TooMuchWork {
                 measure: JvozbaWorkMeasure::Pieces,
                 amount: 40,

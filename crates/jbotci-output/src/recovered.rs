@@ -18,13 +18,11 @@ use crate::{
     JsonRenderOptions, OutputError, TreeRenderOptions, brackets, sexpr,
 };
 
-// Derive from the original fields before bityzba wraps the struct.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(error_index < diagnostic_count, "recovery error indices must resolve to a diagnostic")]
 #[invariant(!diagnostic_code.is_empty(), "recovery errors must identify their diagnostic")]
 #[invariant(!expected.is_empty(), "recovery errors must describe what was expected")]
 #[invariant(span.is_empty() == text.is_empty(), "zero-width recovery markers have no source text")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryRenderItem {
     pub(crate) error_index: usize,
     pub(crate) diagnostic_count: usize,
@@ -46,11 +44,9 @@ pub(crate) enum LeafEncoding {
     Debug,
 }
 
-// Derive from the original variant fields before bityzba wraps the enum.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::Valid { .. } => true)]
 #[invariant(::Error { item } => item.error_index < item.diagnostic_count)]
-#[derive(Debug)]
+#[derive(Debug, jbotci_tree::PrettyDebug)]
 enum RecoveredMorphologySequenceItem<'tree> {
     Valid {
         word: &'tree jbotci_morphology::WordLike,
@@ -186,6 +182,9 @@ pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
         ))
     })?;
     let (diagnostic_code, expected) = match error {
+        SyntaxError::InvalidPreparedTokenOrder(error) => {
+            return Err(OutputError::Recovery(error.to_string()));
+        }
         SyntaxError::NotImplemented => (
             "syntax.not-implemented".to_owned(),
             vec!["implemented syntax parser".to_owned()],
@@ -645,11 +644,13 @@ fn recovery_error_json_value(item: &RecoveryRenderItem) -> Value {
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
 #[ensures(ret.ends_with('\n'))]
 fn debug_output(value: &impl PrettyDebug, indent: Option<Indentation>) -> String {
-    let value = RawDebug(value);
     if indent == Some(Indentation::compact()) {
         format!("{value:?}\n")
     } else {
-        format!("{value:#?}\n")
+        let mut output = String::new();
+        RawDebug(value).write(&mut output).expect("write to string");
+        output.push('\n');
+        output
     }
 }
 
@@ -1187,10 +1188,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn debug_write_count(value: &(impl PrettyDebug + ?Sized)) -> DebugWriteCount {
-        use std::fmt::Write as _;
-
         let mut count = DebugWriteCount::default();
-        write!(count, "{:#?}", RawDebug(value)).expect("count writes");
+        RawDebug(value).write(&mut count).expect("count writes");
         count
     }
 
@@ -1592,6 +1591,10 @@ mod tests {
     #[ensures(!ret.0.is_empty() && ret.1.0 <= ret.1.1)]
     fn syntax_error_code_and_span(error: &SyntaxError) -> (&'static str, (usize, usize)) {
         match error {
+            SyntaxError::InvalidPreparedTokenOrder(error) => (
+                "syntax.invalid-prepared-token-order",
+                (error.byte_start, error.byte_start),
+            ),
             SyntaxError::NotImplemented => ("syntax.not-implemented", (0, 0)),
             SyntaxError::Interrupted => ("syntax.interrupted", (0, 0)),
             SyntaxError::Parse {
@@ -1713,6 +1716,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_description_renders_the_missing_tail_between_expansion_siblings() {
+        let replacement = jbotci_dialect::parse_dialect_definition("((ko'oi -> lo ku))")
+            .expect("valid replacement formula");
+        let mut description_expectations = Vec::new();
+        for (source, dialect, brackets, span) in [
+            (
+                "mi viska ko'oi",
+                replacement.clone(),
+                "(mi [viska {lo ‼‼ ku}])",
+                9..14,
+            ),
+            (
+                "mi viska lo ku",
+                jbotci_dialect::DialectDefinition::baseline(),
+                "(mi [viska {lo ‼‼ ku}])",
+                12..14,
+            ),
+            (
+                "mi viska ba'e ko'oi",
+                replacement,
+                "(mi [viska {(ba'e lo) ‼‼ ku}])",
+                14..19,
+            ),
+        ] {
+            let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+            let morphology = jbotci_morphology::MorphologyOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let words = jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id(
+                source,
+                &morphology,
+                None,
+            )
+            .expect("valid morphology");
+            let options = ParseOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words, source, &options,
+            )
+            .expect("recovered description");
+            let render_options = BracketRenderOptions {
+                phonemes: crate::PhonemeRenderOptions {
+                    mark_stress: crate::StressMark::None,
+                    mark_glides: crate::GlideMark::None,
+                },
+                ..BracketRenderOptions::default()
+            };
+
+            assert_eq!(
+                pretty_recovered_syntax_brackets_with_options(&recovered, source, render_options)
+                    .unwrap(),
+                brackets,
+            );
+            let [error] = recovered.errors.as_slice() else {
+                panic!("expected one description diagnostic for {source}");
+            };
+            let SyntaxError::Parse {
+                expected,
+                expectations,
+                ..
+            } = error
+            else {
+                panic!("expected a syntax error for {source}");
+            };
+            assert!(
+                expectations
+                    .iter()
+                    .flat_map(|item| &item.tokens)
+                    .all(|token| {
+                        !matches!(
+                            token.as_data(),
+                            data!(jbotci_syntax::SyntaxExpectedToken::EndOfInput)
+                        )
+                    })
+            );
+            description_expectations.push((expected.clone(), expectations.clone()));
+
+            let diagnostic = error.to_diagnostic(None, source);
+            assert_eq!(diagnostic.code, "syntax.unexpected-cmavo");
+            let primary = &diagnostic
+                .labels
+                .iter()
+                .find(|label| label.primary)
+                .expect("primary description diagnostic")
+                .span;
+            assert_eq!(primary.byte_start..primary.byte_end, span);
+
+            let json = recovered_syntax_json(source, &recovered);
+            let mut errors = Vec::new();
+            collect_error_objects(&json, &mut errors);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["span"],
+                serde_json::json!([span.start, span.start])
+            );
+            assert_eq!(errors[0]["text"], "");
+            assert_eq!(errors[0]["error_index"], 0);
+        }
+        assert!(
+            description_expectations
+                .windows(2)
+                .all(|pair| pair[0] == pair[1])
+        );
     }
 
     #[test]
@@ -3234,42 +3346,40 @@ mod tests {
             .expect("plain render of lone-CR quote")
         };
 
-        // Warm up once and verify both outputs preserve every lone CR line break.
+        // This count guards line-break scans in function bodies on the render path.
+        // It catches a body scan that grows with the remaining text.
+        // It cannot see a scan inside a contract predicate.
+        // The contract-layer rule covers that case.
+        // The small source is 225,020 bytes and the scan records 225,018 visits.
+        // The ceiling is 4 times the source length, which is linear in the input.
+        // A scan that continues after the first break records 2,812,587,519 visits.
+        // The large input is rendered once, under ten times the small visit count.
+        let small_char_limit = (small_source.len() as u64)
+            .checked_mul(4)
+            .expect("the linear ceiling overflows");
+        let _small_limit = crate::styled::set_line_break_char_limit(small_char_limit);
+        let _ = crate::styled::take_line_break_char_visits();
         let small_out = render(&small_tree, &small_source);
-        let large_out = render(&large_tree, &large_source);
+        let small_visits = crate::styled::take_line_break_char_visits();
         assert_eq!(
             small_out.bytes().filter(|&byte| byte == b'\r').count(),
             small_lines - 1
         );
+        assert!(
+            small_visits > 0,
+            "the line-break scan recorded no characters"
+        );
+        let _large_limit =
+            crate::styled::set_line_break_char_limit(small_visits.saturating_mul(10));
+        let large_out = render(&large_tree, &large_source);
+        let large_visits = crate::styled::take_line_break_char_visits();
         assert_eq!(
             large_out.bytes().filter(|&byte| byte == b'\r').count(),
             large_lines - 1
         );
-
-        let mut small_min = std::time::Duration::MAX;
-        let mut large_min = std::time::Duration::MAX;
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            let rendered = render(&small_tree, &small_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), small_out.len());
-            small_min = small_min.min(elapsed);
-
-            let started = std::time::Instant::now();
-            let rendered = render(&large_tree, &large_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), large_out.len());
-            large_min = large_min.min(elapsed);
-        }
-
-        // Linear scaling for 4N / N is ~4x; quadratic scaling is ~16x.
-        // Keep a generous 10x ceiling so slow or noisy runners stay stable.
-        let small_ns = small_min.as_nanos().max(1);
-        let large_ns = large_min.as_nanos();
         assert!(
-            large_ns <= small_ns.saturating_mul(10),
-            "plain render of lone-CR lines grew super-linearly: N={small_lines} took {small_min:?}, 4N={large_lines} took {large_min:?} (ratio {:.2}x)",
-            large_ns as f64 / small_ns as f64
+            large_visits >= small_visits.saturating_mul(2),
+            "4x lines recorded {large_visits} visits after {small_visits}"
         );
     }
 }
@@ -3321,13 +3431,17 @@ pub fn raw_with_limit(
     indent: Option<Indentation>,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let value = RawDebug(value);
-    let rendered = if indent == Some(Indentation::compact()) {
+    use std::io::Write as _;
+
+    let result = if indent == Some(Indentation::compact()) {
         crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
     } else {
-        crate::budget::bounded_format(format_args!("{value:#?}\n"), limit)
+        crate::budget::bounded_format_with(limit, |output| {
+            RawDebug(value).write_io(output)?;
+            output.write_all(b"\n")
+        })
     };
-    rendered.map_err(|error| OutputError::from_render_io(error, limit))
+    result.map_err(|error| OutputError::from_render_io(error, limit))
 }
 
 #[cfg(test)]

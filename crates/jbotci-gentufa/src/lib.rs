@@ -4368,6 +4368,9 @@ mod tests {
                 byte_end,
                 ..
             } => (*byte_start, *byte_end),
+            jbotci_syntax::SyntaxError::InvalidPreparedTokenOrder(error) => {
+                (error.byte_start, error.byte_start)
+            }
             jbotci_syntax::SyntaxError::NotImplemented
             | jbotci_syntax::SyntaxError::Interrupted => (0, 0),
         }

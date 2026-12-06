@@ -7,8 +7,8 @@ use super::parser_core::{
     Input, InputRef, MapExtra, Parser, RecursiveFamily, SimpleSpan, custom, end,
 };
 use super::tokens::{
-    cmavo, cmevla_word, pa_word, relation_word, selmaho, spanned_tokens,
-    syntax_error_with_diagnostic_candidate,
+    cmavo, cmevla_word, pa_word, relation_word, render_located_syntax_error,
+    select_located_syntax_error, selmaho, spanned_tokens, syntax_error_with_diagnostic_candidate,
 };
 use super::{
     BoxedParser, ContinuationTimeLimit, ParserState, RecoveryCheckpointIndex, RecoveryDirective,
@@ -21,6 +21,7 @@ use crate::{
 
 #[doc(hidden)]
 pub mod generated_model {
+    use crate::grammar::location::{CompletionCut, TokenLocation};
     use crate::tree::{SyntaxRecoveryItem as RecoveryTreeItem, WithFreeModifiers};
 
     use super::*;
@@ -6667,6 +6668,7 @@ pub mod generated_model {
         words: &[Token],
         options: &ParseOptions,
     ) -> Result<TextSyntax, crate::SyntaxError> {
+        crate::grammar::validate_prepared_token_order(words)?;
         parse_text_attempt(words, options)
             .result
             .map(|parsed| parsed.text)
@@ -6684,14 +6686,15 @@ pub mod generated_model {
         pub trace: Option<TraceReport>,
     }
 
-    /// A failed parse, with what recovery needs: the furthest failure position and the rule
-    /// frames that were active there, each with its smallest distance from the innermost
-    /// frame of a failure at that position.
-    #[bityzba::invariant(frame_ranks.is_empty() || furthest_start.is_some())]
+    /// A parse error and the rule frames and checkpoints used for recovery.
+    /// The reported location comes from the selected error. The recovery
+    /// location comes from the candidates used to rank the frames.
+    #[bityzba::invariant(matches!(public_error, crate::SyntaxError::Parse { .. }))]
     #[derive(Debug, Clone)]
     pub(crate) struct GeneratedParseFailure {
         pub public_error: crate::SyntaxError,
-        pub furthest_start: Option<usize>,
+        pub reported_location: TokenLocation,
+        pub recovery_location: TokenLocation,
         pub frame_ranks: Vec<RecoveryFrameRank>,
         pub checkpoints: RecoveryCheckpointIndex,
     }
@@ -6715,8 +6718,8 @@ pub mod generated_model {
         pub trace: Option<TraceReport>,
         pub unconsumed_directives: usize,
         pub recovery_directives: Vec<RecoveryDirective>,
-        pub effective_fail_token_indices: Vec<usize>,
-        pub completed_recovery_boundary_location: Option<usize>,
+        pub effective_fail_token_indices: Vec<TokenLocation>,
+        pub completed_recovery_boundary_location: Option<TokenLocation>,
         pub continuation_expectations: Vec<crate::SyntaxExpectation>,
     }
 
@@ -6724,7 +6727,7 @@ pub mod generated_model {
     pub(in crate::grammar) struct GeneratedRecoveryParseSession<'tokens> {
         memo_session: SyntaxRecoveryMemoSession<'tokens>,
         parser: BoxedParser<'tokens, generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>>,
-        continuation_sentinel_index: Option<usize>,
+        continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     }
 
@@ -6738,23 +6741,23 @@ pub mod generated_model {
             Self {
                 memo_session: SyntaxRecoveryMemoSession::new(),
                 parser: recovered_generated_entry_parser_with_eof(entry),
-                continuation_sentinel_index: None,
+                continuation_cut: None,
                 continuation_time_limit,
             }
         }
 
         #[bityzba::requires(true)]
-        #[bityzba::ensures(ret.continuation_sentinel_index == Some(sentinel_index))]
+        #[bityzba::ensures(ret.continuation_cut == Some(cut))]
         #[bityzba::ensures(ret.continuation_time_limit == continuation_time_limit)]
         pub(in crate::grammar) fn new_for_expected_continuations(
             entry: SyntaxParseEntry,
-            sentinel_index: usize,
+            cut: CompletionCut,
             continuation_time_limit: Option<ContinuationTimeLimit>,
         ) -> Self {
             Self {
                 memo_session: SyntaxRecoveryMemoSession::new(),
                 parser: recovered_generated_entry_parser_with_eof(entry),
-                continuation_sentinel_index: Some(sentinel_index),
+                continuation_cut: Some(cut),
                 continuation_time_limit,
             }
         }
@@ -6825,39 +6828,39 @@ pub mod generated_model {
         parse_text_detailed_tracked_attempt_inner(entry, words, options, None, None)
     }
 
-    #[bityzba::requires(sentinel_index < words.len())]
+    #[bityzba::requires(cut.eof() == TokenLocation::eof(words.len()))]
     #[bityzba::ensures(ret.result.is_err())]
     pub(in crate::grammar) fn parse_text_detailed_tracked_attempt_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
-        sentinel_index: usize,
+        cut: CompletionCut,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> GeneratedParsedTextDetailedAttempt {
         parse_text_detailed_tracked_attempt_inner(
             SyntaxParseEntry::Text,
             words,
             options,
-            Some(sentinel_index),
+            Some(cut),
             continuation_time_limit,
         )
     }
 
-    #[bityzba::requires(continuation_sentinel_index.is_none_or(|index| index < words.len()))]
-    #[bityzba::ensures(continuation_sentinel_index.is_some() -> ret.result.is_err())]
+    #[bityzba::requires(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(words.len())))]
+    #[bityzba::ensures(continuation_cut.is_some() -> ret.result.is_err())]
     fn parse_text_detailed_tracked_attempt_inner(
         entry: SyntaxParseEntry,
         words: &[Token],
         options: &ParseOptions,
-        continuation_sentinel_index: Option<usize>,
+        continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> GeneratedParsedTextDetailedAttempt {
         let tokens = spanned_tokens(words);
         let eoi_offset = tokens.last().map_or(0, |token| token.span.end);
-        let mut state = if let Some(sentinel_index) = continuation_sentinel_index {
+        let mut state = if let Some(cut) = continuation_cut {
             ParserState::new_for_expected_continuations(
                 words,
                 options,
-                sentinel_index,
+                cut,
                 continuation_time_limit,
             )
         } else {
@@ -6878,7 +6881,7 @@ pub mod generated_model {
                 state.recovery_frame_ranks(),
             )
         });
-        let continuation_expectations = if continuation_sentinel_index.is_some() {
+        let continuation_expectations = if continuation_cut.is_some() {
             state.continuation_expectations()
         } else {
             Vec::new()
@@ -6892,19 +6895,20 @@ pub mod generated_model {
             Err(errors) => {
                 let (diagnostic_candidate, diagnostic_candidates, candidate_frame_ranks) =
                     failure_context.expect("failure context captured for syntax errors");
-                let (furthest_start, frame_ranks) = generated_recovery_frame_ranks(
+                let (recovery_location, frame_ranks) = generated_recovery_frame_ranks(
                     &diagnostic_candidates,
                     candidate_frame_ranks,
                     &errors,
                 );
-                let public_error = syntax_error_with_diagnostic_candidate(
-                    errors.clone(),
-                    diagnostic_candidate,
-                    options.error_context_depth,
-                );
+                let error = select_located_syntax_error(errors, diagnostic_candidate)
+                    .expect("a failed parser supplies an error");
+                let reported_location = error.failure_location();
+                let public_error =
+                    render_located_syntax_error(Some(error), options.error_context_depth);
                 Err(bityzba::new!(GeneratedParseFailure {
                     public_error,
-                    furthest_start,
+                    reported_location,
+                    recovery_location,
                     frame_ranks,
                     checkpoints: RecoveryCheckpointIndex::from_checkpoints(
                         finish.tracked_recovery_checkpoints(),
@@ -6938,7 +6942,7 @@ pub mod generated_model {
             options,
             directives,
             memo_trial,
-            recovery_session.continuation_sentinel_index,
+            recovery_session.continuation_cut,
             recovery_session.continuation_time_limit,
         );
         let parser = recovery_session.parser.clone();
@@ -6955,7 +6959,7 @@ pub mod generated_model {
                 state.recovery_frame_ranks(),
             )
         });
-        let continuation_expectations = if recovery_session.continuation_sentinel_index.is_some() {
+        let continuation_expectations = if recovery_session.continuation_cut.is_some() {
             state.continuation_expectations()
         } else {
             Vec::new()
@@ -6970,19 +6974,20 @@ pub mod generated_model {
             Err(errors) => {
                 let (diagnostic_candidate, diagnostic_candidates, candidate_frame_ranks) =
                     failure_context.expect("failure context captured for syntax errors");
-                let (furthest_start, frame_ranks) = generated_recovery_frame_ranks(
+                let (recovery_location, frame_ranks) = generated_recovery_frame_ranks(
                     &diagnostic_candidates,
                     candidate_frame_ranks,
                     &errors,
                 );
-                let public_error = syntax_error_with_diagnostic_candidate(
-                    errors.clone(),
-                    diagnostic_candidate,
-                    options.error_context_depth,
-                );
+                let error = select_located_syntax_error(errors, diagnostic_candidate)
+                    .expect("a failed parser supplies an error");
+                let reported_location = error.failure_location();
+                let public_error =
+                    render_located_syntax_error(Some(error), options.error_context_depth);
                 Err(bityzba::new!(GeneratedParseFailure {
                     public_error,
-                    furthest_start,
+                    reported_location,
+                    recovery_location,
                     frame_ranks,
                     checkpoints: RecoveryCheckpointIndex::from_checkpoints(
                         finish.tracked_recovery_checkpoints(),
@@ -7003,30 +7008,37 @@ pub mod generated_model {
 
     /// The recovery frame ranks of a failed parse: those of the furthest diagnostic
     /// candidates, or, when the parse recorded no candidate, those of its furthest errors.
-    #[bityzba::requires(true)]
-    #[bityzba::ensures(ret.1.is_empty() || ret.0.is_some())]
+    #[bityzba::requires(!errors.is_empty())]
+    #[bityzba::ensures(true)]
     fn generated_recovery_frame_ranks(
         diagnostic_candidates: &[SyntaxParseError<'_>],
-        candidate_frame_ranks: (Option<usize>, Vec<RecoveryFrameRank>),
+        candidate_frame_ranks: (Option<TokenLocation>, Vec<RecoveryFrameRank>),
         errors: &[SyntaxParseError<'_>],
-    ) -> (Option<usize>, Vec<RecoveryFrameRank>) {
+    ) -> (TokenLocation, Vec<RecoveryFrameRank>) {
         if !diagnostic_candidates.is_empty() {
             debug_assert_eq!(
                 candidate_frame_ranks.0,
                 diagnostic_candidates
                     .first()
-                    .map(|candidate| candidate.span().start),
+                    .map(SyntaxParseError::failure_location),
                 "the frame ranks and the candidates share their furthest position",
             );
-            return candidate_frame_ranks;
+            return (
+                candidate_frame_ranks
+                    .0
+                    .expect("recorded diagnostics have a location"),
+                candidate_frame_ranks.1,
+            );
         }
-        let Some(furthest) = errors.iter().map(|error| error.span().start).max() else {
-            return (None, Vec::new());
-        };
+        let furthest = errors
+            .iter()
+            .map(SyntaxParseError::failure_location)
+            .max()
+            .expect("a failed parser supplies an error");
         let mut ranks = std::collections::HashMap::<SyntaxRuleFrame, SyntaxFrameRank>::new();
         for (order, error) in errors
             .iter()
-            .filter(|error| error.span().start == furthest)
+            .filter(|error| error.failure_location() == furthest)
             .enumerate()
         {
             for (rank, frame) in error.active_rule_frames_inner_to_outer().enumerate() {
@@ -7042,13 +7054,13 @@ pub mod generated_model {
             .map(|(frame, rank)| RecoveryFrameRank { frame, rank })
             .collect::<Vec<_>>();
         ranks.sort_by(|left, right| {
-            (left.frame.byte_start(), left.frame.rule(), left.rank).cmp(&(
-                right.frame.byte_start(),
+            (left.frame.instance.start, left.frame.rule(), left.rank).cmp(&(
+                right.frame.instance.start,
                 right.frame.rule(),
                 right.rank,
             ))
         });
-        (Some(furthest), ranks)
+        (furthest, ranks)
     }
 
     #[bityzba::requires(true)]
