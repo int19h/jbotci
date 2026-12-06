@@ -70,6 +70,7 @@ impl<'a> RecoveryTraceFixture<'a> {
     fn trial(
         &self,
         directives: &[RecoveryDirective],
+        failure: &generated::generated_model::GeneratedParseFailure,
         options: &ParseOptions,
     ) -> RecoveryTrialClassification {
         let parser_tokens = tokens::spanned_tokens(&self.tokens);
@@ -90,7 +91,7 @@ impl<'a> RecoveryTraceFixture<'a> {
             &mut session,
             directives.len(),
             options.recovery_error_policy.global_hard_cap().get(),
-            syntax_error_start(&directive.error),
+            failure.reported_location,
         )
     }
 
@@ -99,9 +100,14 @@ impl<'a> RecoveryTraceFixture<'a> {
     fn counted_trial(
         &self,
         directives: &[RecoveryDirective],
+        failure: &generated::generated_model::GeneratedParseFailure,
     ) -> (RecoveryTrialClassification, usize) {
         let (token, seen) = crate::CancellationToken::counting();
-        let result = self.trial(directives, &self.options.clone().with_cancellation(&token));
+        let result = self.trial(
+            directives,
+            failure,
+            &self.options.clone().with_cancellation(&token),
+        );
         // The token constructor performs the first clear load.
         (result, seen.load(Ordering::Relaxed) - 1)
     }
@@ -111,10 +117,11 @@ impl<'a> RecoveryTraceFixture<'a> {
     fn assert_interruption_inside_trial(
         &self,
         directives: &[RecoveryDirective],
+        failure: &generated::generated_model::GeneratedParseFailure,
         preceding_checks: usize,
         retained: &TraceReport,
     ) {
-        let (_, trial_checks) = self.counted_trial(directives);
+        let (_, trial_checks) = self.counted_trial(directives, failure);
         assert!(trial_checks > 2);
         // Stop partway through the parser call, before the driver's post-trial
         // stop check. Include the clear load in each trip token constructor.
@@ -122,6 +129,7 @@ impl<'a> RecoveryTraceFixture<'a> {
         let trial_token = crate::CancellationToken::trip_after_checks(checks_inside_trial);
         let RecoveryTrialClassification::Rejected { trace } = self.trial(
             directives,
+            failure,
             &self.options.clone().with_cancellation(&trial_token),
         ) else {
             panic!("the interrupted trial must not succeed or make progress");
@@ -298,9 +306,11 @@ fn trace_selection_returns_the_immediate_success_report() {
     let skip_to_end = select_final_recovery_directives(&fallback.tokens, &fallback.failure, 0);
 
     for (fixture, candidate) in [(&ordinary, &local[0]), (&fallback, &skip_to_end[0])] {
-        let RecoveryTrialClassification::AcceptedSuccess { trial, .. } =
-            fixture.trial(std::slice::from_ref(candidate), &fixture.options)
-        else {
+        let RecoveryTrialClassification::AcceptedSuccess { trial, .. } = fixture.trial(
+            std::slice::from_ref(candidate),
+            &fixture.failure,
+            &fixture.options,
+        ) else {
             panic!("the first trial must succeed for {:?}", fixture.source);
         };
         let expected = trial.trace.as_ref().expect("successful trial report");
@@ -316,14 +326,16 @@ fn trace_selection_returns_the_resume_to_end_success_after_other_errors() {
     let fixture = RecoveryTraceFixture::new("mi ku .i mi broda ke'e be be'o", 128);
     let first = fixture.candidates(&fixture.failure, 0).remove(0);
     let RecoveryTrialClassification::AcceptedProgress { trial: first } =
-        fixture.trial(&[first], &fixture.options)
+        fixture.trial(&[first], &fixture.failure, &fixture.options)
     else {
         panic!("the first skip must reach a later error");
     };
     let second = fixture.candidates(&first.failure, 1).remove(0);
-    let RecoveryTrialClassification::AcceptedProgress { trial: second } =
-        fixture.trial(&[first.directives[0].clone(), second], &fixture.options)
-    else {
+    let RecoveryTrialClassification::AcceptedProgress { trial: second } = fixture.trial(
+        &[first.directives[0].clone(), second],
+        &first.failure,
+        &fixture.options,
+    ) else {
         panic!("the second skip must reach a later error");
     };
     let candidates = select_final_recovery_directives(&fixture.tokens, &second.failure, 2);
@@ -332,7 +344,7 @@ fn trace_selection_returns_the_resume_to_end_success_after_other_errors() {
     // preceding exact-site trials could not finish.
     chain.push(candidates[10].clone().with_natural_stop_enabled());
     let RecoveryTrialClassification::Rejected { trace: rejected } =
-        fixture.trial(&chain, &fixture.options)
+        fixture.trial(&chain, &second.failure, &fixture.options)
     else {
         panic!("expected a rejection before the successful trial");
     };
@@ -341,7 +353,7 @@ fn trace_selection_returns_the_resume_to_end_success_after_other_errors() {
     let RecoveryTrialClassification::AcceptedSuccess {
         trial,
         fired_left_of_declared_failure: true,
-    } = fixture.trial(&chain, &fixture.options)
+    } = fixture.trial(&chain, &second.failure, &fixture.options)
     else {
         panic!("the third skip must complete the parse");
     };
@@ -363,14 +375,15 @@ fn trace_selection_returns_the_saved_success_report() {
     let RecoveryTrialClassification::AcceptedSuccess {
         trial,
         fired_left_of_declared_failure: false,
-    } = fixture.trial(&[saved], &fixture.options)
+    } = fixture.trial(&[saved], &fixture.failure, &fixture.options)
     else {
         panic!("expected a success that the parser can save for later");
     };
     let last = candidates[MAX_NATURAL_STOP_DIRECTIVE_TRIALS_PER_ERROR - 1]
         .clone()
         .with_natural_stop_enabled();
-    let RecoveryTrialClassification::Rejected { trace } = fixture.trial(&[last], &fixture.options)
+    let RecoveryTrialClassification::Rejected { trace } =
+        fixture.trial(&[last], &fixture.failure, &fixture.options)
     else {
         panic!("expected a rejection after the saved success");
     };
@@ -389,14 +402,14 @@ fn trace_selection_returns_the_last_pass_success_report() {
     let fixture = RecoveryTraceFixture::new("mi ku .i do ku .i mi tavla", 2);
     let first = fixture.candidates(&fixture.failure, 0).remove(0);
     let RecoveryTrialClassification::AcceptedProgress { trial: progress } =
-        fixture.trial(&[first], &fixture.options)
+        fixture.trial(&[first], &fixture.failure, &fixture.options)
     else {
         panic!("the first skip must reach the second error");
     };
     let restart = select_final_recovery_directives(&fixture.tokens, &progress.failure, 1).remove(0);
     let chain = [progress.directives[0].clone(), restart];
     let RecoveryTrialClassification::AcceptedSuccess { trial, .. } =
-        fixture.trial(&chain, &fixture.options)
+        fixture.trial(&chain, &progress.failure, &fixture.options)
     else {
         panic!("the first trial in the last pass must complete the parse");
     };
@@ -441,7 +454,7 @@ fn trace_selection_discards_a_saved_success_when_interrupted() {
     let mut retained = None;
     let mut preceding_checks = 2;
     for candidate in rejected {
-        let (result, checks) = fixture.counted_trial(&[candidate]);
+        let (result, checks) = fixture.counted_trial(&[candidate], &fixture.failure);
         let RecoveryTrialClassification::Rejected { trace } = result else {
             panic!("only rejected trials run before the saved success");
         };
@@ -451,7 +464,7 @@ fn trace_selection_discards_a_saved_success_when_interrupted() {
     let retained = retained.expect("last rejected trial report");
 
     let saved = fallback[10].clone().with_natural_stop_enabled();
-    let (result, checks) = fixture.counted_trial(&[saved]);
+    let (result, checks) = fixture.counted_trial(&[saved], &fixture.failure);
     let RecoveryTrialClassification::AcceptedSuccess {
         trial,
         fired_left_of_declared_failure: false,
@@ -464,6 +477,7 @@ fn trace_selection_discards_a_saved_success_when_interrupted() {
     let interrupted = fallback[11].clone().with_natural_stop_enabled();
     fixture.assert_interruption_inside_trial(
         &[interrupted],
+        &fixture.failure,
         preceding_checks + checks + 2,
         &retained,
     );
@@ -481,7 +495,7 @@ fn trace_selection_degraded_tree_keeps_the_rejected_resume_to_end_report() {
         - 1;
     let candidate = fallback[last_index].clone().with_natural_stop_enabled();
     let RecoveryTrialClassification::Rejected { trace } =
-        fixture.trial(&[candidate], &fixture.options)
+        fixture.trial(&[candidate], &fixture.failure, &fixture.options)
     else {
         panic!("the last skip-to-end trial must fail");
     };
@@ -520,7 +534,7 @@ fn trace_selection_keeps_progress_after_the_last_pass_fails() {
     let fixture = RecoveryTraceFixture::new("mi ku .i mi be", 2);
     let first = fixture.candidates(&fixture.failure, 0).remove(0);
     let RecoveryTrialClassification::AcceptedProgress { trial: progress } =
-        fixture.trial(&[first], &fixture.options)
+        fixture.trial(&[first], &fixture.failure, &fixture.options)
     else {
         panic!("the first skip must reach the second error");
     };
@@ -534,6 +548,7 @@ fn trace_selection_keeps_progress_after_the_last_pass_fails() {
         assert!(matches!(
             fixture.trial(
                 &[progress.directives[0].clone(), candidate],
+                &progress.failure,
                 &fixture.options
             ),
             RecoveryTrialClassification::Rejected { .. }
@@ -548,7 +563,7 @@ fn trace_selection_keeps_progress_after_the_last_pass_fails() {
 fn trace_selection_discards_a_rejected_last_pass_report() {
     let fixture = RecoveryTraceFixture::new("mi ku .i mi poi mi be ku'o", 2);
     let first = fixture.candidates(&fixture.failure, 0).remove(0);
-    let (result, progress_checks) = fixture.counted_trial(&[first]);
+    let (result, progress_checks) = fixture.counted_trial(&[first], &fixture.failure);
     let RecoveryTrialClassification::AcceptedProgress { trial: progress } = result else {
         panic!("the first skip must reach the second error");
     };
@@ -557,7 +572,7 @@ fn trace_selection_discards_a_rejected_last_pass_report() {
     let candidates = select_final_recovery_directives(&fixture.tokens, &progress.failure, 1);
     let mut chain = progress.directives.clone();
     chain.push(candidates[0].clone());
-    let (result, rejected_checks) = fixture.counted_trial(&chain);
+    let (result, rejected_checks) = fixture.counted_trial(&chain, &progress.failure);
     let RecoveryTrialClassification::Rejected { trace } = result else {
         panic!("the first trial in the last pass must fail");
     };
@@ -570,6 +585,7 @@ fn trace_selection_discards_a_rejected_last_pass_report() {
     *chain.last_mut().expect("last-pass skip") = candidates[1].clone();
     fixture.assert_interruption_inside_trial(
         &chain,
+        &progress.failure,
         progress_checks + rejected_checks + 6,
         retained,
     );
@@ -581,15 +597,13 @@ fn trace_selection_discards_a_rejected_last_pass_report() {
 fn trace_selection_discards_progress_when_its_completion_replay_stops() {
     let source = "mi ku .i do";
     let words = segment_words_with_modifiers(source).expect("words");
-    let mut tokens = syntax_tokens(&words);
     // The sentinel marks the point where the completion query asks which
     // words can follow. The parser stops at that point to collect answers.
-    let sentinel = tokens.len();
-    tokens.push(expected_continuation_sentinel(source.len()));
+    let (tokens, cut) = prepare_continuation_tokens(&words);
     let options = traced_options();
     let tracked =
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
-            &tokens, &options, sentinel, None,
+            &tokens, &options, cut, None,
         )
         .into_data();
     let Err(failure) = tracked.result else {
@@ -604,14 +618,11 @@ fn trace_selection_discards_progress_when_its_completion_replay_stops() {
     });
 
     let candidate = fixture.candidates(&fixture.failure, 0).remove(0);
-    let (result, checks) = fixture.counted_trial(&[candidate]);
+    let (result, checks) = fixture.counted_trial(&[candidate], &fixture.failure);
     let RecoveryTrialClassification::AcceptedProgress { trial } = result else {
         panic!("the first skip must reach the completion point");
     };
-    assert_eq!(
-        syntax_error_start(&trial.failure.public_error),
-        recovery_byte_at(&fixture.tokens, sentinel),
-    );
+    assert_eq!(trial.failure.reported_location, cut.sentinel());
     assert!(trial.trace.as_ref() != Some(&fixture.tracked_trace));
 
     // Allow one load in the token constructor, one at the start of the
@@ -624,7 +635,7 @@ fn trace_selection_discards_progress_when_its_completion_replay_stops() {
         &fixture.options.clone().with_cancellation(&token),
         fixture.failure.clone(),
         Some(fixture.tracked_trace.clone()),
-        Some(sentinel),
+        Some(cut),
         None,
     )
     .into_data() else {
@@ -640,7 +651,12 @@ fn trace_selection_discards_an_interrupted_per_error_trial() {
     let fixture = RecoveryTraceFixture::new("mi jai ke ko'a ke'e", 128);
     let candidate = fixture.candidates(&fixture.failure, 0).remove(0);
     // The driver checks once at the start of the error and once before the trial.
-    fixture.assert_interruption_inside_trial(&[candidate], 2, &fixture.tracked_trace);
+    fixture.assert_interruption_inside_trial(
+        &[candidate],
+        &fixture.failure,
+        2,
+        &fixture.tracked_trace,
+    );
 }
 
 #[test]
@@ -649,7 +665,7 @@ fn trace_selection_discards_an_interrupted_per_error_trial() {
 fn trace_selection_discards_an_interrupted_last_pass_trial() {
     let fixture = RecoveryTraceFixture::new("mi ku .i do ku .i mi tavla", 2);
     let candidate = fixture.candidates(&fixture.failure, 0).remove(0);
-    let (result, checks) = fixture.counted_trial(&[candidate]);
+    let (result, checks) = fixture.counted_trial(&[candidate], &fixture.failure);
     let RecoveryTrialClassification::AcceptedProgress { trial: progress } = result else {
         panic!("the first skip must reach the second error");
     };
@@ -660,6 +676,7 @@ fn trace_selection_discards_an_interrupted_last_pass_trial() {
     // the check before the last-pass trial.
     fixture.assert_interruption_inside_trial(
         &[progress.directives[0].clone(), last],
+        &progress.failure,
         checks + 4,
         retained,
     );
@@ -723,7 +740,9 @@ fn trace_selection_interrupted_recovery_keeps_the_retained_report() {
         .with_cancellation(&cancellation.token());
 
     let first = fixture.candidates(&fixture.failure, 0).remove(0);
-    let RecoveryTrialClassification::Rejected { trace } = fixture.trial(&[first], &options) else {
+    let RecoveryTrialClassification::Rejected { trace } =
+        fixture.trial(&[first], &fixture.failure, &options)
+    else {
         panic!("the cancelled trial must fail");
     };
     assert_ne!(

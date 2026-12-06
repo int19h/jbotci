@@ -10,11 +10,14 @@ use std::fmt::Write as _;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, requires};
+use bityzba_contract_syntax::{
+    bityzba_attribute_name, ident_from_name, path_is_ident, token_key, unraw,
+};
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
     Attribute, Fields, GenericArgument, Ident, Item, ItemEnum, ItemStruct, PathArguments, Type,
-    parse_macro_input, parse_quote, punctuated::Punctuated,
+    parse_macro_input, parse_quote, punctuated::Punctuated, spanned::Spanned,
 };
 
 #[requires(true)]
@@ -28,6 +31,9 @@ pub fn tree_model(input: TokenStream) -> TokenStream {
 }
 
 /// Generate pretty Debug from the declaration's original fields.
+///
+/// The derive uses the original fields of a validated type in either attribute
+/// order. Follow the workspace convention and put type invariants before derives.
 #[requires(true)]
 #[ensures(true)]
 #[proc_macro_derive(PrettyDebug)]
@@ -47,7 +53,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
     let aliases = collect_type_aliases(&items);
     let atom_types = collect_atom_types(&items, &node_names, &aliases)?;
     let node_ref = node_ref_enum(&items)?;
-    let atom_ref = atom_ref_enum(&atom_types);
+    let atom_ref = atom_ref_enum(&atom_types)?;
     let walk_api = walk_api(
         &items,
         &atom_types,
@@ -55,7 +61,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
         options.generate_with_free_modifiers,
     )?;
     let trait_impls = tree_node_trait_impls(&items, &node_names)?;
-    let atom_impls = atom_trait_impls(&atom_types);
+    let atom_impls = atom_trait_impls(&atom_types)?;
     let wrapper_impls = wrapper_trait_impls(false, options.generate_with_free_modifiers);
     let valid_state_impls = valid_field_state_impls(&items)?;
     let valid_module = valid_module(&items);
@@ -156,7 +162,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     let mut generate_view = false;
     let mut generate_with_free_modifiers = false;
     for attr in attrs {
-        if attr.path().is_ident("tree_recovered") {
+        if path_is_ident(attr.path(), "tree_recovered") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
                     attr,
@@ -164,7 +170,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_recovered = true;
-        } else if attr.path().is_ident("tree_pretty_debug") {
+        } else if path_is_ident(attr.path(), "tree_pretty_debug") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
                     attr,
@@ -172,7 +178,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_pretty_debug = true;
-        } else if attr.path().is_ident("tree_view") {
+        } else if path_is_ident(attr.path(), "tree_view") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
                     attr,
@@ -180,7 +186,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_view = true;
-        } else if attr.path().is_ident("tree_with_free_modifiers") {
+        } else if path_is_ident(attr.path(), "tree_with_free_modifiers") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
                     attr,
@@ -244,7 +250,7 @@ fn recovered_module(
     let recovered_atom_types =
         collect_atom_types(&recovered_items, node_names, &recovered_aliases)?;
     let node_ref = node_ref_enum(&recovered_items)?;
-    let atom_ref = atom_ref_enum(&recovered_atom_types);
+    let atom_ref = atom_ref_enum(&recovered_atom_types)?;
     let has_with_free_modifiers = items_use_wrapper(items, "WithFreeModifiers");
     let walk_api = walk_api(
         &recovered_items,
@@ -253,7 +259,7 @@ fn recovered_module(
         has_with_free_modifiers,
     )?;
     let trait_impls = tree_node_trait_impls(&recovered_items, node_names)?;
-    let atom_impls = atom_trait_impls(&recovered_atom_types);
+    let atom_impls = atom_trait_impls(&recovered_atom_types)?;
     let wrapper_impls = wrapper_trait_impls(true, has_with_free_modifiers);
     let with_free_modifiers =
         recovered_with_free_modifiers(has_with_free_modifiers, generate_pretty_debug);
@@ -351,11 +357,11 @@ fn collect_node_names(items: &[Item]) -> syn::Result<BTreeSet<String>> {
         match item {
             Item::Struct(item) => {
                 reject_generic_node(&item.ident, &item.generics)?;
-                names.insert(item.ident.to_string());
+                names.insert(unraw(&item.ident).to_string());
             }
             Item::Enum(item) => {
                 reject_generic_node(&item.ident, &item.generics)?;
-                names.insert(item.ident.to_string());
+                names.insert(unraw(&item.ident).to_string());
             }
             Item::Type(_) => {}
             other => {
@@ -375,7 +381,7 @@ fn collect_type_aliases(items: &[Item]) -> BTreeMap<String, Type> {
     items
         .iter()
         .filter_map(|item| match item {
-            Item::Type(item) => Some((item.ident.to_string(), (*item.ty).clone())),
+            Item::Type(item) => Some((unraw(&item.ident).to_string(), (*item.ty).clone())),
             _ => None,
         })
         .collect()
@@ -447,7 +453,7 @@ fn collect_atom_type(
     match unwrap_tree_type(ty, node_names, aliases) {
         UnwrappedTreeType::Node => {}
         UnwrappedTreeType::Atom(atom) => {
-            let key = quote!(#atom).to_string();
+            let key = token_key(quote!(#atom));
             atoms.entry(key).or_insert_with(|| atom.clone());
         }
         UnwrappedTreeType::Children(children) => {
@@ -488,12 +494,14 @@ fn unwrap_tree_type_with_seen<'a>(
     match ty {
         Type::Path(path) => {
             if path.qself.is_none()
-                && path.path.segments.last().is_some_and(|segment| {
-                    WRAPPER_TYPES.contains(&segment.ident.to_string().as_str())
-                })
+                && path
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| is_wrapper_ident(&segment.ident))
             {
                 let segment = path.path.segments.last().unwrap();
-                if segment.ident == "Chain" {
+                if unraw(&segment.ident) == "Chain" {
                     let children = type_arguments(&segment.arguments);
                     return if children.is_empty() {
                         UnwrappedTreeType::Atom(ty)
@@ -514,12 +522,13 @@ fn unwrap_tree_type_with_seen<'a>(
             };
             if path.qself.is_none()
                 && path.path.segments.len() == 1
-                && let Some(alias) = aliases.get(&last.ident.to_string())
-                && seen_aliases.insert(last.ident.to_string())
+                && let Some(alias) = aliases.get(&unraw(&last.ident).to_string())
+                && seen_aliases.insert(unraw(&last.ident).to_string())
             {
                 return unwrap_tree_type_with_seen(alias, node_names, aliases, seen_aliases);
             }
-            if path.path.segments.len() == 1 && node_names.contains(&last.ident.to_string()) {
+            if path.path.segments.len() == 1 && node_names.contains(&unraw(&last.ident).to_string())
+            {
                 UnwrappedTreeType::Node
             } else {
                 UnwrappedTreeType::Atom(ty)
@@ -577,8 +586,8 @@ fn reject_reference_tree_type_with_seen(
         Type::Path(path) if path.qself.is_none() => {
             if path.path.segments.len() == 1
                 && let Some(segment) = path.path.segments.last()
-                && let Some(alias) = aliases.get(&segment.ident.to_string())
-                && seen_aliases.insert(segment.ident.to_string())
+                && let Some(alias) = aliases.get(&unraw(&segment.ident).to_string())
+                && seen_aliases.insert(unraw(&segment.ident).to_string())
             {
                 return reject_reference_tree_type_with_seen(alias, aliases, seen_aliases);
             }
@@ -704,9 +713,7 @@ fn recovered_item(
 fn recovered_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
     let mut recovered_attrs: Vec<_> = attrs
         .iter()
-        .filter(|attr| {
-            !attr.path().is_ident("invariant") && !attr.path().is_ident("expensive_invariant")
-        })
+        .filter(|attr| !is_type_invariant(attr))
         .cloned()
         .collect();
     if !attrs_derive_trait(&recovered_attrs, "Deserialize") {
@@ -719,7 +726,7 @@ fn recovered_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
 #[ensures(true)]
 fn attrs_derive_trait(attrs: &[Attribute], trait_name: &str) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("derive") {
+        if !path_is_ident(attr.path(), "derive") {
             return false;
         }
         attr.parse_args_with(Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
@@ -728,7 +735,7 @@ fn attrs_derive_trait(attrs: &[Attribute], trait_name: &str) -> bool {
                 paths.iter().any(|path| {
                     path.segments
                         .last()
-                        .is_some_and(|segment| segment.ident == trait_name)
+                        .is_some_and(|segment| unraw(&segment.ident) == trait_name)
                 })
             })
     })
@@ -760,7 +767,9 @@ fn transform_type_for_recovery(
             let Some(last) = path.path.segments.last() else {
                 return Ok(wrap_recovered(ty.clone()));
             };
-            if path.path.segments.len() == 1 && aliases.contains_key(&last.ident.to_string()) {
+            if path.path.segments.len() == 1
+                && aliases.contains_key(&unraw(&last.ident).to_string())
+            {
                 return Ok(ty.clone());
             }
             if is_wrapper_ident(&last.ident) {
@@ -806,7 +815,7 @@ fn transform_wrapper_type_for_recovery(
     let Some(segment) = path.path.segments.last_mut() else {
         return Ok(ty);
     };
-    if segment.ident == "WithFreeModifiers" {
+    if unraw(&segment.ident) == "WithFreeModifiers" {
         let inner = first_type_argument(&segment.arguments)
             .cloned()
             .ok_or_else(|| {
@@ -832,7 +841,7 @@ fn transform_wrapper_type_for_recovery(
     let PathArguments::AngleBracketed(arguments) = &mut segment.arguments else {
         return Ok(ty);
     };
-    let transform_all = segment.ident == "Chain";
+    let transform_all = unraw(&segment.ident) == "Chain";
     for argument in &mut arguments.args {
         if let GenericArgument::Type(inner) = argument {
             *inner = transform_type_for_recovery(inner, node_names, aliases)?;
@@ -853,7 +862,8 @@ fn wrap_recovered(ty: Type) -> Type {
 #[requires(true)]
 #[ensures(true)]
 fn is_wrapper_ident(ident: &Ident) -> bool {
-    WRAPPER_TYPES.contains(&ident.to_string().as_str())
+    let name = unraw(ident);
+    WRAPPER_TYPES.iter().any(|wrapper| name == *wrapper)
 }
 
 #[requires(true)]
@@ -1022,7 +1032,7 @@ fn atom_needs_generated_recovered_field_state_impl(ty: &Type) -> bool {
         // provide the corresponding RecoveredFieldState implementation outside
         // this generic tree macro.
         matches!(
-            segment.ident.to_string().as_str(),
+            unraw(&segment.ident).to_string().as_str(),
             "String" | "SourceSpan" | "Word"
         )
     })
@@ -1282,23 +1292,24 @@ fn recovered_struct_conversion_impl(
             field_values.push(quote!(#binding));
         }
     }
+    let needs_data = uses_data_wrapper(&item.attrs);
     let construct = match &item.fields {
         Fields::Named(_) => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty { #(#field_values,)* })))
             } else {
                 quote!(#valid_ty { #(#field_values,)* })
             }
         }
         Fields::Unnamed(_) => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty(#(#field_values,)*))))
             } else {
                 quote!(#valid_ty(#(#field_values,)*))
             }
         }
         Fields::Unit => {
-            if item_needs_new_macro(&Item::Struct(item.clone())) {
+            if needs_data {
                 quote!(#valid_ty::from_data(::bityzba::data!(#valid_ty)))
             } else {
                 quote!(#valid_ty)
@@ -1363,7 +1374,7 @@ fn recovered_enum_conversion_impl(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
-    let needs_new = item_needs_new_macro(&Item::Enum(item.clone()));
+    let needs_new = uses_data_wrapper(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -1380,7 +1391,7 @@ fn recovered_enum_conversion_impl(
                     let mut field_values = Vec::new();
                     for (index, field) in fields.named.iter().enumerate() {
                         let field_ident = field.ident.as_ref().unwrap();
-                        let binding = format_ident!("converted_{field_ident}");
+                        let binding = format_ident!("converted_{}", unraw(field_ident));
                         let path_name = field_name_tokens(field);
                         let conversion =
                             convert_value_for_type(&field.ty, quote!(#field_ident), node_names, aliases)?;
@@ -1554,7 +1565,7 @@ fn struct_from_valid_destructure(
 ) -> proc_macro2::TokenStream {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
-    let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
+    let needs_data = uses_data_wrapper(&item.attrs);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1596,7 +1607,7 @@ fn struct_from_valid_boxed_destructure(
 ) -> proc_macro2::TokenStream {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
-    let needs_data = item_needs_new_macro(&Item::Struct(item.clone()));
+    let needs_data = uses_data_wrapper(&item.attrs);
     match &item.fields {
         Fields::Named(fields) => {
             let names = fields
@@ -1639,7 +1650,7 @@ fn recovered_enum_from_valid_impl(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
-    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
+    let uses_data_patterns = uses_data_wrapper(&item.attrs);
     let arms = item
         .variants
         .iter()
@@ -1767,29 +1778,8 @@ fn field_binding_ident(index: usize, field: &syn::Field) -> Ident {
     field
         .ident
         .as_ref()
-        .map(|ident| format_ident!("converted_{ident}"))
+        .map(|ident| format_ident!("converted_{}", unraw(ident)))
         .unwrap_or_else(|| format_ident!("converted_{index}"))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn item_needs_new_macro(item: &Item) -> bool {
-    match item {
-        Item::Struct(item) => attrs_need_new_macro(&item.attrs),
-        Item::Enum(item) => attrs_need_new_macro(&item.attrs),
-        _ => false,
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn attrs_need_new_macro(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .filter(|attr| {
-            attr.path().is_ident("invariant") || attr.path().is_ident("expensive_invariant")
-        })
-        .any(|attr| !attr_is_true_contract_marker(attr))
 }
 
 #[requires(true)]
@@ -1806,7 +1796,7 @@ fn convert_value_for_type(
                 return Ok(convert_recovered_atom(expr));
             };
             if path.path.segments.len() == 1
-                && let Some(alias) = aliases.get(&last.ident.to_string())
+                && let Some(alias) = aliases.get(&unraw(&last.ident).to_string())
             {
                 return convert_value_for_type(alias, expr, node_names, aliases);
             }
@@ -1819,7 +1809,8 @@ fn convert_value_for_type(
                     aliases,
                 );
             }
-            if path.path.segments.len() == 1 && node_names.contains(&last.ident.to_string()) {
+            if path.path.segments.len() == 1 && node_names.contains(&unraw(&last.ident).to_string())
+            {
                 Ok(convert_recovered_node(expr))
             } else {
                 Ok(convert_recovered_atom(expr))
@@ -1846,7 +1837,7 @@ fn convert_wrapper_value_for_type(
     let Some(inner) = first_type_argument(arguments) else {
         return Ok(quote!(Ok(#expr)));
     };
-    match wrapper.to_string().as_str() {
+    match unraw(wrapper).to_string().as_str() {
         "Box" => {
             let inner = convert_value_for_type(inner, quote!(*value), node_names, aliases)?;
             Ok(quote!({
@@ -2084,7 +2075,7 @@ fn convert_valid_value_for_type(
                 return Ok(convert_valid_atom(expr));
             };
             if path.path.segments.len() == 1
-                && let Some(alias) = aliases.get(&last.ident.to_string())
+                && let Some(alias) = aliases.get(&unraw(&last.ident).to_string())
             {
                 return convert_valid_value_for_type(alias, expr, node_names, aliases);
             }
@@ -2097,7 +2088,8 @@ fn convert_valid_value_for_type(
                     aliases,
                 );
             }
-            if path.path.segments.len() == 1 && node_names.contains(&last.ident.to_string()) {
+            if path.path.segments.len() == 1 && node_names.contains(&unraw(&last.ident).to_string())
+            {
                 Ok(convert_valid_node(&last.ident, expr))
             } else {
                 Ok(convert_valid_atom(expr))
@@ -2124,7 +2116,7 @@ fn convert_valid_wrapper_value_for_type(
     let Some(inner) = first_type_argument(arguments) else {
         return Ok(expr);
     };
-    match wrapper.to_string().as_str() {
+    match unraw(wrapper).to_string().as_str() {
         "Box" => {
             let inner =
                 convert_valid_boxed_value_for_type(inner, quote!(value), node_names, aliases)?;
@@ -2255,11 +2247,12 @@ fn convert_valid_boxed_value_for_type(
                 }));
             };
             if path.path.segments.len() == 1
-                && let Some(alias) = aliases.get(&last.ident.to_string())
+                && let Some(alias) = aliases.get(&unraw(&last.ident).to_string())
             {
                 return convert_valid_boxed_value_for_type(alias, expr, node_names, aliases);
             }
-            if path.path.segments.len() == 1 && node_names.contains(&last.ident.to_string()) {
+            if path.path.segments.len() == 1 && node_names.contains(&unraw(&last.ident).to_string())
+            {
                 return Ok(convert_valid_boxed_node(&last.ident, expr));
             }
         }
@@ -2403,7 +2396,7 @@ fn type_uses_wrapper(ty: &Type, wrapper: &str) -> bool {
                 .path
                 .segments
                 .iter()
-                .any(|segment| segment.ident == wrapper)
+                .any(|segment| unraw(&segment.ident) == wrapper)
             {
                 return true;
             }
@@ -2429,7 +2422,7 @@ fn strip_tree_attrs_from_fields(fields: &mut Fields) -> syn::Result<()> {
     for field in fields {
         let mut checked = Vec::new();
         for attr in &field.attrs {
-            if attr.path().is_ident("tree_child") {
+            if path_is_ident(attr.path(), "tree_child") {
                 tree_child_flags(std::slice::from_ref(attr))?;
             } else {
                 checked.push(attr.clone());
@@ -2443,23 +2436,36 @@ fn strip_tree_attrs_from_fields(fields: &mut Fields) -> syn::Result<()> {
 #[requires(true)]
 #[ensures(true)]
 fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
-    let variants = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_variant(item)],
-        Item::Enum(item) => node_ref_enum_variants(item),
-        _ => Vec::new(),
-    });
-    let constructor_arms = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_constructor_arm(item)],
-        Item::Enum(item) => node_ref_enum_constructor_arms(item),
-        _ => Vec::new(),
-    });
-    let is_variant_arms = items.iter().flat_map(|item| match item {
-        Item::Struct(item) => vec![node_ref_struct_is_variant_arm(item)],
-        Item::Enum(item) => node_ref_enum_is_variant_arms(item),
-        _ => Vec::new(),
-    });
-    let equality_arms = node_ref_equality_arms(items);
-    let hash_arms = node_ref_hash_arms(items);
+    let mut identifiers = Vec::new();
+    let mut variants = Vec::new();
+    let mut constructor_arms = Vec::new();
+    let mut is_variant_arms = Vec::new();
+    for item in items {
+        match item {
+            Item::Struct(item) => {
+                let ident = &item.ident;
+                let constructor = unraw(ident).to_string();
+                identifiers.push(ident.clone());
+                variants.push(quote!(#ident(&'tree #ident)));
+                constructor_arms.push(quote!(NodeRef::#ident(..) => #constructor));
+                is_variant_arms.push(quote!(NodeRef::#ident(..) => false));
+            }
+            Item::Enum(item) => {
+                let enum_ident = &item.ident;
+                for variant in &item.variants {
+                    let ident = node_ref_variant_ident(enum_ident, &variant.ident)?;
+                    let constructor = unraw(&variant.ident).to_string();
+                    variants.push(quote!(#ident(&'tree #enum_ident)));
+                    constructor_arms.push(quote!(NodeRef::#ident(..) => #constructor));
+                    is_variant_arms.push(quote!(NodeRef::#ident(..) => true));
+                    identifiers.push(ident);
+                }
+            }
+            _ => {}
+        }
+    }
+    let equality_arms = node_ref_equality_arms(&identifiers);
+    let hash_arms = node_ref_hash_arms(&identifiers);
     let from_impls = node_ref_from_impls(items)?;
     Ok(quote! {
         #[derive(Clone, Copy, Debug)]
@@ -2509,71 +2515,9 @@ fn node_ref_enum(items: &[Item]) -> syn::Result<proc_macro2::TokenStream> {
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_struct_variant(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    quote!(#ident(&'tree #ident))
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_variants(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
+fn node_ref_equality_arms(identifiers: &[Ident]) -> Vec<proc_macro2::TokenStream> {
+    identifiers
         .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            quote!(#variant_ident(&'tree #enum_ident))
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_struct_constructor_arm(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    let constructor = ident.to_string();
-    quote!(NodeRef::#ident(..) => #constructor)
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_constructor_arms(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
-        .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            let constructor = variant.ident.to_string();
-            quote!(NodeRef::#variant_ident(..) => #constructor)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_struct_is_variant_arm(item: &ItemStruct) -> proc_macro2::TokenStream {
-    let ident = &item.ident;
-    quote!(NodeRef::#ident(..) => false)
-}
-
-#[requires(true)]
-#[ensures(ret.len() == item.variants.len())]
-fn node_ref_enum_is_variant_arms(item: &ItemEnum) -> Vec<proc_macro2::TokenStream> {
-    let enum_ident = &item.ident;
-    item.variants
-        .iter()
-        .map(|variant| {
-            let variant_ident = node_ref_variant_ident(enum_ident, &variant.ident);
-            quote!(NodeRef::#variant_ident(..) => true)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn node_ref_equality_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
-    node_ref_variant_idents(items)
-        .into_iter()
         .map(|ident| {
             quote! {
                 (NodeRef::#ident(left), NodeRef::#ident(right)) => ::core::ptr::eq(left, right)
@@ -2584,9 +2528,9 @@ fn node_ref_equality_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_hash_arms(items: &[Item]) -> Vec<proc_macro2::TokenStream> {
-    node_ref_variant_idents(items)
-        .into_iter()
+fn node_ref_hash_arms(identifiers: &[Ident]) -> Vec<proc_macro2::TokenStream> {
+    identifiers
+        .iter()
         .enumerate()
         .map(|(tag, ident)| {
             quote! {
@@ -2629,13 +2573,13 @@ fn node_ref_struct_from_impl(item: &ItemStruct) -> proc_macro2::TokenStream {
 #[ensures(true)]
 fn node_ref_enum_from_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
-    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
+    let uses_data_patterns = uses_data_wrapper(&item.attrs);
     let arms = item
         .variants
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
-            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident);
+            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
             let pattern = enum_variant_wildcard_pattern(
                 enum_ident,
                 variant_ident,
@@ -2700,50 +2644,35 @@ fn enum_variant_wildcard_pattern(
 
 #[requires(true)]
 #[ensures(true)]
-fn node_ref_variant_idents(items: &[Item]) -> Vec<Ident> {
-    items
-        .iter()
-        .flat_map(|item| match item {
-            Item::Struct(item) => vec![item.ident.clone()],
-            Item::Enum(item) => {
-                let enum_ident = &item.ident;
-                item.variants
-                    .iter()
-                    .map(|variant| node_ref_variant_ident(enum_ident, &variant.ident))
-                    .collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(!ret.to_string().is_empty())]
-fn node_ref_variant_ident(enum_ident: &Ident, variant_ident: &Ident) -> Ident {
-    format_ident!("{enum_ident}{variant_ident}")
+fn node_ref_variant_ident(enum_ident: &Ident, variant_ident: &Ident) -> syn::Result<Ident> {
+    let name = format!("{}{}", unraw(enum_ident), unraw(variant_ident));
+    ident_from_name(&name, variant_ident.span())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_ref_enum(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenStream {
-    let variants = atom_types.values().map(|ty| {
-        let ident = atom_variant_ident(ty);
-        quote!(#ident(&'tree #ty))
-    });
-    quote! {
+fn atom_ref_enum(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_macro2::TokenStream> {
+    let variants = atom_types
+        .values()
+        .map(|ty| {
+            let ident = atom_variant_ident(ty)?;
+            Ok(quote!(#ident(&'tree #ty)))
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote! {
         #[derive(Clone, Copy, Debug)]
         pub enum AtomRef<'tree> {
             #(#variants,)*
         }
-    }
+    })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenStream {
+fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> syn::Result<proc_macro2::TokenStream> {
     let impls = atom_types.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
+        let variant = atom_variant_ident(ty)?;
+        Ok(quote! {
             impl TreeNode for #ty {
                 fn visit_in_order<'tree, V>(&'tree self, visitor: &mut V)
                 where
@@ -2767,16 +2696,23 @@ fn atom_trait_impls(atom_types: &BTreeMap<String, Type>) -> proc_macro2::TokenSt
                     None
                 }
             }
-        }
-    });
-    quote!(#(#impls)*)
+        })
+    }).collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote!(#(#impls)*))
 }
 
 #[requires(true)]
-#[ensures(!ret.to_string().is_empty())]
-fn atom_variant_ident(ty: &Type) -> Ident {
+#[ensures(true)]
+fn atom_variant_ident(ty: &Type) -> syn::Result<Ident> {
+    let name = match ty {
+        Type::Path(path) if path.qself.is_none() => path.path.get_ident(),
+        _ => None,
+    };
+    let key = name
+        .map(|ident| unraw(ident).to_string())
+        .unwrap_or_else(|| token_key(quote!(#ty)));
     let mut text = String::new();
-    for ch in quote!(#ty).to_string().chars() {
+    for ch in key.chars() {
         if ch.is_ascii_alphanumeric() {
             text.push(ch);
         } else {
@@ -2789,7 +2725,8 @@ fn atom_variant_ident(ty: &Type) -> Ident {
     if text.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
         text.insert_str(0, "Atom");
     }
-    format_ident!("{text}")
+    ident_from_name(&text, proc_macro2::Span::call_site())
+        .map_err(|error| syn::Error::new(ty.span(), error))
 }
 
 #[requires(true)]
@@ -3382,7 +3319,7 @@ fn tree_walker_trait_methods(items: &[Item]) -> syn::Result<Vec<proc_macro2::Tok
             Item::Struct(item) => {
                 let ident = &item.ident;
                 let method = walk_method_ident_for_type(ident);
-                let function = walk_function_ident_for_type(ident);
+                let function = walk_function_ident_for_type(ident)?;
                 Ok(vec![quote! {
                     fn #method(&mut self, node: &'tree #ident) {
                         walk::#function(self, node);
@@ -3392,7 +3329,7 @@ fn tree_walker_trait_methods(items: &[Item]) -> syn::Result<Vec<proc_macro2::Tok
             Item::Enum(item) => {
                 let enum_ident = &item.ident;
                 let enum_method = walk_method_ident_for_type(enum_ident);
-                let enum_function = walk_function_ident_for_type(enum_ident);
+                let enum_function = walk_function_ident_for_type(enum_ident)?;
                 let mut methods = vec![quote! {
                     fn #enum_method(&mut self, node: &'tree #enum_ident) {
                         walk::#enum_function(self, node);
@@ -3622,7 +3559,7 @@ fn walk_wrapper_functions(
 #[ensures(true)]
 fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let ident = &item.ident;
-    let function = walk_function_ident_for_type(ident);
+    let function = walk_function_ident_for_type(ident)?;
     let walks = field_walks(&item.fields, |index, field| {
         field
             .ident
@@ -3647,8 +3584,8 @@ fn walk_struct_function(item: &ItemStruct) -> syn::Result<Vec<proc_macro2::Token
 #[ensures(true)]
 fn walk_enum_functions(item: &ItemEnum) -> syn::Result<Vec<proc_macro2::TokenStream>> {
     let enum_ident = &item.ident;
-    let enum_function = walk_function_ident_for_type(enum_ident);
-    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
+    let enum_function = walk_function_ident_for_type(enum_ident)?;
+    let uses_data_patterns = uses_data_wrapper(&item.attrs);
     let enum_arms = item
         .variants
         .iter()
@@ -3827,19 +3764,22 @@ fn tree_walkable_impls(
             )),
         })
         .collect::<syn::Result<Vec<_>>>()?;
-    let atom_impls = atom_types.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
-            impl<'tree> TreeWalkable<'tree> for #ty {
-                fn walk_with<W>(&'tree self, walker: &mut W)
-                where
-                    W: TreeWalker<'tree> + ?Sized,
-                {
-                    walker.walk_atom(AtomRef::#variant(self));
+    let atom_impls = atom_types
+        .values()
+        .map(|ty| {
+            let variant = atom_variant_ident(ty)?;
+            Ok(quote! {
+                impl<'tree> TreeWalkable<'tree> for #ty {
+                    fn walk_with<W>(&'tree self, walker: &mut W)
+                    where
+                        W: TreeWalker<'tree> + ?Sized,
+                    {
+                        walker.walk_atom(AtomRef::#variant(self));
+                    }
                 }
-            }
-        }
-    });
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
     let wrapper_impls = tree_walkable_wrapper_impls(include_recovered, include_with_free_modifiers);
     Ok(quote! {
         #(#node_impls)*
@@ -4057,21 +3997,20 @@ where
 #[requires(true)]
 #[ensures(true)]
 fn walk_method_ident_for_type(ident: &Ident) -> Ident {
-    let function = walk_function_ident_for_type(ident);
-    format_ident!("walk_{function}")
+    format_ident!("walk_{}", walk_base_name(ident), span = ident.span())
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn walk_function_ident_for_type(ident: &Ident) -> Ident {
-    format_ident!("{}", walk_base_name(ident))
+fn walk_function_ident_for_type(ident: &Ident) -> syn::Result<Ident> {
+    ident_from_name(&walk_base_name(ident), ident.span())
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn walk_method_ident_for_variant(enum_ident: &Ident, variant_ident: &Ident) -> Ident {
     let function = walk_function_ident_for_variant(enum_ident, variant_ident);
-    format_ident!("walk_{function}")
+    format_ident!("walk_{}", unraw(&function))
 }
 
 #[requires(true)]
@@ -4080,14 +4019,14 @@ fn walk_function_ident_for_variant(enum_ident: &Ident, variant_ident: &Ident) ->
     format_ident!(
         "{}_{}",
         walk_base_name(enum_ident),
-        camel_case_to_snake_case(&variant_ident.to_string())
+        camel_case_to_snake_case(&unraw(variant_ident).to_string())
     )
 }
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
 fn walk_base_name(ident: &Ident) -> String {
-    let text = ident.to_string();
+    let text = unraw(ident).to_string();
     let text = text.strip_suffix("Syntax").unwrap_or(&text);
     camel_case_to_snake_case(text)
 }
@@ -4221,13 +4160,13 @@ fn tree_node_struct_impl(item: &ItemStruct) -> syn::Result<proc_macro2::TokenStr
 #[ensures(true)]
 fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
-    let uses_data_patterns = enum_uses_data_patterns(&item.attrs);
+    let uses_data_patterns = uses_data_wrapper(&item.attrs);
     let arms = item
         .variants
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
-            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident);
+            let node_ref_variant = node_ref_variant_ident(enum_ident, variant_ident)?;
             match &variant.fields {
                 Fields::Named(fields) => {
                     let bindings = fields
@@ -4417,13 +4356,18 @@ fn tree_node_enum_impl(item: &ItemEnum) -> syn::Result<proc_macro2::TokenStream>
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_uses_data_patterns(attrs: &[Attribute]) -> bool {
+fn uses_data_wrapper(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
-        .filter(|attr| {
-            attr.path().is_ident("invariant") || attr.path().is_ident("expensive_invariant")
-        })
-        .any(|attr| !attr_is_true_contract_marker(attr))
+        .any(|attr| is_type_invariant(attr) && !attr_is_true_contract_marker(attr))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_type_invariant(attr: &Attribute) -> bool {
+    bityzba_attribute_name(attr.path()).is_some_and(|name| {
+        name == "invariant" || name == "expensive_invariant" || name == "test_invariant"
+    })
 }
 
 #[requires(true)]
@@ -4447,7 +4391,7 @@ where
         .filter_map(|(index, field)| match tree_child_flags(&field.attrs) {
             Ok(flags) if flags.skip => None,
             Ok(flags) => {
-                let name = field.ident.as_ref().map(Ident::to_string);
+                let name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
                 let name = match name {
                     Some(name) => quote!(Some(#name)),
                     None => quote!(None),
@@ -4487,7 +4431,7 @@ fn field_is_option(ty: &Type) -> bool {
             .path
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "Option")
+            .is_some_and(|segment| unraw(&segment.ident) == "Option")
 }
 
 #[requires(true)]
@@ -4547,7 +4491,7 @@ where
 #[requires(true)]
 #[ensures(true)]
 fn field_name_tokens(field: &syn::Field) -> proc_macro2::TokenStream {
-    let name = field.ident.as_ref().map(Ident::to_string);
+    let name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
     match name {
         Some(name) => quote!(Some(#name)),
         None => quote!(None),
@@ -4572,7 +4516,7 @@ fn tree_child_flags(attrs: &[Attribute]) -> syn::Result<TreeChildFlags> {
     let mut skip_attr = None::<&Attribute>;
     for attr in attrs
         .iter()
-        .filter(|attr| attr.path().is_ident("tree_child"))
+        .filter(|attr| path_is_ident(attr.path(), "tree_child"))
     {
         if attr
             .parse_args::<syn::LitBool>()
@@ -4583,7 +4527,7 @@ fn tree_child_flags(attrs: &[Attribute]) -> syn::Result<TreeChildFlags> {
             continue;
         }
         let ident = attr.parse_args::<Ident>()?;
-        if ident == "primary" {
+        if unraw(&ident) == "primary" {
             flags.primary = true;
             primary_attr = Some(attr);
         } else {

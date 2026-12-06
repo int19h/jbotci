@@ -8,7 +8,7 @@ use jbotci_source::SourceSpan;
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
-use crate::{Phonemes, Word, WordKey, WordKind, map_word_spans};
+use crate::{Phonemes, Word, WordKey, WordKind};
 
 /// The fixed maximum output from one source word after all dialect entries.
 #[invariant(*words == 10)]
@@ -352,11 +352,8 @@ impl CompiledDialectWord {
 
     #[requires(true)]
     #[ensures(matches!(ret.as_data(), data!(crate::WordLike::PlainWord(_))))]
-    pub(crate) fn to_word_like_with_span(&self, span: &SourceSpan) -> crate::WordLike {
-        crate::WordLike::bare(
-            map_word_spans(self.word.clone(), &|_| Ok(span.clone()))
-                .expect("replacement span is valid"),
-        )
+    pub(crate) fn to_word_like_replacing(&self, original: &Word) -> crate::WordLike {
+        crate::WordLike::bare(self.word.clone().with_source(original.source().expanded()))
     }
 }
 

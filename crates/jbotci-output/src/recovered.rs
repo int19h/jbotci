@@ -18,13 +18,11 @@ use crate::{
     JsonRenderOptions, OutputError, TreeRenderOptions, brackets, sexpr,
 };
 
-// Derive from the original fields before bityzba wraps the struct.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(error_index < diagnostic_count, "recovery error indices must resolve to a diagnostic")]
 #[invariant(!diagnostic_code.is_empty(), "recovery errors must identify their diagnostic")]
 #[invariant(!expected.is_empty(), "recovery errors must describe what was expected")]
 #[invariant(span.is_empty() == text.is_empty(), "zero-width recovery markers have no source text")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryRenderItem {
     pub(crate) error_index: usize,
     pub(crate) diagnostic_count: usize,
@@ -46,11 +44,9 @@ pub(crate) enum LeafEncoding {
     Debug,
 }
 
-// Derive from the original variant fields before bityzba wraps the enum.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::Valid { .. } => true)]
 #[invariant(::Error { item } => item.error_index < item.diagnostic_count)]
-#[derive(Debug)]
+#[derive(Debug, jbotci_tree::PrettyDebug)]
 enum RecoveredMorphologySequenceItem<'tree> {
     Valid {
         word: &'tree jbotci_morphology::WordLike,
@@ -186,6 +182,9 @@ pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
         ))
     })?;
     let (diagnostic_code, expected) = match error {
+        SyntaxError::InvalidPreparedTokenOrder(error) => {
+            return Err(OutputError::Recovery(error.to_string()));
+        }
         SyntaxError::NotImplemented => (
             "syntax.not-implemented".to_owned(),
             vec!["implemented syntax parser".to_owned()],
@@ -645,11 +644,13 @@ fn recovery_error_json_value(item: &RecoveryRenderItem) -> Value {
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
 #[ensures(ret.ends_with('\n'))]
 fn debug_output(value: &impl PrettyDebug, indent: Option<Indentation>) -> String {
-    let value = RawDebug(value);
     if indent == Some(Indentation::compact()) {
         format!("{value:?}\n")
     } else {
-        format!("{value:#?}\n")
+        let mut output = String::new();
+        RawDebug(value).write(&mut output).expect("write to string");
+        output.push('\n');
+        output
     }
 }
 
@@ -1187,10 +1188,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn debug_write_count(value: &(impl PrettyDebug + ?Sized)) -> DebugWriteCount {
-        use std::fmt::Write as _;
-
         let mut count = DebugWriteCount::default();
-        write!(count, "{:#?}", RawDebug(value)).expect("count writes");
+        RawDebug(value).write(&mut count).expect("count writes");
         count
     }
 
@@ -1592,6 +1591,10 @@ mod tests {
     #[ensures(!ret.0.is_empty() && ret.1.0 <= ret.1.1)]
     fn syntax_error_code_and_span(error: &SyntaxError) -> (&'static str, (usize, usize)) {
         match error {
+            SyntaxError::InvalidPreparedTokenOrder(error) => (
+                "syntax.invalid-prepared-token-order",
+                (error.byte_start, error.byte_start),
+            ),
             SyntaxError::NotImplemented => ("syntax.not-implemented", (0, 0)),
             SyntaxError::Interrupted => ("syntax.interrupted", (0, 0)),
             SyntaxError::Parse {
@@ -1718,6 +1721,115 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovered_description_renders_the_missing_tail_between_expansion_siblings() {
+        let replacement = jbotci_dialect::parse_dialect_definition("((ko'oi -> lo ku))")
+            .expect("valid replacement formula");
+        let mut description_expectations = Vec::new();
+        for (source, dialect, brackets, span) in [
+            (
+                "mi viska ko'oi",
+                replacement.clone(),
+                "(mi [viska {lo ‼‼ ku}])",
+                9..14,
+            ),
+            (
+                "mi viska lo ku",
+                jbotci_dialect::DialectDefinition::baseline(),
+                "(mi [viska {lo ‼‼ ku}])",
+                12..14,
+            ),
+            (
+                "mi viska ba'e ko'oi",
+                replacement,
+                "(mi [viska {(ba'e lo) ‼‼ ku}])",
+                14..19,
+            ),
+        ] {
+            let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+            let morphology = jbotci_morphology::MorphologyOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let words = jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id(
+                source,
+                &morphology,
+                None,
+            )
+            .expect("valid morphology");
+            let options = ParseOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words, source, &options,
+            )
+            .expect("recovered description");
+            let render_options = BracketRenderOptions {
+                phonemes: crate::PhonemeRenderOptions {
+                    mark_stress: crate::StressMark::None,
+                    mark_glides: crate::GlideMark::None,
+                },
+                ..BracketRenderOptions::default()
+            };
+
+            assert_eq!(
+                pretty_recovered_syntax_brackets_with_options(&recovered, source, render_options)
+                    .unwrap(),
+                brackets,
+            );
+            let [error] = recovered.errors.as_slice() else {
+                panic!("expected one description diagnostic for {source}");
+            };
+            let SyntaxError::Parse {
+                expected,
+                expectations,
+                ..
+            } = error
+            else {
+                panic!("expected a syntax error for {source}");
+            };
+            assert!(
+                expectations
+                    .iter()
+                    .flat_map(|item| &item.tokens)
+                    .all(|token| {
+                        !matches!(
+                            token.as_data(),
+                            data!(jbotci_syntax::SyntaxExpectedToken::EndOfInput)
+                        )
+                    })
+            );
+            description_expectations.push((expected.clone(), expectations.clone()));
+
+            let diagnostic = error.to_diagnostic(None, source);
+            assert_eq!(diagnostic.code, "syntax.unexpected-cmavo");
+            let primary = &diagnostic
+                .labels
+                .iter()
+                .find(|label| label.primary)
+                .expect("primary description diagnostic")
+                .span;
+            assert_eq!(primary.byte_start..primary.byte_end, span);
+
+            let json = recovered_syntax_json(source, &recovered);
+            let mut errors = Vec::new();
+            collect_error_objects(&json, &mut errors);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["span"],
+                serde_json::json!([span.start, span.start])
+            );
+            assert_eq!(errors[0]["text"], "");
+            assert_eq!(errors[0]["error_index"], 0);
+        }
+        assert!(
+            description_expectations
+                .windows(2)
+                .all(|pair| pair[0] == pair[1])
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_eof_error_keeps_prefix_and_zero_width_markers() {
         let source = "mi viska lo";
         let recovered = parse_recovered_syntax(source);
@@ -1785,6 +1897,192 @@ mod tests {
         );
         assert!(errors.iter().all(|error| error["text"] == ""));
         assert!(errors.iter().all(|error| error["error_index"] == 0));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_empty_quote_body_precedes_terminator_and_error() {
+        let source = "to toi toi";
+        let recovered = parse_recovered_syntax(source);
+        assert_eq!(recovered.errors.len(), 1);
+
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let text = tree.find("text: Text {}").expect("empty quote body");
+        let toi = tree.find("Cmavo @[3‥6)").expect("terminator");
+        let error = tree.find("Error @[7‥10)").expect("extra toi");
+        assert!(text < toi && toi < error, "{tree}");
+
+        let json = compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            JsonRenderOptions::default(),
+        )
+        .expect("JSON");
+        let text = json.find("\"text\":").expect("empty quote body");
+        let toi = json.find("\"toi\":").expect("terminator");
+        assert!(text < toi, "{json}");
+
+        let json: Value = serde_json::from_str(&json).expect("JSON value");
+        let quote = &json[0]["ParentheticalText"];
+        assert_eq!(quote["text"]["Text"], serde_json::json!({}));
+        assert_eq!(quote["toi"][1]["Error"]["span"], serde_json::json!([7, 10]));
+    }
+
+    #[requires(!source.is_empty() && !expected.is_empty())]
+    #[ensures(true)]
+    fn assert_elided_recovered_order(source: &str, expected: &[&str], json_keys: &[&str]) {
+        let recovered = parse_recovered_syntax(source);
+        assert!(!recovered.errors.is_empty(), "{source}");
+        let tree = pretty_recovered_syntax_tree_with_options(
+            &recovered,
+            source,
+            TreeRenderOptions {
+                show_elided: true,
+                show_spans: true,
+                ..TreeRenderOptions::default()
+            },
+        )
+        .expect("tree");
+        let mut remaining = tree.as_str();
+        for fragment in expected {
+            remaining = remaining
+                .split_once(fragment)
+                .unwrap_or_else(|| panic!("missing ordered fragment {fragment:?} in {tree}"))
+                .1;
+        }
+
+        let json = compact_recovered_syntax_json_string_with_options(
+            &recovered,
+            source,
+            JsonRenderOptions {
+                show_elided: true,
+                ..JsonRenderOptions::default()
+            },
+        )
+        .expect("JSON");
+        let mut remaining = json.as_str();
+        for key in json_keys {
+            remaining = remaining
+                .split_once(key)
+                .unwrap_or_else(|| panic!("missing ordered JSON fragment {key:?} in {json}"))
+                .1;
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_boi_keeps_its_place_before_free_modifiers() {
+        assert_elided_recovered_order(
+            "li pa sei broda se'u boi lo'o",
+            &[
+                "PaRunQuantifier @[3‥20)",
+                "number: NumberWords",
+                "boi: Cmavo @[5‥5)",
+                "free_modifiers:",
+                "Error @[21‥24)",
+            ],
+            &[r#""PaRunQuantifier""#, r#""boi":"#, r#""free_modifiers":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_lihu_follows_the_missing_quote_body() {
+        assert_elided_recovered_order(
+            "lu toi li'u toi",
+            &["text: Error @[3‥3)", "lihu: Cmavo @[15‥15)"],
+            &[r#""TextQuote""#, r#""text": {"Error""#, r#""lihu":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_kuhe_follows_the_missing_operands() {
+        assert_elided_recovered_order(
+            "lu do toi li.u toi",
+            &["operands: [", "Error @[15‥15)", "kuhe: Cmavo @[18‥18)"],
+            &[r#""ForethoughtCallMekso""#, r#""operands":"#, r#""kuhe":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_beho_follows_the_missing_link() {
+        assert_elided_recovered_order(
+            "to be a stickler",
+            &["first_link: Error @[6‥6)", "beho: Cmavo @[6‥6)"],
+            &[r#""Linkargs""#, r#""first_link":"#, r#""beho":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_ku_follows_the_value_and_its_trailing_error() {
+        assert_elided_recovered_order(
+            "reverse it",
+            &["Gismu @[2‥7)", "Error @[8‥10)", "ku: Cmavo @[10‥10)"],
+            &[r#""DescriptorWithoutGadriSumti""#, r#""Error""#, r#""ku":"#],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn nested_quotes_advance_elision_after_the_outer_body_error() {
+        assert_elided_recovered_order(
+            "lu lu mi klama li'u toi",
+            &[
+                "TextQuote @[0‥23)",
+                "TextQuote @[3‥19)",
+                "lihu: Cmavo @[15‥19)",
+                "bridi_tail: Error @[20‥23)",
+                "lihu: Cmavo @[23‥23)",
+            ],
+            &[
+                r#""TextQuote""#,
+                r#""TextQuote""#,
+                r#""lihu":"#,
+                r#""bridi_tail": {"Error""#,
+                r#""lihu":"#,
+            ],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn earlier_recovery_item_does_not_move_a_nested_elided_word_past_its_quote() {
+        assert_elided_recovered_order(
+            "mi klama .e to broda toi nai .i do cadzu",
+            &[
+                "ExpSentenceTrailer",
+                "Error @[25‥28)",
+                "ParentheticalText @[12‥24)",
+                "vau: Cmavo @[20‥20)",
+                "toi: Cmavo @[21‥24)",
+            ],
+            &[
+                r#""ExpSentenceTrailer""#,
+                r#""Error""#,
+                r#""ParentheticalText""#,
+                r#""vau":"#,
+                r#""toi":"#,
+            ],
+        );
     }
 
     #[test]
@@ -3135,13 +3433,17 @@ pub fn raw_with_limit(
     indent: Option<Indentation>,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let value = RawDebug(value);
-    let rendered = if indent == Some(Indentation::compact()) {
+    use std::io::Write as _;
+
+    let result = if indent == Some(Indentation::compact()) {
         crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
     } else {
-        crate::budget::bounded_format(format_args!("{value:#?}\n"), limit)
+        crate::budget::bounded_format_with(limit, |output| {
+            RawDebug(value).write_io(output)?;
+            output.write_all(b"\n")
+        })
     };
-    rendered.map_err(|error| OutputError::from_render_io(error, limit))
+    result.map_err(|error| OutputError::from_render_io(error, limit))
 }
 
 #[cfg(test)]

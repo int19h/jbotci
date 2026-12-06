@@ -12,13 +12,14 @@ pub(crate) mod requires;
 pub(crate) mod traits;
 pub(crate) mod type_invariant;
 
+use bityzba_contract_syntax::bityzba_attribute_name;
 pub(crate) use data::{data, new_value, try_new_value};
 pub(crate) use ensures::ensures;
 pub(crate) use invariant::invariant;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 pub(crate) use requires::requires;
-use syn::{Expr, ItemFn};
+use syn::{Attribute, Expr, ItemFn};
 pub(crate) use traits::{contract_trait_item_impl, contract_trait_item_trait};
 pub(crate) use type_invariant::{invariant_enum, invariant_struct};
 
@@ -75,9 +76,10 @@ impl ContractType {
         }
     }
 
-    /// Determine the type and mode of an identifier.
-    pub(crate) fn contract_type_and_mode(ident: &str) -> Option<(ContractType, ContractMode)> {
-        match ident {
+    /// Determine the type and mode of a contract attribute.
+    pub(crate) fn from_attribute(attr: &Attribute) -> Option<(ContractType, ContractMode)> {
+        let name = bityzba_attribute_name(attr.path())?;
+        match name.to_string().as_str() {
             "requires" => Some((ContractType::Requires, ContractMode::Always)),
             "ensures" => Some((ContractType::Ensures, ContractMode::Always)),
             "invariant" => Some((ContractType::Invariant, ContractMode::Always)),
@@ -149,10 +151,9 @@ impl FuncWithContracts {
         let contract_attrs = func
             .attrs
             .iter()
-            .filter_map(|a| {
-                let name = a.path().segments.last().unwrap().ident.to_string();
-                let (ty, mode) = ContractType::contract_type_and_mode(&name)?;
-                Some((ty, mode, a))
+            .filter_map(|attr| {
+                let (ty, mode) = ContractType::from_attribute(attr)?;
+                Some((ty, mode, attr))
             })
             .map(|(ty, mode, attr)| {
                 // the tts on attributes contains the out parenthesis, so some
@@ -181,12 +182,7 @@ impl FuncWithContracts {
 
             let other_attrs = attrs
                 .into_iter()
-                .filter(|attr| {
-                    ContractType::contract_type_and_mode(
-                        &attr.path().segments.last().unwrap().ident.to_string(),
-                    )
-                    .is_none()
-                })
+                .filter(|attr| ContractType::from_attribute(attr).is_none())
                 .collect();
 
             func.attrs = other_attrs;

@@ -203,7 +203,8 @@ pub(super) fn build_decoration_fragments(
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
             pretty_recovered_syntax_bracket_source_fragments_with_options(parse, source, options)
         }
-        data!(SyntaxRecoveryParse::Interrupted) => {
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. })
+        | data!(SyntaxRecoveryParse::Interrupted) => {
             return Vec::new();
         }
     }
@@ -259,7 +260,11 @@ fn append_skipped_text_unit_fragments(
     source: &str,
     options: BracketRenderOptions,
 ) {
-    for unit in partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Statement) {
+    let Ok(units) = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Statement)
+    else {
+        return;
+    };
+    for unit in units {
         append_text_unit_fragments(
             fragments,
             &tokens[unit.token_start..unit.token_end],
@@ -293,7 +298,8 @@ fn append_text_unit_fragments(
         data!(SyntaxRecoveryParse::Recovered { parse }) => {
             pretty_recovered_syntax_bracket_source_fragments_with_options(parse, source, options)
         }
-        data!(SyntaxRecoveryParse::Interrupted) => return,
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. })
+        | data!(SyntaxRecoveryParse::Interrupted) => return,
     }
     .expect("reparsed decoration fragments must match their original source");
     for fragment in collect_decoration_fragments(source_fragments) {
@@ -553,6 +559,8 @@ mod tests {
                     data!(SyntaxRecoveryParse::Valid { .. }) => "valid",
                     data!(SyntaxRecoveryParse::Recovered { .. }) => "recovered",
                     data!(SyntaxRecoveryParse::Interrupted) => "interrupted",
+                    data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. }) =>
+                        "invalid token order",
                 },
             )
             .expect("string writes cannot fail");

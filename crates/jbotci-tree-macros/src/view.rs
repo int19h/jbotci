@@ -30,7 +30,7 @@ fn source_type(
                 }
             }
             if path.qself.is_none() && path.path.segments.len() == 1 {
-                let name = path.path.segments[0].ident.to_string();
+                let name = unraw(&path.path.segments[0].ident).to_string();
                 if nodes.contains(&name)
                     || aliases.contains_key(&name)
                     || name == "WithFreeModifiers"
@@ -71,7 +71,7 @@ fn field_view(
 ) -> syn::Result<FieldView> {
     if let Type::Path(path) = ty {
         let segment = path.path.segments.last().unwrap();
-        let name = segment.ident.to_string();
+        let name = unraw(&segment.ident).to_string();
         if path.path.segments.len() == 1 {
             if let Some(alias) = aliases.get(&name) {
                 return field_view(alias, strict, recovered, nodes, aliases, projectors);
@@ -142,7 +142,7 @@ fn field_view(
                     nodes,
                     aliases,
                 );
-                let key = quote!(#inner).to_string();
+                let key = token_key(quote!(#inner));
                 let index = projectors
                     .iter()
                     .position(|(existing, _)| existing == &key)
@@ -310,10 +310,10 @@ pub(super) fn expand(
             Item::Type(_) => continue,
             _ => unreachable!(),
         };
-        let reference = format_ident!("{}Ref", ident);
-        let view = format_ident!("{}View", ident);
+        let reference = format_ident!("{}Ref", unraw(ident));
+        let view = format_ident!("{}View", unraw(ident));
         let method = walk_method_ident_for_type(ident);
-        let function = walk_function_ident_for_type(ident);
+        let function = walk_function_ident_for_type(ident)?;
         let mut view_cases = Vec::new();
         let mut view_invariants = Vec::new();
         let mut strict_cases = Vec::new();
@@ -349,7 +349,7 @@ pub(super) fn expand(
                     let getter = field
                         .ident
                         .as_ref()
-                        .map(|name| format_ident!("field_{name}"))
+                        .map(|name| format_ident!("field_{}", unraw(name)))
                         .unwrap_or_else(|| format_ident!("field_{index}"));
                     let selected = fields
                         .iter()
@@ -542,8 +542,8 @@ pub(super) fn expand(
         });
     }
     let atom_impls = atoms.values().map(|ty| {
-        let variant = atom_variant_ident(ty);
-        quote! {
+        let variant = atom_variant_ident(ty)?;
+        Ok(quote! {
             #[bityzba::contract_trait]
             impl<'tree> Inspect for &'tree #ty {
                 type View = Self;
@@ -556,8 +556,8 @@ pub(super) fn expand(
                 #[bityzba::ensures(true)]
                 fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) { walker.walk_atom(super::AtomRef::#variant(self)); }
             }
-        }
-    });
+        })
+    }).collect::<syn::Result<Vec<_>>>()?;
     let projectors = projectors.iter().map(|(_, definition)| definition);
     Ok(quote! {
         /// Shallow read-only projections shared by strict and recovered nodes.
@@ -674,6 +674,7 @@ mod tests {
     // and reports `ensures` as unused on this module.
     #[allow(unused_imports)]
     use bityzba::{ensures, requires};
+    use bityzba_contract_syntax::{bityzba_attribute_name, unraw};
     use quote::quote;
     use syn::{Attribute, Item, parse_quote};
 
@@ -704,7 +705,7 @@ mod tests {
         let mut saw_enum = false;
         let mut saw_reference = false;
         visit_generated_items(&parsed.items, &mut |item| match item {
-            Item::Struct(item) if item.ident.to_string().ends_with("View") => {
+            Item::Struct(item) if unraw(&item.ident).to_string().ends_with("View") => {
                 let (whole_true, variant_arm) = invariant_shape(&item.attrs);
                 assert!(
                     whole_true && !variant_arm,
@@ -713,7 +714,7 @@ mod tests {
                 );
                 saw_struct = true;
             }
-            Item::Enum(item) if item.ident.to_string().ends_with("View") => {
+            Item::Enum(item) if unraw(&item.ident).to_string().ends_with("View") => {
                 let (whole_true, variant_arm) = invariant_shape(&item.attrs);
                 assert!(
                     !whole_true && variant_arm,
@@ -722,7 +723,7 @@ mod tests {
                 );
                 saw_enum = true;
             }
-            Item::Enum(item) if item.ident.to_string().ends_with("Ref") => {
+            Item::Enum(item) if unraw(&item.ident).to_string().ends_with("Ref") => {
                 let (whole_true, variant_arm) = invariant_shape(&item.attrs);
                 assert!(
                     !whole_true && variant_arm,
@@ -758,10 +759,10 @@ mod tests {
         let mut whole_true = false;
         let mut variant_arm = false;
         for attr in attrs {
-            let Some(name) = attr.path().segments.last() else {
+            let Some(name) = bityzba_attribute_name(attr.path()) else {
                 continue;
             };
-            if name.ident != "invariant" && name.ident != "expensive_invariant" {
+            if name != "invariant" && name != "expensive_invariant" {
                 continue;
             }
             let syn::Meta::List(list) = &attr.meta else {

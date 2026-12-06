@@ -114,6 +114,7 @@ pub use surface::{
     word_needs_leading_pause_in_context,
 };
 pub use syntax_eq::{word_like_syntax_eq, word_syntax_eq};
+use tree::WordSource;
 pub use tree::{
     AtomRef, LujvoPart, NodeRef, ReplacementQuoteRun, ReplacementQuoteRunData,
     ReplacementQuoteWord, ReplacementQuoteWordData, TreeNode, Verbatim, VerbatimData, Word,
@@ -545,7 +546,10 @@ impl ValsiUnit {
         let data!(Word::Cmavo { phonemes, span }) = word.into_data() else {
             unreachable!("raw hesitation uses the cmavo representation");
         };
-        new!(ValsiUnit::Hesitation { phonemes, span })
+        new!(ValsiUnit::Hesitation {
+            phonemes,
+            span: span.into_span_arc(),
+        })
     }
 
     #[requires(true)]
@@ -806,11 +810,20 @@ impl Default for PhonemeRenderOptions {
     }
 }
 
-// Derive from the original fields before bityzba wraps the struct.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(text.chars().all(is_valid_phoneme), "phonemes must use canonical Lojban phoneme characters")]
 #[invariant(text.chars().any(|value| value != ','), "phoneme text must contain a character other than a comma")]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    jbotci_tree::PrettyDebug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 #[serde(transparent)]
 pub struct Phonemes {
     text: String,
@@ -968,23 +981,23 @@ impl Word {
         match kind {
             WordKind::Cmavo => new!(Word::Cmavo {
                 phonemes: phonemes,
-                span: Arc::new(span),
+                span: WordSource::original(span),
             }),
             WordKind::Gismu => new!(Word::Gismu {
                 phonemes: phonemes,
-                span: Arc::new(span),
+                span: WordSource::original(span),
             }),
             WordKind::Lujvo => new!(Word::Lujvo {
                 parts: Vec1::new(LujvoPart::rafsi(phonemes)),
-                span: Arc::new(span),
+                span: WordSource::original(span),
             }),
             WordKind::Fuhivla => new!(Word::Fuhivla {
                 phonemes: phonemes,
-                span: Arc::new(span),
+                span: WordSource::original(span),
             }),
             WordKind::Cmevla => new!(Word::Cmevla {
                 phonemes: phonemes,
-                span: Arc::new(span),
+                span: WordSource::original(span),
             }),
         }
     }
@@ -994,7 +1007,7 @@ impl Word {
     pub fn lujvo(parts: Vec1<LujvoPart>, span: SourceSpan) -> Self {
         new!(Word::Lujvo {
             parts: parts,
-            span: Arc::new(span),
+            span: WordSource::original(span),
         })
     }
 
@@ -1062,12 +1075,37 @@ impl Word {
     #[requires(true)]
     #[ensures(ret.char_start <= ret.char_end)]
     pub fn span(&self) -> &SourceSpan {
+        self.source().span()
+    }
+
+    /// The source word that a dialect expansion replaced.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn dialect_origin(&self) -> Option<&SourceSpan> {
+        self.source().dialect_origin()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.span().char_len() > 0)]
+    fn source(&self) -> &WordSource {
         match self.as_data() {
             data!(Word::Cmavo { span, .. })
             | data!(Word::Gismu { span, .. })
             | data!(Word::Lujvo { span, .. })
             | data!(Word::Fuhivla { span, .. })
-            | data!(Word::Cmevla { span, .. }) => span.as_ref(),
+            | data!(Word::Cmevla { span, .. }) => span,
+        }
+    }
+
+    #[requires(span.span().char_len() > 0)]
+    #[ensures(ret.kind() == old(self.kind()))]
+    fn with_source(self, span: WordSource) -> Self {
+        match self.into_data() {
+            data!(Word::Cmavo { phonemes, .. }) => new!(Word::Cmavo { phonemes, span }),
+            data!(Word::Gismu { phonemes, .. }) => new!(Word::Gismu { phonemes, span }),
+            data!(Word::Lujvo { parts, .. }) => new!(Word::Lujvo { parts, span }),
+            data!(Word::Fuhivla { phonemes, .. }) => new!(Word::Fuhivla { phonemes, span }),
+            data!(Word::Cmevla { phonemes, .. }) => new!(Word::Cmevla { phonemes, span }),
         }
     }
 
@@ -1453,15 +1491,25 @@ impl WordLike {
     #[requires(true)]
     #[ensures(true)]
     pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a SourceSpan>) {
+        self.visit_source_attributions(&mut |span, _| out.push(span));
+    }
+
+    /// Visit attributed spans in source order, with their dialect origins.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn visit_source_attributions<'a>(
+        &'a self,
+        visitor: &mut impl FnMut(&'a SourceSpan, Option<&'a SourceSpan>),
+    ) {
         match self.as_data() {
-            data!(WordLike::PlainWord(word)) => out.push(word.span()),
+            data!(WordLike::PlainWord(word)) => visitor(word.span(), word.dialect_origin()),
             data!(WordLike::QuotedWord { zo, word }) => {
-                out.push(zo.span());
-                out.push(word.span());
+                visitor(zo.span(), zo.dialect_origin());
+                visitor(word.span(), word.dialect_origin());
             }
             data!(WordLike::SelmahoQuotedWord { mahoi, word }) => {
-                out.push(mahoi.span());
-                out.push(word.span());
+                visitor(mahoi.span(), mahoi.dialect_origin());
+                visitor(word.span(), word.dialect_origin());
             }
             data!(WordLike::DelimitedNonLojbanQuote {
                 zoi,
@@ -1469,46 +1517,46 @@ impl WordLike {
                 quoted_text,
                 closing_delimiter,
             }) => {
-                out.push(zoi.span());
-                out.push(opening_delimiter.span());
-                out.push(quoted_text.span.as_ref());
-                out.push(closing_delimiter.span());
+                visitor(zoi.span(), zoi.dialect_origin());
+                visitor(opening_delimiter.span(), opening_delimiter.dialect_origin());
+                visitor(quoted_text.span.as_ref(), None);
+                visitor(closing_delimiter.span(), closing_delimiter.dialect_origin());
             }
             data!(WordLike::QuotedWords {
                 lohu,
                 quoted_words,
                 lehu,
             }) => {
-                out.push(lohu.span());
+                visitor(lohu.span(), lohu.dialect_origin());
                 for word in quoted_words {
-                    out.push(word.span());
+                    visitor(word.span(), word.dialect_origin());
                 }
-                out.push(lehu.span());
+                visitor(lehu.span(), lehu.dialect_origin());
             }
             data!(WordLike::DelimitedWordQuote {
                 marker,
                 quoted_text,
             }) => {
-                out.push(marker.span());
-                out.push(quoted_text.span.as_ref());
+                visitor(marker.span(), marker.dialect_origin());
+                visitor(quoted_text.span.as_ref(), None);
             }
             data!(WordLike::ReplacementQuote { runs, lehai }) => {
                 for run in runs {
-                    out.push(run.marker.span());
+                    visitor(run.marker.span(), run.marker.dialect_origin());
                     for word in &run.words {
-                        word.word.source_spans_into(out);
+                        word.word.visit_source_attributions(visitor);
                     }
                 }
-                out.push(lehai.span());
+                visitor(lehai.span(), lehai.dialect_origin());
             }
             data!(WordLike::LerfuWord { base, bu }) => {
-                base.source_spans_into(out);
-                out.push(bu.span());
+                base.visit_source_attributions(visitor);
+                visitor(bu.span(), bu.dialect_origin());
             }
             data!(WordLike::ZeiCompound { left, zei, right }) => {
-                left.source_spans_into(out);
-                out.push(zei.span());
-                out.push(right.span());
+                left.visit_source_attributions(visitor);
+                visitor(zei.span(), zei.dialect_origin());
+                visitor(right.span(), right.dialect_origin());
             }
         }
     }
@@ -1705,28 +1753,9 @@ pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
-    Ok(match word.into_data() {
-        data!(Word::Cmavo { phonemes, span }) => new!(Word::Cmavo {
-            phonemes: phonemes,
-            span: Arc::new(map_span((*span).clone())?),
-        }),
-        data!(Word::Gismu { phonemes, span }) => new!(Word::Gismu {
-            phonemes: phonemes,
-            span: Arc::new(map_span((*span).clone())?),
-        }),
-        data!(Word::Lujvo { parts, span }) => new!(Word::Lujvo {
-            parts: parts,
-            span: Arc::new(map_span((*span).clone())?),
-        }),
-        data!(Word::Fuhivla { phonemes, span }) => new!(Word::Fuhivla {
-            phonemes: phonemes,
-            span: Arc::new(map_span((*span).clone())?),
-        }),
-        data!(Word::Cmevla { phonemes, span }) => new!(Word::Cmevla {
-            phonemes: phonemes,
-            span: Arc::new(map_span((*span).clone())?),
-        }),
-    })
+    let span = map_span(word.span().clone())?;
+    let source = word.source().clone().with_span(span);
+    Ok(word.with_source(source))
 }
 
 #[requires(true)]
@@ -3025,7 +3054,9 @@ pub fn pronunciation_syllables(phonemes: &Phonemes) -> Result<Vec<String>, Strin
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(words_have_ordered_source_attribution(&words))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 fn apply_compiled_dialect_entries(
     words: Vec<WordLike>,
     dialect: &CompiledDialectDefinition,
@@ -3040,6 +3071,66 @@ fn apply_compiled_dialect_entries(
         application.append_word(word, &mut expanded)?;
     }
     Ok(expanded)
+}
+
+/// Source spans must be disjoint and ordered. Words from the same dialect
+/// expansion can repeat the exact same span.
+#[invariant(conflict.is_none_or(|(previous_end, start)| previous.is_some() && start < previous_end))]
+#[derive(Debug)]
+pub struct SourceAttributionOrder<'a> {
+    previous: Option<(&'a SourceSpan, Option<&'a SourceSpan>)>,
+    conflict: Option<(usize, usize)>,
+}
+
+impl<'a> SourceAttributionOrder<'a> {
+    #[requires(true)]
+    #[ensures(ret.previous.is_none() && ret.conflict().is_none())]
+    pub fn new() -> Self {
+        new!(SourceAttributionOrder {
+            previous: None,
+            conflict: None,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.conflict()).is_some() -> self.conflict() == old(self.conflict()))]
+    pub fn observe(&mut self, span: &'a SourceSpan, origin: Option<&'a SourceSpan>) {
+        if self.conflict.is_some() {
+            return;
+        }
+        let conflict = self.previous.and_then(|(previous_span, previous_origin)| {
+            (previous_span.byte_end > span.byte_start
+                && !(span == previous_span && origin.is_some() && origin == previous_origin))
+                .then_some((previous_span.byte_end, span.byte_start))
+        });
+        *self = new!(SourceAttributionOrder {
+            previous: Some((span, origin)),
+            conflict,
+        });
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn observe_word(&mut self, word: &'a WordLike) {
+        word.visit_source_attributions(&mut |span, origin| self.observe(span, origin));
+    }
+
+    /// The preceding span's end and the conflicting span's start.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|(previous_end, start)| start < previous_end))]
+    pub fn conflict(&self) -> Option<(usize, usize)> {
+        self.conflict
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn words_have_ordered_source_attribution(words: &[WordLike]) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    for word in words {
+        order.observe_word(word);
+    }
+    order.conflict().is_none()
 }
 
 // Errors own a shared formula so that recovery does not copy it for each word.
@@ -3102,7 +3193,7 @@ impl<'a> DialectApplication<'a> {
             Some(words) => output.extend(
                 words
                     .into_iter()
-                    .map(|replacement| replacement.to_word_like_with_span(word.span())),
+                    .map(|replacement| replacement.to_word_like_replacing(word)),
             ),
         }
         Ok(())

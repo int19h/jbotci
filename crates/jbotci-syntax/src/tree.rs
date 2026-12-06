@@ -12,26 +12,23 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
-use jbotci_morphology::{Cmavo, Selmaho, Word, WordLike};
+use jbotci_morphology::{Cmavo, Selmaho, SourceAttributionOrder, Word, WordLike};
+use jbotci_source::SourceSpan;
 use jbotci_tree::FieldRef;
-use jbotci_tree::pretty_debug::{NamedField, PrettyDebug, PrettyDebugWriter};
+use jbotci_tree::pretty_debug::{PrettyDebug, PrettyDebugWriter};
 use serde::ser::{SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
-// Derive from the original variant fields before bityzba wraps the enum.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::MissingRequiredField => span.is_empty() && !expected.is_empty())]
 #[expensive_invariant(::SkippedTokens => syntax_recovery_tokens_have_ordered_source_attribution(tokens))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SyntaxRecoveryItem {
     /// Tokens skipped while recovering, in parser-stream order.
     ///
-    /// Adjacent tokens may attribute their plain core words to exactly the
-    /// same source span because a dialect expansion maps every replacement
-    /// back to its one source word. BAhE and indicator spans remain distinct
-    /// attribution around that shared core. No other overlap is admitted.
+    /// Words from the same dialect expansion can share one source span.
+    /// This includes core words and modifiers.
     SkippedTokens {
         error_index: usize,
         tokens: Vec1<Token>,
@@ -107,98 +104,49 @@ fn syntax_recovery_tokens_have_ordered_source_attribution(tokens: &Vec1<Token>) 
     order.is_ordered()
 }
 
-/// Incremental checker for parser-stream source attribution.
-///
-/// Spans within one token must never overlap. Across token boundaries, the
-/// only admitted overlap is the exact [`SourceSpan`] of both tokens' plain
-/// core words, which is how dialect expansion siblings retain attribution to
-/// their shared source word. Modifier spans may surround that shared core but
-/// may not overlap anything in the adjacent token.
-#[invariant(*ordered || previous_token.is_some(), "only a non-empty stream can become invalid")]
-#[expensive_invariant(!*ordered || previous_token.as_ref().is_none_or(|token| {
-    token
-        .source_spans()
-        .windows(2)
-        .all(|pair| pair[0].byte_end <= pair[1].byte_start)
-}))]
+/// Visit syntax tokens with the same attribution rule as morphology words.
+#[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct TokenSourceAttributionOrder<'tokens> {
-    previous_token: Option<&'tokens Token>,
-    ordered: bool,
-}
+pub(crate) struct TokenSourceAttributionOrder<'tokens>(SourceAttributionOrder<'tokens>);
 
 impl<'tokens> TokenSourceAttributionOrder<'tokens> {
     #[requires(true)]
-    #[ensures(ret.previous_token.is_none() && ret.ordered)]
+    #[ensures(ret.is_ordered())]
     pub(crate) fn new() -> Self {
-        new!(TokenSourceAttributionOrder {
-            previous_token: None,
-            ordered: true,
-        })
+        Self(SourceAttributionOrder::new())
     }
 
     #[requires(true)]
     #[ensures(true)]
     pub(crate) fn observe_token(&mut self, token: &'tokens Token) {
-        if !self.ordered {
-            return;
-        }
-        let previous_token = self.previous_token;
-
-        let spans = token.source_spans();
-        if spans
-            .windows(2)
-            .any(|pair| pair[1].byte_start < pair[0].byte_end)
-        {
-            *self = new!(TokenSourceAttributionOrder {
-                previous_token: Some(token),
-                ordered: false,
-            });
-            return;
-        }
-
-        if let Some(previous_token) = previous_token {
-            let previous_core_span = previous_token.core_word().bare_word().map(Word::span);
-            let current_core_span = token.core_word().bare_word().map(Word::span);
-            let shared_core_span = previous_core_span
-                .filter(|previous_core_span| current_core_span == Some(*previous_core_span));
-
-            for previous_span in previous_token.source_spans() {
-                for current_span in &spans {
-                    if current_span.byte_start < previous_span.byte_end
-                        && shared_core_span.is_none_or(|shared_core_span| {
-                            previous_span != shared_core_span || *current_span != shared_core_span
-                        })
-                    {
-                        *self = new!(TokenSourceAttributionOrder {
-                            previous_token: Some(token),
-                            ordered: false,
-                        });
-                        return;
-                    }
-                }
-            }
-        }
-
-        *self = new!(TokenSourceAttributionOrder {
-            previous_token: Some(token),
-            ordered: true,
-        });
+        token
+            .as_indicators()
+            .visit_source_attributions(&mut |span, origin| self.0.observe(span, origin));
     }
 
     #[requires(true)]
-    #[ensures(ret == self.ordered)]
+    #[ensures(ret == self.conflict().is_none())]
     pub(crate) fn is_ordered(&self) -> bool {
-        self.ordered
+        self.conflict().is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|(previous_end, start)| start < previous_end))]
+    pub(crate) fn conflict(&self) -> Option<(usize, usize)> {
+        self.0.conflict()
     }
 }
 
 #[cfg(test)]
 mod source_attribution_tests {
-    use jbotci_morphology::{Phonemes, WordKind};
+    use jbotci_morphology::{
+        MorphologyOptions, Phonemes, WordKind,
+        segment_words_with_modifiers_with_options_and_source_id,
+    };
     use jbotci_source::{SourceId, SourceSpan};
 
     use super::*;
+    use crate::{ContinuationError, ParseOptions, PreparedTokenOrderError, SyntaxError};
 
     #[requires(!phonemes.is_empty())]
     #[requires(byte_start < byte_end)]
@@ -235,6 +183,83 @@ mod source_attribution_tests {
         )))
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn expanded_tokens(input: &str, formula: &str) -> Vec<Token> {
+        let dialect = jbotci_dialect::parse_dialect_definition(formula).unwrap();
+        let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+        let options = MorphologyOptions::default()
+            .with_dialect_definition(&dialect)
+            .with_cancellation(&cancellation);
+        let words = segment_words_with_modifiers_with_options_and_source_id(input, &options, None)
+            .expect("valid morphology");
+        crate::syntax_tokens(&words).expect("ordered dialect expansion")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_rejected_words(words: &[WordLike], expected: PreparedTokenOrderError) {
+        let budget = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+        let options = ParseOptions::default().with_cancellation(&budget);
+        assert_eq!(crate::syntax_tokens(words).unwrap_err(), expected);
+        assert_eq!(
+            crate::expected_continuations(words, &options),
+            Err(ContinuationError::InvalidPreparedTokenOrder(expected)),
+        );
+        let error = SyntaxError::InvalidPreparedTokenOrder(expected);
+        assert_eq!(
+            crate::parse_syntax_tree_with_options(words, &options).unwrap_err(),
+            error
+        );
+        assert_eq!(
+            crate::parse_syntax_tree_recovered_with_source_and_options(words, "", &options)
+                .unwrap_err(),
+            error,
+        );
+        assert_eq!(
+            crate::parse_syntax_tree_recovered_with_source_and_options_attempt(words, "", &options)
+                .result
+                .unwrap_err(),
+            error,
+        );
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn assert_rejected_tokens(tokens: &[Token], expected: PreparedTokenOrderError) {
+        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
+            &Vec1::try_from_vec(tokens.to_vec()).unwrap(),
+        ));
+        assert_eq!(crate::syntax_text_structure(tokens).unwrap_err(), expected,);
+        let words = tokens
+            .iter()
+            .map(|token| token.core_word().clone())
+            .collect::<Vec<_>>();
+        assert_rejected_words(&words, expected);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_indicators_derive_matches_debug() {
+        use jbotci_tree::pretty_debug::RawDebug;
+
+        let bare = WithIndicators::bare(25usize);
+        let emphasized = WithIndicators::emphasized(word_with_span("ba'e", None, 0, 4), 25usize);
+        let indicated = WithIndicators::with_indicator(
+            emphasized.clone(),
+            word_with_span("ui", None, 5, 7),
+            Some(word_with_span("nai", None, 8, 11)),
+        );
+        for value in [bare, emphasized, indicated] {
+            let mut actual = String::new();
+            RawDebug(&value)
+                .write(&mut actual)
+                .expect("write to string");
+            assert_eq!(actual, format!("{value:#?}"));
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -246,12 +271,8 @@ mod source_attribution_tests {
     #[requires(true)]
     #[ensures(true)]
     fn exact_adjacent_core_attribution_is_ordered() {
-        let tokens = Vec1::try_from_vec(vec![
-            token_with_span("lo", None, 2, 4),
-            token_with_span("su'u", None, 2, 4),
-            token_with_span("do", None, 5, 7),
-        ])
-        .expect("non-empty tokens");
+        let tokens =
+            Vec1::try_from_vec(expanded_tokens("po do", "(jboponei)")).expect("non-empty tokens");
 
         assert!(syntax_recovery_tokens_have_ordered_source_attribution(
             &tokens
@@ -262,16 +283,7 @@ mod source_attribution_tests {
     #[requires(true)]
     #[ensures(true)]
     fn exact_adjacent_core_attribution_with_bahe_and_ui_is_ordered() {
-        let lo = Token::emphasized(
-            word_with_span("ba'e", None, 0, 4),
-            WordLike::bare(word_with_span("lo", None, 5, 7)),
-        );
-        let suhu = Token::with_indicator(
-            token_with_span("su'u", None, 5, 7),
-            word_with_span("ui", None, 8, 10),
-            None,
-        );
-        let tokens = Vec1::try_from_vec(vec![lo, suhu, token_with_span("do", None, 11, 13)])
+        let tokens = Vec1::try_from_vec(expanded_tokens("ba'e po ui do", "(jboponei)"))
             .expect("non-empty tokens");
 
         assert!(syntax_recovery_tokens_have_ordered_source_attribution(
@@ -283,47 +295,185 @@ mod source_attribution_tests {
     #[requires(true)]
     #[ensures(true)]
     fn shared_core_does_not_mask_overlapping_modifier_attribution() {
-        let lo = Token::with_indicator(
-            token_with_span("lo", None, 2, 4),
-            word_with_span("ui", None, 5, 7),
-            None,
-        );
-        let tokens = Vec1::try_from_vec(vec![lo, token_with_span("su'u", None, 2, 4)])
-            .expect("non-empty tokens");
+        let mut expanded = expanded_tokens("po", "(jboponei)").into_iter();
+        let lo = expanded.next().unwrap();
+        let suhu = expanded.next().unwrap();
+        let lo = Token::with_indicator(lo, word_with_span("ui", None, 5, 7), None);
+        let tokens = Vec1::try_from_vec(vec![lo, suhu]).expect("non-empty tokens");
 
         assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
             &tokens
         ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn generated_modifiers_share_attribution_with_their_core_and_siblings() {
+        let mut tokens = expanded_tokens("ko'oi", "((ko'oi -> lo ba'e ku ui))");
+        assert_eq!(tokens.len(), 2);
+        let terminator = tokens.pop().unwrap();
+        let head = tokens.pop().unwrap();
+        let spans = terminator.source_spans();
+        assert_eq!(spans, vec![head.source_spans()[0]; 3]);
+        assert!(syntax_recovery_tokens_have_ordered_source_attribution(
+            &Vec1::new(terminator.clone())
+        ));
+        assert!(syntax_recovery_tokens_have_ordered_source_attribution(
+            &Vec1::try_from_vec(vec![head, terminator]).unwrap(),
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_word_cannot_reuse_an_expansion_span() {
+        let mut tokens = expanded_tokens("po", "(jboponei)");
+        let span = tokens[0].source_spans()[0].clone();
+        let ordinary = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("do".to_owned()).unwrap(),
+            span,
+        );
+        tokens[1] = Token::bare(WordLike::bare(ordinary));
+        assert_eq!(tokens[0].source_spans(), tokens[1].source_spans());
+        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
+            &Vec1::try_from_vec(tokens).unwrap(),
+        ));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn remapped_words_from_distinct_expansions_cannot_share_a_span() {
+        let tokens = expanded_tokens("po po", "(jboponei)");
+        let first = tokens[0].clone();
+        let second = tokens[2].core_word().bare_word().unwrap().clone();
+        let same_span = first.source_spans()[0];
+        let second = jbotci_morphology::map_word_spans(second, &|_| Ok(same_span.clone())).unwrap();
+        assert_eq!(second.span(), same_span);
+        assert_ne!(
+            first.core_word().bare_word().unwrap().dialect_origin(),
+            second.dialect_origin()
+        );
+        assert_rejected_tokens(
+            &[first, Token::bare(WordLike::bare(second))],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 2,
+                byte_start: 0,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn ordinary_words_cannot_share_a_span() {
+        assert_rejected_tokens(
+            &[
+                token_with_span("mi", None, 0, 2),
+                token_with_span("do", None, 0, 2),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 2,
+                byte_start: 0,
+            }),
+        );
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn nonidentical_overlapping_attribution_is_rejected() {
-        let tokens = Vec1::try_from_vec(vec![
-            token_with_span("lo", None, 2, 5),
-            token_with_span("do", None, 4, 6),
-        ])
-        .expect("non-empty tokens");
-
-        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
-            &tokens
-        ));
+        assert_rejected_tokens(
+            &[
+                token_with_span("lo", None, 2, 5),
+                token_with_span("do", None, 4, 6),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 5,
+                byte_start: 4,
+            }),
+        );
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn matching_offsets_from_different_sources_are_rejected() {
-        let tokens = Vec1::try_from_vec(vec![
-            token_with_span("lo", Some("left"), 2, 4),
-            token_with_span("do", Some("right"), 2, 4),
-        ])
-        .expect("non-empty tokens");
+        assert_rejected_tokens(
+            &[
+                token_with_span("lo", Some("left"), 2, 4),
+                token_with_span("do", Some("right"), 2, 4),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 4,
+                byte_start: 2,
+            }),
+        );
+    }
 
-        assert!(!syntax_recovery_tokens_have_ordered_source_attribution(
-            &tokens
-        ));
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn out_of_order_bahe_is_rejected_before_attachment() {
+        let span = SourceSpan::new(None, 3, 8, 3, 8).unwrap();
+        let phonemes = Phonemes::from_canonical("viska".to_owned()).unwrap();
+        let viska = Word::from_kind(WordKind::Gismu, phonemes, span);
+        assert_rejected_tokens(
+            &[
+                token_with_span("mi", None, 0, 2),
+                Token::bare(WordLike::bare(viska)),
+                token_with_span("ba'e", None, 18, 22),
+                token_with_span("lo", None, 9, 11),
+                token_with_span("ku", None, 12, 14),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 3,
+                previous_byte_end: 22,
+                byte_start: 9,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn continuation_rejects_out_of_order_trailing_bahe() {
+        let span = SourceSpan::new(None, 4, 9, 4, 9).unwrap();
+        let phonemes = Phonemes::from_canonical("klama".to_owned()).unwrap();
+        let klama = Word::from_kind(WordKind::Gismu, phonemes, span);
+        assert_rejected_words(
+            &[
+                WordLike::bare(klama),
+                WordLike::bare(word_with_span("ba'e", None, 2, 12)),
+            ],
+            new!(PreparedTokenOrderError {
+                token_index: 1,
+                previous_byte_end: 9,
+                byte_start: 2,
+            }),
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn word_validation_checks_spans_inside_one_word_like() {
+        let base = WordLike::bare(word_with_span("mi", None, 0, 2));
+        let letter = WordLike::letter(base, word_with_span("bu", None, 1, 3));
+        assert_rejected_words(
+            &[letter],
+            new!(PreparedTokenOrderError {
+                token_index: 0,
+                previous_byte_end: 2,
+                byte_start: 1,
+            }),
+        );
     }
 }
 
@@ -379,7 +529,7 @@ impl<T: Serialize, F: Serialize> Serialize for WithFreeModifiers<T, F> {
         && crate::is_indicator_word(indicator)
         && nai_bahe.iter().all(is_bahe_modifier_word)
         && nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(jbotci_tree::PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WithIndicators<T> {
     Plain(T),
     Emphasized {
@@ -453,6 +603,8 @@ impl<T> WithIndicators<T> {
     }
 }
 
+// Match derived Debug with a bound on T. A bound on the recursive field
+// type would require WithIndicators<T> to implement Debug first.
 impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
     #[requires(true)]
     #[ensures(true)]
@@ -486,70 +638,6 @@ impl<T: fmt::Debug> fmt::Debug for WithIndicators<T> {
                 .field("nai", nai)
                 .finish(),
         }
-    }
-}
-
-// Match the custom Debug layout for this recursive wrapper.
-#[::bityzba::contract_trait]
-impl<T: PrettyDebug> PrettyDebug for WithIndicators<T> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn fmt_pretty(&self, out: &mut PrettyDebugWriter<'_>) -> fmt::Result {
-        jbotci_tree::with_tree_stack(|| match self.as_data() {
-            data!(WithIndicators::Plain(value)) => out.tuple("Plain", &[value]),
-            data!(WithIndicators::Emphasized {
-                bahe,
-                extra_bahe,
-                word_like
-            }) => out.record(
-                "Emphasized",
-                &[
-                    new!(NamedField {
-                        name: "bahe",
-                        value: bahe,
-                    }),
-                    new!(NamedField {
-                        name: "extra_bahe",
-                        value: extra_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "word_like",
-                        value: word_like,
-                    }),
-                ],
-            ),
-            data!(WithIndicators::WithIndicator {
-                base,
-                indicator_bahe,
-                indicator,
-                nai_bahe,
-                nai
-            }) => out.record(
-                "WithIndicator",
-                &[
-                    new!(NamedField {
-                        name: "base",
-                        value: base,
-                    }),
-                    new!(NamedField {
-                        name: "indicator_bahe",
-                        value: indicator_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "indicator",
-                        value: indicator,
-                    }),
-                    new!(NamedField {
-                        name: "nai_bahe",
-                        value: nai_bahe,
-                    }),
-                    new!(NamedField {
-                        name: "nai",
-                        value: nai,
-                    }),
-                ],
-            ),
-        })
     }
 }
 
@@ -593,6 +681,7 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
 }
 
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
+#[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Token(Arc<WithIndicators<WordLike>>);
@@ -872,19 +961,36 @@ impl WithIndicators<WordLike> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a jbotci_source::SourceSpan>) {
+    pub fn source_spans_into<'a>(&'a self, out: &mut Vec<&'a SourceSpan>) {
+        self.visit_source_attributions(&mut |span, _| out.push(span));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn has_ordered_source_attribution(&self) -> bool {
+        let mut order = SourceAttributionOrder::new();
+        self.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+        order.conflict().is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_source_attributions<'a>(
+        &'a self,
+        visitor: &mut impl FnMut(&'a SourceSpan, Option<&'a SourceSpan>),
+    ) {
         match self.as_data() {
-            data!(WithIndicators::Plain(word_like)) => word_like.source_spans_into(out),
+            data!(WithIndicators::Plain(word_like)) => word_like.visit_source_attributions(visitor),
             data!(WithIndicators::Emphasized {
                 bahe,
                 extra_bahe,
                 word_like,
             }) => {
-                out.push(bahe.span());
+                visitor(bahe.span(), bahe.dialect_origin());
                 for bahe in extra_bahe {
-                    out.push(bahe.span());
+                    visitor(bahe.span(), bahe.dialect_origin());
                 }
-                word_like.source_spans_into(out);
+                word_like.visit_source_attributions(visitor);
             }
             data!(WithIndicators::WithIndicator {
                 base,
@@ -893,16 +999,16 @@ impl WithIndicators<WordLike> {
                 nai_bahe,
                 nai,
             }) => {
-                base.source_spans_into(out);
+                base.visit_source_attributions(visitor);
                 for bahe in indicator_bahe {
-                    out.push(bahe.span());
+                    visitor(bahe.span(), bahe.dialect_origin());
                 }
-                out.push(indicator.span());
+                visitor(indicator.span(), indicator.dialect_origin());
                 for bahe in nai_bahe {
-                    out.push(bahe.span());
+                    visitor(bahe.span(), bahe.dialect_origin());
                 }
                 if let Some(nai) = nai {
-                    out.push(nai.span());
+                    visitor(nai.span(), nai.dialect_origin());
                 }
             }
         }
