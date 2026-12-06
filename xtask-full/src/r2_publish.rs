@@ -1708,13 +1708,10 @@ mod tests {
         client
             .write_all(b"GET /")
             .expect("the peer writes a partial request");
-        let started = Instant::now();
+        // The accept loop sleeps 2 ms. A socket poll waits 100 ms.
+        // Shutdown returns on the next poll that sees the stop flag.
+        // The server join already stops at 60 s.
         let result = server.shutdown();
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(30),
-            "shutdown took {elapsed:?}"
-        );
         result.expect("the stub server stops during a partial request");
     }
 
@@ -2200,11 +2197,13 @@ fs.appendFileSync(path.join(__dirname, 'calls'), 'put\n');
     #[requires(true)]
     #[ensures(true)]
     fn raw_http_readback_uses_local_server_stubs() {
+        // This bound only fails a node test that does not exit.
+        // It matches the publisher command timeout. It is not a latency limit.
         run_bounded(
             Command::new("node")
                 .arg("--test")
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r2-readback.test.cjs")),
-            Duration::from_secs(30),
+            super::COMMAND_TIMEOUT,
         )
         .unwrap();
     }

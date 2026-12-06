@@ -14,6 +14,30 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The test guard saves any prior boundary budget and restores it on drop.",
     ),
     (
+        "crates/jbotci-morphology/src/lujvo.rs:RestoreLujvoSearchBudget",
+        "The test guard saves any prior lujvo-search budget and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:LineBreakCharLimitGuard",
+        "The test guard saves any prior line-break visit limit and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParserWorkBudget",
+        "The test guard saves any prior parser-work budget and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ParserWorkBudget",
+        "Each field is an optional cap. None leaves that counter open, and any combination of caps is a valid budget.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ParserWorkRun",
+        "The closure result has its own type, and ParserWork already checks the three counts. Any pair is a valid run record.",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:SeparateBudgetCompletion",
+        "The completion value and the two stage records have no further relation. ParserWork already checks each count.",
+    ),
+    (
         "crates/jbotci-interrupt/src/clock.rs:SystemClock",
         "The OS clock adapter holds no state.",
     ),
