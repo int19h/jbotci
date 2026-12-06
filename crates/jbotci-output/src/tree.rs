@@ -2160,12 +2160,87 @@ fn tree_node_span(node: &TreeNode) -> Option<(usize, usize)> {
         _ => true,
     }
 }))]
+#[expensive_ensures(items.iter().map(|item| value_span(value(item)).is_none()).collect::<Vec<_>>()
+    == old(items.iter().map(|item| value_span(value(item)).is_none()).collect::<Vec<_>>()))]
 fn sort_spanned_tree_items_by_source<T>(items: &mut [T], value: impl Fn(&T) -> &TreeValue) {
     if items.len() < 2 {
         return;
     }
     for run in items.split_mut(|item| value_span(value(item)).is_none()) {
         run.sort_by_key(|item| value_span(value(item)).map(|span| span.0));
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn tree_value_equal_except_elided_word_spans(before: &TreeValue, after: &TreeValue) -> bool {
+    match (before, after) {
+        (TreeValue::Node(before), TreeValue::Node(after)) => {
+            before.constructor == after.constructor
+                && before.entries.len() == after.entries.len()
+                && before
+                    .entries
+                    .iter()
+                    .zip(after.entries.iter())
+                    .all(|(before, after)| {
+                        before.field == after.field
+                            && tree_value_equal_except_elided_word_spans(
+                                &before.value,
+                                &after.value,
+                            )
+                    })
+        }
+        (TreeValue::Collection(before), TreeValue::Collection(after)) => {
+            before.len() == after.len()
+                && before
+                    .iter()
+                    .zip(after.iter())
+                    .all(|(before, after)| tree_value_equal_except_elided_word_spans(before, after))
+        }
+        (
+            TreeValue::Syntax {
+                syntax_ids: before_ids,
+                value: before,
+            },
+            TreeValue::Syntax {
+                syntax_ids: after_ids,
+                value: after,
+            },
+        ) => before_ids == after_ids && tree_value_equal_except_elided_word_spans(before, after),
+        (
+            TreeValue::Word {
+                constructor: before_constructor,
+                phonemes: before_phonemes,
+                elided: true,
+                ..
+            },
+            TreeValue::Word {
+                constructor: after_constructor,
+                phonemes: after_phonemes,
+                elided: true,
+                ..
+            },
+        ) => before_constructor == after_constructor && before_phonemes == after_phonemes,
+        _ => before == after,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn elided_word_spans_are_zero_width_or_absent(value: &TreeValue) -> bool {
+    match value {
+        TreeValue::Node(node) => node
+            .entries
+            .iter()
+            .all(|entry| elided_word_spans_are_zero_width_or_absent(&entry.value)),
+        TreeValue::Collection(items) => {
+            items.iter().all(elided_word_spans_are_zero_width_or_absent)
+        }
+        TreeValue::Syntax { value, .. } => elided_word_spans_are_zero_width_or_absent(value),
+        TreeValue::Word {
+            span, elided: true, ..
+        } => span.is_none_or(|(start, end)| start == end),
+        _ => true,
     }
 }
 
@@ -2176,10 +2251,11 @@ fn sort_spanned_tree_items_by_source<T>(items: &mut [T], value: impl Fn(&T) -> &
 // An elided word gets a zero-width span at that position, if there is one.
 // Changing spans after sorting keeps the field order fixed.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(tree_value_equal_except_elided_word_spans(&old((*root).clone()), &(*root).clone()))]
+#[expensive_ensures(elided_word_spans_are_zero_width_or_absent(root))]
 fn assign_recovered_elided_spans(root: &mut TreeValue) {
     let mut last_end = None;
-    let mut pending = vec![root];
+    let mut pending = vec![&mut *root];
     while let Some(value) = pending.pop() {
         match value {
             TreeValue::Node(node) => {
