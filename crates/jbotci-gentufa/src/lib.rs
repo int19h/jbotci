@@ -2800,17 +2800,20 @@ fn leaf_part_is_uncovered_by_children(children: &[BlockTreeNode], part: &BlockLe
     !part.role.is_normal() || !children.iter().any(|child| child_covers_part(child, part))
 }
 
-/// A child covers a part only when the same part, by id, is among the
-/// child's own leaf parts. Span containment is not identity: dialect
-/// expansion gives several distinct words one shared source span, and a
-/// span test would let one of them swallow the others.
 #[requires(true)]
 #[ensures(true)]
 fn child_covers_part(child: &BlockTreeNode, part: &BlockLeafPart) -> bool {
-    child
-        .leaf_parts
-        .iter()
-        .any(|child_part| child_part.id == part.id)
+    child.span.is_some_and(|child_span| {
+        part.range
+            .is_some_and(|range| range_contains(child_span, range))
+    })
+}
+
+#[requires(container.byte_start <= container.byte_end)]
+#[requires(part.byte_start <= part.byte_end)]
+#[ensures(true)]
+fn range_contains(container: WebSourceRange, part: WebSourceRange) -> bool {
+    container.byte_start <= part.byte_start && part.byte_end <= container.byte_end
 }
 
 #[requires(true)]
