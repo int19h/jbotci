@@ -3831,9 +3831,11 @@ where
     let mut rows_by_input_hash: HashMap<String, Vec<f32>> = HashMap::new();
     for (row_index, item) in items.iter().enumerate() {
         let hash = input_hash(item);
-        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if jbotci_hex::decode_hex_array::<32>(hash.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+            .is_err()
+        {
             return Err(EmbeddingError::InvalidIndex {
-                message: "reuse row must have a SHA-256 input hash".to_owned(),
+                message: "reuse row must have a lowercase SHA-256 input hash".to_owned(),
             });
         }
         let start = row_index * dimensions;
