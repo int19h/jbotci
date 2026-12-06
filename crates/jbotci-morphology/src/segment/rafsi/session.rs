@@ -94,10 +94,11 @@ impl<'token> RafsiSpellingSession<'token> {
 }
 
 #[invariant(cache.char_count() == phonemes.len())]
+#[bityzba::expensive_invariant(cache.chars() == *phonemes)]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
     phonemes: &'a [char],
-    cancellation: &'token CancellationToken,
+    pub(super) cancellation: &'token CancellationToken,
     cache: MorphologyRecognitionCache,
     pieces: RefCell<HashMap<PieceKey, Result<RecognizedRafsi<'a>, RafsiFailure>>>,
     joints: RefCell<HashMap<JointKey, JointDecision<'a>>>,
@@ -140,6 +141,18 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         self.cache.nuclei()
     }
 
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret, self.phonemes))]
+    pub(super) fn phonemes(&self) -> &'a [char] {
+        self.phonemes
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn cache(&self) -> &MorphologyRecognitionCache {
+        &self.cache
+    }
+
     #[requires(std::ptr::eq(self.phonemes, context.phonemes))]
     #[ensures(true)]
     pub fn recognize(
@@ -156,7 +169,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         }
         #[cfg(test)]
         RAFSI_RECOGNITION_WORK.with(|work| work.set(work.get() + 1));
-        let result = recognize_piece(context, kind, self.cancellation, &self.cache)?;
+        let result = recognize_piece(context, kind, self)?;
         self.pieces.borrow_mut().insert(key, result.clone());
         Ok(result)
     }

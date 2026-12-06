@@ -6,7 +6,7 @@ use super::{
 };
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Counts {
     y: usize,
     stress: usize,
@@ -25,6 +25,23 @@ pub(crate) struct RangeFacts {
 impl RangeFacts {
     #[requires(chars.len() < usize::MAX)]
     #[ensures(ret.len() == chars.len())]
+    #[bityzba::expensive_ensures(ret.prefix[0] == Counts::default()
+        && ret.hyphen[chars.len()].is_none()
+        && chars.iter().enumerate().all(|(at, &value)| {
+            let before = ret.prefix[at];
+            let after = ret.prefix[at + 1];
+            let pair = at != 0 && is_consonant(chars[at - 1]) && is_consonant(value);
+            after.y == before.y + usize::from(is_y(value))
+                && after.stress == before.stress + usize::from(is_explicit_stress_mark(value))
+                && after.consonant == before.consonant + usize::from(is_consonant(value))
+                && after.consonant_pair == before.consonant_pair + usize::from(pair)
+                && after.disallowed_lujvo == before.disallowed_lujvo + usize::from(!is_lujvo_char(value))
+                && ret.hyphen[at] == if is_rafsi_hyphen_start(chars, at) {
+                    Some(at)
+                } else {
+                    ret.hyphen[at + 1]
+                }
+        }))]
     pub(super) fn new(chars: &[char]) -> Self {
         let mut prefix = Vec::with_capacity(chars.len() + 1);
         let mut counts = Counts::default();

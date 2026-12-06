@@ -7,9 +7,10 @@ use super::{
 };
 
 /// Absolute source positions. Each separator table belongs to one boundary mode.
-#[invariant(strict.len() == permissive.len() && strict.len() == trailing_commas.len() && !strict.is_empty())]
+#[invariant(strict.len() == chars.len() + 1 && strict.len() == permissive.len() && strict.len() == trailing_commas.len())]
 #[derive(Debug)]
 pub(super) struct SourceRecognitionIndex {
+    chars: Box<[SourceChar]>,
     strict: Box<[SourcePosition]>,
     permissive: Box<[SourcePosition]>,
     trailing_commas: Box<[SourcePosition]>,
@@ -21,8 +22,8 @@ pub(super) struct SourceRecognitionIndex {
 
 impl SourceRecognitionIndex {
     #[requires(chars.len() < usize::MAX)]
-    #[ensures(ret.len() == chars.len())]
-    pub(super) fn new(chars: &[SourceChar]) -> Self {
+    #[ensures(ret.len() == old(chars.len()))]
+    pub(super) fn new(chars: Box<[SourceChar]>) -> Self {
         let last = SourcePosition(chars.len());
         let mut strict = vec![last; chars.len() + 1];
         let mut permissive = vec![last; chars.len() + 1];
@@ -53,6 +54,7 @@ impl SourceRecognitionIndex {
             };
         }
         bityzba::new!(SourceRecognitionIndex {
+            chars,
             strict: strict.into_boxed_slice(),
             permissive: permissive.into_boxed_slice(),
             trailing_commas: trailing_commas.into_boxed_slice(),
@@ -62,9 +64,15 @@ impl SourceRecognitionIndex {
     }
 
     #[requires(true)]
-    #[ensures(ret + 1 == self.strict.len())]
+    #[ensures(ret == self.chars().len())]
     fn len(&self) -> usize {
-        self.strict.len() - 1
+        self.chars.len()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn chars(&self) -> &[SourceChar] {
+        &self.chars
     }
 
     #[requires(start.0 <= self.len())]

@@ -8,6 +8,18 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:WordRegionGuard",
+        "The guard closes the frame that it opened when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/grammar.rs:WordStartGuard",
+        "The guard borrows its region and clears the unfinished entry when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/reader.rs:NamePathGuard",
+        "The guard holds the exclusive path borrow and removes its last piece when it drops.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:SuffixMatch",
         "The match result applies to the stored candidate view.",
     ),

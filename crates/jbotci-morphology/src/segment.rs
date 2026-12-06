@@ -694,43 +694,86 @@ pub(crate) enum WordDiagnosis {
     Unrecognized,
 }
 
+/// A bounded view of the spelling owned by an uncancelled recognition cache.
+#[invariant(span.start <= span.end && span.end <= cache.char_count())]
+pub(crate) struct RecognitionSpelling {
+    cache: MorphologyRecognitionCache,
+    span: Range<usize>,
+}
+
+impl RecognitionSpelling {
+    #[requires(true)]
+    #[ensures(ret.span.start == 0)]
+    pub(crate) fn fresh(normalized: &[NormalizedSourceChar]) -> Self {
+        count_recognition_work!(SourceCandidate, Read, normalized.len() as u64);
+        let letters = normalized
+            .iter()
+            .map(|source| source.value)
+            .filter(|&value| value != ',')
+            .collect::<Vec<_>>();
+        Self::whole(MorphologyRecognitionCache::new(&letters))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.span.start == 0)]
+    fn whole(cache: MorphologyRecognitionCache) -> Self {
+        new!(RecognitionSpelling {
+            span: 0..cache.char_count(),
+            cache
+        })
+    }
+
+    /// Restarting the converter at the word can change its spelling. Reuse
+    /// the region only when it produced the same letters for these boundaries.
+    #[requires(span.start <= span.end && span.end <= cache.char_count())]
+    #[ensures(true)]
+    pub(crate) fn matching(
+        cache: &MorphologyRecognitionCache,
+        span: Range<usize>,
+        normalized: &[NormalizedSourceChar],
+    ) -> Option<Self> {
+        let letters = normalized.iter().filter_map(|source| {
+            count_recognition_work!(SourceCandidate, Read);
+            (source.value != ',').then_some(source.value)
+        });
+        cache.chars()[span.clone()]
+            .iter()
+            .copied()
+            .eq(letters)
+            .then(|| {
+                new!(RecognitionSpelling {
+                    cache: cache.for_emission(),
+                    span
+                })
+            })
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn diagnose_word(
     normalized: &[NormalizedSourceChar],
-    owner: Option<&MorphologyRecognitionCache>,
+    spelling: impl FnOnce() -> RecognitionSpelling,
 ) -> WordDiagnosis {
-    let cache = std::cell::OnceCell::new();
-    let owner = || {
-        cache.get_or_init(|| {
-            let letters = normalized
-                .iter()
-                .map(|source| source.value)
-                .filter(|&value| value != ',')
-                .collect::<Vec<_>>();
-            count_recognition_work!(SourceCandidate, Read, normalized.len() as u64);
-            owner
-                .filter(|owner| {
-                    count_recognition_work!(SourceCandidate, Read, letters.len() as u64);
-                    owner.chars() == letters
-                })
-                // Error attribution used an uncancelled cache. Preserve that
-                // behavior when the same full spelling already has an owner.
-                .map(MorphologyRecognitionCache::for_emission)
-                .unwrap_or_else(|| MorphologyRecognitionCache::new(&letters))
-        })
-    };
+    let prepared = std::cell::OnceCell::new();
+    let mut spelling = Some(spelling);
+    let mut owner =
+        || prepared.get_or_init(|| spelling.take().expect("initialize the spelling once")());
     if let Some(violation) = first_morphology_violation(normalized, || {
-        let cache = owner();
-        slinkuhi_slice_with_cache(0, cache.char_count(), cache)
+        let spelling = owner();
+        slinkuhi_slice_with_cache(spelling.span.start, spelling.span.end, &spelling.cache)
     }) {
         return WordDiagnosis::Phonotactic(violation);
     }
-    let cache = owner();
-    if let Some(detail) = invalid_lujvo_error_detail_with_cache(cache) {
+    let spelling = owner();
+    if let Some(detail) = invalid_lujvo_error_detail(spelling) {
         return WordDiagnosis::Lujvo(detail);
     }
-    if fuhivla_shape_slice_rejected_by_y_with_cache(0, cache.char_count(), cache) {
+    if fuhivla_shape_slice_rejected_by_y_with_cache(
+        spelling.span.start,
+        spelling.span.end,
+        &spelling.cache,
+    ) {
         return WordDiagnosis::FuhivlaContainsY;
     }
     WordDiagnosis::Unrecognized
@@ -761,7 +804,8 @@ fn first_morphology_violation(
                 .map(|range| (MorphologyErrorKind::DigitVowel, range))
         })
         .or_else(|| {
-            hard_breve_not_glide_range(chars, nuclei)
+            breve_not_glide_range(nuclei)
+                .filter(|range| !is_latin_breve_source(chars[range.start].source_value))
                 .map(|range| (MorphologyErrorKind::BreveNotGlide, range))
         })
         .or_else(|| {
@@ -831,10 +875,12 @@ pub(crate) fn required_breve_not_glide_source_range(
 ) -> Option<SourceRange> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    hard_breve_not_glide_range(chars, index.read()).map(|range| {
-        source_range_from_normalized_range(chars, range)
-            .expect("a required breve warning covers a written vowel")
-    })
+    breve_not_glide_range(index.read())
+        .filter(|range| !is_latin_breve_source(chars[range.start].source_value))
+        .map(|range| {
+            source_range_from_normalized_range(chars, range)
+                .expect("a required breve warning covers a written vowel")
+        })
 }
 
 #[requires(true)]
@@ -870,39 +916,20 @@ fn source_range_from_normalized_range(
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
 pub(crate) fn classify_word(normalized_word: &str) -> Option<(WordKind, String)> {
-    let stripped = normalized_word.replace(',', "");
-    if stripped.is_empty() {
-        return None;
-    }
-
     let normalized_chars = text_chars(normalized_word);
-    let stripped_chars = text_chars(&stripped);
-    let cache = MorphologyRecognitionCache::new(&stripped_chars);
-    classify_word_with_cache(
-        normalized_word,
-        &normalized_chars,
-        0,
-        stripped_chars.len(),
-        &cache,
-    )
-}
-
-#[requires(stripped_start <= stripped_end && stripped_end <= cache.char_count())]
-#[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
-fn classify_word_with_cache(
-    normalized_word: &str,
-    normalized_chars: &[char],
-    stripped_start: usize,
-    stripped_end: usize,
-    cache: &MorphologyRecognitionCache,
-) -> Option<(WordKind, String)> {
-    if cache.is_cancelled() {
+    let stripped_chars = normalized_chars
+        .iter()
+        .copied()
+        .filter(|&value| value != ',')
+        .collect::<Vec<_>>();
+    if stripped_chars.is_empty() {
         return None;
     }
-    if let Some(brivla) = classify_brivla(normalized_word, stripped_start, stripped_end, cache) {
-        return Some(brivla);
+    let cache = MorphologyRecognitionCache::new(&stripped_chars);
+    if let Some(kind) = recognize_brivla(0, stripped_chars.len(), &cache) {
+        return Some((kind, canonicalize_brivla_phonemes(normalized_word)));
     }
-    if is_cmevla_chars(normalized_chars) {
+    if is_cmevla_chars(&normalized_chars) {
         return Some((
             WordKind::Cmevla,
             mark_predictable_stress(&canonicalize_word_phonemes(normalized_word)),
@@ -937,18 +964,6 @@ pub(crate) fn recognize_brivla(
     None
 }
 
-#[requires(stripped_start <= stripped_end && stripped_end <= cache.char_count())]
-#[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
-pub(crate) fn classify_brivla(
-    normalized_word: &str,
-    stripped_start: usize,
-    stripped_end: usize,
-    cache: &MorphologyRecognitionCache,
-) -> Option<(WordKind, String)> {
-    let kind = recognize_brivla(stripped_start, stripped_end, cache)?;
-    Some((kind, canonicalize_brivla_phonemes(normalized_word)))
-}
-
 #[requires(true)]
 #[ensures(!ret.is_empty() || normalized_word.is_empty())]
 pub(crate) fn canonicalize_word_phonemes(normalized_word: &str) -> String {
@@ -980,7 +995,7 @@ pub(crate) fn canonicalize_word_phonemes(normalized_word: &str) -> String {
 #[bityzba::expensive_ensures(
     !ret.contains(',') && ret.is_empty() == normalized_word.chars().all(|value| value == ',')
 )]
-fn canonicalize_brivla_phonemes(normalized_word: &str) -> String {
+pub(crate) fn canonicalize_brivla_phonemes(normalized_word: &str) -> String {
     mark_predictable_stress(
         &canonicalize_word_phonemes(normalized_word)
             .chars()
@@ -1076,48 +1091,43 @@ pub(crate) fn parse_canonical_lujvo_parts(word: &str) -> Option<Vec1<LujvoPart>>
         return None;
     }
     let cache = MorphologyRecognitionCache::new(&chars);
-    let (kind, phonemes) = classify_brivla(word, 0, chars.len(), &cache)?;
+    let kind = recognize_brivla(0, chars.len(), &cache)?;
     if kind != WordKind::Lujvo {
         return None;
     }
-    lujvo_parts_with_cache(word, &phonemes, Some(&cache))
+    let phonemes = canonicalize_brivla_phonemes(word);
+    lujvo_parts_with_cache(&RecognitionSpelling::whole(cache), &phonemes)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
 pub(crate) fn lujvo_parts_with_cache(
-    shape_word: &str,
+    spelling: &RecognitionSpelling,
     canonical_word: &str,
-    cache: Option<&MorphologyRecognitionCache>,
 ) -> Option<Vec1<LujvoPart>> {
-    let shape_chars = text_chars(shape_word);
     let canonical_chars = text_chars(canonical_word);
-    if shape_chars.len() != canonical_chars.len() {
+    if spelling.span.len() != canonical_chars.len() {
         return None;
     }
-    let ranges = match cache.filter(|cache| cache.chars() == shape_chars) {
-        Some(cache) => analyze_lujvo_part_ranges_chars_with_cache(&cache.for_emission()),
-        None => analyze_lujvo_part_ranges_chars(&shape_chars),
-    }
-    .ok()?;
-    let parts = lujvo_ranges_to_parts(&canonical_chars, ranges.into_iter().collect())?;
+    let ranges = analyze_lujvo_part_ranges_chars_with_cache(spelling).ok()?;
+    let offset = spelling.span.start;
+    let ranges = ranges
+        .into_iter()
+        .map(|range| {
+            range.with_data(data! { start: range.start - offset, end: range.end - offset })
+        })
+        .collect();
+    let parts = lujvo_ranges_to_parts(&canonical_chars, ranges)?;
     Vec1::try_from_vec(parts).ok()
 }
 
 #[requires(true)]
 #[ensures(true)]
-pub(crate) fn invalid_lujvo_error_detail(word: &str) -> Option<MorphologyErrorDetail> {
-    let cache = MorphologyRecognitionCache::new(&text_chars(word));
-    invalid_lujvo_error_detail_with_cache(&cache)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn invalid_lujvo_error_detail_with_cache(
-    cache: &MorphologyRecognitionCache,
+pub(crate) fn invalid_lujvo_error_detail(
+    spelling: &RecognitionSpelling,
 ) -> Option<MorphologyErrorDetail> {
-    let chars = cache.chars();
-    let Err(failure) = analyze_lujvo_parts_with_cache(cache) else {
+    let chars = &spelling.cache.chars()[spelling.span.clone()];
+    let Err(failure) = analyze_lujvo_part_ranges_chars_with_cache(spelling) else {
         return None;
     };
     // A word with no y keeps its old diagnostic.
@@ -1128,7 +1138,13 @@ fn invalid_lujvo_error_detail_with_cache(
     if !failure.incomplete && !expects_short_final && !chars.iter().any(|value| is_y(*value)) {
         return None;
     }
-    failure.to_detail(chars)
+    let offset = spelling.span.start;
+    failure
+        .with_data(data! {
+            index: failure.index - offset,
+            rafsi_start: failure.rafsi_start - offset,
+        })
+        .to_detail(chars)
 }
 
 #[invariant(
@@ -1276,57 +1292,45 @@ enum LujvoPartRangeKind {
     Hyphen,
 }
 
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err())]
-fn analyze_lujvo_parts_with_cache(
-    cache: &MorphologyRecognitionCache,
-) -> Result<Vec1<LujvoPart>, LujvoParseFailure> {
-    let chars = cache.chars();
-    let ranges = analyze_lujvo_part_ranges_chars_with_cache(cache)?;
-    let parts = lujvo_ranges_to_parts(chars, ranges.into_iter().collect()).ok_or_else(|| {
-        LujvoParseFailure::new(0, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
-    })?;
-    Vec1::try_from_vec(parts).map_err(|_| {
-        LujvoParseFailure::new(0, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
-    })
-}
-
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|ranges| !ranges.is_empty()) || ret.is_err())]
 fn analyze_lujvo_part_ranges_chars(
     chars: &[char],
 ) -> Result<Vec1<LujvoPartRange>, LujvoParseFailure> {
-    let cache = MorphologyRecognitionCache::new(chars);
-    analyze_lujvo_part_ranges_chars_with_cache(&cache)
+    let spelling = RecognitionSpelling::whole(MorphologyRecognitionCache::new(chars));
+    analyze_lujvo_part_ranges_chars_with_cache(&spelling)
 }
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|ranges| !ranges.is_empty()) || ret.is_err())]
 fn analyze_lujvo_part_ranges_chars_with_cache(
-    cache: &MorphologyRecognitionCache,
+    spelling: &RecognitionSpelling,
 ) -> Result<Vec1<LujvoPartRange>, LujvoParseFailure> {
-    let chars = cache.chars();
+    let cache = &spelling.cache;
+    let start = spelling.span.start;
+    let end = spelling.span.end;
     if cache.is_cancelled() {
         return Err(LujvoParseFailure::new(
-            0,
+            start,
             LujvoParseExpectation::InitialOrStandaloneFinalRafsi,
         ));
     }
 
     let mut failure = None;
-    if !cache.ranges().allows_lujvo(0, chars.len()) {
-        record_lujvo_failure(&mut failure, 0, false);
+    if !cache.ranges().allows_lujvo(start, end) {
+        record_lujvo_failure(&mut failure, start, false);
         return Err(failure.expect("initial lujvo failure was recorded"));
     }
     // Every length uses the same analysis. A stressed initial rafsi that
     // reaches the end records an incomplete short-final failure there.
-    if let Some(ranges) = lujvo_paths::analyze(cache, 0, chars.len(), &mut failure)
+    if let Some(ranges) = lujvo_paths::analyze(cache, start, end, &mut failure)
         && let Ok(ranges) = Vec1::try_from_vec(ranges)
     {
         return Ok(ranges);
     }
     Err(failure.unwrap_or_else(|| {
-        LujvoParseFailure::new(0, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
+        LujvoParseFailure::new(start, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
     }))
 }
 
@@ -3155,19 +3159,6 @@ fn latin_breve_not_glide_range(chars: &[NormalizedSourceChar]) -> Option<Range<u
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
-fn hard_breve_not_glide_range(
-    chars: &[NormalizedSourceChar],
-    nuclei: NucleusLookahead<'_>,
-) -> Option<Range<usize>> {
-    breve_not_glide_range(nuclei).filter(|range| {
-        chars
-            .get(range.start)
-            .is_some_and(|source| !is_latin_breve_source(source.source_value))
-    })
-}
-
-#[requires(true)]
 #[ensures(ret == matches!(value, 'ĭ' | 'Ĭ' | 'ŭ' | 'Ŭ'))]
 fn is_latin_breve_source(value: char) -> bool {
     matches!(value, 'ĭ' | 'Ĭ' | 'ŭ' | 'Ŭ')
@@ -3490,6 +3481,9 @@ fn cvcy_lujvo_from_stressed_cvc(
 
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(reference_checks::unless_cancelled(cache, ||
+    ret == fresh_cvcy_initial_rafsi_star_core_before_end(index, context_end, cache)
+))]
 fn cvcy_initial_rafsi_star_core_before_end(
     index: usize,
     context_end: usize,
@@ -3529,6 +3523,38 @@ fn cvcy_initial_rafsi_star_core_before_end(
     );
     cache.sync_accounted();
     result.unwrap_or(false)
+}
+
+#[requires(index <= context_end && context_end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_cvcy_initial_rafsi_star_core_before_end(
+    index: usize,
+    context_end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    // Walk the reference alternatives with a local stack. The result only
+    // asks whether any path succeeds, so a repeated position adds no answer.
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![index];
+    while let Some(at) = pending.pop() {
+        if cache.is_cancelled() {
+            return false;
+        }
+        if at == context_end || !visited.insert(at) {
+            continue;
+        }
+        if cvcy_brivla_core_before_end(at, context_end, cache) {
+            return true;
+        }
+        let ends = initial_rafsi_ends_until_with_cache(at, context_end, cache);
+        pending.extend(
+            ends.iter()
+                .rev()
+                .copied()
+                .filter(|&end| at < end && end < context_end),
+        );
+    }
+    false
 }
 
 #[invariant(*cursor <= ends.len())]
@@ -5793,25 +5819,14 @@ fn is_lujvo_slice_with_cache(start: usize, end: usize, cache: &MorphologyRecogni
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-fn is_cmevla_slice(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
-    cache.chars()[start..end]
-        .last()
-        .is_some_and(|&last| is_consonant(last))
-        && !word_shape::blocks(cache, start, end)
-}
-
-#[requires(start <= end && end <= cache.char_count())]
-#[ensures(true)]
-pub(crate) fn is_normalized_cmevla_view(
-    raw: &[char],
+pub(crate) fn is_cmevla_slice(
     start: usize,
     end: usize,
     cache: &MorphologyRecognitionCache,
 ) -> bool {
-    // The converter admits only normalized word letters. Keep the raw end
-    // check because a trailing comma is not a consonant.
-    raw.last().is_some_and(|&last| is_consonant(last))
-        && raw.first().is_some_and(|&first| first != '\'')
+    cache.chars()[start..end]
+        .last()
+        .is_some_and(|&last| is_consonant(last))
         && !word_shape::blocks(cache, start, end)
 }
 
@@ -8812,7 +8827,8 @@ mod tests {
             let chars = text_chars(source);
             let expected = analyze_lujvo_part_ranges_chars(&chars);
             let cache = MorphologyRecognitionCache::new(&chars);
-            let actual = analyze_lujvo_part_ranges_chars_with_cache(&cache);
+            let actual =
+                analyze_lujvo_part_ranges_chars_with_cache(&RecognitionSpelling::whole(cache));
 
             assert_eq!(actual, expected, "{source}");
         }

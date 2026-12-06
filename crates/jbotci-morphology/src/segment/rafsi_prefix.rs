@@ -43,6 +43,9 @@ impl RafsiPrefixMemo {
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| at < next && next <= limit && next - at <= 5))]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+    ret == greedy_y_less_rafsi_end(at, limit, limit, cache)
+))]
 fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> Option<usize> {
     let point = LookaheadPoint::new(at, limit);
     if let Some(result) = cache.rafsi_prefix.selected.borrow().get(&point).copied() {

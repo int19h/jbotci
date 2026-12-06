@@ -345,14 +345,15 @@ pub(super) fn recognize_fuhivla_rafsi_at(
     }
 }
 
-#[requires(cache.char_count() == context.phonemes.len())]
+#[requires(std::ptr::eq(session.phonemes(), context.phonemes))]
 #[ensures(true)]
 fn recognize_extended_rafsi_at<'a>(
     context: &RafsiContext<'a>,
     kind: ExtendedRafsiKind,
-    cancellation: &CancellationToken,
-    cache: &MorphologyRecognitionCache,
+    session: &RafsiRecognitionSession<'a, '_>,
 ) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
+    let cache = session.cache();
+    let cancellation = session.cancellation;
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
@@ -454,14 +455,15 @@ pub enum RafsiFailure {
     FinalContext,
 }
 
-#[requires(cache.char_count() == context.phonemes.len())]
+#[requires(std::ptr::eq(session.phonemes(), context.phonemes))]
 #[ensures(true)]
 fn recognize_piece<'a>(
     context: &RafsiContext<'a>,
     kind: RafsiFormKind,
-    cancellation: &CancellationToken,
-    cache: &MorphologyRecognitionCache,
+    session: &RafsiRecognitionSession<'a, '_>,
 ) -> Result<Result<RecognizedRafsi<'a>, RafsiFailure>, crate::MorphologyError> {
+    let cache = session.cache();
+    let cancellation = session.cancellation;
     if context.usage == RafsiUse::NameNonFinal {
         let nuclei = cache.nuclei();
         let Some(form) =
@@ -469,15 +471,10 @@ fn recognize_piece<'a>(
         else {
             return Ok(Err(RafsiFailure::Body));
         };
-        return Ok(
-            recognize_name_boundary(context, form, cancellation, cache)?.ok_or(RafsiFailure::Body)
-        );
+        return Ok(recognize_name_boundary(context, form, session)?.ok_or(RafsiFailure::Body));
     }
     if let RafsiFormKind::Extended { kind } = kind {
-        return Ok(
-            recognize_extended_rafsi_at(context, kind, cancellation, cache)?
-                .ok_or(RafsiFailure::Body),
-        );
+        return Ok(recognize_extended_rafsi_at(context, kind, session)?.ok_or(RafsiFailure::Body));
     }
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);

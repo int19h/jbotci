@@ -54,6 +54,21 @@ impl ShapeIndex {
 
     #[requires(start <= end && end <= cache.char_count())]
     #[ensures(ret.as_ref().is_none_or(|range| start <= range.start && range.start < range.end && range.end <= end))]
+    #[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+        let nuclei = cache.nuclei().slice(start, end);
+        let chars = nuclei.chars;
+        let reference = match kind {
+            ShapeEventKind::Apostrophe => super::invalid_apostrophe_range(nuclei),
+            ShapeEventKind::DigitNucleus => super::digit_followed_by_nucleus_range(nuclei),
+            ShapeEventKind::YHiatus => super::y_hiatus_range(nuclei),
+            ShapeEventKind::VowelHiatus => super::vowel_hiatus_range(nuclei),
+            ShapeEventKind::GeminatedConsonant => super::geminated_consonant_range(chars),
+            ShapeEventKind::VoicingMismatch => super::voicing_mismatch_range(chars),
+            ShapeEventKind::ForbiddenTriple => super::forbidden_consonant_triple_range(chars),
+            ShapeEventKind::ForbiddenPair => super::forbidden_consonant_pair_range(chars),
+        };
+        ret == reference.map(|range| start + range.start..start + range.end)
+    }))]
     pub(super) fn first(
         cache: &MorphologyRecognitionCache,
         start: usize,

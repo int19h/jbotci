@@ -80,6 +80,12 @@ impl HeadMemo {
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let nuclei = cache.nuclei();
+    ret == super::syllable_ends(nuclei, start, limit, limit)
+        .into_iter()
+        .any(|next| super::syllable_after_consonantal_chain(nuclei, next, limit))
+}))]
 pub(super) fn two_syllables(
     cache: &MorphologyRecognitionCache,
     start: usize,
@@ -110,6 +116,16 @@ pub(super) fn two_syllables(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    let excludes_rafsi = kind == HeadKind::Brivla
+        || !super::fresh_rafsi_string_starts(start, limit, cache);
+    ret == (excludes_rafsi
+        && cache.chars().get(start) != Some(&'\'')
+        && starts_with_onset(cache.nuclei(), start)
+        && !super::word_continuations::reference(cache,
+            super::word_continuations::Query::cmavo(start, limit, super::word_continuations::WordMode::Whole))
+        && !slinkuhi_slice_with_cache(start, limit, cache))
+}))]
 pub(super) fn eligible(
     cache: &MorphologyRecognitionCache,
     start: usize,

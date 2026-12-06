@@ -156,14 +156,15 @@ pub struct NameBoundaryProof<'a> {
 
 /// The source inventory qualifies a borrowing stem separately from this proof.
 #[requires(context.usage == RafsiUse::NameNonFinal)]
-#[requires(cache.char_count() == context.phonemes.len())]
+#[requires(std::ptr::eq(session.phonemes(), context.phonemes))]
 #[ensures(true)]
 pub(super) fn recognize_name_boundary<'a>(
     context: &RafsiContext<'a>,
     form: NameNonFinalKind,
-    cancellation: &CancellationToken,
-    cache: &MorphologyRecognitionCache,
+    session: &RafsiRecognitionSession<'a, '_>,
 ) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
+    let cache = session.cache();
+    let cancellation = session.cancellation;
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }

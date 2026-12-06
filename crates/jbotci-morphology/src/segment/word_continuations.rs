@@ -235,7 +235,7 @@ fn next_candidate(query: CandidateEndQuery) -> WordStep {
 
 #[requires(query.context_end() <= cache.char_count())]
 #[ensures(true)]
-fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
+pub(super) fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
     let chars = cache.chars();
     match query {
         Query::Word(query) => {
