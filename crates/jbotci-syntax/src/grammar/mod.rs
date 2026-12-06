@@ -6393,6 +6393,7 @@ fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
 
 #[requires(true)]
 #[ensures(true)]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_bahe(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut pending_bahe = Vec::new();
@@ -6424,6 +6425,7 @@ fn is_bahe_word(word: &Token) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();

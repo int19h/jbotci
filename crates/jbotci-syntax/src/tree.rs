@@ -11,7 +11,10 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    contract_trait, data, ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 use jbotci_morphology::{Cmavo, Selmaho, SourceAttributionOrder, Word, WordLike};
 use jbotci_source::SourceSpan;
 use jbotci_tree::FieldRef;
@@ -680,6 +683,12 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
     word.is_one_of_cmavo(&[Cmavo::Bahe, Cmavo::Zahe])
 }
 
+// Source attribution has two cases. A malformed token is a contract
+// violation by the caller: the `WordLike` invariant covers the spans inside
+// one word, and the `expensive_requires` on the constructors below cover the
+// modifier words around it. A malformed sequence of valid tokens is not a
+// contract violation. The syntax entry points return the typed
+// `PreparedTokenOrderError` for that case instead.
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
 #[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,26 +733,83 @@ impl fmt::Debug for TokenIdentity {
     }
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn word_like_has_ordered_source_attribution(word_like: &WordLike) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn emphasized_has_ordered_source_attribution(bahe: &Word, word_like: &WordLike) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    order.observe(bahe.span(), bahe.dialect_origin());
+    word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn prepended_bahe_has_ordered_source_attribution(token: &Token, bahe: &Word) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    order.observe(bahe.span(), bahe.dialect_origin());
+    token
+        .as_indicators()
+        .visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn indicated_has_ordered_source_attribution(
+    base: &Token,
+    indicator_bahe: &[Word],
+    indicator: &Word,
+    nai_bahe: &[Word],
+    nai: Option<&Word>,
+) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    base.as_indicators()
+        .visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+    for bahe in indicator_bahe {
+        order.observe(bahe.span(), bahe.dialect_origin());
+    }
+    order.observe(indicator.span(), indicator.dialect_origin());
+    for bahe in nai_bahe {
+        order.observe(bahe.span(), bahe.dialect_origin());
+    }
+    if let Some(nai) = nai {
+        order.observe(nai.span(), nai.dialect_origin());
+    }
+    order.conflict().is_none()
+}
+
 impl Token {
     #[requires(true)]
+    #[expensive_requires(indicators.has_ordered_source_attribution())]
     #[ensures(true)]
     pub fn from_indicators(indicators: WithIndicators<WordLike>) -> Self {
         new!(Token(Arc::new(indicators)))
     }
 
     #[requires(true)]
+    #[expensive_requires(word_like_has_ordered_source_attribution(&word_like))]
     #[ensures(true)]
     pub fn bare(word_like: WordLike) -> Self {
         Self::from_indicators(WithIndicators::bare(word_like))
     }
 
     #[requires(is_bahe_modifier_word(&bahe))]
+    #[expensive_requires(emphasized_has_ordered_source_attribution(&bahe, &word_like))]
     #[ensures(true)]
     pub fn emphasized(bahe: Word, word_like: WordLike) -> Self {
         Self::from_indicators(WithIndicators::emphasized(bahe, word_like))
     }
 
     #[requires(is_bahe_modifier_word(&bahe))]
+    #[expensive_requires(prepended_bahe_has_ordered_source_attribution(self, &bahe))]
     #[ensures(true)]
     pub fn with_prepended_bahe(&self, bahe: Word) -> Self {
         Self::from_indicators(self.as_indicators().with_prepended_bahe(bahe))
@@ -751,6 +817,7 @@ impl Token {
 
     #[requires(crate::is_indicator_word(&indicator))]
     #[requires(nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
+    #[expensive_requires(indicated_has_ordered_source_attribution(&base, &[], &indicator, &[], nai.as_ref()))]
     #[ensures(true)]
     pub fn with_indicator(base: Token, indicator: Word, nai: Option<Word>) -> Self {
         Self::with_indicator_with_modifiers(base, Vec::new(), indicator, Vec::new(), nai)
@@ -760,6 +827,7 @@ impl Token {
     #[requires(crate::is_indicator_word(&indicator))]
     #[requires(nai_bahe.iter().all(is_bahe_modifier_word))]
     #[requires(nai.as_ref().is_none_or(|nai| nai.is_cmavo(Cmavo::Nai)))]
+    #[expensive_requires(indicated_has_ordered_source_attribution(&base, &indicator_bahe, &indicator, &nai_bahe, nai.as_ref()))]
     #[ensures(true)]
     pub fn with_indicator_with_modifiers(
         base: Token,
