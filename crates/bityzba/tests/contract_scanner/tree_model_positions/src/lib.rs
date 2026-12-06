@@ -1,9 +1,9 @@
 mod module_model {
-    crate::tree_model! {
-        #[invariant(true)]
+    crate::r#tree_model! {
+        #[bityzba::r#invariant(true)]
         #[derive(Debug)]
         #[invariant(::Value(_) => true)]
-        enum ModulePair {
+        enum r#ModulePair {
             Value(u32),
         }
     }
@@ -12,11 +12,11 @@ mod module_model {
 #[requires(true)]
 #[ensures(true)]
 fn function_model() {
-    tree_model! {
-        #[invariant(true)]
+    r#tree_model! {
+        #[r#invariant(true)]
         #[derive(Debug)]
         #[invariant(::Value(_) => true)]
-        enum FunctionPair {
+        enum r#FunctionPair {
             Value(u32),
         }
     }

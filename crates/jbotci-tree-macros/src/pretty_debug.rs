@@ -2,11 +2,12 @@
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
+use bityzba_contract_syntax::{path_is_ident, unraw};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, Generics, Ident, Index, Item, Variant, parse_quote};
 
-use super::{enum_uses_data_patterns, enum_variant_payload_bindings, enum_variant_payload_pattern};
+use super::{enum_variant_payload_bindings, enum_variant_payload_pattern, uses_data_wrapper};
 
 #[requires(true)]
 #[ensures(true)]
@@ -14,12 +15,17 @@ pub(super) fn implementations(items: &[Item]) -> syn::Result<TokenStream> {
     items
         .iter()
         .filter_map(|item| match item {
-            Item::Struct(item) => Some(Ok(struct_impl(&item.ident, &item.generics, &item.fields))),
+            Item::Struct(item) => Some(Ok(struct_impl(
+                &item.ident,
+                &item.generics,
+                &item.fields,
+                uses_data_wrapper(&item.attrs),
+            ))),
             Item::Enum(item) => Some(enum_impl(
                 &item.ident,
                 &item.generics,
                 item.variants.iter(),
-                enum_uses_data_patterns(&item.attrs),
+                uses_data_wrapper(&item.attrs),
             )),
             _ => None,
         })
@@ -29,14 +35,26 @@ pub(super) fn implementations(items: &[Item]) -> syn::Result<TokenStream> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
+    // The unchecked type has the original fields. It generates the impl for
+    // the validated type, so the wrapper's separate derive has no work to do.
+    if input
+        .attrs
+        .iter()
+        .any(|attr| path_is_ident(attr.path(), "bityzba_wrapper"))
+    {
+        return Ok(TokenStream::new());
+    }
+    let original = input
+        .attrs
+        .iter()
+        .find(|attr| path_is_ident(attr.path(), "bityzba_data_for"))
+        .map(|attr| attr.parse_args::<Ident>())
+        .transpose()?;
+    let ident = original.as_ref().unwrap_or(&input.ident);
+    let uses_data = original.is_some() || uses_data_wrapper(&input.attrs);
     match input.data {
-        Data::Struct(item) => Ok(struct_impl(&input.ident, &input.generics, &item.fields)),
-        Data::Enum(item) => enum_impl(
-            &input.ident,
-            &input.generics,
-            item.variants.iter(),
-            enum_uses_data_patterns(&input.attrs),
-        ),
+        Data::Struct(item) => Ok(struct_impl(ident, &input.generics, &item.fields, uses_data)),
+        Data::Enum(item) => enum_impl(ident, &input.generics, item.variants.iter(), uses_data),
         Data::Union(item) => Err(syn::Error::new_spanned(
             item.union_token,
             "PrettyDebug supports structs and enums",
@@ -46,16 +64,26 @@ pub(super) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
 
 #[requires(true)]
 #[ensures(true)]
-fn struct_impl(ident: &Ident, generics: &Generics, fields: &Fields) -> TokenStream {
+fn struct_impl(
+    ident: &Ident,
+    generics: &Generics,
+    fields: &Fields,
+    uses_data: bool,
+) -> TokenStream {
+    let value = if uses_data {
+        quote!(self.as_data())
+    } else {
+        quote!(self)
+    };
     let values = fields
         .iter()
         .enumerate()
         .map(|(index, field)| {
             if let Some(field) = &field.ident {
-                quote!(&self.#field)
+                quote!(&#value.#field)
             } else {
                 let index = Index::from(index);
-                quote!(&self.#index)
+                quote!(&#value.#index)
             }
         })
         .collect::<Vec<_>>();
@@ -104,18 +132,22 @@ fn enum_impl<'a>(
 #[requires(values.len() == fields.len())]
 #[ensures(true)]
 fn format_fields(name: &Ident, fields: &Fields, values: &[TokenStream]) -> TokenStream {
+    let name = unraw(name).to_string();
     if let Fields::Named(fields) = fields {
-        let names = fields.named.iter().map(|field| &field.ident);
+        let names = fields
+            .named
+            .iter()
+            .map(|field| unraw(field.ident.as_ref().expect("named field")).to_string());
         quote! {
-            __pretty_debug_out.record(stringify!(#name), &[
+            __pretty_debug_out.record(#name, &[
                 #(::bityzba::new!(::jbotci_tree::pretty_debug::NamedField {
-                    name: stringify!(#names),
+                    name: #names,
                     value: #values,
                 }),)*
             ])
         }
     } else {
-        quote!(__pretty_debug_out.tuple(stringify!(#name), &[#(#values),*]))
+        quote!(__pretty_debug_out.tuple(#name, &[#(#values),*]))
     }
 }
 
