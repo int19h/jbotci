@@ -219,6 +219,44 @@ pub(crate) fn sanitize_xml_entities(xml: &str) -> String {
     )
 }
 
+/// The position in the original text of a byte offset in the sanitized
+/// text. The two texts differ only where an entity was replaced by one
+/// character, so walk both texts together and count the original text.
+#[requires(sanitized_byte_pos <= sanitized.len())]
+#[ensures(ret.row >= 1 && ret.col >= 1)]
+fn original_text_pos(xml: &str, sanitized: &str, sanitized_byte_pos: usize) -> TextPos {
+    let mut original_pos = 0usize;
+    let mut sanitized_pos = 0usize;
+    while sanitized_pos < sanitized_byte_pos {
+        let entity = CLL_XML_ENTITIES.iter().find(|(entity, replacement)| {
+            xml[original_pos..].starts_with(entity)
+                && sanitized[sanitized_pos..].starts_with(replacement)
+        });
+        if let Some((entity, replacement)) = entity {
+            original_pos += entity.len();
+            sanitized_pos += replacement.len();
+        } else {
+            let original_char = xml[original_pos..]
+                .chars()
+                .next()
+                .expect("sanitized text maps into the original text");
+            original_pos += original_char.len_utf8();
+            sanitized_pos += sanitized[sanitized_pos..]
+                .chars()
+                .next()
+                .expect("a byte offset inside the sanitized text")
+                .len_utf8();
+        }
+    }
+    let before = &xml[..original_pos];
+    let row = before.matches('\n').count() as u32 + 1;
+    let col = before
+        .rsplit('\n')
+        .next()
+        .map_or(1, |line| line.chars().count() as u32 + 1);
+    TextPos::new(row, col)
+}
+
 #[requires(true)]
 #[ensures(ret.row == position.row && ret.col >= position.col)]
 fn original_xml_position(xml: &str, position: TextPos) -> TextPos {
@@ -301,7 +339,7 @@ fn parse_chapter_document<'a>(
         if let Some(value) = node.attribute("role")
             && CllPhraseRole::parse(value).is_none()
         {
-            let pos = original_xml_position(xml, document.text_pos_at(node.range().start));
+            let pos = original_text_pos(xml, sanitized, node.range().start);
             return Err(CllError::Parse(format!(
                 "{source_path}:{pos}: unknown role {value:?} on <{}>",
                 node.tag_name().name()
@@ -4776,6 +4814,24 @@ mod tests {
                 format!("probe.xml:2:17: unknown role \"unknown\" on <{tag}>")
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn chapter_import_reports_unknown_roles_after_several_entities_on_one_line() {
+        let xml = "<para>&ndash;&hellip;x&ndash; <phrase role=\"unknown\">x</phrase></para>";
+        let sanitized = sanitize_xml_entities(xml);
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml")
+            .expect_err("unknown role must fail the import");
+        let CllError::Parse(message) = error else {
+            panic!("expected an import error, got {error:?}");
+        };
+        let column = xml[..xml.find("<phrase").unwrap()].chars().count() as u32 + 1;
+        assert_eq!(
+            message,
+            format!("probe.xml:1:{column}: unknown role \"unknown\" on <phrase>")
+        );
     }
 
     #[test]

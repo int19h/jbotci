@@ -1318,14 +1318,11 @@ impl CllLanguageSpanKind {
 
 /// A DocBook role on a phrase or foreign phrase in the CLL.
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CllPhraseRole {
     /// Pronunciation in the International Phonetic Alphabet.
-    #[serde(rename = "IPA")]
     Ipa,
     /// Pronunciation written with the ASCII symbols of X-SAMPA.
-    #[serde(rename = "X-SAMPA")]
     Xsampa,
     /// A component vowel in Lojban logical connectives.
     LogicalVowel,
@@ -1337,33 +1334,60 @@ pub enum CllPhraseRole {
     Hangul,
 }
 
+/// The one table of DocBook role names. Parsing, writing and the wire
+/// format all read this table, so the names cannot drift apart.
+static CLL_PHRASE_ROLE_NAMES: [(CllPhraseRole, &str); 6] = [
+    (CllPhraseRole::Ipa, "IPA"),
+    (CllPhraseRole::Xsampa, "X-SAMPA"),
+    (CllPhraseRole::LogicalVowel, "logical-vowel"),
+    (CllPhraseRole::StatusMark, "status-mark"),
+    (CllPhraseRole::Zbalermorna, "zbalermorna"),
+    (CllPhraseRole::Hangul, "hangul"),
+];
+
 impl CllPhraseRole {
     #[requires(true)]
     #[ensures(ret.is_none_or(|role| role.as_str() == value))]
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "IPA" => Self::Ipa,
-            "X-SAMPA" => Self::Xsampa,
-            "logical-vowel" => Self::LogicalVowel,
-            "status-mark" => Self::StatusMark,
-            "zbalermorna" => Self::Zbalermorna,
-            "hangul" => Self::Hangul,
-            _ => return None,
-        })
+        CLL_PHRASE_ROLE_NAMES
+            .iter()
+            .find(|(_, name)| *name == value)
+            .map(|(role, _)| *role)
     }
 
     /// The DocBook role value and its class name in HTML.
     #[requires(true)]
     #[ensures(!ret.is_empty() && !ret.chars().any(char::is_whitespace))]
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ipa => "IPA",
-            Self::Xsampa => "X-SAMPA",
-            Self::LogicalVowel => "logical-vowel",
-            Self::StatusMark => "status-mark",
-            Self::Zbalermorna => "zbalermorna",
-            Self::Hangul => "hangul",
-        }
+        CLL_PHRASE_ROLE_NAMES
+            .iter()
+            .find(|(role, _)| *role == self)
+            .map(|(_, name)| *name)
+            .expect("every phrase role has a name")
+    }
+}
+
+impl Serialize for CllPhraseRole {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CllPhraseRole {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown CLL phrase role {text:?}")))
     }
 }
 
