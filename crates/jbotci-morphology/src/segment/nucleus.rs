@@ -326,6 +326,7 @@ impl SelectedNuclei {
 
 // Apply the original two lookahead predicates at each letter from right to
 // left. This reference does not use ranks, anchors, or the index parity rule.
+#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(true)]
 pub(super) fn reference_starts(chars: &[char], start: usize) -> bool {

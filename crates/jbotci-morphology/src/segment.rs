@@ -2673,6 +2673,7 @@ fn has_parse_nucleus_end_at_or_before(
             .is_some_and(|end| end <= limit)
 }
 
+#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -2698,6 +2699,7 @@ pub(crate) fn matches_diphthong_semivowel(value: char, semivowel: char) -> bool 
     }
 }
 
+#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|end| end == start + 1))]
 pub(crate) fn parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
@@ -6572,6 +6574,7 @@ fn vowel_hiatus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     None
 }
 
+#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
