@@ -287,6 +287,7 @@ fn a_mid_loop_trip_stops_inside_each_renderer() {
         &jbotci_morphology::MorphologyOptions::default(),
         None,
     )
+    .into_data()
     .result
     .expect("valid lexical segmentation");
     let parse = parse_syntax_tree(&words).expect("valid syntax");
