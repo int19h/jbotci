@@ -47,9 +47,11 @@ brackets = "([.i xu] [{la .tom.} cu {(jaĭ lákne) (faĭ [le {ka ([ta'e zúkte] 
 tree = """
 Text @[1‥58) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥58) {
@@ -79,13 +81,17 @@ Text @[1‥58) {
                 subbridi: SelbriSimpleBridiTail @[37‥58) {
                   selbri: TaggedSelbri @[37‥47) {
                     tense_modal: [
-                      Cmavo @[37‥41) "ta'e",
+                      TaheIntervalPropertyTense @[37‥41) {
+                        tahe: Cmavo @[37‥41) "ta'e",
+                      },
                     ],
                     inner_selbri: Gismu @[42‥47) "zúkte",
                   },
                   terms: [
                     DescriptorWithoutGadriSumti @[48‥58) {
-                      quantifier: Cmavo @[48‥52) "su'o",
+                      quantifier: NumberWords @[48‥52) {
+                        first_number: Cmavo @[48‥52) "su'o",
+                      },
                       Gismu @[53‥58) "ckápe",
                     },
                   ],

@@ -63,7 +63,9 @@ BridiWithLeadingTerms @[3‥63) {
                 tail: DescriptionTail @[33‥38) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: OrdinalTanruUnit @[33‥38) {
-                    number: Cmavo @[33‥35) "no",
+                    number: NumberWords @[33‥35) {
+                      first_number: Cmavo @[33‥35) "no",
+                    },
                     moi: Cmavo @[35‥38) "moĭ",
                   },
                 },
@@ -76,7 +78,9 @@ BridiWithLeadingTerms @[3‥63) {
                     tail: DescriptionTail @[46‥51) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: OrdinalTanruUnit @[46‥51) {
-                        number: Cmavo @[46‥48) "re",
+                        number: NumberWords @[46‥48) {
+                          first_number: Cmavo @[46‥48) "re",
+                        },
                         moi: Cmavo @[48‥51) "moĭ",
                       },
                     },
@@ -85,7 +89,9 @@ BridiWithLeadingTerms @[3‥63) {
                 BeiLink @[52‥63) {
                   bei: Cmavo @[52‥55) "beĭ",
                   link: TenseTaggedLinkedSumti @[56‥63) {
-                    tense_modal: Cmavo @[56‥60) "du'o",
+                    tense_modal: ModalTense @[56‥60) {
+                      bai: Cmavo @[56‥60) "du'o",
+                    },
                     sumti: Cmavo @[61‥63) "do",
                   },
                 },

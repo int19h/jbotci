@@ -49,7 +49,9 @@ brackets = "(.i [{le spérybaŭ} zo'u {(se [ke {cátni (zánru bángu)}]) (bu'u 
 tree = """
 Text @[1‥74) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   PrenexStatement @[3‥74) {
     prenex_terms: [
@@ -81,7 +83,9 @@ Text @[1‥74) {
       terms: [
         TaggedSumtiTerm @[44‥63) {
           tense_modal: [
-            Cmavo @[44‥48) "bu'u",
+            FahaSpaceOffsetTense @[44‥48) {
+              faha: Cmavo @[44‥48) "bu'u",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[49‥63) {
             description: Cmavo @[49‥51) "la",

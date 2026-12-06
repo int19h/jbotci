@@ -36,9 +36,11 @@ brackets = "([.a'u caĭ] lárdaĭ)"
 tree = """
 Text @[1‥14) {
   leading_indicators: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥4) "a'u",
-      indicator: Cmavo @[4‥7) "caĭ",
+    LeadingIndicator @[1‥7) {
+      indicator: WithIndicator @[1‥7) {
+        Cmavo @[1‥4) "a'u",
+        indicator: Cmavo @[4‥7) "caĭ",
+      },
     },
   ],
   Lujvo @[8‥14) "lárdaĭ",

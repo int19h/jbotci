@@ -18,9 +18,13 @@ tree = """
 BridiWithLeadingTerms @[0‥36) {
   leading_terms: [
     Cmavo @[0‥2) "mi",
-    Cmavo @[3‥6) "baŭ",
+    ModalTense @[3‥6) {
+      bai: Cmavo @[3‥6) "baŭ",
+    },
     TaggedSumtiTerm @[7‥10) {
-      tense_modal: Cmavo @[7‥10) "baĭ",
+      tense_modal: ModalTense @[7‥10) {
+        bai: Cmavo @[7‥10) "baĭ",
+      },
       sumti: TaggedElidedSumti {},
     },
   ],

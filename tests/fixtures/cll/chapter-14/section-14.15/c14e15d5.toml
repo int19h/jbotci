@@ -51,5 +51,69 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"la","span":[0,2]}}},{"PlainWord":{
 
 [expectations.output.gentufa]
 brackets = "([{(la .djeĭmyz.) (ce bo [la .djordj.])} {pi'u ([la .meris.] [ce bo {la .martas.}])}] cu [prámi {se (re meĭ)}])"
-tree = """BridiWithLeadingTerms @[0‥76) {\n  leading_terms: [\n    SumtiAfterthought @[0‥57) {\n      leading_sumti: SumtiBound @[0‥26) {\n        leading_sumti: NameSumti @[0‥10) {\n          la: Cmavo @[0‥2) "la",\n          names: [\n            Cmevla @[3‥10) "djeĭmyz",\n          ],\n        },\n        bound_tail: SumtiBoundTail @[12‥26) {\n          connective: Cmavo @[12‥14) "ce",\n          bo: Cmavo @[14‥16) "bo",\n          trailing_sumti: NameSumti @[17‥26) {\n            la: Cmavo @[17‥19) "la",\n            names: [\n              Cmevla @[20‥26) "djordj",\n            ],\n          },\n        },\n      },\n      continuations: [\n        SumtiAfterthoughtTail @[28‥57) {\n          connective: Cmavo @[28‥32) "pi'u",\n          sumti: SumtiBound @[33‥57) {\n            leading_sumti: NameSumti @[33‥41) {\n              la: Cmavo @[33‥35) "la",\n              names: [\n                Cmevla @[36‥41) "meris",\n              ],\n            },\n            bound_tail: SumtiBoundTail @[43‥57) {\n              connective: Cmavo @[43‥45) "ce",\n              bo: Cmavo @[45‥47) "bo",\n              trailing_sumti: NameSumti @[48‥57) {\n                la: Cmavo @[48‥50) "la",\n                names: [\n                  Cmevla @[51‥57) "martas",\n                ],\n              },\n            },\n          },\n        },\n      ],\n    },\n  ],\n  cu: Cmavo @[59‥61) "cu",\n  bridi_tail: TanruSelbri @[62‥76) {\n    first_selbri: Gismu @[62‥67) "prámi",\n    additional_selbri: [\n      TanruUnitAtom @[68‥76) {\n        conversions: [\n          Cmavo @[68‥70) "se",\n        ],\n        base: OrdinalTanruUnit @[71‥76) {\n          number: Cmavo @[71‥73) "re",\n          moi: Cmavo @[73‥76) "meĭ",\n        },\n      },\n    ],\n  },\n}"""
+tree = """
+BridiWithLeadingTerms @[0‥76) {
+  leading_terms: [
+    SumtiAfterthought @[0‥57) {
+      leading_sumti: SumtiBound @[0‥26) {
+        leading_sumti: NameSumti @[0‥10) {
+          la: Cmavo @[0‥2) "la",
+          names: [
+            Cmevla @[3‥10) "djeĭmyz",
+          ],
+        },
+        bound_tail: SumtiBoundTail @[12‥26) {
+          connective: Cmavo @[12‥14) "ce",
+          bo: Cmavo @[14‥16) "bo",
+          trailing_sumti: NameSumti @[17‥26) {
+            la: Cmavo @[17‥19) "la",
+            names: [
+              Cmevla @[20‥26) "djordj",
+            ],
+          },
+        },
+      },
+      continuations: [
+        SumtiAfterthoughtTail @[28‥57) {
+          connective: Cmavo @[28‥32) "pi'u",
+          sumti: SumtiBound @[33‥57) {
+            leading_sumti: NameSumti @[33‥41) {
+              la: Cmavo @[33‥35) "la",
+              names: [
+                Cmevla @[36‥41) "meris",
+              ],
+            },
+            bound_tail: SumtiBoundTail @[43‥57) {
+              connective: Cmavo @[43‥45) "ce",
+              bo: Cmavo @[45‥47) "bo",
+              trailing_sumti: NameSumti @[48‥57) {
+                la: Cmavo @[48‥50) "la",
+                names: [
+                  Cmevla @[51‥57) "martas",
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  ],
+  cu: Cmavo @[59‥61) "cu",
+  bridi_tail: TanruSelbri @[62‥76) {
+    first_selbri: Gismu @[62‥67) "prámi",
+    additional_selbri: [
+      TanruUnitAtom @[68‥76) {
+        conversions: [
+          Cmavo @[68‥70) "se",
+        ],
+        base: OrdinalTanruUnit @[71‥76) {
+          number: NumberWords @[71‥73) {
+            first_number: Cmavo @[71‥73) "re",
+          },
+          moi: Cmavo @[73‥76) "meĭ",
+        },
+      },
+    ],
+  },
+}"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"BridiWithLeadingTerms\":{\"leading_terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[0,2]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"djeĭmyz\",\"span\":[3,10]}}}}]}}}}},\"bound_tail\":{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ce\",\"span\":[12,14]}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[14,16]}}}},\"trailing_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[17,19]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"djordj\",\"span\":[20,26]}}}}]}}}}}}}},\"continuations\":[{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pi'u\",\"span\":[28,32]}}}}}}},\"sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[33,35]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"meris\",\"span\":[36,41]}}}}]}}}}},\"bound_tail\":{\"connective\":{\"JoikConnective\":{\"JoiConnective\":{\"joi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ce\",\"span\":[43,45]}}}}}}},\"bo\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"bo\",\"span\":[45,47]}}}},\"trailing_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"NameSumti\":{\"la\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"la\",\"span\":[48,50]}}}},\"names\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"martas\",\"span\":[51,57]}}}}]}}}}}}}}}]}}}}],\"cu\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"cu\",\"span\":[59,61]}}}},\"bridi_tail\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"prámi\",\"span\":[62,67]}}}}}}}}}}}},\"additional_selbri\":[{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"conversions\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"se\",\"span\":[68,70]}}}}],\"base\":{\"OrdinalTanruUnit\":{\"number\":{\"NumberWords\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"re\",\"span\":[71,73]}}}}}},\"moi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"meĭ\",\"span\":[73,76]}}}}}}}}}}}}}]}}}}}}}}}}}}}}}}}}}"

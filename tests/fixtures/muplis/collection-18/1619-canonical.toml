@@ -97,10 +97,14 @@ ParagraphStatementSequence @[0‥81) {
       PrenexStatement @[36‥81) {
         prenex_terms: [
           [
-            Cmavo @[36‥38) "pu",
+            PuTimeOffsetTense @[36‥38) {
+              pu: Cmavo @[36‥38) "pu",
+            },
           ],
           TaggedSumtiTerm @[39‥59) {
-            tense_modal: Cmavo @[39‥43) "ri'a",
+            tense_modal: ModalTense @[39‥43) {
+              bai: Cmavo @[39‥43) "ri'a",
+            },
             sumti: LaheSumti @[44‥59) {
               lahe: Cmavo @[44‥48) "tu'a",
               LetterString @[49‥54) {
@@ -114,7 +118,9 @@ ParagraphStatementSequence @[0‥81) {
           },
           TaggedSumtiTerm @[60‥67) {
             tense_modal: [
-              Cmavo @[60‥64) "co'a",
+              ZahoIntervalPropertyTense @[60‥64) {
+                zaho: Cmavo @[60‥64) "co'a",
+              },
             ],
             sumti: Cmavo @[65‥67) "ku",
           },

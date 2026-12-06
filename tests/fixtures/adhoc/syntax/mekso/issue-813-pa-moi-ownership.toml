@@ -15,7 +15,9 @@ raw = "TextSyntax { leading_nai: [], leading_cmevla: [], leading_indicators: [],
 [expectations.output.gentufa]
 tree = """
 OrdinalTanruUnit @[0‥6) {
-  number: Cmavo @[0‥2) "pa",
+  number: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "pa",
+  },
   moi: Cmavo @[3‥6) "moĭ",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"StatementOrFragmentStatement\":{\"StatementBase\":{\"BridiStatement\":{\"RelationOnlyBridi\":{\"BridiTailWithPossibleTailTerms\":{\"first\":{\"first\":{\"first\":{\"SelbriSimpleBridiTail\":{\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"OrdinalTanruUnit\":{\"number\":{\"NumberWords\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"pa\",\"span\":[0,2]}}}}}},\"moi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"moĭ\",\"span\":[3,6]}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"

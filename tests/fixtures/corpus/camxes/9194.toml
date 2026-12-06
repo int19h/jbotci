@@ -48,12 +48,16 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥77) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   PrenexStatement @[3‥77) {
     prenex_terms: [
       DescriptorWithOuterQuantifierSumti @[3‥14) {
-        outer_quantifier: Cmavo @[3‥5) "pa",
+        outer_quantifier: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "pa",
+        },
         description: Cmavo @[6‥8) "le",
         tail: DescriptionTail @[9‥14) {
           leading_tail_elements: LeadingDescriptionTailElements {},
@@ -70,7 +74,9 @@ Text @[1‥77) {
             SumtiAfterthoughtTail @[23‥41) {
               connective: Cmavo @[23‥26) "joĭ",
               sumti: DescriptorWithOuterQuantifierSumti @[27‥41) {
-                outer_quantifier: Cmavo @[27‥29) "vo",
+                outer_quantifier: NumberWords @[27‥29) {
+                  first_number: Cmavo @[27‥29) "vo",
+                },
                 description: Cmavo @[30‥32) "le",
                 tail: DescriptionTail @[33‥41) {
                   leading_tail_elements: Cmavo @[33‥35) "mi",

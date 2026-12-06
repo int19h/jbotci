@@ -44,9 +44,11 @@ Text @[0‥55) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[9‥55) {
@@ -66,7 +68,9 @@ Text @[0‥55) {
               subbridi: BridiWithLeadingTerms @[26‥55) {
                 leading_terms: [
                   DescriptorWithOuterQuantifierSumti @[26‥46) {
-                    outer_quantifier: Cmavo @[26‥30) "so'u",
+                    outer_quantifier: NumberWords @[26‥30) {
+                      first_number: Cmavo @[26‥30) "so'u",
+                    },
                     description: Cmavo @[31‥33) "le",
                     tail: DescriptionTail @[34‥46) {
                       leading_tail_elements: LeadingDescriptionTailElements {},

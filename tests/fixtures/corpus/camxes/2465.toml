@@ -86,7 +86,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥259) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥259) {
     BridiWithLeadingTerms @[3‥45) {
@@ -102,7 +104,9 @@ Text @[1‥259) {
       bridi_tail: SelbriSimpleBridiTail @[16‥45) {
         selbri: TaggedSelbri @[16‥26) {
           tense_modal: [
-            Cmavo @[16‥20) "ca'o",
+            ZahoIntervalPropertyTense @[16‥20) {
+              zaho: Cmavo @[16‥20) "ca'o",
+            },
           ],
           inner_selbri: Gismu @[21‥26) "dámba",
         },
@@ -230,7 +234,9 @@ Text @[1‥259) {
                 SelbriSimpleBridiTail @[162‥199) {
                   selbri: TaggedSelbri @[162‥172) {
                     tense_modal: [
-                      Cmavo @[162‥166) "ba'o",
+                      ZahoIntervalPropertyTense @[162‥166) {
+                        zaho: Cmavo @[162‥166) "ba'o",
+                      },
                     ],
                     inner_selbri: Gismu @[167‥172) "kláma",
                   },
@@ -265,7 +271,9 @@ Text @[1‥259) {
                 SelbriSimpleBridiTail @[205‥259) {
                   selbri: TaggedSelbri @[205‥224) {
                     tense_modal: [
-                      Cmavo @[205‥209) "bu'u",
+                      FahaSpaceOffsetTense @[205‥209) {
+                        faha: Cmavo @[205‥209) "bu'u",
+                      },
                     ],
                     inner_selbri: TanruSelbri @[210‥224) {
                       first_selbri: Lujvo @[210‥218) "tolsnáda",
@@ -276,7 +284,9 @@ Text @[1‥259) {
                   },
                   terms: [
                     TaggedSumtiTerm @[225‥237) {
-                      tense_modal: Cmavo @[225‥229) "ga'a",
+                      tense_modal: ModalTense @[225‥229) {
+                        bai: Cmavo @[225‥229) "ga'a",
+                      },
                       sumti: NameSumti @[230‥237) {
                         la: Cmavo @[230‥232) "la",
                         names: [

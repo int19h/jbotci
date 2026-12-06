@@ -38,7 +38,9 @@ Text @[0‥18) {
       i: Cmavo @[0‥1) "i",
       free_modifiers: [
         VocativeFreeModifier @[2‥9) {
-          vocative_markers: Cmavo @[2‥6) "je'e",
+          vocative_markers: CoiVocativeMarkerWords @[2‥6) {
+            first_coi: Cmavo @[2‥6) "je'e",
+          },
           sumti: Cmavo @[7‥9) "mi",
         },
       ],
@@ -46,7 +48,9 @@ Text @[0‥18) {
   ],
   TaggedSelbri @[10‥18) {
     tense_modal: [
-      Cmavo @[10‥12) "ca",
+      PuTimeOffsetTense @[10‥12) {
+        pu: Cmavo @[10‥12) "ca",
+      },
     ],
     inner_selbri: Gismu @[13‥18) "mórji",
   },

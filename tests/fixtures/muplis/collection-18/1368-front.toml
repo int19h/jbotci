@@ -52,10 +52,14 @@ BridiWithLeadingTerms @[0‥32) {
     selbri: TaggedSelbri @[9‥22) {
       tense_modal: TimeTenseWithOffset @[9‥16) {
         offsets: [
-          Cmavo @[9‥11) "pu",
+          PuTimeOffsetTense @[9‥11) {
+            pu: Cmavo @[9‥11) "pu",
+          },
         ],
         properties: [
-          Cmavo @[12‥16) "ta'e",
+          TaheIntervalPropertyTense @[12‥16) {
+            tahe: Cmavo @[12‥16) "ta'e",
+          },
         ],
       },
       inner_selbri: Gismu @[17‥22) "dásni",

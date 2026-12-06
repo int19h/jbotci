@@ -38,13 +38,17 @@ brackets = "([.i .e'o] [re leĭ bisyládru])"
 tree = """
 Text @[1‥24) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "e'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "e'o",
+      },
     },
   ],
   DescriptorWithOuterQuantifierSumti @[8‥24) {
-    outer_quantifier: Cmavo @[8‥10) "re",
+    outer_quantifier: NumberWords @[8‥10) {
+      first_number: Cmavo @[8‥10) "re",
+    },
     description: Cmavo @[11‥14) "leĭ",
     tail: DescriptionTail @[15‥24) {
       leading_tail_elements: LeadingDescriptionTailElements {},

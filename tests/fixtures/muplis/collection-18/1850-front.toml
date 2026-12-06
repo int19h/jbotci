@@ -45,7 +45,9 @@ brackets = "(.i [{ti (voĭ fóldi)} cu {(mítre [te'aĭ re]) (li [pa {no no}])}]
 tree = """
 Text @[0‥44) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥44) {
     leading_terms: [
@@ -64,7 +66,9 @@ Text @[0‥44) {
         free_modifiers: [
           XiNumberFreeModifier @[24‥32) {
             xi: Cmavo @[24‥29) "te'aĭ",
-            expression: Cmavo @[30‥32) "re",
+            expression: NumberWords @[30‥32) {
+              first_number: Cmavo @[30‥32) "re",
+            },
           },
         ],
       },

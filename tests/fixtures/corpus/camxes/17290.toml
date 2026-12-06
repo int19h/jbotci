@@ -32,7 +32,9 @@ tree = """
 Afterthought @[0‥5) {
   Cmavo @[0‥1) "e",
   free_modifiers: [
-    Cmavo @[2‥5) "coĭ",
+    CoiVocativeMarkerWords @[2‥5) {
+      first_coi: Cmavo @[2‥5) "coĭ",
+    },
   ],
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"EkFragment\":{\"a\":[{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"e\",\"span\":[0,1]}}}},{\"VocativeFreeModifier\":{\"vocative_markers\":{\"CoiVocativeMarkerWords\":{\"first_coi\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"coĭ\",\"span\":[2,5]}}}}}}}}]}}}}}}}"

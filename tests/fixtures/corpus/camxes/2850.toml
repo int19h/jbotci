@@ -60,7 +60,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥119) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥119) {
     TermsFragment @[3‥58) {
@@ -69,7 +71,9 @@ Text @[1‥119) {
         free_modifiers: [
           XiNumberFreeModifier @[5‥9) {
             xi: Cmavo @[5‥7) "xi",
-            expression: Cmavo @[7‥9) "pa",
+            expression: NumberWords @[7‥9) {
+              first_number: Cmavo @[7‥9) "pa",
+            },
           },
         ],
       },
@@ -121,7 +125,9 @@ Text @[1‥119) {
               free_modifiers: [
                 XiNumberFreeModifier @[64‥68) {
                   xi: Cmavo @[64‥66) "xi",
-                  expression: Cmavo @[66‥68) "re",
+                  expression: NumberWords @[66‥68) {
+                    first_number: Cmavo @[66‥68) "re",
+                  },
                 },
               ],
             },

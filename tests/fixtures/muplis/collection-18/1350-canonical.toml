@@ -188,7 +188,9 @@ ParagraphStatementSequence @[0‥203) {
           prenex_terms: [
             TaggedSumtiTerm @[122‥127) {
               tense_modal: [
-                Cmavo @[122‥124) "pu",
+                PuTimeOffsetTense @[122‥124) {
+                  pu: Cmavo @[122‥124) "pu",
+                },
               ],
               sumti: Cmavo @[125‥127) "ku",
             },
@@ -221,7 +223,9 @@ ParagraphStatementSequence @[0‥203) {
           branch: PrenexSubbridi @[159‥203) {
             prenex_terms: [
               TaggedSumtiTerm @[159‥173) {
-                tense_modal: Cmavo @[159‥163) "cu'u",
+                tense_modal: ModalTense @[159‥163) {
+                  bai: Cmavo @[159‥163) "cu'u",
+                },
                 sumti: NameSumti @[164‥173) {
                   la: Cmavo @[164‥166) "la",
                   names: [

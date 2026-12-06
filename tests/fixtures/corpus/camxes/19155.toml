@@ -19,9 +19,11 @@ raw = '{"frames":[],"assignments":[],"selbri-places":[],"references":[]}'
 tree = """
 Text @[1‥21) {
   leading_indicators: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥4) "u'i",
-      indicator: Cmavo @[4‥7) "saĭ",
+    LeadingIndicator @[1‥7) {
+      indicator: WithIndicator @[1‥7) {
+        Cmavo @[1‥4) "u'i",
+        indicator: Cmavo @[4‥7) "saĭ",
+      },
     },
   ],
   leading_free_modifiers: [
@@ -30,9 +32,11 @@ Text @[1‥21) {
         first_coi: Cmavo @[8‥12) "mi'e",
         first_nai: Cmavo @[12‥15) "naĭ",
       },
-      sumti: [
-        Cmevla @[16‥21) "krĭeg",
-      ],
+      sumti: CmevlaVocativeSumti @[16‥21) {
+        names: [
+          Cmevla @[16‥21) "krĭeg",
+        ],
+      },
     },
   ],
 }"""

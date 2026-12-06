@@ -52,7 +52,9 @@ BridiWithLeadingTerms @[0‥66) {
     terms: [
       TaggedSumtiTerm @[16‥20) {
         tense_modal: [
-          Cmavo @[16‥20) "zu'a",
+          FahaSpaceOffsetTense @[16‥20) {
+            faha: Cmavo @[16‥20) "zu'a",
+          },
         ],
         sumti: TaggedElidedSumti {},
       },
@@ -77,7 +79,9 @@ BridiWithLeadingTerms @[0‥66) {
                     be: Cmavo @[52‥54) "be",
                     first_link: NumberSumti @[55‥60) {
                       li: Cmavo @[55‥57) "li",
-                      Cmavo @[58‥60) "mu",
+                      NumberWords @[58‥60) {
+                        first_number: Cmavo @[58‥60) "mu",
+                      },
                     },
                   },
                 },

@@ -38,10 +38,12 @@ json = '[{"PlainWord":{"Cmevla":{"phonemes":"djan","span":[1,5]}}},{"PlainWord":
 [expectations.output.gentufa]
 brackets = "(.djan. .meris. .djeĭn. .alis.)"
 tree = """
-[
-  Cmevla @[1‥5) "djan",
-  Cmevla @[8‥13) "meris",
-  Cmevla @[16‥21) "djeĭn",
-  Cmevla @[24‥28) "alis",
-]"""
+Text @[1‥28) {
+  leading_cmevla: [
+    Cmevla @[1‥5) "djan",
+    Cmevla @[8‥13) "meris",
+    Cmevla @[16‥21) "djeĭn",
+    Cmevla @[24‥28) "alis",
+  ],
+}"""
 json = """{"leading_cmevla":[{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"djan","span":[1,5]}}}},{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"meris","span":[8,13]}}}},{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"djeĭn","span":[16,21]}}}},{"Plain":{"PlainWord":{"Cmevla":{"phonemes":"alis","span":[24,28]}}}}]}"""

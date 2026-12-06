@@ -35,9 +35,13 @@ LeadingIStatement @[1‥11) {
   i: Cmavo @[1‥2) "i",
   free_modifiers: [
     VocativeFreeModifier @[3‥11) {
-      vocative_markers: Cmavo @[3‥6) "coĭ",
+      vocative_markers: CoiVocativeMarkerWords @[3‥6) {
+        first_coi: Cmavo @[3‥6) "coĭ",
+      },
       sumti: QuantifiedSumti @[7‥11) {
-        quantifier: Cmavo @[7‥9) "ro",
+        quantifier: NumberWords @[7‥9) {
+          first_number: Cmavo @[7‥9) "ro",
+        },
         inner_sumti: Cmavo @[9‥11) "do",
       },
     },

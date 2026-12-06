@@ -42,9 +42,11 @@ Text @[0‥43) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "jilks",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "jilks",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥43) {
@@ -67,7 +69,9 @@ Text @[0‥43) {
                 leading_terms: [
                   TaggedSumtiTerm @[29‥37) {
                     tense_modal: [
-                      Cmavo @[29‥31) "ca",
+                      PuTimeOffsetTense @[29‥31) {
+                        pu: Cmavo @[29‥31) "ca",
+                      },
                     ],
                     sumti: WithIndicator @[32‥37) {
                       Cmavo @[32‥34) "ma",

@@ -175,14 +175,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥593) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥593) {
     BoStatementConnection @[3‥343) {
       leading_statement: BridiWithLeadingTerms @[3‥85) {
         leading_terms: [
           TaggedSumtiTerm @[3‥16) {
-            tense_modal: Cmavo @[3‥7) "ze'a",
+            tense_modal: ZehaTimeIntervalTense @[3‥7) {
+              zeha: Cmavo @[3‥7) "ze'a",
+            },
             sumti: DescriptorWithGadriSumti @[8‥16) {
               description: Cmavo @[8‥10) "lo",
               tail: DescriptionTail @[11‥16) {
@@ -251,7 +255,9 @@ Text @[1‥593) {
       connective: StandardBoStatementConnective @[86‥91) {
         i: Cmavo @[86‥87) "i",
         stag: [
-          Cmavo @[87‥89) "ca",
+          BarePuTimeOffsetTense @[87‥89) {
+            pu: Cmavo @[87‥89) "ca",
+          },
         ],
         bo: Cmavo @[89‥91) "bo",
       },
@@ -370,9 +376,11 @@ Text @[1‥593) {
                                     bu: Cmavo @[217‥219) "bu",
                                   },
                                   TaggedSumtiTerm @[220‥247) {
-                                    tense_modal: WithIndicator @[220‥229) {
-                                      Cmavo @[220‥224) "va'o",
-                                      indicator: Cmavo @[225‥229) "da'i",
+                                    tense_modal: ModalTense @[220‥229) {
+                                      bai: WithIndicator @[220‥229) {
+                                        Cmavo @[220‥224) "va'o",
+                                        indicator: Cmavo @[225‥229) "da'i",
+                                      },
                                     },
                                     sumti: ScalarNegatedSumtiWithBo @[230‥247) {
                                       nahe: Cmavo @[230‥234) "na'e",
@@ -385,7 +393,9 @@ Text @[1‥593) {
                                   },
                                   TaggedSumtiTerm @[248‥276) {
                                     tense_modal: [
-                                      Cmavo @[248‥250) "ca",
+                                      PuTimeOffsetTense @[248‥250) {
+                                        pu: Cmavo @[248‥250) "ca",
+                                      },
                                     ],
                                     sumti: DescriptorWithGadriSumti @[251‥276) {
                                       description: WithIndicator @[251‥258) {
@@ -480,7 +490,9 @@ Text @[1‥593) {
             selbri: Lujvo @[349‥356) "karbí'o",
             terms: [
               TaggedSumtiTerm @[357‥461) {
-                tense_modal: Cmavo @[357‥360) "gaŭ",
+                tense_modal: ModalTense @[357‥360) {
+                  bai: Cmavo @[357‥360) "gaŭ",
+                },
                 sumti: DescriptorWithGadriSumti @[361‥461) {
                   description: Cmavo @[361‥363) "lo",
                   tail: DescriptionTail @[364‥461) {
@@ -531,7 +543,9 @@ Text @[1‥593) {
                                 },
                               },
                               TaggedSumtiTerm @[437‥461) {
-                                tense_modal: Cmavo @[437‥440) "taĭ",
+                                tense_modal: ModalTense @[437‥440) {
+                                  bai: Cmavo @[437‥440) "taĭ",
+                                },
                                 sumti: LaheSumti @[441‥461) {
                                   lahe: Cmavo @[441‥445) "tu'a",
                                   DescriptorWithGadriSumti @[446‥461) {
@@ -564,7 +578,9 @@ Text @[1‥593) {
               tail: DescriptionTail @[467‥493) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: QuantifierRelationDescriptionTail @[467‥493) {
-                  quantifier: Cmavo @[467‥469) "re",
+                  quantifier: NumberWords @[467‥469) {
+                    first_number: Cmavo @[467‥469) "re",
+                  },
                   selbri: WordTanruUnit @[470‥493) {
                     Gismu @[470‥475) "sélfu",
                     free_modifiers: [

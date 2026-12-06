@@ -167,7 +167,9 @@ Text @[0‥159) {
         PrenexStatement @[106‥159) {
           prenex_terms: [
             DescriptorWithoutGadriSumti @[106‥123) {
-              quantifier: Cmavo @[106‥110) "tu'o",
+              quantifier: NumberWords @[106‥110) {
+                first_number: Cmavo @[106‥110) "tu'o",
+              },
               TanruUnit @[111‥123) {
                 base: Cmavo @[111‥113) "mo",
                 assignments: [
@@ -180,13 +182,17 @@ Text @[0‥159) {
             },
             TaggedSumtiTerm @[124‥131) {
               tense_modal: [
-                Cmavo @[124‥128) "ca'o",
+                ZahoIntervalPropertyTense @[124‥128) {
+                  zaho: Cmavo @[124‥128) "ca'o",
+                },
               ],
               sumti: Cmavo @[129‥131) "ku",
             },
             TaggedSumtiTerm @[132‥142) {
               tense_modal: [
-                Cmavo @[132‥136) "ne'i",
+                FahaSpaceOffsetTense @[132‥136) {
+                  faha: Cmavo @[132‥136) "ne'i",
+                },
               ],
               sumti: LetterString @[137‥142) {
                 first_letter: Cmavo @[137‥139) "cy",

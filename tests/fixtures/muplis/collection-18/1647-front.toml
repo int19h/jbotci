@@ -43,7 +43,9 @@ brackets = "(sa'u [mi {(na djíca) (le [nu {mi ([co'a spéni] do)}])}])"
 tree = """
 Text @[0‥39) {
   leading_indicators: [
-    Cmavo @[0‥4) "sa'u",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "sa'u",
+    },
   ],
   BridiWithLeadingTerms @[5‥39) {
     leading_terms: [
@@ -68,7 +70,9 @@ Text @[0‥39) {
                 bridi_tail: SelbriSimpleBridiTail @[26‥39) {
                   selbri: TaggedSelbri @[26‥36) {
                     tense_modal: [
-                      Cmavo @[26‥30) "co'a",
+                      ZahoIntervalPropertyTense @[26‥30) {
+                        zaho: Cmavo @[26‥30) "co'a",
+                      },
                     ],
                     inner_selbri: Gismu @[31‥36) "spéni",
                   },

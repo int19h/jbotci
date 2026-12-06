@@ -66,12 +66,14 @@ Text @[1‥123) {
       free_modifiers: [
         VocativeFreeModifier @[5‥16) {
           vocative_markers: Cmavo @[5‥8) "doĭ",
-          sumti: [
-            WithIndicator @[9‥16) {
-              Cmevla @[9‥12) "tal",
-              indicator: Cmavo @[14‥16) "oĭ",
-            },
-          ],
+          sumti: CmevlaVocativeSumti @[9‥16) {
+            names: [
+              WithIndicator @[9‥16) {
+                Cmevla @[9‥12) "tal",
+                indicator: Cmavo @[14‥16) "oĭ",
+              },
+            ],
+          },
         },
       ],
     },
@@ -111,7 +113,9 @@ Text @[1‥123) {
                   bridi_tail: SelbriSimpleBridiTail @[62‥74) {
                     selbri: TaggedSelbri @[62‥70) {
                       tense_modal: [
-                        Cmavo @[62‥64) "ca",
+                        PuTimeOffsetTense @[62‥64) {
+                          pu: Cmavo @[62‥64) "ca",
+                        },
                       ],
                       inner_selbri: Gismu @[65‥70) "pílno",
                     },

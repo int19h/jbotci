@@ -61,13 +61,19 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"u'i","span":[1,4]}}},{"PlainWord":
 tree = """
 Text @[1‥132) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'i",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'i",
+    },
   ],
   leading_free_modifiers: [
-    Cmavo @[5‥9) "je'e",
+    CoiVocativeMarkerWords @[5‥9) {
+      first_coi: Cmavo @[5‥9) "je'e",
+    },
   ],
   leading_i_statements: [
-    Cmavo @[11‥12) "i",
+    LeadingIStatement @[11‥12) {
+      i: Cmavo @[11‥12) "i",
+    },
   ],
   ParagraphStatementSequence @[13‥132) {
     BridiWithLeadingTerms @[13‥94) {
@@ -116,7 +122,9 @@ Text @[1‥132) {
                                 terms: [
                                   TaggedSumtiTerm @[71‥94) {
                                     tense_modal: [
-                                      Cmavo @[71‥73) "ca",
+                                      PuTimeOffsetTense @[71‥73) {
+                                        pu: Cmavo @[71‥73) "ca",
+                                      },
                                     ],
                                     sumti: DescriptorWithGadriSumti @[74‥94) {
                                       description: Cmavo @[74‥76) "le",
@@ -165,7 +173,9 @@ Text @[1‥132) {
             TaggedSumtiTerm @[102‥111) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[102‥109) {
-                  number: Cmavo @[102‥106) "so'u",
+                  number: NumberWords @[102‥106) {
+                    first_number: Cmavo @[102‥106) "so'u",
+                  },
                   roi: Cmavo @[106‥109) "roĭ",
                 },
               ],

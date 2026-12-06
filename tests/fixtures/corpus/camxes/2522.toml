@@ -131,7 +131,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥402) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥402) {
     BridiWithLeadingTerms @[3‥114) {
@@ -141,14 +143,18 @@ Text @[1‥402) {
           tail: DescriptionTail @[6‥11) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: OrdinalTanruUnit @[6‥11) {
-              number: Cmavo @[6‥8) "re",
+              number: NumberWords @[6‥8) {
+                first_number: Cmavo @[6‥8) "re",
+              },
               moi: Cmavo @[8‥11) "meĭ",
             },
           },
         },
         TaggedSumtiTerm @[12‥31) {
           tense_modal: [
-            Cmavo @[12‥14) "pu",
+            PuTimeOffsetTense @[12‥14) {
+              pu: Cmavo @[12‥14) "pu",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[15‥31) {
             description: Cmavo @[15‥17) "le",
@@ -157,7 +163,9 @@ Text @[1‥402) {
               tail: AbstractionTanruUnit @[18‥31) {
                 nu: Cmavo @[18‥20) "nu",
                 subbridi: TaggedSelbri @[21‥31) {
-                  tense_modal: Cmavo @[21‥25) "ve'u",
+                  tense_modal: VehaSpaceIntervalTense @[21‥25) {
+                    veha: Cmavo @[21‥25) "ve'u",
+                  },
                   inner_selbri: Gismu @[26‥31) "kláma",
                 },
               },
@@ -243,7 +251,9 @@ Text @[1‥402) {
             },
             TaggedSumtiTerm @[125‥140) {
               tense_modal: [
-                Cmavo @[125‥127) "ca",
+                PuTimeOffsetTense @[125‥127) {
+                  pu: Cmavo @[125‥127) "ca",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[128‥140) {
                 description: Cmavo @[128‥130) "le",
@@ -280,7 +290,9 @@ Text @[1‥402) {
                         selbri: Lujvo @[161‥168) "vruvá'u",
                         terms: [
                           TaggedSumtiTerm @[169‥190) {
-                            tense_modal: Cmavo @[169‥172) "taĭ",
+                            tense_modal: ModalTense @[169‥172) {
+                              bai: Cmavo @[169‥172) "taĭ",
+                            },
                             sumti: DescriptorWithGadriSumti @[173‥190) {
                               description: Cmavo @[173‥175) "le",
                               tail: DescriptionTail @[176‥190) {
@@ -425,7 +437,9 @@ Text @[1‥402) {
                                 leading_tail_elements: LeadingDescriptionTailElements {},
                                 tail: TaggedSelbri @[335‥343) {
                                   tense_modal: [
-                                    Cmavo @[335‥337) "pu",
+                                    PuTimeOffsetTense @[335‥337) {
+                                      pu: Cmavo @[335‥337) "pu",
+                                    },
                                   ],
                                   inner_selbri: Gismu @[338‥343) "válsi",
                                 },
@@ -445,7 +459,9 @@ Text @[1‥402) {
                   BridiWithLeadingTerms @[352‥365) {
                     leading_terms: [
                       QuantifiedSumti @[352‥356) {
-                        quantifier: Cmavo @[352‥354) "ro",
+                        quantifier: NumberWords @[352‥354) {
+                          first_number: Cmavo @[352‥354) "ro",
+                        },
                         inner_sumti: Cmavo @[354‥356) "da",
                       },
                       Cmavo @[357‥359) "tu",
@@ -462,7 +478,9 @@ Text @[1‥402) {
                         leading_terms: [
                           Cmavo @[373‥375) "tu",
                           QuantifiedSumti @[376‥380) {
-                            quantifier: Cmavo @[376‥378) "no",
+                            quantifier: NumberWords @[376‥378) {
+                              first_number: Cmavo @[376‥378) "no",
+                            },
                             inner_sumti: Cmavo @[378‥380) "de",
                           },
                         ],

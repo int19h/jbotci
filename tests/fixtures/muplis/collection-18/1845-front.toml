@@ -45,10 +45,12 @@ brackets = "([.i fu'aŭ naĭ] [{ti (voĭ dácti)} {(na [mútce da'i]) (lo [ka pl
 tree = """
 Text @[0‥51) {
   leading_i_statements: [
-    WithIndicator @[0‥11) {
-      Cmavo @[0‥1) "i",
-      indicator: Cmavo @[2‥7) "fu'aŭ",
-      nai: Cmavo @[8‥11) "naĭ",
+    LeadingIStatement @[0‥11) {
+      i: WithIndicator @[0‥11) {
+        Cmavo @[0‥1) "i",
+        indicator: Cmavo @[2‥7) "fu'aŭ",
+        nai: Cmavo @[8‥11) "naĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥51) {

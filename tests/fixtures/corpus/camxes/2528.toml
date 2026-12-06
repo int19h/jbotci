@@ -114,7 +114,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥361) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥361) {
     BridiWithLeadingTerms @[3‥171) {
@@ -144,7 +146,9 @@ Text @[1‥361) {
                 selbri: AbstractionTanruUnit @[33‥46) {
                   nu: Cmavo @[33‥35) "nu",
                   subbridi: TaggedSelbri @[36‥46) {
-                    tense_modal: Cmavo @[36‥40) "ze'u",
+                    tense_modal: ZehaTimeIntervalTense @[36‥40) {
+                      zeha: Cmavo @[36‥40) "ze'u",
+                    },
                     inner_selbri: Gismu @[41‥46) "smáji",
                   },
                 },
@@ -205,7 +209,9 @@ Text @[1‥361) {
                                                 leading_tail_elements: LeadingDescriptionTailElements {},
                                                 tail: TaggedSelbri @[127‥171) {
                                                   tense_modal: [
-                                                    Cmavo @[127‥131) "ru'i",
+                                                    TaheIntervalPropertyTense @[127‥131) {
+                                                      tahe: Cmavo @[127‥131) "ru'i",
+                                                    },
                                                   ],
                                                   inner_selbri: TanruSelbri @[132‥171) {
                                                     first_selbri: Gismu @[132‥137) "tílju",
@@ -270,7 +276,9 @@ Text @[1‥361) {
               SelbriSimpleBridiTail @[182‥258) {
                 selbri: TaggedSelbri @[182‥205) {
                   tense_modal: [
-                    Cmavo @[182‥186) "pu'o",
+                    ZahoIntervalPropertyTense @[182‥186) {
+                      zaho: Cmavo @[182‥186) "pu'o",
+                    },
                   ],
                   inner_selbri: ConnectedSelbri @[187‥205) {
                     leading_selbri: Lujvo @[187‥196) "sa'irbí'o",
@@ -400,7 +408,9 @@ Text @[1‥361) {
                 selbri: Gismu @[351‥356) "cúsku",
                 terms: [
                   QuantifiedSumti @[357‥361) {
-                    quantifier: Cmavo @[357‥359) "no",
+                    quantifier: NumberWords @[357‥359) {
+                      first_number: Cmavo @[357‥359) "no",
+                    },
                     inner_sumti: Cmavo @[359‥361) "da",
                   },
                 ],

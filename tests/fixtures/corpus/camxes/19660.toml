@@ -43,15 +43,19 @@ Text @[0‥60) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[5‥8) "tal",
-      ],
+      sumti: CmevlaVocativeSumti @[5‥8) {
+        names: [
+          Cmevla @[5‥8) "tal",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥60) {
     leading_terms: [
       TaggedSumtiTerm @[10‥17) {
-        tense_modal: Cmavo @[10‥14) "mu'i",
+        tense_modal: ModalTense @[10‥14) {
+          bai: Cmavo @[10‥14) "mu'i",
+        },
         sumti: Cmavo @[15‥17) "ma",
       },
       Cmavo @[18‥20) "do",

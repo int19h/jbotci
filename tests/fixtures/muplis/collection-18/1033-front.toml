@@ -47,10 +47,12 @@ brackets = "([.i .oĭ naĭ] [mi {ckáji (le [ka {(ce'u [ce do]) (símxu [le {ka 
 tree = """
 Text @[1‥54) {
   leading_i_statements: [
-    WithIndicator @[1‥10) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥6) "oĭ",
-      nai: Cmavo @[7‥10) "naĭ",
+    LeadingIStatement @[1‥10) {
+      i: WithIndicator @[1‥10) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥6) "oĭ",
+        nai: Cmavo @[7‥10) "naĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[11‥54) {

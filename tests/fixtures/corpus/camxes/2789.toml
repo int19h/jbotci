@@ -163,7 +163,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥611) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥611) {
     BridiWithLeadingTerms @[3‥91) {
@@ -173,7 +175,9 @@ Text @[1‥611) {
       bridi_tail: AfterthoughtBridiTail @[6‥91) {
         TaggedSelbri @[6‥42) {
           tense_modal: [
-            Cmavo @[6‥10) "za'o",
+            ZahoIntervalPropertyTense @[6‥10) {
+              zaho: Cmavo @[6‥10) "za'o",
+            },
           ],
           inner_selbri: WordTanruUnit @[11‥42) {
             Gismu @[11‥16) "zútse",
@@ -287,7 +291,9 @@ Text @[1‥611) {
                                 subbridi: BridiWithLeadingTerms @[146‥174) {
                                   leading_terms: [
                                     QuantifiedSumti @[146‥150) {
-                                      quantifier: Cmavo @[146‥148) "ro",
+                                      quantifier: NumberWords @[146‥148) {
+                                        first_number: Cmavo @[146‥148) "ro",
+                                      },
                                       inner_sumti: Cmavo @[148‥150) "da",
                                     },
                                   ],
@@ -339,7 +345,9 @@ Text @[1‥611) {
             selbri: Lujvo @[189‥200) "vruvrícypra",
             terms: [
               TaggedSumtiTerm @[201‥213) {
-                tense_modal: Cmavo @[201‥204) "gaŭ",
+                tense_modal: ModalTense @[201‥204) {
+                  bai: Cmavo @[201‥204) "gaŭ",
+                },
                 sumti: DescriptorWithGadriSumti @[205‥213) {
                   description: Cmavo @[205‥207) "le",
                   tail: DescriptionTail @[208‥213) {
@@ -374,7 +382,9 @@ Text @[1‥611) {
             },
             terms: [
               TaggedSumtiTerm @[239‥253) {
-                tense_modal: Cmavo @[239‥242) "gaŭ",
+                tense_modal: ModalTense @[239‥242) {
+                  bai: Cmavo @[239‥242) "gaŭ",
+                },
                 sumti: DescriptorWithGadriSumti @[243‥253) {
                   description: Cmavo @[243‥246) "leĭ",
                   tail: DescriptionTail @[247‥253) {
@@ -545,7 +555,9 @@ Text @[1‥611) {
               },
             },
             DescriptorWithOuterQuantifierSumti @[437‥463) {
-              outer_quantifier: Cmavo @[437‥439) "ro",
+              outer_quantifier: NumberWords @[437‥439) {
+                first_number: Cmavo @[437‥439) "ro",
+              },
               description: Cmavo @[440‥442) "le",
               tail: DescriptionTail @[443‥463) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
@@ -574,7 +586,9 @@ Text @[1‥611) {
                 tail: DescriptionTail @[472‥477) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: OrdinalTanruUnit @[472‥477) {
-                    number: Cmavo @[472‥474) "ro",
+                    number: NumberWords @[472‥474) {
+                      first_number: Cmavo @[472‥474) "ro",
+                    },
                     moi: Cmavo @[474‥477) "meĭ",
                   },
                 },

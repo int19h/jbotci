@@ -35,13 +35,17 @@ Text @[0‥12) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "xod",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "xod",
+        ],
+      },
     },
   ],
   QuantifiedSumti @[8‥12) {
-    quantifier: Cmavo @[8‥10) "no",
+    quantifier: NumberWords @[8‥10) {
+      first_number: Cmavo @[8‥10) "no",
+    },
     inner_sumti: Cmavo @[10‥12) "da",
   },
 }"""

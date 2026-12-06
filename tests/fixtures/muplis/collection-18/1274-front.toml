@@ -43,7 +43,9 @@ brackets = "(.i [ma {jmíve (gi'e [{(ca ca'o) (se cátlu)} {la .tom.}])}])"
 tree = """
 Text @[1‥40) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥40) {
     leading_terms: [
@@ -56,10 +58,14 @@ Text @[1‥40) {
         selbri: TaggedSelbri @[17‥33) {
           tense_modal: TimeTenseWithOffset @[17‥24) {
             offsets: [
-              Cmavo @[17‥19) "ca",
+              PuTimeOffsetTense @[17‥19) {
+                pu: Cmavo @[17‥19) "ca",
+              },
             ],
             properties: [
-              Cmavo @[20‥24) "ca'o",
+              ZahoIntervalPropertyTense @[20‥24) {
+                zaho: Cmavo @[20‥24) "ca'o",
+              },
             ],
           },
           inner_selbri: TanruUnitAtom @[25‥33) {

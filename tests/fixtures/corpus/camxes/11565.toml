@@ -50,7 +50,9 @@ PrenexStatement @[0‥50) {
   zohu: Cmavo @[9‥13) "zo'u",
   SelbriSimpleBridiTail @[14‥50) {
     selbri: TaggedSelbri @[14‥26) {
-      tense_modal: Cmavo @[14‥17) "gaŭ",
+      tense_modal: ModalTense @[14‥17) {
+        bai: Cmavo @[14‥17) "gaŭ",
+      },
       inner_selbri: Lujvo @[18‥26) "tolcúrve",
     },
     terms: [
@@ -64,7 +66,9 @@ PrenexStatement @[0‥50) {
               noi: Cmavo @[36‥39) "noĭ",
               subbridi: TaggedSelbri @[40‥50) {
                 tense_modal: [
-                  Cmavo @[40‥44) "co'u",
+                  ZahoIntervalPropertyTense @[40‥44) {
+                    zaho: Cmavo @[40‥44) "co'u",
+                  },
                 ],
                 inner_selbri: Gismu @[45‥50) "zbásu",
               },

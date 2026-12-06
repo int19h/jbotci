@@ -42,7 +42,9 @@ Text @[1‥35) {
     LeadingIStatement @[1‥8) {
       i: Cmavo @[1‥2) "i",
       connective: StandardParagraphBoConnective @[2‥8) {
-        stag: Cmavo @[2‥6) "ri'a",
+        stag: BareModalTense @[2‥6) {
+          bai: Cmavo @[2‥6) "ri'a",
+        },
         bo: Cmavo @[6‥8) "bo",
       },
     },
@@ -67,7 +69,9 @@ Text @[1‥35) {
         },
         TaggedSumtiTerm @[33‥35) {
           tense_modal: [
-            Cmavo @[33‥35) "ca",
+            PuTimeOffsetTense @[33‥35) {
+              pu: Cmavo @[33‥35) "ca",
+            },
           ],
           sumti: TaggedElidedSumti {},
         },

@@ -42,9 +42,11 @@ brackets = "([xu kaŭ] [zo'u {(tu'a ti lu'u) xámgu}])"
 tree = """
 Text @[0‥30) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "xu",
-      indicator: Cmavo @[3‥6) "kaŭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "xu",
+        indicator: Cmavo @[3‥6) "kaŭ",
+      },
     },
   ],
   PrenexStatement @[7‥30) {

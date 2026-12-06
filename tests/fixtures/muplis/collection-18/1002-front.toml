@@ -40,9 +40,11 @@ brackets = "([.i .a'o] [do {ba ([ro va'e] kánro)}])"
 tree = """
 Text @[1‥27) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "a'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "a'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥27) {
@@ -51,11 +53,15 @@ Text @[1‥27) {
     ],
     bridi_tail: TaggedSelbri @[11‥27) {
       tense_modal: [
-        Cmavo @[11‥13) "ba",
+        PuTimeOffsetTense @[11‥13) {
+          pu: Cmavo @[11‥13) "ba",
+        },
       ],
       inner_selbri: TanruSelbri @[14‥27) {
         first_selbri: OrdinalTanruUnit @[14‥21) {
-          number: Cmavo @[14‥16) "ro",
+          number: NumberWords @[14‥16) {
+            first_number: Cmavo @[14‥16) "ro",
+          },
           moi: Cmavo @[17‥21) "va'e",
         },
         additional_selbri: [

@@ -54,9 +54,11 @@ Text @[0‥102) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "taral",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "taral",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥102) {
@@ -88,13 +90,17 @@ Text @[0‥102) {
                         linkargs: Linkargs @[43‥66) {
                           be: Cmavo @[43‥45) "be",
                           first_link: TenseTaggedLinkedSumti @[46‥61) {
-                            tense_modal: Cmavo @[46‥49) "baŭ",
+                            tense_modal: ModalTense @[46‥49) {
+                              bai: Cmavo @[46‥49) "baŭ",
+                            },
                             sumti: DescriptorWithGadriSumti @[50‥61) {
                               description: Cmavo @[50‥52) "le",
                               tail: DescriptionTail @[53‥61) {
                                 leading_tail_elements: LeadingDescriptionTailElements {},
                                 tail: QuantifierRelationDescriptionTail @[53‥61) {
-                                  quantifier: Cmavo @[53‥55) "re",
+                                  quantifier: NumberWords @[53‥55) {
+                                    first_number: Cmavo @[53‥55) "re",
+                                  },
                                   selbri: Gismu @[56‥61) "bángu",
                                 },
                               },

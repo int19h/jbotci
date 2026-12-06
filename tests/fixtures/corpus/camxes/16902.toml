@@ -33,13 +33,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"bu'u","span":[0,4]}}},{"PlainWord"
 tree = """
 TaggedSumtiTerm @[0‥18) {
   tense_modal: [
-    Cmavo @[0‥4) "bu'u",
+    FahaSpaceOffsetTense @[0‥4) {
+      faha: Cmavo @[0‥4) "bu'u",
+    },
   ],
   sumti: ProSumti @[5‥18) {
     Cmavo @[5‥7) "do",
     free_modifiers: [
       VocativeFreeModifier @[8‥18) {
-        vocative_markers: Cmavo @[8‥12) "co'o",
+        vocative_markers: CoiVocativeMarkerWords @[8‥12) {
+          first_coi: Cmavo @[8‥12) "co'o",
+        },
         sumti: Gismu @[13‥18) "távla",
       },
     ],

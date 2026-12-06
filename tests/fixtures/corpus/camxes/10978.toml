@@ -43,13 +43,17 @@ Text @[0‥27) {
   BridiWithLeadingTerms @[10‥27) {
     leading_terms: [
       TaggedSumtiTerm @[10‥16) {
-        tense_modal: Cmavo @[10‥13) "kaĭ",
+        tense_modal: ModalTense @[10‥13) {
+          bai: Cmavo @[10‥13) "kaĭ",
+        },
         sumti: Cmavo @[14‥16) "ma",
       },
     ],
     bridi_tail: TaggedSelbri @[17‥27) {
       tense_modal: [
-        Cmavo @[17‥21) "ca'o",
+        ZahoIntervalPropertyTense @[17‥21) {
+          zaho: Cmavo @[17‥21) "ca'o",
+        },
       ],
       inner_selbri: Gismu @[22‥27) "ckúle",
     },

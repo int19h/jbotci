@@ -60,9 +60,11 @@ brackets = "([xu kaŭ] [{(ka'e ku) (ti'u [li {([cácra bu] [pa no {másti bu} mu
 tree = """
 Text @[0‥84) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "xu",
-      indicator: Cmavo @[3‥6) "kaŭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "xu",
+        indicator: Cmavo @[3‥6) "kaŭ",
+      },
     },
   ],
   PrenexStatement @[7‥84) {
@@ -72,7 +74,9 @@ Text @[0‥84) {
         sumti: Cmavo @[12‥14) "ku",
       },
       TaggedSumtiTerm @[15‥70) {
-        tense_modal: Cmavo @[15‥19) "ti'u",
+        tense_modal: ModalTense @[15‥19) {
+          bai: Cmavo @[15‥19) "ti'u",
+        },
         sumti: NumberSumti @[20‥70) {
           li: Cmavo @[20‥22) "li",
           LerfuStringMekso @[23‥65) {

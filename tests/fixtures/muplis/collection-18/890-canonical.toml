@@ -76,11 +76,15 @@ ParagraphStatementSequence @[0‥64) {
       PrenexStatement @[29‥64) {
         prenex_terms: [
           QuantifiedSumti @[29‥36) {
-            quantifier: Cmavo @[29‥33) "su'o",
+            quantifier: NumberWords @[29‥33) {
+              first_number: Cmavo @[29‥33) "su'o",
+            },
             inner_sumti: Cmavo @[34‥36) "da",
           },
           TaggedSumtiTerm @[37‥44) {
-            tense_modal: Cmavo @[37‥41) "de'i",
+            tense_modal: ModalTense @[37‥41) {
+              bai: Cmavo @[37‥41) "de'i",
+            },
             sumti: Cmavo @[42‥44) "da",
           },
         ],

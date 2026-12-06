@@ -42,22 +42,28 @@ brackets = "([xu kaŭ] [{(pu'o ku) (co'a ku)} zo'u {mi mórsi}])"
 tree = """
 Text @[0‥36) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥2) "xu",
-      indicator: Cmavo @[3‥6) "kaŭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥2) "xu",
+        indicator: Cmavo @[3‥6) "kaŭ",
+      },
     },
   ],
   PrenexStatement @[7‥36) {
     prenex_terms: [
       TaggedSumtiTerm @[7‥14) {
         tense_modal: [
-          Cmavo @[7‥11) "pu'o",
+          ZahoIntervalPropertyTense @[7‥11) {
+            zaho: Cmavo @[7‥11) "pu'o",
+          },
         ],
         sumti: Cmavo @[12‥14) "ku",
       },
       TaggedSumtiTerm @[15‥22) {
         tense_modal: [
-          Cmavo @[15‥19) "co'a",
+          ZahoIntervalPropertyTense @[15‥19) {
+            zaho: Cmavo @[15‥19) "co'a",
+          },
         ],
         sumti: Cmavo @[20‥22) "ku",
       },

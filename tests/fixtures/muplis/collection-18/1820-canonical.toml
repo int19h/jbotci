@@ -54,17 +54,23 @@ PrenexStatement @[0‥51) {
     },
     TaggedSumtiTerm @[12‥19) {
       tense_modal: [
-        Cmavo @[12‥16) "ta'e",
+        TaheIntervalPropertyTense @[12‥16) {
+          tahe: Cmavo @[12‥16) "ta'e",
+        },
       ],
       sumti: Cmavo @[17‥19) "ku",
     },
     TaggedSumtiTerm @[20‥29) {
-      tense_modal: Cmavo @[20‥24) "ti'u",
+      tense_modal: ModalTense @[20‥24) {
+        bai: Cmavo @[20‥24) "ti'u",
+      },
       sumti: Cmavo @[25‥29) "ko'a",
     },
     TaggedSumtiTerm @[30‥37) {
       tense_modal: [
-        Cmavo @[30‥34) "co'a",
+        ZahoIntervalPropertyTense @[30‥34) {
+          zaho: Cmavo @[30‥34) "co'a",
+        },
       ],
       sumti: Cmavo @[35‥37) "ku",
     },

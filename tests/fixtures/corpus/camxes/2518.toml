@@ -70,7 +70,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥179) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥179) {
     BridiWithLeadingTerms @[2‥124) {
@@ -103,7 +105,9 @@ Text @[0‥179) {
           bo_continuation: BridiTailBoJoint @[46‥124) {
             connective: Cmavo @[46‥50) "gi'e",
             tense_modal: [
-              Cmavo @[50‥52) "ba",
+              PuTimeOffsetTense @[50‥52) {
+                pu: Cmavo @[50‥52) "ba",
+              },
             ],
             bo: Cmavo @[52‥54) "bo",
             bridi_tail: BoGroupedBridiTail @[55‥124) {
@@ -119,7 +123,9 @@ Text @[0‥179) {
                   },
                   TaggedSumtiTerm @[75‥109) {
                     tense_modal: [
-                      Cmavo @[75‥79) "co'u",
+                      ZahoIntervalPropertyTense @[75‥79) {
+                        zaho: Cmavo @[75‥79) "co'u",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[80‥109) {
                       description: Cmavo @[80‥82) "le",
@@ -154,7 +160,9 @@ Text @[0‥179) {
               bo_continuation: BridiTailBoJoint @[110‥124) {
                 connective: Cmavo @[110‥114) "gi'e",
                 tense_modal: [
-                  Cmavo @[114‥116) "ba",
+                  PuTimeOffsetTense @[114‥116) {
+                    pu: Cmavo @[114‥116) "ba",
+                  },
                 ],
                 bo: Cmavo @[116‥118) "bo",
                 bridi_tail: Gismu @[119‥124) "cmíla",

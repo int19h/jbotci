@@ -32,10 +32,14 @@ tree = """
 TaggedSumtiTerm @[0‥6) {
   tense_modal: TimeTenseWithOffset @[0‥6) {
     offsets: [
-      Cmavo @[0‥2) "pu",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "pu",
+      },
     ],
     properties: [
-      Cmavo @[2‥6) "ta'e",
+      TaheIntervalPropertyTense @[2‥6) {
+        tahe: Cmavo @[2‥6) "ta'e",
+      },
     ],
   },
   sumti: TaggedElidedSumti {},

@@ -38,12 +38,16 @@ BridiWithLeadingTerms @[0‥22) {
     Cmavo @[0‥2) "mi",
     Cmavo @[3‥5) "ri",
     NumberedIntervalPropertyTense @[6‥11) {
-      number: Cmavo @[6‥8) "pa",
+      number: NumberWords @[6‥8) {
+        first_number: Cmavo @[6‥8) "pa",
+      },
       roi: Cmavo @[8‥11) "roĭ",
     },
   ],
   bridi_tail: TaggedSelbri @[12‥22) {
-    tense_modal: Cmavo @[12‥16) "ze'i",
+    tense_modal: ZehaTimeIntervalTense @[12‥16) {
+      zeha: Cmavo @[12‥16) "ze'i",
+    },
     inner_selbri: Gismu @[17‥22) "pílno",
   },
 }"""

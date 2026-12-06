@@ -21,14 +21,18 @@ Text @[0‥25) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥12) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥12) "talĭesin",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥12) {
+        names: [
+          Cmevla @[4‥12) "talĭesin",
+        ],
+      },
     },
   ],
   TaggedSumtiTerm @[13‥25) {
     tense_modal: [
-      Cmavo @[13‥15) "ca",
+      PuTimeOffsetTense @[13‥15) {
+        pu: Cmavo @[13‥15) "ca",
+      },
     ],
     sumti: DescriptorWithGadriSumti @[16‥25) {
       description: Cmavo @[16‥18) "le",

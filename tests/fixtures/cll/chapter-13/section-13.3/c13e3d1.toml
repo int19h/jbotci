@@ -41,7 +41,9 @@ brackets = "(.a'a [do {zgána (lo veltívni)}])"
 tree = """
 Text @[1‥25) {
   leading_indicators: [
-    Cmavo @[1‥4) "a'a",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "a'a",
+    },
   ],
   BridiWithLeadingTerms @[5‥25) {
     leading_terms: [

@@ -46,7 +46,9 @@ PrenexStatement @[0‥39) {
   prenex_terms: [
     TaggedSumtiTerm @[0‥5) {
       tense_modal: [
-        Cmavo @[0‥2) "ba",
+        PuTimeOffsetTense @[0‥2) {
+          pu: Cmavo @[0‥2) "ba",
+        },
       ],
       sumti: Cmavo @[3‥5) "ku",
     },
@@ -55,12 +57,16 @@ PrenexStatement @[0‥39) {
       sumti: Cmavo @[9‥11) "ku",
     },
     QuantifiedSumti @[12‥17) {
-      quantifier: Cmavo @[12‥14) "no",
+      quantifier: NumberWords @[12‥14) {
+        first_number: Cmavo @[12‥14) "no",
+      },
       inner_sumti: Cmavo @[15‥17) "da",
     },
     TaggedSumtiTerm @[18‥25) {
       tense_modal: [
-        Cmavo @[18‥22) "ca'o",
+        ZahoIntervalPropertyTense @[18‥22) {
+          zaho: Cmavo @[18‥22) "ca'o",
+        },
       ],
       sumti: Cmavo @[23‥25) "ku",
     },

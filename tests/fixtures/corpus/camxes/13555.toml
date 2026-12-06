@@ -52,7 +52,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"si'a","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥107) {
   leading_indicators: [
-    Cmavo @[0‥4) "si'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "si'a",
+    },
   ],
   PrenexStatement @[5‥107) {
     prenex_terms: [

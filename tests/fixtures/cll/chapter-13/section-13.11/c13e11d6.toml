@@ -39,14 +39,18 @@ brackets = "(ru'a [doĭ .livinston.])"
 tree = """
 Text @[0‥19) {
   leading_indicators: [
-    Cmavo @[0‥4) "ru'a",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "ru'a",
+    },
   ],
   leading_free_modifiers: [
     VocativeFreeModifier @[5‥19) {
       vocative_markers: Cmavo @[5‥8) "doĭ",
-      sumti: [
-        Cmevla @[10‥19) "livinston",
-      ],
+      sumti: CmevlaVocativeSumti @[10‥19) {
+        names: [
+          Cmevla @[10‥19) "livinston",
+        ],
+      },
     },
   ],
 }"""

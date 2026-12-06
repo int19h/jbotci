@@ -111,7 +111,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥320) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥320) {
     lu: WithIndicator @[3‥8) {
@@ -189,7 +191,9 @@ Text @[1‥320) {
               TaggedSumtiTerm @[89‥112) {
                 tense_modal: [
                   NumberedIntervalPropertyTense @[89‥94) {
-                    number: Cmavo @[89‥91) "ro",
+                    number: NumberWords @[89‥91) {
+                      first_number: Cmavo @[89‥91) "ro",
+                    },
                     roi: Cmavo @[91‥94) "roĭ",
                   },
                 ],
@@ -220,7 +224,9 @@ Text @[1‥320) {
               selbri: Gismu @[116‥121) "gásnu",
               terms: [
                 DescriptorWithoutGadriSumti @[122‥141) {
-                  quantifier: Cmavo @[122‥126) "so'a",
+                  quantifier: NumberWords @[122‥126) {
+                    first_number: Cmavo @[122‥126) "so'a",
+                  },
                   LinkedTanruUnit @[127‥141) {
                     base: TanruUnitAtom @[127‥135) {
                       conversions: [
@@ -235,7 +241,9 @@ Text @[1‥320) {
                   },
                 },
                 TaggedSumtiTerm @[142‥155) {
-                  tense_modal: Cmavo @[142‥146) "ri'i",
+                  tense_modal: ModalTense @[142‥146) {
+                    bai: Cmavo @[142‥146) "ri'i",
+                  },
                   sumti: DescriptorWithGadriSumti @[147‥155) {
                     description: Cmavo @[147‥149) "le",
                     tail: DescriptionTail @[150‥155) {
@@ -260,13 +268,17 @@ Text @[1‥320) {
             leading_terms: [
               NumberSumti @[168‥173) {
                 li: Cmavo @[168‥170) "li",
-                Cmavo @[171‥173) "so",
+                NumberWords @[171‥173) {
+                  first_number: Cmavo @[171‥173) "so",
+                },
               },
             ],
             bridi_tail: SelbriSimpleBridiTail @[174‥199) {
               selbri: TaggedSelbri @[174‥182) {
                 tense_modal: [
-                  Cmavo @[174‥176) "ca",
+                  PuTimeOffsetTense @[174‥176) {
+                    pu: Cmavo @[174‥176) "ca",
+                  },
                 ],
                 inner_selbri: Gismu @[177‥182) "tcíka",
               },
@@ -279,7 +291,9 @@ Text @[1‥320) {
                       nu: Cmavo @[186‥188) "nu",
                       subbridi: TaggedSelbri @[189‥199) {
                         tense_modal: [
-                          Cmavo @[189‥193) "co'a",
+                          ZahoIntervalPropertyTense @[189‥193) {
+                            zaho: Cmavo @[189‥193) "co'a",
+                          },
                         ],
                         inner_selbri: Gismu @[194‥199) "tádni",
                       },
@@ -343,10 +357,14 @@ Text @[1‥320) {
                             tail: Gismu @[254‥259) "júnla",
                           },
                         },
-                        Cmavo @[260‥264) "mo'u",
+                        ZahoIntervalPropertyTense @[260‥264) {
+                          zaho: Cmavo @[260‥264) "mo'u",
+                        },
                       ],
                       bridi_tail: TaggedSelbri @[265‥277) {
-                        tense_modal: Cmavo @[265‥269) "ze'i",
+                        tense_modal: ZehaTimeIntervalTense @[265‥269) {
+                          zeha: Cmavo @[265‥269) "ze'i",
+                        },
                         inner_selbri: Lujvo @[270‥277) "cuklí'u",
                       },
                     },
@@ -378,7 +396,9 @@ Text @[1‥320) {
             bridi_tail: SelbriSimpleBridiTail @[295‥315) {
               selbri: TaggedSelbri @[295‥303) {
                 tense_modal: [
-                  Cmavo @[295‥297) "ca",
+                  PuTimeOffsetTense @[295‥297) {
+                    pu: Cmavo @[295‥297) "ca",
+                  },
                 ],
                 inner_selbri: Gismu @[298‥303) "tcíka",
               },

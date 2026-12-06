@@ -178,6 +178,9 @@ jobs:
       - name: Run workspace tests with import feature
         run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked --workspace --features jbotci-dictionary/import,jbotci-morphology/morphology_work_test_hook
 
+      - name: Check strict and recovered fixture output parity
+        run: python3 -m tools.cargo_inputs trace -- cargo test -r --locked -p xtask-full --test tree_parity -- --ignored --nocapture
+
       - name: Run fixture tests
         run: python3 -m tools.cargo_inputs trace -- cargo run -r --locked -p xtask-full -- fixture-test --profile all
 

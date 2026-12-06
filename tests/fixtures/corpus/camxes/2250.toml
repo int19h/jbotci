@@ -91,14 +91,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥268) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥268) {
     TextQuote @[3‥157) {
       lu: Cmavo @[3‥5) "lu",
       free_modifiers: [
         VocativeFreeModifier @[6‥18) {
-          vocative_markers: Cmavo @[6‥10) "ju'i",
+          vocative_markers: CoiVocativeMarkerWords @[6‥10) {
+            first_coi: Cmavo @[6‥10) "ju'i",
+          },
           dohu: WithIndicator @[10‥18) {
             Cmavo @[10‥14) "do'u",
             indicator: Cmavo @[15‥18) "e'a",
@@ -126,7 +130,9 @@ Text @[1‥268) {
                   },
                   TaggedSumtiTerm @[49‥80) {
                     tense_modal: [
-                      Cmavo @[49‥51) "ca",
+                      PuTimeOffsetTense @[49‥51) {
+                        pu: Cmavo @[49‥51) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[52‥80) {
                       description: Cmavo @[52‥54) "le",
@@ -268,7 +274,9 @@ Text @[1‥268) {
               Cmavo @[213‥215) "ny",
               TaggedSumtiTerm @[216‥234) {
                 tense_modal: [
-                  Cmavo @[216‥218) "ca",
+                  PuTimeOffsetTense @[216‥218) {
+                    pu: Cmavo @[216‥218) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[219‥234) {
                   description: Cmavo @[219‥221) "le",

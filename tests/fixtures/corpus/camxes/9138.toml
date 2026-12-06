@@ -54,7 +54,9 @@ BridiWithLeadingTerms @[0‥79) {
     selbri: Gismu @[3‥8) "tátpi",
     terms: [
       TaggedSumtiTerm @[9‥79) {
-        tense_modal: Cmavo @[9‥13) "ki'u",
+        tense_modal: ModalTense @[9‥13) {
+          bai: Cmavo @[9‥13) "ki'u",
+        },
         sumti: DescriptorWithGadriSumti @[14‥79) {
           description: Cmavo @[14‥16) "le",
           tail: DescriptionTail @[17‥79) {
@@ -80,10 +82,14 @@ BridiWithLeadingTerms @[0‥79) {
                     terms: [
                       TaggedSumtiTerm @[39‥79) {
                         tense_modal: [
-                          Cmavo @[39‥41) "ca",
+                          PuTimeOffsetTense @[39‥41) {
+                            pu: Cmavo @[39‥41) "ca",
+                          },
                         ],
                         sumti: DescriptorWithOuterQuantifierSumti @[42‥79) {
-                          outer_quantifier: Cmavo @[42‥44) "mu",
+                          outer_quantifier: NumberWords @[42‥44) {
+                            first_number: Cmavo @[42‥44) "mu",
+                          },
                           description: Cmavo @[45‥47) "le",
                           tail: DescriptionTail @[48‥79) {
                             leading_tail_elements: LeadingDescriptionTailElements {},

@@ -61,24 +61,32 @@ BridiWithLeadingTerms @[0‥45) {
         li: Cmavo @[10‥12) "li",
         ForethoughtMeksoOperand @[13‥45) {
           gek: ModalGiForethoughtConnective @[13‥19) {
-            tense_modal: Cmavo @[13‥17) "ni'i",
+            tense_modal: ModalTense @[13‥17) {
+              bai: Cmavo @[13‥17) "ni'i",
+            },
             gi: Cmavo @[17‥19) "gi",
           },
           left_expression: ParenthesizedMeksoOperand @[20‥39) {
             vei: Cmavo @[20‥23) "veĭ",
             inner_expression: InfixMekso @[24‥34) {
-              first_expression: Cmavo @[24‥26) "re",
+              first_expression: NumberWords @[24‥26) {
+                first_number: Cmavo @[24‥26) "re",
+              },
               continuations: [
                 InfixMeksoContinuation @[27‥34) {
                   operator: Cmavo @[27‥31) "su'i",
-                  right_expression: Cmavo @[32‥34) "re",
+                  right_expression: NumberWords @[32‥34) {
+                    first_number: Cmavo @[32‥34) "re",
+                  },
                 },
               ],
             },
             veho: Cmavo @[35‥39) "ve'o",
           },
           gik: Cmavo @[40‥42) "gi",
-          right_expression: Cmavo @[43‥45) "vo",
+          right_expression: NumberWords @[43‥45) {
+            first_number: Cmavo @[43‥45) "vo",
+          },
         },
       },
     ],

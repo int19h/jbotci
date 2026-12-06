@@ -54,15 +54,19 @@ Text @[0‥102) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "rlp",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "rlp",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[10‥16) {
-      Cmavo @[10‥11) "i",
-      indicator: Cmavo @[13‥16) "e'o",
+    LeadingIStatement @[10‥16) {
+      i: WithIndicator @[10‥16) {
+        Cmavo @[10‥11) "i",
+        indicator: Cmavo @[13‥16) "e'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥102) {
@@ -113,9 +117,11 @@ Text @[0‥102) {
                                                 ParentheticalText @[88‥102) {
                                                   to: Cmavo @[88‥90) "to",
                                                   free_modifiers: [
-                                                    WithIndicator @[91‥98) {
-                                                      Cmavo @[91‥95) "ki'e",
-                                                      indicator: Cmavo @[95‥98) "saĭ",
+                                                    CoiVocativeMarkerWords @[91‥98) {
+                                                      first_coi: WithIndicator @[91‥98) {
+                                                        Cmavo @[91‥95) "ki'e",
+                                                        indicator: Cmavo @[95‥98) "saĭ",
+                                                      },
                                                     },
                                                   ],
                                                   text: Text {},

@@ -110,7 +110,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥336) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥336) {
     BridiWithLeadingTerms @[3‥37) {
@@ -173,7 +175,9 @@ Text @[1‥336) {
                 },
               },
               TaggedSumtiTerm @[84‥243) {
-                tense_modal: Cmavo @[84‥88) "ki'u",
+                tense_modal: ModalTense @[84‥88) {
+                  bai: Cmavo @[84‥88) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[89‥243) {
                   description: Cmavo @[89‥91) "le",
                   tail: DescriptionTail @[92‥243) {
@@ -351,7 +355,9 @@ Text @[1‥336) {
                     tail: DescriptionTail @[267‥272) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: OrdinalTanruUnit @[267‥272) {
-                        number: Cmavo @[267‥269) "ro",
+                        number: NumberWords @[267‥269) {
+                          first_number: Cmavo @[267‥269) "ro",
+                        },
                         moi: Cmavo @[269‥272) "meĭ",
                       },
                     },
@@ -362,7 +368,9 @@ Text @[1‥336) {
                   TaggedSelbri @[276‥299) {
                     tense_modal: [
                       NumberedIntervalPropertyTense @[276‥284) {
-                        number: Cmavo @[276‥280) "za'u",
+                        number: NumberWords @[276‥280) {
+                          first_number: Cmavo @[276‥280) "za'u",
+                        },
                         roi: Cmavo @[280‥284) "re'u",
                       },
                     ],
@@ -393,7 +401,9 @@ Text @[1‥336) {
                             nu: Cmavo @[323‥325) "nu",
                             subbridi: TaggedSelbri @[326‥336) {
                               tense_modal: [
-                                Cmavo @[326‥330) "di'a",
+                                ZahoIntervalPropertyTense @[326‥330) {
+                                  zaho: Cmavo @[326‥330) "di'a",
+                                },
                               ],
                               inner_selbri: Gismu @[331‥336) "cúsku",
                             },

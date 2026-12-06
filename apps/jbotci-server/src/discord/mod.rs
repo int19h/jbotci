@@ -28,9 +28,11 @@ use axum::extract::Extension;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Response, StatusCode};
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{ensures, expensive_ensures, invariant, new, requires};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{Value, json};
+
+use jbotci_hex::{HexAlphabet, HexDecodeError};
 
 use crate::AppState;
 use interaction::DiscordService;
@@ -191,18 +193,16 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() == N) || ret.is_err())]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() == N))]
+#[ensures(ret.is_err() || input.len() == N * 2)]
+#[expensive_ensures(ret.is_err() || input.bytes().all(|byte| byte.is_ascii_hexdigit()))]
 fn decode_hex_fixed<const N: usize>(input: &str) -> Result<[u8; N], String> {
-    if input.len() != N * 2 {
-        return Err(format!("expected {} hex characters", N * 2));
-    }
-    let mut bytes = [0u8; N];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let start = index * 2;
-        *byte = u8::from_str_radix(&input[start..start + 2], 16)
-            .map_err(|error| format!("invalid hex at byte {index}: {error}"))?;
-    }
-    Ok(bytes)
+    jbotci_hex::decode_hex_array(input.as_bytes(), HexAlphabet::Mixed).map_err(
+        |error| match error {
+            HexDecodeError::Length => format!("expected {} hex characters", N * 2),
+            HexDecodeError::Encoding => "invalid hexadecimal".to_owned(),
+        },
+    )
 }
 
 /// A Discord id: decimal digits, and short enough to be one.
@@ -247,4 +247,76 @@ fn discord_api_base() -> String {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_DISCORD_API_BASE.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(unused_imports)]
+    use bityzba::{ensures, requires};
+
+    #[requires(text.len() != N * 2)]
+    #[ensures(true)]
+    fn assert_length<const N: usize>(text: &str) {
+        let error = decode_hex_fixed::<N>(text).unwrap_err();
+        assert!(
+            error.contains(&format!("expected {} hex characters", N * 2)),
+            "{text:?} -> {error}"
+        );
+    }
+
+    #[requires(text.len() == N * 2)]
+    #[ensures(true)]
+    fn assert_encoding<const N: usize>(text: &str) {
+        let error = decode_hex_fixed::<N>(text).unwrap_err();
+        assert!(error.contains("invalid hexadecimal"), "{text:?} -> {error}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn signature_hex_rejects_loose_spellings_and_keeps_both_cases() {
+        for text in ["a", "abc", "aa\n", "\u{0660}0", "\u{FF10}\u{FF10}"] {
+            assert_length::<1>(text);
+        }
+        for text in ["+a", "-a", "g0", " a", "a ", "\t0", "\u{0660}"] {
+            assert_encoding::<1>(text);
+        }
+        assert_encoding::<2>("0\u{FF10}");
+        assert_eq!(decode_hex_fixed::<1>("0a").unwrap(), [0x0a]);
+        assert_eq!(decode_hex_fixed::<1>("0A").unwrap(), [0x0a]);
+        assert_eq!(decode_hex_fixed::<2>("00ff").unwrap(), [0x00, 0xff]);
+        assert_eq!(decode_hex_fixed::<2>("00FF").unwrap(), [0x00, 0xff]);
+        let wide_sign = format!("+a{}", "00".repeat(31));
+        assert_eq!(wide_sign.len(), 64);
+        assert_encoding::<32>(&wide_sign);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_signed_header_with_a_plus_fails_before_verification() {
+        let mut headers = HeaderMap::new();
+        let signature = format!("+a{}", "00".repeat(63));
+        headers.insert(
+            DISCORD_SIGNATURE_HEADER,
+            signature
+                .parse()
+                .expect("header characters are visible ASCII"),
+        );
+        headers.insert(
+            DISCORD_TIMESTAMP_HEADER,
+            "1".parse().expect("a digit is a valid header"),
+        );
+        let error = verify_discord_signature(&"ab".repeat(32), &headers, b"{}").unwrap_err();
+        assert!(
+            error.contains("Invalid Discord signature"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains("invalid hexadecimal"),
+            "unexpected error: {error}"
+        );
+    }
 }

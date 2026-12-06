@@ -37,13 +37,17 @@ Text @[0‥28) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥13) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥13) "tamalogos",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥13) {
+        names: [
+          Cmevla @[4‥13) "tamalogos",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    Cmavo @[15‥16) "i",
+    LeadingIStatement @[15‥16) {
+      i: Cmavo @[15‥16) "i",
+    },
   ],
   BridiWithLeadingTerms @[17‥28) {
     leading_terms: [

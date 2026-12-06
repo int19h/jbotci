@@ -41,7 +41,9 @@ BridiWithLeadingTerms @[0‥29) {
   bridi_tail: SelbriSimpleBridiTail @[3‥29) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "fínti",
     },
@@ -51,7 +53,9 @@ BridiWithLeadingTerms @[0‥29) {
         tail: DescriptionTail @[15‥29) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[15‥29) {
-            quantifier: Cmavo @[15‥17) "re",
+            quantifier: NumberWords @[15‥17) {
+              first_number: Cmavo @[15‥17) "re",
+            },
             selbri: TanruSelbri @[18‥29) {
               first_selbri: Gismu @[18‥23) "tánru",
               additional_selbri: [

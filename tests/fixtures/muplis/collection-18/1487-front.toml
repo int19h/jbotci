@@ -49,7 +49,9 @@ BridiWithLeadingTerms @[0‥50) {
     Cmavo @[0‥2) "mi",
     TaggedSumtiTerm @[3‥5) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       sumti: TaggedElidedSumti {},
     },
@@ -76,7 +78,9 @@ BridiWithLeadingTerms @[0‥50) {
                   ],
                 },
                 DescriptorWithoutGadriSumti @[33‥41) {
-                  quantifier: Cmavo @[33‥35) "pa",
+                  quantifier: NumberWords @[33‥35) {
+                    first_number: Cmavo @[33‥35) "pa",
+                  },
                   Gismu @[36‥41) "gérku",
                 },
               ],

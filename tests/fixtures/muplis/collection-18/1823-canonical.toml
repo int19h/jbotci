@@ -108,7 +108,9 @@ Text @[0‥106) {
           prenex_terms: [
             SimpleSumti @[45‥72) {
               base_sumti: QuantifiedSumti @[45‥50) {
-                quantifier: Cmavo @[45‥47) "ro",
+                quantifier: NumberWords @[45‥47) {
+                  first_number: Cmavo @[45‥47) "ro",
+                },
                 inner_sumti: Cmavo @[48‥50) "da",
               },
               relative_clauses: RestrictiveBridiRelativeClause @[51‥72) {
@@ -125,14 +127,18 @@ Text @[0‥106) {
             TaggedSumtiTerm @[73‥82) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[73‥79) {
-                  number: Cmavo @[73‥75) "re",
+                  number: NumberWords @[73‥75) {
+                    first_number: Cmavo @[73‥75) "re",
+                  },
                   roi: Cmavo @[76‥79) "roĭ",
                 },
               ],
               sumti: Cmavo @[80‥82) "da",
             },
             TaggedSumtiTerm @[83‥89) {
-              tense_modal: Cmavo @[83‥86) "gaŭ",
+              tense_modal: ModalTense @[83‥86) {
+                bai: Cmavo @[83‥86) "gaŭ",
+              },
               sumti: Cmavo @[87‥89) "mi",
             },
           ],

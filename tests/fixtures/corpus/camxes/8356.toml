@@ -58,7 +58,9 @@ Text @[0‥96) {
   SelbriSimpleBridiTail @[10‥96) {
     selbri: TaggedSelbri @[10‥20) {
       tense_modal: [
-        Cmavo @[10‥14) "ti'a",
+        FahaSpaceOffsetTense @[10‥14) {
+          faha: Cmavo @[10‥14) "ti'a",
+        },
       ],
       inner_selbri: Gismu @[15‥20) "zásti",
     },
@@ -89,7 +91,9 @@ Text @[0‥96) {
                           },
                           terms: [
                             DescriptorWithOuterQuantifierSumti @[58‥69) {
-                              outer_quantifier: Cmavo @[58‥60) "ro",
+                              outer_quantifier: NumberWords @[58‥60) {
+                                first_number: Cmavo @[58‥60) "ro",
+                              },
                               description: Cmavo @[61‥63) "le",
                               tail: DescriptionTail @[64‥69) {
                                 leading_tail_elements: LeadingDescriptionTailElements {},

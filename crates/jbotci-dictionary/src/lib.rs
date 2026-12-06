@@ -2487,6 +2487,19 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn lookup_keys_keep_implicit_apostrophes_across_cyrillic_commas() {
+        for text in ["ша,а", "шаа"] {
+            assert_eq!(
+                LookupKey::from_typed(text).as_ref().map(LookupKey::as_str),
+                Ok("ca'a"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn pattern_lookup_key_uses_apostrophe_spelling() {
         assert_eq!(normalize_lookup_query("daʼoi"), "da'oi");
         assert_eq!(normalize_lookup_query("da\u{2019}oi"), "da'oi");

@@ -122,7 +122,9 @@ ParagraphStatementSequence @[0‥202) {
         first: PrenexSubbridi @[24‥48) {
           prenex_terms: [
             TaggedSumtiTerm @[24‥31) {
-              tense_modal: Cmavo @[24‥28) "ve'i",
+              tense_modal: VehaSpaceIntervalTense @[24‥28) {
+                veha: Cmavo @[24‥28) "ve'i",
+              },
               sumti: Cmavo @[29‥31) "ku",
             },
           ],
@@ -203,13 +205,17 @@ ParagraphStatementSequence @[0‥202) {
             prenex_terms: [
               TaggedSumtiTerm @[118‥123) {
                 tense_modal: [
-                  Cmavo @[118‥120) "pu",
+                  PuTimeOffsetTense @[118‥120) {
+                    pu: Cmavo @[118‥120) "pu",
+                  },
                 ],
                 sumti: Cmavo @[121‥123) "ku",
               },
               TaggedSumtiTerm @[124‥131) {
                 tense_modal: [
-                  Cmavo @[124‥128) "co'a",
+                  ZahoIntervalPropertyTense @[124‥128) {
+                    zaho: Cmavo @[124‥128) "co'a",
+                  },
                 ],
                 sumti: Cmavo @[129‥131) "ku",
               },

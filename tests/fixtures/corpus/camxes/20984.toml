@@ -35,7 +35,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ta'i","span":[0,4]}}},{"PlainWord"
 tree = """
 TermsFragment @[0‥26) {
   TaggedSumtiTerm @[0‥6) {
-    tense_modal: Cmavo @[0‥4) "ta'i",
+    tense_modal: ModalTense @[0‥4) {
+      bai: Cmavo @[0‥4) "ta'i",
+    },
     sumti: Cmavo @[4‥6) "ku",
   },
   TextQuote @[7‥26) {

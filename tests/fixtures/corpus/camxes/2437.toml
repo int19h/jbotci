@@ -68,7 +68,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥145) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥145) {
     TextQuote @[3‥80) {
@@ -107,7 +109,9 @@ Text @[1‥145) {
                         },
                         TaggedSumtiTerm @[61‥69) {
                           tense_modal: [
-                            Cmavo @[61‥65) "ne'a",
+                            FahaSpaceOffsetTense @[61‥65) {
+                              faha: Cmavo @[61‥65) "ne'a",
+                            },
                           ],
                           sumti: LerfuWord @[66‥69) {
                             Cmavo @[66‥67) "a",
@@ -139,14 +143,18 @@ Text @[1‥145) {
           bridi_tail: SelbriSimpleBridiTail @[87‥145) {
             selbri: TaggedSelbri @[87‥97) {
               tense_modal: [
-                Cmavo @[87‥91) "ca'o",
+                ZahoIntervalPropertyTense @[87‥91) {
+                  zaho: Cmavo @[87‥91) "ca'o",
+                },
               ],
               inner_selbri: Gismu @[92‥97) "cádzu",
             },
             terms: [
               TaggedSumtiTerm @[98‥145) {
                 tense_modal: [
-                  Cmavo @[98‥102) "ne'a",
+                  FahaSpaceOffsetTense @[98‥102) {
+                    faha: Cmavo @[98‥102) "ne'a",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[103‥145) {
                   description: Cmavo @[103‥105) "le",
@@ -163,7 +171,9 @@ Text @[1‥145) {
                         noi: Cmavo @[118‥121) "noĭ",
                         subbridi: SelbriSimpleBridiTail @[122‥145) {
                           selbri: TaggedSelbri @[122‥132) {
-                            tense_modal: Cmavo @[122‥126) "ze'i",
+                            tense_modal: ZehaTimeIntervalTense @[122‥126) {
+                              zeha: Cmavo @[122‥126) "ze'i",
+                            },
                             inner_selbri: Gismu @[127‥132) "cátlu",
                           },
                           terms: [

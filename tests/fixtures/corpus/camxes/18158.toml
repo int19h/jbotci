@@ -52,12 +52,14 @@ Text @[0‥90) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥14) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥14) {
-          Cmevla @[4‥9) "elron",
-          indicator: Cmavo @[10‥14) "ti'e",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥14) {
+        names: [
+          WithIndicator @[4‥14) {
+            Cmevla @[4‥9) "elron",
+            indicator: Cmavo @[10‥14) "ti'e",
+          },
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[15‥90) {

@@ -41,11 +41,15 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{
 tree = """
 TermsFragment @[0‥43) {
   QuantifiedSumti @[0‥4) {
-    quantifier: Cmavo @[0‥2) "no",
+    quantifier: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "no",
+    },
     inner_sumti: Cmavo @[2‥4) "da",
   },
   TaggedSumtiTerm @[5‥43) {
-    tense_modal: Cmavo @[5‥9) "mu'i",
+    tense_modal: ModalTense @[5‥9) {
+      bai: Cmavo @[5‥9) "mu'i",
+    },
     sumti: DescriptorWithGadriSumti @[10‥43) {
       description: Cmavo @[10‥12) "le",
       tail: DescriptionTail @[13‥43) {

@@ -174,7 +174,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥678) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥678) {
     BridiWithLeadingTerms @[3‥89) {
@@ -198,7 +200,9 @@ Text @[1‥678) {
         terms: [
           TaggedSumtiTerm @[33‥50) {
             tense_modal: [
-              Cmavo @[33‥37) "bu'u",
+              FahaSpaceOffsetTense @[33‥37) {
+                faha: Cmavo @[33‥37) "bu'u",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[38‥50) {
               description: Cmavo @[38‥41) "leĭ",
@@ -210,7 +214,9 @@ Text @[1‥678) {
           },
           TaggedSumtiTerm @[51‥89) {
             tense_modal: [
-              Cmavo @[51‥53) "ca",
+              PuTimeOffsetTense @[51‥53) {
+                pu: Cmavo @[51‥53) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[54‥89) {
               description: Cmavo @[54‥56) "le",
@@ -327,7 +333,9 @@ Text @[1‥678) {
               },
               TaggedSumtiTerm @[184‥255) {
                 tense_modal: [
-                  Cmavo @[184‥186) "ca",
+                  PuTimeOffsetTense @[184‥186) {
+                    pu: Cmavo @[184‥186) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[187‥255) {
                   description: Cmavo @[187‥189) "le",
@@ -371,7 +379,9 @@ Text @[1‥678) {
                               tail: DescriptionTail @[242‥255) {
                                 leading_tail_elements: LeadingDescriptionTailElements {},
                                 tail: TaggedSelbri @[242‥255) {
-                                  tense_modal: Cmavo @[242‥246) "ze'e",
+                                  tense_modal: ZehaTimeIntervalTense @[242‥246) {
+                                    zeha: Cmavo @[242‥246) "ze'e",
+                                  },
                                   inner_selbri: AbstractionTanruUnit @[247‥255) {
                                     nu: Cmavo @[247‥249) "nu",
                                     subbridi: Gismu @[250‥255) "sánmi",
@@ -484,7 +494,9 @@ Text @[1‥678) {
             selbri: TaggedSelbri @[364‥378) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[364‥372) {
-                  number: Cmavo @[364‥368) "za'u",
+                  number: NumberWords @[364‥368) {
+                    first_number: Cmavo @[364‥368) "za'u",
+                  },
                   roi: Cmavo @[368‥372) "re'u",
                 },
               ],
@@ -493,8 +505,12 @@ Text @[1‥678) {
             terms: [
               TaggedSumtiTerm @[379‥413) {
                 tense_modal: [
-                  Cmavo @[379‥383) "ga'u",
-                  Cmavo @[383‥387) "re'o",
+                  FahaSpaceOffsetTense @[379‥383) {
+                    faha: Cmavo @[379‥383) "ga'u",
+                  },
+                  FahaSpaceOffsetTense @[383‥387) {
+                    faha: Cmavo @[383‥387) "re'o",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[388‥413) {
                   description: Cmavo @[388‥390) "le",
@@ -518,7 +534,9 @@ Text @[1‥678) {
               },
               TaggedSumtiTerm @[414‥464) {
                 tense_modal: [
-                  Cmavo @[414‥416) "ca",
+                  PuTimeOffsetTense @[414‥416) {
+                    pu: Cmavo @[414‥416) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[417‥464) {
                   description: Cmavo @[417‥419) "le",
@@ -574,7 +592,9 @@ Text @[1‥678) {
             TaggedSumtiTerm @[467‥477) {
               tense_modal: [
                 NumberedIntervalPropertyTense @[467‥475) {
-                  number: Cmavo @[467‥471) "za'u",
+                  number: NumberWords @[467‥471) {
+                    first_number: Cmavo @[467‥471) "za'u",
+                  },
                   roi: Cmavo @[471‥475) "re'u",
                 },
               ],
@@ -668,7 +688,9 @@ Text @[1‥678) {
                 tail: DescriptionTail @[590‥595) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: OrdinalTanruUnit @[590‥595) {
-                    number: Cmavo @[590‥592) "ro",
+                    number: NumberWords @[590‥592) {
+                      first_number: Cmavo @[590‥592) "ro",
+                    },
                     moi: Cmavo @[592‥595) "meĭ",
                   },
                 },

@@ -65,7 +65,9 @@ ParagraphStatementSequence @[0‥143) {
     bridi_tail: SelbriSimpleBridiTail @[3‥69) {
       selbri: TaggedSelbri @[3‥11) {
         tense_modal: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         inner_selbri: Gismu @[6‥11) "djíca",
       },
@@ -83,7 +85,9 @@ ParagraphStatementSequence @[0‥143) {
                     lu: Cmavo @[24‥26) "lu",
                     free_modifiers: [
                       VocativeFreeModifier @[27‥34) {
-                        vocative_markers: Cmavo @[27‥31) "pe'u",
+                        vocative_markers: CoiVocativeMarkerWords @[27‥31) {
+                          first_coi: Cmavo @[27‥31) "pe'u",
+                        },
                         sumti: Cmavo @[32‥34) "ko",
                       },
                     ],
@@ -152,7 +156,9 @@ ParagraphStatementSequence @[0‥143) {
                   bridi_tail: SelbriSimpleBridiTail @[118‥138) {
                     selbri: TaggedSelbri @[118‥126) {
                       tense_modal: [
-                        Cmavo @[118‥120) "pu",
+                        PuTimeOffsetTense @[118‥120) {
+                          pu: Cmavo @[118‥120) "pu",
+                        },
                       ],
                       inner_selbri: Gismu @[121‥126) "dáspo",
                     },

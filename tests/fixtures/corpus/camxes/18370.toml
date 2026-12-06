@@ -41,9 +41,11 @@ Text @[0‥44) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "jaden",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "jaden",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥44) {
@@ -63,7 +65,9 @@ Text @[0‥44) {
                 selbri: Gismu @[25‥30) "távla",
                 terms: [
                   TaggedSumtiTerm @[31‥44) {
-                    tense_modal: Cmavo @[31‥34) "baŭ",
+                    tense_modal: ModalTense @[31‥34) {
+                      bai: Cmavo @[31‥34) "baŭ",
+                    },
                     sumti: NameSumti @[35‥44) {
                       la: Cmavo @[35‥37) "la",
                       names: [

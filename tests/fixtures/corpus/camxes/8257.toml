@@ -33,11 +33,15 @@ tree = """
 BridiWithLeadingTerms @[0‥11) {
   leading_terms: [
     [
-      Cmavo @[0‥2) "ca",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "ca",
+      },
     ],
   ],
   bridi_tail: TaggedSelbri @[3‥11) {
-    tense_modal: Cmavo @[3‥6) "gaŭ",
+    tense_modal: ModalTense @[3‥6) {
+      bai: Cmavo @[3‥6) "gaŭ",
+    },
     inner_selbri: Gismu @[6‥11) "fárvi",
   },
 }"""

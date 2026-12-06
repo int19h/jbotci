@@ -67,20 +67,11 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
-pub(crate) fn lex_single_word(
-    input: &str,
-    options: &MorphologyOptions,
-) -> Result<Option<ValsiUnit>, MorphologyError> {
-    Segmenter::new(input, options, None).lex_one(Segmenter::read_valsi_unit)
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub(crate) fn lex_single_word_shape(
     input: &str,
     options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
-    Segmenter::new(input, options, None).lex_one(|_, word| Ok(word))
+    Segmenter::new(input, options, None).lex_one()
 }
 
 #[requires(true)]
@@ -1336,22 +1327,14 @@ impl<'a> Segmenter<'a> {
 
     #[requires(self.index == 0)]
     #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
-    fn lex_one<T>(
-        &mut self,
-        read: impl FnOnce(&mut Self, Word) -> Result<T, MorphologyError>,
-    ) -> Result<Option<T>, MorphologyError> {
+    fn lex_one(&mut self) -> Result<Option<Word>, MorphologyError> {
         let word = match self.next_lexical_segment(None) {
-            Ok(mut words) if words.len() == 1 => {
-                match read(self, words.pop().expect("one lexical word")) {
-                    Ok(unit) => Some(unit),
-                    Err(error) if error.is_interrupted() => return Err(error),
-                    Err(_) => None,
-                }
-            }
+            Ok(mut words) if words.len() == 1 => words.pop(),
             Err(error) if error.is_interrupted() => return Err(error),
             _ => None,
         };
         self.skip_separators();
+        // Recognition can finish after cancellation. Recheck before either Ok result.
         if self.options.cancellation.is_cancelled() {
             return Err(MorphologyError::Interrupted);
         }
@@ -3547,6 +3530,10 @@ impl<'a> Segmenter<'a> {
             self.options,
         );
         if let Some(violation) = crate::segment::first_morphology_violation(&normalized) {
+            let (source_start, source_end) = match violation.source {
+                Ok(range) => (range.start, range.end),
+                Err(insertion) => (insertion.position, insertion.position),
+            };
             let detail = if violation.kind == MorphologyErrorKind::Slinkuhi {
                 Some(new!(MorphologyErrorDetail::Slinkuhi))
             } else {
@@ -3554,8 +3541,8 @@ impl<'a> Segmenter<'a> {
             };
             return self.invalid_span_with_detail(
                 violation.kind,
-                violation.start,
-                violation.end,
+                source_start,
+                source_end,
                 self.context(context_kind_for_violation(violation.kind), start, end),
                 detail,
             );

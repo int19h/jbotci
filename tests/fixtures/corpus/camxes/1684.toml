@@ -39,13 +39,17 @@ tree = """
 BridiWithLeadingTerms @[0‥43) {
   leading_terms: [
     DescriptorWithOuterQuantifierSumti @[0‥33) {
-      outer_quantifier: Cmavo @[0‥2) "no",
+      outer_quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "no",
+      },
       description: Cmavo @[3‥5) "lo",
       tail: DescriptionTail @[6‥33) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: TaggedSelbri @[6‥33) {
           tense_modal: [
-            Cmavo @[6‥8) "ca",
+            PuTimeOffsetTense @[6‥8) {
+              pu: Cmavo @[6‥8) "ca",
+            },
           ],
           inner_selbri: LinkedTanruUnit @[9‥33) {
             base: Lujvo @[9‥18) "nolráĭtru",

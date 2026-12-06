@@ -71,7 +71,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥185) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥185) {
     lu: WithIndicator @[3‥10) {
@@ -80,7 +82,9 @@ Text @[1‥185) {
     },
     free_modifiers: [
       MaiFreeModifier @[11‥16) {
-        number: Cmavo @[11‥13) "pa",
+        number: NumberWords @[11‥13) {
+          first_number: Cmavo @[11‥13) "pa",
+        },
         mai: Cmavo @[13‥16) "maĭ",
       },
     ],
@@ -121,7 +125,9 @@ Text @[1‥185) {
           i: Cmavo @[73‥74) "i",
           free_modifiers: [
             MaiFreeModifier @[75‥80) {
-              number: Cmavo @[75‥77) "re",
+              number: NumberWords @[75‥77) {
+                first_number: Cmavo @[75‥77) "re",
+              },
               mai: Cmavo @[77‥80) "maĭ",
             },
           ],
@@ -130,7 +136,9 @@ Text @[1‥185) {
             tail: DescriptionTail @[84‥180) {
               leading_tail_elements: LeadingDescriptionTailElements {},
               tail: QuantifierRelationDescriptionTail @[84‥180) {
-                quantifier: Cmavo @[84‥86) "vo",
+                quantifier: NumberWords @[84‥86) {
+                  first_number: Cmavo @[84‥86) "vo",
+                },
                 selbri: LinkedTanruUnit @[87‥113) {
                   base: Gismu @[87‥92) "págbu",
                   linkargs: Linkargs @[93‥113) {

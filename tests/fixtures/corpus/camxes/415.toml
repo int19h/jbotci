@@ -63,9 +63,13 @@ Text @[1‥66) {
           sehu: Cmavo @[21‥25) "se'u",
           free_modifiers: [
             VocativeFreeModifier @[26‥45) {
-              vocative_markers: Cmavo @[26‥30) "ta'a",
+              vocative_markers: CoiVocativeMarkerWords @[26‥30) {
+                first_coi: Cmavo @[26‥30) "ta'a",
+              },
               sumti: DescriptorWithoutGadriSumti @[31‥45) {
-                quantifier: Cmavo @[31‥33) "ro",
+                quantifier: NumberWords @[31‥33) {
+                  first_number: Cmavo @[31‥33) "ro",
+                },
                 LinkedTanruUnit @[34‥45) {
                   base: Gismu @[34‥39) "zváti",
                   linkargs: Linkargs @[40‥45) {

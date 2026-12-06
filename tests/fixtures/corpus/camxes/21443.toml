@@ -44,9 +44,11 @@ Text @[0‥56) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "jexom",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "jexom",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥56) {
@@ -64,7 +66,9 @@ Text @[0‥56) {
           },
         },
         TaggedSumtiTerm @[28‥56) {
-          tense_modal: Cmavo @[28‥32) "ta'i",
+          tense_modal: ModalTense @[28‥32) {
+            bai: Cmavo @[28‥32) "ta'i",
+          },
           sumti: DescriptorWithGadriSumti @[33‥56) {
             description: Cmavo @[33‥35) "le",
             tail: DescriptionTail @[36‥56) {

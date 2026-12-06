@@ -48,19 +48,23 @@ Text @[0‥74) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥16) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[5‥16) {
-          Cmevla @[5‥10) "noras",
-          indicator: Cmavo @[13‥16) "e'o",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[5‥16) {
+        names: [
+          WithIndicator @[5‥16) {
+            Cmevla @[5‥10) "noras",
+            indicator: Cmavo @[13‥16) "e'o",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥74) {
     leading_terms: [
       TaggedSumtiTerm @[17‥59) {
         tense_modal: [
-          Cmavo @[17‥19) "ca",
+          PuTimeOffsetTense @[17‥19) {
+            pu: Cmavo @[17‥19) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[20‥59) {
           description: Cmavo @[20‥22) "le",

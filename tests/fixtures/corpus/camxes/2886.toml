@@ -34,7 +34,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ba","span":[0,2]}}},{"PlainWord":{
 tree = """
 TaggedSumtiTerm @[0‥16) {
   tense_modal: [
-    Cmavo @[0‥2) "ba",
+    PuTimeOffsetTense @[0‥2) {
+      pu: Cmavo @[0‥2) "ba",
+    },
   ],
   sumti: DescriptorWithGadriSumti @[3‥16) {
     description: Cmavo @[3‥5) "le",

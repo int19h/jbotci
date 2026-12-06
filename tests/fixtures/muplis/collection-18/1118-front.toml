@@ -36,12 +36,16 @@ brackets = "(coĭ [.i peĭ])"
 tree = """
 Text @[0‥10) {
   leading_free_modifiers: [
-    Cmavo @[0‥3) "coĭ",
+    CoiVocativeMarkerWords @[0‥3) {
+      first_coi: Cmavo @[0‥3) "coĭ",
+    },
   ],
   leading_i_statements: [
-    WithIndicator @[5‥10) {
-      Cmavo @[5‥6) "i",
-      indicator: Cmavo @[7‥10) "peĭ",
+    LeadingIStatement @[5‥10) {
+      i: WithIndicator @[5‥10) {
+        Cmavo @[5‥6) "i",
+        indicator: Cmavo @[7‥10) "peĭ",
+      },
     },
   ],
 }"""

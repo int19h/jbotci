@@ -27,7 +27,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ta'i","span":[3,7]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 TaggedSumtiTerm @[3‥10) {
-  tense_modal: Cmavo @[3‥7) "ta'i",
+  tense_modal: ModalTense @[3‥7) {
+    bai: Cmavo @[3‥7) "ta'i",
+  },
   sumti: Cmavo @[8‥10) "ma",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"TaggedSumtiTerm\":{\"tense_modal\":{\"TenseModal\":{\"TenseModalAtom\":{\"ModalTense\":{\"bai\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ta'i\",\"span\":[3,7]}}}}}}}},\"sumti\":{\"Sumti\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"ProSumti\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"ma\",\"span\":[8,10]}}}}}}}}}}}}}}}]}}}}}}}"

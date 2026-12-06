@@ -47,7 +47,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥68) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥68) {
     BridiWithLeadingTerms @[3‥38) {
@@ -59,7 +61,9 @@ Text @[1‥68) {
         terms: [
           Cmavo @[12‥14) "ny",
           TaggedSumtiTerm @[16‥38) {
-            tense_modal: Cmavo @[16‥20) "ze'i",
+            tense_modal: ZehaTimeIntervalTense @[16‥20) {
+              zeha: Cmavo @[16‥20) "ze'i",
+            },
             sumti: DescriptorWithGadriSumti @[21‥38) {
               description: Cmavo @[21‥23) "le",
               tail: DescriptionTail @[24‥38) {
@@ -70,7 +74,9 @@ Text @[1‥68) {
                     be: Cmavo @[30‥32) "be",
                     first_link: NumberSumti @[33‥38) {
                       li: Cmavo @[33‥35) "li",
-                      Cmavo @[36‥38) "ci",
+                      NumberWords @[36‥38) {
+                        first_number: Cmavo @[36‥38) "ci",
+                      },
                     },
                   },
                 },
@@ -99,7 +105,9 @@ Text @[1‥68) {
               PlaceTaggedSumtiTerm @[57‥68) {
                 fa: Cmavo @[57‥59) "fi",
                 sumti: DescriptorWithoutGadriSumti @[60‥68) {
-                  quantifier: Cmavo @[60‥62) "ro",
+                  quantifier: NumberWords @[60‥62) {
+                    first_number: Cmavo @[60‥62) "ro",
+                  },
                   Gismu @[63‥68) "cínri",
                 },
               },

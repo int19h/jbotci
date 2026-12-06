@@ -85,7 +85,9 @@ Text @[0‥66) {
                           subbridi: BridiWithLeadingTerms @[38‥66) {
                             leading_terms: [
                               TaggedSumtiTerm @[38‥48) {
-                                tense_modal: Cmavo @[38‥42) "mu'i",
+                                tense_modal: ModalTense @[38‥42) {
+                                  bai: Cmavo @[38‥42) "mu'i",
+                                },
                                 sumti: WithIndicator @[43‥48) {
                                   Cmavo @[43‥45) "ma",
                                   indicator: Cmavo @[45‥48) "kaŭ",
@@ -98,7 +100,9 @@ Text @[0‥66) {
                                 na: Cmavo @[52‥54) "na",
                                 inner_selbri: TaggedSelbri @[55‥63) {
                                   tense_modal: [
-                                    Cmavo @[55‥57) "pu",
+                                    PuTimeOffsetTense @[55‥57) {
+                                      pu: Cmavo @[55‥57) "pu",
+                                    },
                                   ],
                                   inner_selbri: Gismu @[58‥63) "zúkte",
                                 },

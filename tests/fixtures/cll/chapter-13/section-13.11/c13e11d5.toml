@@ -42,7 +42,9 @@ brackets = "(pe'i [{la (.kartagos. .eĭ)} {se dáspo}])"
 tree = """
 Text @[0‥32) {
   leading_indicators: [
-    Cmavo @[0‥4) "pe'i",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "pe'i",
+    },
   ],
   BridiWithLeadingTerms @[5‥32) {
     leading_terms: [

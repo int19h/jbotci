@@ -19,9 +19,11 @@ raw = '{"frames":[{"index":0,"node":{"offset":19,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[0‥54) {
   leading_indicators: [
-    WithIndicator @[0‥9) {
-      Cmavo @[0‥4) "ta'o",
-      indicator: Cmavo @[5‥9) "ji'a",
+    LeadingIndicator @[0‥9) {
+      indicator: WithIndicator @[0‥9) {
+        Cmavo @[0‥4) "ta'o",
+        indicator: Cmavo @[5‥9) "ji'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥54) {
@@ -40,7 +42,9 @@ Text @[0‥54) {
       },
       terms: [
         DescriptorWithOuterQuantifierSumti @[25‥54) {
-          outer_quantifier: Cmavo @[25‥29) "tu'o",
+          outer_quantifier: NumberWords @[25‥29) {
+            first_number: Cmavo @[25‥29) "tu'o",
+          },
           description: Cmavo @[30‥32) "le",
           tail: DescriptionTail @[33‥54) {
             leading_tail_elements: LeadingDescriptionTailElements {},

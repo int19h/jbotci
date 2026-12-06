@@ -104,7 +104,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥345) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥345) {
     BridiWithLeadingTerms @[3‥26) {
@@ -116,7 +118,9 @@ Text @[1‥345) {
         terms: [
           TaggedSumtiTerm @[12‥26) {
             tense_modal: [
-              Cmavo @[12‥14) "ca",
+              PuTimeOffsetTense @[12‥14) {
+                pu: Cmavo @[12‥14) "ca",
+              },
             ],
             sumti: DescriptorWithGadriSumti @[15‥26) {
               description: Cmavo @[15‥17) "le",
@@ -176,7 +180,9 @@ Text @[1‥345) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: TaggedSelbri @[86‥112) {
                     tense_modal: [
-                      Cmavo @[86‥88) "pu",
+                      PuTimeOffsetTense @[86‥88) {
+                        pu: Cmavo @[86‥88) "pu",
+                      },
                     ],
                     inner_selbri: LinkedTanruUnit @[89‥112) {
                       base: TanruUnitAtom @[89‥97) {
@@ -331,7 +337,9 @@ Text @[1‥345) {
                 },
               },
               TaggedSumtiTerm @[272‥345) {
-                tense_modal: Cmavo @[272‥276) "ki'u",
+                tense_modal: ModalTense @[272‥276) {
+                  bai: Cmavo @[272‥276) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[277‥345) {
                   description: Cmavo @[277‥279) "le",
                   tail: DescriptionTail @[280‥345) {

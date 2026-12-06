@@ -603,6 +603,11 @@ fn compact_json_shape(value: Value) -> Value {
                 .collect(),
         ),
         Value::Object(mut object) => {
+            // A word's typed serde form keeps its expansion origin for readback.
+            // Rendered JSON only shows its current source span.
+            if object.contains_key("span") {
+                object.remove("dialect_origin");
+            }
             if let Some(span) = compact_span_object(&object) {
                 return span;
             }
@@ -1435,7 +1440,9 @@ mod tests {
             tree.starts_with(concat!(
                 "Text @[0‥10) {\n",
                 "  leading_i_statements: [\n",
-                "    Cmavo @[0‥1) \"i\",\n",
+                "    LeadingIStatement @[0‥1) {\n",
+                "      i: Cmavo @[0‥1) \"i\",\n",
+                "    },\n",
                 "  ],\n",
             )),
             "{tree}",

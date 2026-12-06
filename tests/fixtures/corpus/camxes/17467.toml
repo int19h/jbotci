@@ -43,16 +43,20 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥61) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[2‥6) "ji'a",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[2‥6) "ji'a",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥61) {
     leading_terms: [
       TaggedSumtiTerm @[7‥19) {
         tense_modal: [
-          Cmavo @[7‥9) "ca",
+          PuTimeOffsetTense @[7‥9) {
+            pu: Cmavo @[7‥9) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[10‥19) {
           description: Cmavo @[10‥12) "le",
@@ -76,14 +80,18 @@ Text @[1‥61) {
       },
       terms: [
         TaggedSumtiTerm @[39‥61) {
-          tense_modal: Cmavo @[39‥43) "va'o",
+          tense_modal: ModalTense @[39‥43) {
+            bai: Cmavo @[39‥43) "va'o",
+          },
           sumti: DescriptorWithGadriSumti @[44‥61) {
             description: Cmavo @[44‥46) "le",
             tail: DescriptionTail @[47‥61) {
               leading_tail_elements: LeadingDescriptionTailElements {},
               tail: TaggedSelbri @[47‥61) {
                 tense_modal: [
-                  Cmavo @[47‥49) "ca",
+                  PuTimeOffsetTense @[47‥49) {
+                    pu: Cmavo @[47‥49) "ca",
+                  },
                 ],
                 inner_selbri: TanruSelbri @[50‥61) {
                   first_selbri: Gismu @[50‥55) "féngu",

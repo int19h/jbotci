@@ -62,7 +62,9 @@ Paragraph @[0‥80) {
           tail: TaggedSelbri @[8‥37) {
             tense_modal: MohiSpaceOffsetTense @[8‥16) {
               mohi: Cmavo @[8‥12) "mo'i",
-              offset: Cmavo @[12‥16) "ni'a",
+              offset: FahaSpaceOffsetTense @[12‥16) {
+                faha: Cmavo @[12‥16) "ni'a",
+              },
             },
             inner_selbri: TanruSelbri @[17‥37) {
               first_selbri: Gismu @[17‥22) "skíji",
@@ -83,7 +85,9 @@ Paragraph @[0‥80) {
     cu: Cmavo @[38‥40) "cu",
     bridi_tail: SelbriSimpleBridiTail @[41‥80) {
       selbri: OrdinalTanruUnit @[41‥46) {
-        number: Cmavo @[41‥43) "vo",
+        number: NumberWords @[41‥43) {
+          first_number: Cmavo @[41‥43) "vo",
+        },
         moi: Cmavo @[43‥46) "meĭ",
       },
       terms: [

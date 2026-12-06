@@ -53,13 +53,17 @@ LeadingIStatement @[1‥45) {
       sehu: Cmavo @[24‥28) "se'u",
       free_modifiers: [
         VocativeFreeModifier @[29‥45) {
-          vocative_markers: Cmavo @[29‥33) "ke'o",
-          sumti: [
-            WithIndicator @[35‥45) {
-              Cmevla @[35‥39) "djan",
-              indicator: Cmavo @[41‥45) "zo'o",
-            },
-          ],
+          vocative_markers: CoiVocativeMarkerWords @[29‥33) {
+            first_coi: Cmavo @[29‥33) "ke'o",
+          },
+          sumti: CmevlaVocativeSumti @[35‥45) {
+            names: [
+              WithIndicator @[35‥45) {
+                Cmevla @[35‥39) "djan",
+                indicator: Cmavo @[41‥45) "zo'o",
+              },
+            ],
+          },
         },
       ],
     },

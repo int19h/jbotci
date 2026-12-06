@@ -21,7 +21,9 @@ raw = '{"frames":[{"index":0,"node":{"offset":6,"length":5},"kind":"tanru-unit",
 tree = """
 Text @[1‥77) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥77) {
     IStatementConnection @[3‥31) {
@@ -68,15 +70,21 @@ Text @[1‥77) {
             Cmavo @[44‥46) "ri",
           ],
           bridi_tail: SelbriSimpleBridiTail @[47‥77) {
-            selbri: Cmavo @[47‥49) "du",
+            selbri: ProBridiTanruUnit @[47‥49) {
+              goha: Cmavo @[47‥49) "du",
+            },
             terms: [
               DescriptorWithoutGadriSumti @[50‥77) {
                 quantifier: InfixMekso @[50‥58) {
-                  first_expression: Cmavo @[50‥52) "pa",
+                  first_expression: NumberWords @[50‥52) {
+                    first_number: Cmavo @[50‥52) "pa",
+                  },
                   continuations: [
                     InfixMeksoContinuation @[52‥58) {
                       operator: Cmavo @[52‥56) "fe'i",
-                      right_expression: Cmavo @[56‥58) "ci",
+                      right_expression: NumberWords @[56‥58) {
+                        first_number: Cmavo @[56‥58) "ci",
+                      },
                     },
                   ],
                 },

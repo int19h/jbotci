@@ -107,7 +107,9 @@ ParagraphStatementSequence @[0‥249) {
       TaggedSumtiTerm @[12‥28) {
         tense_modal: TimeSpaceCahaKiTense @[12‥19) {
           tense: [
-            Cmavo @[12‥16) "ne'i",
+            FahaSpaceOffsetTense @[12‥16) {
+              faha: Cmavo @[12‥16) "ne'i",
+            },
           ],
           ki: Cmavo @[17‥19) "ki",
         },
@@ -181,7 +183,9 @@ ParagraphStatementSequence @[0‥249) {
         bridi_tail: SelbriSimpleBridiTail @[100‥124) {
           selbri: TaggedSelbri @[100‥108) {
             tense_modal: [
-              Cmavo @[100‥102) "pu",
+              PuTimeOffsetTense @[100‥102) {
+                pu: Cmavo @[100‥102) "pu",
+              },
             ],
             inner_selbri: Gismu @[103‥108) "júkpa",
           },

@@ -58,7 +58,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥127) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥127) {
     lu: WithIndicator @[3‥8) {
@@ -74,7 +76,9 @@ Text @[1‥127) {
           selbri: Gismu @[12‥17) "cúrmi",
           terms: [
             DescriptorWithoutGadriSumti @[18‥70) {
-              quantifier: Cmavo @[18‥20) "no",
+              quantifier: NumberWords @[18‥20) {
+                first_number: Cmavo @[18‥20) "no",
+              },
               WordTanruUnit @[21‥70) {
                 Gismu @[21‥26) "símsa",
                 free_modifiers: [
@@ -122,7 +126,9 @@ Text @[1‥127) {
               selbri: Lujvo @[79‥86) "tolsí'a",
               terms: [
                 TaggedSumtiTerm @[87‥122) {
-                  tense_modal: Cmavo @[87‥90) "faŭ",
+                  tense_modal: ModalTense @[87‥90) {
+                    bai: Cmavo @[87‥90) "faŭ",
+                  },
                   sumti: DescriptorWithGadriSumti @[91‥122) {
                     description: Cmavo @[91‥93) "le",
                     tail: DescriptionTail @[94‥122) {
@@ -141,7 +147,9 @@ Text @[1‥127) {
                                 tail: DescriptionTail @[109‥122) {
                                   leading_tail_elements: LeadingDescriptionTailElements {},
                                   tail: TaggedSelbri @[109‥122) {
-                                    tense_modal: Cmavo @[109‥112) "taĭ",
+                                    tense_modal: ModalTense @[109‥112) {
+                                      bai: Cmavo @[109‥112) "taĭ",
+                                    },
                                     inner_selbri: Lujvo @[113‥122) "nonsélsmu",
                                   },
                                 },

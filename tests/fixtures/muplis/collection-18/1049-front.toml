@@ -40,13 +40,15 @@ brackets = "([{.ŭi .ĭa naĭ} ru'e] [{la .kimis.} císma])"
 tree = """
 Text @[0‥27) {
   leading_indicators: [
-    WithIndicator @[0‥12) {
-      WithIndicator @[0‥8) {
-        Cmavo @[0‥2) "ŭi",
-        indicator: Cmavo @[3‥5) "ĭa",
-        nai: Cmavo @[5‥8) "naĭ",
+    LeadingIndicator @[0‥12) {
+      indicator: WithIndicator @[0‥12) {
+        WithIndicator @[0‥8) {
+          Cmavo @[0‥2) "ŭi",
+          indicator: Cmavo @[3‥5) "ĭa",
+          nai: Cmavo @[5‥8) "naĭ",
+        },
+        indicator: Cmavo @[8‥12) "ru'e",
       },
-      indicator: Cmavo @[8‥12) "ru'e",
     },
   ],
   BridiWithLeadingTerms @[13‥27) {

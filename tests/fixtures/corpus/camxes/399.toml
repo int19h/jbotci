@@ -59,16 +59,20 @@ Text @[1‥59) {
           sehu: Cmavo @[23‥27) "se'u",
           free_modifiers: [
             VocativeFreeModifier @[28‥47) {
-              vocative_markers: Cmavo @[28‥32) "nu'e",
-              sumti: [
-                WithIndicator @[34‥47) {
-                  WithIndicator @[34‥43) {
-                    Cmevla @[34‥37) "pam",
-                    indicator: Cmavo @[40‥43) "o'e",
+              vocative_markers: CoiVocativeMarkerWords @[28‥32) {
+                first_coi: Cmavo @[28‥32) "nu'e",
+              },
+              sumti: CmevlaVocativeSumti @[34‥47) {
+                names: [
+                  WithIndicator @[34‥47) {
+                    WithIndicator @[34‥43) {
+                      Cmevla @[34‥37) "pam",
+                      indicator: Cmavo @[40‥43) "o'e",
+                    },
+                    indicator: Cmavo @[43‥47) "ro'i",
                   },
-                  indicator: Cmavo @[43‥47) "ro'i",
-                },
-              ],
+                ],
+              },
             },
           ],
         },
@@ -81,7 +85,9 @@ Text @[1‥59) {
     ],
     bridi_tail: TaggedSelbri @[51‥59) {
       tense_modal: [
-        Cmavo @[51‥53) "ba",
+        PuTimeOffsetTense @[51‥53) {
+          pu: Cmavo @[51‥53) "ba",
+        },
       ],
       inner_selbri: Gismu @[54‥59) "zváti",
     },

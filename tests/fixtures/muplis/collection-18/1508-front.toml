@@ -38,7 +38,9 @@ brackets = "(.i [mi {kánsa (no da)}])"
 tree = """
 Text @[1‥17) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥17) {
     leading_terms: [
@@ -48,7 +50,9 @@ Text @[1‥17) {
       selbri: Gismu @[6‥11) "kánsa",
       terms: [
         QuantifiedSumti @[12‥17) {
-          quantifier: Cmavo @[12‥14) "no",
+          quantifier: NumberWords @[12‥14) {
+            first_number: Cmavo @[12‥14) "no",
+          },
           inner_sumti: Cmavo @[15‥17) "da",
         },
       ],

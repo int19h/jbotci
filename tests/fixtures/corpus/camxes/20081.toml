@@ -38,7 +38,9 @@ tree = """
 Text @[0‥31) {
   leading_free_modifiers: [
     MaiFreeModifier @[0‥5) {
-      number: Cmavo @[0‥2) "pa",
+      number: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "pa",
+      },
       mai: Cmavo @[2‥5) "maĭ",
     },
   ],
@@ -57,7 +59,9 @@ Text @[0‥31) {
               nu: Cmavo @[18‥20) "nu",
               subbridi: TaggedSelbri @[21‥31) {
                 tense_modal: [
-                  Cmavo @[21‥25) "mo'u",
+                  ZahoIntervalPropertyTense @[21‥25) {
+                    zaho: Cmavo @[21‥25) "mo'u",
+                  },
                 ],
                 inner_selbri: Gismu @[26‥31) "fánva",
               },

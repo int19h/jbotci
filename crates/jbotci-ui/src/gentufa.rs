@@ -719,6 +719,7 @@ pub(super) fn render_bracket_fragment(
                 let base_path = router_base_path();
                 let route = jbotci_route_from_href(&base_path, href);
                 if let Some(card) = tooltip {
+                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, href, &card);
                     rsx! {
                         span {
                             class: "bracket-fragment bracket-word dictionary-tooltip-host",
@@ -736,7 +737,7 @@ pub(super) fn render_bracket_fragment(
                                     }
                                 }
                             }
-                            { render_dictionary_tooltip(card, false, &base_path, script) }
+                            { render_dictionary_tooltip(card, trigger, &base_path, script) }
                         }
                     }
                 } else {
@@ -1276,24 +1277,24 @@ pub(super) fn render_block(
             if let Some(card) = &block.tooltip {
                 {
                     let base_path = router_base_path();
+                    let trigger = TooltipHeadwordTrigger::for_link(&base_path, &card.href, card);
                     rsx! {
                         span { class: "block-label",
                             span { class: "block-label-tooltip dictionary-tooltip-host",
-                                title: "{native_title}",
                                 if let Some(route) = jbotci_route_from_href(&base_path, &card.href) {
-                                    Link { class: "block-label-link", to: route,
+                                    Link { class: "block-label-link", to: route, title: "{native_title}",
                                         span { class: "block-label-text",
                                             { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
                                         }
                                     }
                                 } else {
-                                    a { class: "block-label-link", href: "{card.href}",
+                                    a { class: "block-label-link", href: "{card.href}", title: "{native_title}",
                                         span { class: "block-label-text",
                                             { render_elidable_page_find_text(page_find, &block.label, block.role.is_elided()) }
                                         }
                                     }
                                 }
-                                { render_dictionary_tooltip(card, false, &base_path, export_script) }
+                                { render_dictionary_tooltip(card, trigger, &base_path, export_script) }
                             }
                         }
                     }

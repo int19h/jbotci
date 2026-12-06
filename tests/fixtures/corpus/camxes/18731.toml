@@ -46,16 +46,22 @@ Text @[1‥47) {
     LeadingIStatement @[1‥7) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
-        Cmavo @[3‥7) "je'e",
+        CoiVocativeMarkerWords @[3‥7) {
+          first_coi: Cmavo @[3‥7) "je'e",
+        },
       ],
     },
-    WithIndicator @[9‥13) {
-      Cmavo @[9‥10) "i",
-      indicator: Cmavo @[11‥13) "ŭa",
+    LeadingIStatement @[9‥13) {
+      i: WithIndicator @[9‥13) {
+        Cmavo @[9‥10) "i",
+        indicator: Cmavo @[11‥13) "ŭa",
+      },
     },
-    WithIndicator @[15‥20) {
-      Cmavo @[15‥16) "i",
-      indicator: Cmavo @[18‥20) "ĭe",
+    LeadingIStatement @[15‥20) {
+      i: WithIndicator @[15‥20) {
+        Cmavo @[15‥16) "i",
+        indicator: Cmavo @[18‥20) "ĭe",
+      },
     },
   ],
   BridiWithLeadingTerms @[21‥47) {
@@ -65,7 +71,9 @@ Text @[1‥47) {
     bridi_tail: SelbriSimpleBridiTail @[24‥47) {
       selbri: TaggedSelbri @[24‥41) {
         tense_modal: [
-          Cmavo @[24‥26) "pu",
+          PuTimeOffsetTense @[24‥26) {
+            pu: Cmavo @[24‥26) "pu",
+          },
         ],
         inner_selbri: TanruSelbri @[27‥41) {
           first_selbri: Lujvo @[27‥35) "naldráni",

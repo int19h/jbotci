@@ -33,7 +33,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"no","span":[0,2]}}},{"PlainWord":{
 [expectations.output.gentufa]
 tree = """
 DescriptorWithOuterQuantifierSumti @[0‥22) {
-  outer_quantifier: Cmavo @[0‥2) "no",
+  outer_quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "no",
+  },
   description: Cmavo @[3‥5) "le",
   tail: DescriptionTail @[6‥22) {
     leading_tail_elements: LeadingDescriptionTailElements {},

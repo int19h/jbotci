@@ -46,7 +46,9 @@ brackets = "(.i [{(le bi'u naĭ) prénu} {(na'o zúkte) (ro [{se núpre} {be (le
 tree = """
 Text @[1‥53) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥53) {
     leading_terms: [
@@ -65,13 +67,17 @@ Text @[1‥53) {
     bridi_tail: SelbriSimpleBridiTail @[21‥53) {
       selbri: TaggedSelbri @[21‥31) {
         tense_modal: [
-          Cmavo @[21‥25) "na'o",
+          TaheIntervalPropertyTense @[21‥25) {
+            tahe: Cmavo @[21‥25) "na'o",
+          },
         ],
         inner_selbri: Gismu @[26‥31) "zúkte",
       },
       terms: [
         DescriptorWithoutGadriSumti @[32‥53) {
-          quantifier: Cmavo @[32‥34) "ro",
+          quantifier: NumberWords @[32‥34) {
+            first_number: Cmavo @[32‥34) "ro",
+          },
           LinkedTanruUnit @[35‥53) {
             base: TanruUnitAtom @[35‥43) {
               conversions: [

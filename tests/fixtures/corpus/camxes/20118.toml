@@ -69,7 +69,9 @@ ParagraphStatementSequence @[0‥54) {
               ],
               bridi_tail: TaggedSelbri @[38‥46) {
                 tense_modal: [
-                  Cmavo @[38‥40) "ca",
+                  PuTimeOffsetTense @[38‥40) {
+                    pu: Cmavo @[38‥40) "ca",
+                  },
                 ],
                 inner_selbri: Gismu @[41‥46) "gúnka",
               },
@@ -80,9 +82,11 @@ ParagraphStatementSequence @[0‥54) {
     ],
   },
   following: [
-    WithIndicator @[48‥54) {
-      Cmavo @[48‥49) "i",
-      indicator: Cmavo @[51‥54) "u'i",
+    ParagraphStatement @[48‥54) {
+      i: WithIndicator @[48‥54) {
+        Cmavo @[48‥49) "i",
+        indicator: Cmavo @[51‥54) "u'i",
+      },
     },
   ],
 }"""

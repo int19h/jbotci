@@ -23,7 +23,9 @@ BridiWithLeadingTerms @[0‥9) {
     Cmavo @[0‥2) "mi",
   ],
   bridi_tail: OrdinalTanruUnit @[3‥9) {
-    number: Cmavo @[3‥5) "pa",
+    number: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     moi: Cmavo @[6‥9) "moĭ",
   },
 }"""

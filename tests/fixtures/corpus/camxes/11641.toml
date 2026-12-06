@@ -39,9 +39,11 @@ Text @[0‥36) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥8) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥8) "frac",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥8) {
+        names: [
+          Cmevla @[4‥8) "frac",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥36) {
@@ -51,7 +53,9 @@ Text @[0‥36) {
     bridi_tail: SelbriSimpleBridiTail @[13‥36) {
       selbri: TaggedSelbri @[13‥21) {
         tense_modal: [
-          Cmavo @[13‥15) "pu",
+          PuTimeOffsetTense @[13‥15) {
+            pu: Cmavo @[13‥15) "pu",
+          },
         ],
         inner_selbri: Gismu @[16‥21) "cítka",
       },

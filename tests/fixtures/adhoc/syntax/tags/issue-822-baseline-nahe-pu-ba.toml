@@ -18,8 +18,12 @@ TaggedSelbri @[0‥16) {
   tense_modal: PrefixedTimeSpaceCahaTense @[0‥10) {
     nahe: Cmavo @[0‥4) "na'e",
     tense: [
-      Cmavo @[5‥7) "pu",
-      Cmavo @[8‥10) "ba",
+      PuTimeOffsetTense @[5‥7) {
+        pu: Cmavo @[5‥7) "pu",
+      },
+      PuTimeOffsetTense @[8‥10) {
+        pu: Cmavo @[8‥10) "ba",
+      },
     ],
   },
   inner_selbri: Gismu @[11‥16) "bróda",

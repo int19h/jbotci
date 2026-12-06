@@ -55,7 +55,9 @@ Text @[0‥40) {
   BridiWithLeadingTerms @[15‥40) {
     leading_terms: [
       TaggedSumtiTerm @[15‥21) {
-        tense_modal: Cmavo @[15‥18) "gaŭ",
+        tense_modal: ModalTense @[15‥18) {
+          bai: Cmavo @[15‥18) "gaŭ",
+        },
         sumti: Cmavo @[19‥21) "do",
       },
       DescriptorWithGadriSumti @[22‥31) {
@@ -68,7 +70,9 @@ Text @[0‥40) {
     ],
     bridi_tail: TaggedSelbri @[32‥40) {
       tense_modal: [
-        Cmavo @[32‥34) "ba",
+        PuTimeOffsetTense @[32‥34) {
+          pu: Cmavo @[32‥34) "ba",
+        },
       ],
       inner_selbri: Gismu @[35‥40) "múvdu",
     },

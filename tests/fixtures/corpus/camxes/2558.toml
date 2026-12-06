@@ -55,7 +55,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥118) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥118) {
     TextQuote @[3‥65) {
@@ -108,7 +110,9 @@ Text @[1‥118) {
               tail: DescriptionTail @[71‥79) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: QuantifierRelationDescriptionTail @[71‥79) {
-                  quantifier: Cmavo @[71‥73) "re",
+                  quantifier: NumberWords @[71‥73) {
+                    first_number: Cmavo @[71‥73) "re",
+                  },
                   selbri: Gismu @[74‥79) "dánlu",
                 },
               },

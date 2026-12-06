@@ -44,9 +44,11 @@ brackets = "([.i xu] [ra {(pu [jaĭ gaŭ zgána]) ([faĭ do] [le píxra])}])"
 tree = """
 Text @[1‥41) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥41) {
@@ -56,11 +58,15 @@ Text @[1‥41) {
     bridi_tail: SelbriSimpleBridiTail @[9‥41) {
       selbri: TaggedSelbri @[9‥25) {
         tense_modal: [
-          Cmavo @[9‥11) "pu",
+          PuTimeOffsetTense @[9‥11) {
+            pu: Cmavo @[9‥11) "pu",
+          },
         ],
         inner_selbri: JaiModalTanruUnit @[12‥25) {
           jai: Cmavo @[12‥15) "jaĭ",
-          tense_modal: Cmavo @[16‥19) "gaŭ",
+          tense_modal: ModalTense @[16‥19) {
+            bai: Cmavo @[16‥19) "gaŭ",
+          },
           inner_unit: Gismu @[20‥25) "zgána",
         },
       },

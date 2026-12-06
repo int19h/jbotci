@@ -43,9 +43,11 @@ brackets = "([.a'a cu'i] [ko {dénpa (lo [nu {(gaŭ mi) (mo'u zúkte)}])}])"
 tree = """
 Text @[1‥42) {
   leading_indicators: [
-    WithIndicator @[1‥9) {
-      Cmavo @[1‥4) "a'a",
-      indicator: Cmavo @[5‥9) "cu'i",
+    LeadingIndicator @[1‥9) {
+      indicator: WithIndicator @[1‥9) {
+        Cmavo @[1‥4) "a'a",
+        indicator: Cmavo @[5‥9) "cu'i",
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥42) {
@@ -64,13 +66,17 @@ Text @[1‥42) {
               subbridi: BridiWithLeadingTerms @[25‥42) {
                 leading_terms: [
                   TaggedSumtiTerm @[25‥31) {
-                    tense_modal: Cmavo @[25‥28) "gaŭ",
+                    tense_modal: ModalTense @[25‥28) {
+                      bai: Cmavo @[25‥28) "gaŭ",
+                    },
                     sumti: Cmavo @[29‥31) "mi",
                   },
                 ],
                 bridi_tail: TaggedSelbri @[32‥42) {
                   tense_modal: [
-                    Cmavo @[32‥36) "mo'u",
+                    ZahoIntervalPropertyTense @[32‥36) {
+                      zaho: Cmavo @[32‥36) "mo'u",
+                    },
                   ],
                   inner_selbri: Gismu @[37‥42) "zúkte",
                 },

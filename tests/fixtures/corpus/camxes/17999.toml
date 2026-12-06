@@ -34,13 +34,17 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"peĭ","span":[0,3]}}},{"PlainWord"
 tree = """
 Text @[0‥17) {
   leading_indicators: [
-    Cmavo @[0‥3) "peĭ",
+    LeadingIndicator @[0‥3) {
+      indicator: Cmavo @[0‥3) "peĭ",
+    },
   ],
   TextQuote @[4‥17) {
     lu: Cmavo @[4‥6) "lu",
     text: NumberSumti @[7‥12) {
       li: Cmavo @[7‥9) "li",
-      Cmavo @[10‥12) "vo",
+      NumberWords @[10‥12) {
+        first_number: Cmavo @[10‥12) "vo",
+      },
     },
     lihu: Cmavo @[13‥17) "li'u",
   },

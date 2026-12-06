@@ -40,9 +40,11 @@ Text @[1‥25) {
       free_modifiers: [
         VocativeFreeModifier @[3‥13) {
           vocative_markers: Cmavo @[3‥6) "doĭ",
-          sumti: [
-            Cmevla @[7‥13) "ĭusris",
-          ],
+          sumti: CmevlaVocativeSumti @[7‥13) {
+            names: [
+              Cmevla @[7‥13) "ĭusris",
+            ],
+          },
         },
       ],
     },
@@ -53,7 +55,9 @@ Text @[1‥25) {
     ],
     bridi_tail: TaggedSelbri @[17‥25) {
       tense_modal: [
-        Cmavo @[17‥19) "ca",
+        PuTimeOffsetTense @[17‥19) {
+          pu: Cmavo @[17‥19) "ca",
+        },
       ],
       inner_selbri: Gismu @[20‥25) "víska",
     },

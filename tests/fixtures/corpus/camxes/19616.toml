@@ -48,7 +48,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥89) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥89) {
     BridiWithLeadingTerms @[3‥43) {
@@ -73,7 +75,9 @@ Text @[1‥89) {
                   selbri: Gismu @[24‥29) "távla",
                   terms: [
                     TaggedSumtiTerm @[30‥43) {
-                      tense_modal: Cmavo @[30‥33) "baŭ",
+                      tense_modal: ModalTense @[30‥33) {
+                        bai: Cmavo @[30‥33) "baŭ",
+                      },
                       sumti: NameSumti @[34‥43) {
                         la: Cmavo @[34‥36) "la",
                         names: [
@@ -99,14 +103,18 @@ Text @[1‥89) {
           leading_terms: [
             TaggedSumtiTerm @[52‥74) {
               tense_modal: [
-                Cmavo @[52‥56) "co'a",
+                ZahoIntervalPropertyTense @[52‥56) {
+                  zaho: Cmavo @[52‥56) "co'a",
+                },
               ],
               sumti: DescriptorWithGadriSumti @[57‥74) {
                 description: Cmavo @[57‥59) "le",
                 tail: DescriptionTail @[60‥74) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: QuantifierRelationDescriptionTail @[60‥74) {
-                    quantifier: Cmavo @[60‥64) "ji'i",
+                    quantifier: NumberWords @[60‥64) {
+                      first_number: Cmavo @[60‥64) "ji'i",
+                    },
                     selbri: Lujvo @[65‥74) "purlámdeĭ",
                   },
                 },

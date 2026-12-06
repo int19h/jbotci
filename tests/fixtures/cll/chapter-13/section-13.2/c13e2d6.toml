@@ -39,7 +39,9 @@ brackets = "(.u'u [do córtu])"
 tree = """
 Text @[1‥13) {
   leading_indicators: [
-    Cmavo @[1‥4) "u'u",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "u'u",
+    },
   ],
   BridiWithLeadingTerms @[5‥13) {
     leading_terms: [

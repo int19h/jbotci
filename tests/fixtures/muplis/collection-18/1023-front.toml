@@ -55,7 +55,9 @@ BridiWithLeadingTerms @[0‥34) {
   bridi_tail: SelbriSimpleBridiTail @[11‥34) {
     selbri: TaggedSelbri @[11‥22) {
       tense_modal: [
-        Cmavo @[11‥13) "pu",
+        PuTimeOffsetTense @[11‥13) {
+          pu: Cmavo @[11‥13) "pu",
+        },
       ],
       inner_selbri: TanruUnitAtom @[14‥22) {
         conversions: [
@@ -70,7 +72,9 @@ BridiWithLeadingTerms @[0‥34) {
         tail: DescriptionTail @[26‥34) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierRelationDescriptionTail @[26‥34) {
-            quantifier: Cmavo @[26‥28) "pa",
+            quantifier: NumberWords @[26‥28) {
+              first_number: Cmavo @[26‥28) "pa",
+            },
             selbri: Gismu @[29‥34) "vínji",
           },
         },

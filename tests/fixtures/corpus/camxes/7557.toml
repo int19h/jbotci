@@ -47,14 +47,18 @@ ParagraphStatementSequence @[0‥51) {
     bridi_tail: SelbriSimpleBridiTail @[3‥25) {
       selbri: TaggedSelbri @[3‥13) {
         tense_modal: [
-          Cmavo @[3‥7) "na'o",
+          TaheIntervalPropertyTense @[3‥7) {
+            tahe: Cmavo @[3‥7) "na'o",
+          },
         ],
         inner_selbri: Gismu @[8‥13) "cítka",
       },
       terms: [
         TaggedSumtiTerm @[14‥25) {
           tense_modal: [
-            Cmavo @[14‥16) "ca",
+            PuTimeOffsetTense @[14‥16) {
+              pu: Cmavo @[14‥16) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[17‥25) {
             description: Cmavo @[17‥19) "le",
@@ -77,7 +81,9 @@ ParagraphStatementSequence @[0‥51) {
         bridi_tail: SelbriSimpleBridiTail @[32‥51) {
           selbri: TaggedSelbri @[32‥42) {
             tense_modal: [
-              Cmavo @[32‥36) "ta'e",
+              TaheIntervalPropertyTense @[32‥36) {
+                tahe: Cmavo @[32‥36) "ta'e",
+              },
             ],
             inner_selbri: Gismu @[37‥42) "pílno",
           },

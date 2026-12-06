@@ -1,5 +1,8 @@
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    data, ensures, expensive_ensures, expensive_invariant, expensive_requires, invariant, new,
+    requires,
+};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
@@ -18,18 +21,22 @@ use jbotci_diagnostics::{
 };
 use jbotci_dialect::DialectFeature;
 use jbotci_interrupt::CancellationToken;
-use jbotci_morphology::{Cmavo, Phonemes, Selmaho, Word, WordKind, WordLike};
+use jbotci_morphology::{
+    Cmavo, Phonemes, Selmaho, SourceAttributionOrder, Word, WordKind, WordLike,
+};
 use jbotci_source::SourceSpan;
 use jbotci_tree::{RecoveryItemState, TreeVisitor};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vec1::Vec1;
 
-use crate::tree::{SyntaxRecoveryItem, SyntaxRecoveryItemData, TokenIdentity};
+use crate::tree::{
+    SyntaxRecoveryItem, SyntaxRecoveryItemData, TokenIdentity, TokenSourceAttributionOrder,
+};
 use crate::{
-    ContinuationError, ExperimentalConstruct, ParseOptions, RecoveredSyntaxParse,
-    RecoveredSyntaxParseAttempt, SyntaxError, SyntaxExpectation, SyntaxParse, SyntaxParseAttempt,
-    SyntaxParseEntry, SyntaxRecoveryParse, SyntaxRecoveryParseAttempt, SyntaxRecoveryParseData,
-    SyntaxWarning, Token, WithIndicators, WithIndicatorsData,
+    ContinuationError, ExperimentalConstruct, ParseOptions, PreparedTokenOrderError,
+    RecoveredSyntaxParse, RecoveredSyntaxParseAttempt, SyntaxError, SyntaxExpectation, SyntaxParse,
+    SyntaxParseAttempt, SyntaxParseEntry, SyntaxRecoveryParse, SyntaxRecoveryParseAttempt,
+    SyntaxRecoveryParseData, SyntaxWarning, Token, WithIndicators, WithIndicatorsData,
 };
 
 mod trace_filters;
@@ -42,12 +49,16 @@ mod description_leading;
 mod generated;
 mod generated_runtime;
 mod link_payload;
+mod location;
 mod parse_error;
 mod parser_core;
 mod peho_forethought;
 mod replacement;
 mod sumti_operand_tier;
 pub(crate) mod tokens;
+#[cfg(test)]
+use location::FailureSite;
+use location::{CompletionCut, RuleInstance, TokenLocation};
 use parse_error::{
     SharedStack, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind, SyntaxParseError,
 };
@@ -69,6 +80,13 @@ type BoxedParser<'tokens, O> = Boxed<'tokens, O>;
 // encounter a natural stop before the declared failure position.
 const LEGACY_RECOVERY_DIRECTIVE_TRIALS_PER_ERROR: usize = 8;
 const MAX_NATURAL_STOP_DIRECTIVE_TRIALS_PER_ERROR: usize = 64;
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn issue_1180_test_options() -> ParseOptions {
+    ParseOptions::default().with_cancellation(&CancellationToken::trip_after_checks(1_000_000))
+}
 
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -505,8 +523,8 @@ pub(super) struct ParserStateFinish {
     pub trace: Option<TraceReport>,
     pub unconsumed_recovery_directives: usize,
     pub recovery_directives: Vec<RecoveryDirective>,
-    pub effective_fail_token_indices: Vec<usize>,
-    pub completed_recovery_boundary_location: Option<usize>,
+    pub effective_fail_token_indices: Vec<TokenLocation>,
+    pub completed_recovery_boundary_location: Option<TokenLocation>,
     /// `Some` exactly when the finished state tracked recovery branches.
     /// Recovery reads the checkpoints of a `GeneratedParseFailure`, so the
     /// tracked case must stay distinguishable from an untracked parse all
@@ -543,13 +561,14 @@ struct ParserRecoveryCheckpoint {
     consumed_recovery_directives: usize,
     active_recovery_directive: Option<ActiveRecoveryDirective>,
     abandoned_range_count: usize,
-    completed_recovery_boundary_location: Option<usize>,
+    completed_recovery_boundary_location: Option<TokenLocation>,
 }
 
 #[invariant(!construct.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SyntaxContextFrame {
     construct: &'static str,
+    start_location: TokenLocation,
     byte_start: usize,
 }
 
@@ -557,9 +576,14 @@ impl SyntaxContextFrame {
     #[requires(!construct.is_empty())]
     #[ensures(ret.construct == construct)]
     #[ensures(ret.byte_start == byte_start)]
-    pub(super) fn new(construct: &'static str, byte_start: usize) -> Self {
+    pub(super) fn new(
+        construct: &'static str,
+        start_location: TokenLocation,
+        byte_start: usize,
+    ) -> Self {
         new!(SyntaxContextFrame {
             construct,
+            start_location,
             byte_start,
         })
     }
@@ -577,37 +601,27 @@ impl SyntaxContextFrame {
     }
 }
 
-#[invariant(!rule.is_empty())]
+#[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct SyntaxRuleFrame {
-    rule: &'static str,
-    byte_start: usize,
+    pub(super) instance: RuleInstance,
     recovery_enabled: bool,
 }
 
 impl SyntaxRuleFrame {
-    #[requires(!rule.is_empty())]
-    #[ensures(ret.rule == rule)]
-    #[ensures(ret.byte_start == byte_start)]
-    #[ensures(ret.recovery_enabled == recovery_enabled)]
-    pub(super) fn new(rule: &'static str, byte_start: usize, recovery_enabled: bool) -> Self {
-        new!(SyntaxRuleFrame {
-            rule,
-            byte_start,
+    #[requires(true)]
+    #[ensures(ret.instance == instance && ret.recovery_enabled == recovery_enabled)]
+    pub(super) fn new(instance: RuleInstance, recovery_enabled: bool) -> Self {
+        Self {
+            instance,
             recovery_enabled,
-        })
+        }
     }
 
     #[requires(true)]
-    #[ensures(!ret.is_empty())]
+    #[ensures(ret == self.instance.rule)]
     pub(super) fn rule(&self) -> &'static str {
-        self.rule
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    pub(super) fn byte_start(&self) -> usize {
-        self.byte_start
+        self.instance.rule
     }
 
     #[requires(true)]
@@ -617,7 +631,7 @@ impl SyntaxRuleFrame {
     }
 }
 
-#[invariant(!rule.is_empty())]
+#[invariant(!instance.rule.is_empty())]
 #[invariant(fail_token_index <= resume_token_index)]
 #[invariant(match (kind, boundary_unwind_start_token_index) {
     (RecoveryDirectiveKind::Local, None) => true,
@@ -627,12 +641,11 @@ impl SyntaxRuleFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecoveryDirective {
     kind: RecoveryDirectiveKind,
-    boundary_unwind_start_token_index: Option<usize>,
-    rule: &'static str,
-    instance_byte_start: usize,
-    fail_token_index: usize,
+    boundary_unwind_start_token_index: Option<TokenLocation>,
+    instance: RuleInstance,
+    fail_token_index: TokenLocation,
     natural_stop_enabled: bool,
-    resume_token_index: usize,
+    resume_token_index: TokenLocation,
     resume_field: usize,
     error_index: usize,
     error: SyntaxError,
@@ -652,33 +665,29 @@ pub(super) enum RecoveryCheckpointKind {
     Trailing,
 }
 
-#[invariant(!rule.is_empty())]
+#[invariant(!instance.rule.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct RecoveryCheckpoint {
-    rule: &'static str,
-    instance_byte_start: usize,
-    token_index: usize,
+    instance: RuleInstance,
+    token_index: TokenLocation,
     field_index: usize,
     kind: RecoveryCheckpointKind,
 }
 
 impl RecoveryCheckpoint {
-    #[requires(!rule.is_empty())]
-    #[ensures(ret.rule == rule)]
-    #[ensures(ret.instance_byte_start == instance_byte_start)]
+    #[requires(true)]
+    #[ensures(ret.instance == instance)]
     #[ensures(ret.token_index == token_index)]
     #[ensures(ret.field_index == field_index)]
     #[ensures(ret.kind == kind)]
     fn new(
-        rule: &'static str,
-        instance_byte_start: usize,
-        token_index: usize,
+        instance: RuleInstance,
+        token_index: TokenLocation,
         field_index: usize,
         kind: RecoveryCheckpointKind,
     ) -> Self {
         new!(RecoveryCheckpoint {
-            rule,
-            instance_byte_start,
+            instance,
             token_index,
             field_index,
             kind,
@@ -686,24 +695,21 @@ impl RecoveryCheckpoint {
     }
 
     #[requires(true)]
-    #[ensures(ret.rule == self.rule)]
-    #[ensures(ret.instance_byte_start == self.instance_byte_start)]
+    #[ensures(ret.instance == self.instance)]
     #[ensures(ret.token_index == self.token_index)]
     fn site(&self) -> RecoveryCheckpointSite {
         new!(RecoveryCheckpointSite {
-            rule: self.rule,
-            instance_byte_start: self.instance_byte_start,
+            instance: self.instance,
             token_index: self.token_index,
         })
     }
 }
 
-#[invariant(!rule.is_empty())]
+#[invariant(!instance.rule.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RecoveryCheckpointSite {
-    rule: &'static str,
-    instance_byte_start: usize,
-    token_index: usize,
+    instance: RuleInstance,
+    token_index: TokenLocation,
 }
 
 #[invariant(true)]
@@ -741,18 +747,16 @@ impl RecoveryCheckpointIndex {
         }
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     fn contains_local_exact_site(
         &self,
-        rule: &'static str,
-        instance_byte_start: usize,
-        token_index: usize,
+        instance: RuleInstance,
+        token_index: TokenLocation,
         resume_field: usize,
     ) -> bool {
         let site = new!(RecoveryCheckpointSite {
-            rule,
-            instance_byte_start,
+            instance,
             token_index,
         });
         self.minimum_field_indices
@@ -775,7 +779,7 @@ impl RecoveryCheckpointIndex {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveRecoveryDirective {
     directive: RecoveryDirective,
-    effective_fail_token_index: usize,
+    effective_fail_token_index: TokenLocation,
     skipped_item_emitted: bool,
 }
 
@@ -794,15 +798,15 @@ pub(super) enum RecoveryFieldActionKind {
 #[invariant(match kind {
     RecoveryFieldActionKind::Abandon => resume_token_index.is_none(),
     RecoveryFieldActionKind::SkipThrough => item.is_none()
-        && resume_token_index.is_some_and(|index| index < usize::MAX),
+        && resume_token_index.is_some_and(|index| index < TokenLocation::eof(usize::MAX)),
     RecoveryFieldActionKind::BoundaryResync | RecoveryFieldActionKind::Resume =>
-        resume_token_index.is_some_and(|index| index < usize::MAX),
+        resume_token_index.is_some_and(|index| index < TokenLocation::eof(usize::MAX)),
 })]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecoveryFieldAction {
     kind: RecoveryFieldActionKind,
     item: Option<SyntaxRecoveryItem>,
-    resume_token_index: Option<usize>,
+    resume_token_index: Option<TokenLocation>,
 }
 
 impl RecoveryFieldAction {
@@ -818,9 +822,9 @@ impl RecoveryFieldAction {
 
     /// The item is deliberately absent: it is built after the caller has advanced, from the
     /// range the input actually covered (see `ParserState::skipped_item_for_advance`).
-    #[requires(resume_token_index < usize::MAX)]
+    #[requires(resume_token_index < TokenLocation::eof(usize::MAX))]
     #[ensures(ret.kind == RecoveryFieldActionKind::SkipThrough)]
-    pub(super) fn skip_through(resume_token_index: usize) -> Self {
+    pub(super) fn skip_through(resume_token_index: TokenLocation) -> Self {
         new!(RecoveryFieldAction {
             kind: RecoveryFieldActionKind::SkipThrough,
             item: None,
@@ -828,9 +832,12 @@ impl RecoveryFieldAction {
         })
     }
 
-    #[requires(resume_token_index < usize::MAX)]
+    #[requires(resume_token_index < TokenLocation::eof(usize::MAX))]
     #[ensures(ret.kind == RecoveryFieldActionKind::BoundaryResync)]
-    pub(super) fn boundary_resync(item: SyntaxRecoveryItem, resume_token_index: usize) -> Self {
+    pub(super) fn boundary_resync(
+        item: SyntaxRecoveryItem,
+        resume_token_index: TokenLocation,
+    ) -> Self {
         new!(RecoveryFieldAction {
             kind: RecoveryFieldActionKind::BoundaryResync,
             item: Some(item),
@@ -838,9 +845,12 @@ impl RecoveryFieldAction {
         })
     }
 
-    #[requires(resume_token_index < usize::MAX)]
+    #[requires(resume_token_index < TokenLocation::eof(usize::MAX))]
     #[ensures(ret.kind == RecoveryFieldActionKind::Resume)]
-    pub(super) fn resume(item: Option<SyntaxRecoveryItem>, resume_token_index: usize) -> Self {
+    pub(super) fn resume(
+        item: Option<SyntaxRecoveryItem>,
+        resume_token_index: TokenLocation,
+    ) -> Self {
         new!(RecoveryFieldAction {
             kind: RecoveryFieldActionKind::Resume,
             item,
@@ -855,7 +865,7 @@ impl RecoveryFieldAction {
     ) -> (
         RecoveryFieldActionKind,
         Option<SyntaxRecoveryItem>,
-        Option<usize>,
+        Option<TokenLocation>,
     ) {
         let data!(RecoveryFieldAction {
             kind,
@@ -867,17 +877,15 @@ impl RecoveryFieldAction {
 }
 
 impl RecoveryDirective {
-    #[requires(!rule.is_empty())]
     #[requires(fail_token_index <= resume_token_index)]
-    #[ensures(ret.rule == rule)]
+    #[ensures(ret.instance == instance)]
     #[ensures(ret.fail_token_index == fail_token_index)]
     #[ensures(ret.resume_token_index == resume_token_index)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        rule: &'static str,
-        instance_byte_start: usize,
-        fail_token_index: usize,
-        resume_token_index: usize,
+        instance: RuleInstance,
+        fail_token_index: TokenLocation,
+        resume_token_index: TokenLocation,
         resume_field: usize,
         error_index: usize,
         error: SyntaxError,
@@ -885,8 +893,7 @@ impl RecoveryDirective {
         new!(RecoveryDirective {
             kind: RecoveryDirectiveKind::Local,
             boundary_unwind_start_token_index: None,
-            rule,
-            instance_byte_start,
+            instance,
             fail_token_index,
             natural_stop_enabled: false,
             resume_token_index,
@@ -899,7 +906,7 @@ impl RecoveryDirective {
     #[requires(unwind_start_token_index < self.resume_token_index)]
     #[ensures(ret.kind == RecoveryDirectiveKind::BoundaryResync)]
     #[ensures(ret.boundary_unwind_start_token_index == Some(unwind_start_token_index))]
-    fn into_boundary_resync(self, unwind_start_token_index: usize) -> Self {
+    fn into_boundary_resync(self, unwind_start_token_index: TokenLocation) -> Self {
         self.with_data(data! {
             kind: RecoveryDirectiveKind::BoundaryResync,
             boundary_unwind_start_token_index: Some(unwind_start_token_index),
@@ -915,7 +922,7 @@ impl RecoveryDirective {
     #[requires(true)]
     #[ensures(ret -> input_location <= self.fail_token_index)]
     #[ensures(ret -> (self.resume_token_index > input_location || (self.resume_token_index == self.fail_token_index && input_location == self.fail_token_index)))]
-    fn can_fire_at(&self, input_location: usize) -> bool {
+    fn can_fire_at(&self, input_location: TokenLocation) -> bool {
         input_location <= self.fail_token_index
             && (self.fail_token_index < self.resume_token_index
                 || input_location == self.fail_token_index)
@@ -928,9 +935,20 @@ pub(super) struct SyntaxMemoValue {
     value: Rc<dyn Any>,
 }
 
-type StrictSyntaxMemoKey = (&'static str, usize);
-type RecoverySyntaxMemoKey = (&'static str, usize, usize, usize);
-type RecoverySyntaxMemoInProgressKey = (&'static str, usize, usize);
+type StrictSyntaxMemoKey = RuleInstance;
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RecoverySyntaxMemoKey {
+    instance: RuleInstance,
+    trial_id: usize,
+    recovery_index: usize,
+}
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RecoverySyntaxMemoInProgressKey {
+    instance: RuleInstance,
+    recovery_index: usize,
+}
 
 impl fmt::Debug for SyntaxMemoValue {
     #[requires(true)]
@@ -953,11 +971,11 @@ impl SyntaxMemoValue {
 #[invariant(effective_fail_token_indices.len() == consumed_recovery_directives - recovery_index)]
 #[derive(Debug, Clone)]
 pub(super) struct SyntaxMemoSuccess<'tokens> {
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
     recovery_index: usize,
     consumed_recovery_directives: usize,
-    effective_fail_token_indices: Vec<usize>,
+    effective_fail_token_indices: Vec<TokenLocation>,
     value: SyntaxMemoValue,
     side_effects: SyntaxMemoSideEffects<'tokens>,
     rule_observation_node: Option<usize>,
@@ -967,13 +985,13 @@ pub(super) struct SyntaxMemoSuccess<'tokens> {
 #[invariant(start_location <= exit_location)]
 #[derive(Debug, Clone)]
 struct SyntaxMemoFailure<'tokens> {
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
     /// The cursor location the live rule had reached when it failed: the
     /// end of the span its live failure exit reported. `end_location`
     /// stays the (wider) extent the failure looked at, which
     /// `memo_range_is_reusable` needs (#1168).
-    exit_location: usize,
+    exit_location: TokenLocation,
     /// The rule stack of the caller that evaluated the rule. The rule stack of the error and
     /// of the diagnostic observations extend it.
     caller_rules: SharedStack<SyntaxRuleFrame>,
@@ -1001,15 +1019,15 @@ impl<'tokens> SyntaxMemoFailure<'tokens> {
 #[invariant(start_location < end_location)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BoundaryAbandonedRange {
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
 }
 
 impl BoundaryAbandonedRange {
     #[requires(start_location < end_location)]
     #[ensures(ret.start_location == start_location)]
     #[ensures(ret.end_location == end_location)]
-    fn new(start_location: usize, end_location: usize) -> Self {
+    fn new(start_location: TokenLocation, end_location: TokenLocation) -> Self {
         new!(BoundaryAbandonedRange {
             start_location,
             end_location,
@@ -1018,7 +1036,7 @@ impl BoundaryAbandonedRange {
 
     #[requires(start_location <= end_location)]
     #[ensures(true)]
-    fn intersects(self, start_location: usize, end_location: usize) -> bool {
+    fn intersects(self, start_location: TokenLocation, end_location: TokenLocation) -> bool {
         if start_location == end_location {
             self.start_location <= start_location && start_location < self.end_location
         } else {
@@ -1038,17 +1056,10 @@ struct SyntaxMemoSideEffects<'tokens> {
     diagnostic_observations: Option<SyntaxDiagnosticReplay<'tokens>>,
 }
 
-#[invariant(!rule.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct SyntaxRuleObservation {
-    rule: &'static str,
-    instance_byte_start: usize,
-}
-
 #[invariant(true)]
 #[derive(Debug)]
 struct SyntaxRuleObservationNode {
-    observation: SyntaxRuleObservation,
+    observation: RuleInstance,
     children: Vec<usize>,
 }
 
@@ -1100,7 +1111,7 @@ struct SyntaxDiagnosticObservations<'tokens> {
     observations: Rc<[SyntaxDiagnosticObservation<'tokens>]>,
     /// No candidate in these observations starts after this position (see
     /// [`furthest_candidate_start`]). Computed when first needed.
-    furthest_start: std::cell::OnceCell<Option<usize>>,
+    furthest_start: std::cell::OnceCell<Option<TokenLocation>>,
 }
 
 /// Observations of a nested rule, with the rule stack at the point where the enclosing
@@ -1122,12 +1133,12 @@ enum SyntaxDiagnosticObservation<'tokens> {
     Candidate(SyntaxParseError<'tokens>),
     Nested(SyntaxDiagnosticReplay<'tokens>),
     /// Observations that a diagnostic restore removed, of which only the candidates at
-    /// `start` were kept (`restore_diagnostics_preserving_start`). They belong to the same
+    /// `start` were kept (`restore_diagnostics_preserving_location`). They belong to the same
     /// rule evaluation as the observations around them. The restore records the kept
     /// candidates again with the rule stack `restored_at` of the restore, so that stack is
     /// one more path to a candidate at `start` when the region has one.
     Restricted {
-        start: usize,
+        start: TokenLocation,
         observations: Rc<[SyntaxDiagnosticObservation<'tokens>]>,
         restored_at: SharedStack<SyntaxRuleFrame>,
     },
@@ -1192,7 +1203,7 @@ enum SyntaxMemoSensitivity {
 #[derive(Debug, Clone)]
 struct SyntaxMemoRuleFrame<'tokens> {
     sensitivity: SyntaxMemoSensitivity,
-    rule_observation: Option<SyntaxRuleObservation>,
+    rule_observation: Option<RuleInstance>,
     child_rule_observation_nodes: Vec<usize>,
     finalized_rule_observation_node: Option<usize>,
     recovery_checkpoint_observation_range: RecoveryCheckpointObservationRange,
@@ -1428,7 +1439,7 @@ struct SyntaxRecoveryMemoStore<'tokens> {
     insensitive_failures: HashMap<StrictSyntaxMemoKey, SyntaxMemoFailure<'tokens>>,
     sensitive_failures: HashMap<RecoverySyntaxMemoKey, SyntaxMemoFailure<'tokens>>,
     rule_observation_nodes: Vec<SyntaxRuleObservationNode>,
-    rule_sensitivity_cache: RefCell<FxHashMap<SyntaxRuleObservation, Vec<Option<bool>>>>,
+    rule_sensitivity_cache: RefCell<FxHashMap<RuleInstance, Vec<Option<bool>>>>,
 }
 
 #[invariant(true)]
@@ -1475,16 +1486,16 @@ impl<'tokens> SyntaxRecoveryMemoSession<'tokens> {
     }
 
     #[requires(trial_id > 0)]
-    #[ensures(!self.store.borrow().sensitive_successes.keys().any(|(_, _, entry_trial_id, _)| *entry_trial_id == trial_id))]
-    #[ensures(!self.store.borrow().sensitive_failures.keys().any(|(_, _, entry_trial_id, _)| *entry_trial_id == trial_id))]
+    #[ensures(!self.store.borrow().sensitive_successes.keys().any(|key| key.trial_id == trial_id))]
+    #[ensures(!self.store.borrow().sensitive_failures.keys().any(|key| key.trial_id == trial_id))]
     fn finish_trial(&mut self, trial_id: usize) {
         let mut store = self.store.borrow_mut();
         store
             .sensitive_successes
-            .retain(|(_, _, entry_trial_id, _), _| *entry_trial_id != trial_id);
+            .retain(|key, _| key.trial_id != trial_id);
         store
             .sensitive_failures
-            .retain(|(_, _, entry_trial_id, _), _| *entry_trial_id != trial_id);
+            .retain(|key, _| key.trial_id != trial_id);
     }
 
     #[requires(true)]
@@ -1518,7 +1529,7 @@ impl SyntaxMemoSuccessHit<'_> {
 
 #[invariant(true)]
 pub(super) struct SyntaxMemoReplayEffects<'tokens> {
-    end_location: usize,
+    end_location: TokenLocation,
     side_effects: SyntaxMemoSideEffects<'tokens>,
 }
 
@@ -1531,18 +1542,18 @@ pub(super) struct SyntaxMemoReplayEffects<'tokens> {
 struct RecoveryTrialState<'tokens> {
     memo_trial: SyntaxRecoveryMemoTrial<'tokens>,
     directives: Vec1<RecoveryDirective>,
-    rule_parser_targets: HashSet<(&'static str, usize)>,
-    rule_target_last_indices: FxHashMap<SyntaxRuleObservation, usize>,
+    rule_parser_targets: HashSet<RuleInstance>,
+    rule_target_last_indices: FxHashMap<RuleInstance, usize>,
     rule_observation_latest_target_indices: RefCell<FxHashMap<usize, Option<usize>>>,
     consumed_directives: usize,
     // This is a consumption stack parallel to `directives`; each entry
     // records where its directive actually fired. Checkpoint rewind can
     // therefore restore recovery state by truncating instead of cloning
     // and rewriting every remaining directive.
-    effective_fail_token_indices: Vec<usize>,
+    effective_fail_token_indices: Vec<TokenLocation>,
     active_directive: Option<ActiveRecoveryDirective>,
     abandoned_ranges: Vec<BoundaryAbandonedRange>,
-    completed_boundary_location: Option<usize>,
+    completed_boundary_location: Option<TokenLocation>,
     tokens: Vec<Token>,
     source: Option<Arc<str>>,
 }
@@ -1584,7 +1595,7 @@ pub(super) struct ParserState<'tokens> {
     // the two can never disagree (#1089).
     recovery_checkpoint_collection: Option<RecoveryCheckpointCollection>,
     syntax_grammar_env: generated_runtime::SyntaxGrammarEnv,
-    continuation_sentinel_index: Option<usize>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
     cancellation: CancellationToken,
     _tokens: PhantomData<&'tokens ()>,
@@ -1598,7 +1609,7 @@ pub(super) struct ParserState<'tokens> {
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.effective_fail_token_indices.len() == trial.consumed_directives))]
 #[invariant(self.recovery_trial.as_ref().is_none_or(|trial| trial.consumed_directives <= trial.directives.len()))]
 #[invariant(self.recovery_trial.is_none() || self.recovery_checkpoint_collection.is_some())]
-#[invariant(self.continuation_sentinel_index.is_some() || self.continuation_diagnostic_candidates.is_empty())]
+#[invariant(self.continuation_cut.is_some() || self.continuation_diagnostic_candidates.is_empty())]
 // syntax memo keys are protected by ParserState's private mutation APIs
 #[expensive_invariant(
     self.recovery_trial.as_ref().is_none_or(|trial| trial
@@ -1643,7 +1654,7 @@ impl<'tokens> ParserState<'tokens> {
             self.syntax_grammar_env,
             TraceRecorder::Disabled,
         );
-        state.continuation_sentinel_index = self.continuation_sentinel_index;
+        state.continuation_cut = self.continuation_cut;
         state.continuation_time_limit = self.continuation_time_limit;
         state.cancellation = self.cancellation.clone();
         state
@@ -1683,21 +1694,21 @@ impl<'tokens> ParserState<'tokens> {
             active_syntax_rule_stack: SharedStack::empty(),
             recovery_checkpoint_collection: None,
             syntax_grammar_env,
-            continuation_sentinel_index: None,
+            continuation_cut: None,
             continuation_time_limit: None,
             cancellation: CancellationToken::never(),
             _tokens: PhantomData,
         }
     }
 
-    #[requires(sentinel_index < words.len())]
-    #[ensures(ret.continuation_sentinel_index == Some(sentinel_index))]
+    #[requires(cut.eof() == TokenLocation::eof(words.len()))]
+    #[ensures(ret.continuation_cut == Some(cut))]
     #[ensures(ret.continuation_time_limit == continuation_time_limit)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     pub(super) fn new_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
-        sentinel_index: usize,
+        cut: CompletionCut,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> Self {
         // The strict failure built from this state feeds recovery, whose
@@ -1707,7 +1718,7 @@ impl<'tokens> ParserState<'tokens> {
         // (#1089), so this state must collect checkpoints exactly like the
         // plain tracked parse does.
         let mut state = Self::new_with_recovery_branches(words, options);
-        state.continuation_sentinel_index = Some(sentinel_index);
+        state.continuation_cut = Some(cut);
         state.continuation_time_limit = continuation_time_limit;
         state
     }
@@ -1723,10 +1734,10 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!directives.is_empty())]
-    #[requires(continuation_sentinel_index.is_none_or(|index| index < words.len()))]
+    #[requires(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(words.len())))]
     #[ensures(ret.anchor_token_identities.len() == words.len())]
     #[ensures(ret.syntax_location_byte_offsets.len() == words.len() + 1)]
-    #[ensures(ret.continuation_sentinel_index == continuation_sentinel_index)]
+    #[ensures(ret.continuation_cut == continuation_cut)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     #[ensures(ret.recovery_trial.is_some())]
     pub(super) fn new_with_recovery(
@@ -1735,19 +1746,13 @@ impl<'tokens> ParserState<'tokens> {
         options: &ParseOptions,
         directives: &[RecoveryDirective],
         memo_trial: SyntaxRecoveryMemoTrial<'tokens>,
-        continuation_sentinel_index: Option<usize>,
+        continuation_cut: Option<CompletionCut>,
         continuation_time_limit: Option<ContinuationTimeLimit>,
     ) -> Self {
         let mut state = Self::new_with_recovery_branches(words, options);
         let mut rule_target_last_indices = FxHashMap::default();
         for (index, directive) in directives.iter().enumerate() {
-            rule_target_last_indices.insert(
-                new!(SyntaxRuleObservation {
-                    rule: directive.rule,
-                    instance_byte_start: directive.instance_byte_start,
-                }),
-                index,
-            );
+            rule_target_last_indices.insert(directive.instance, index);
         }
         state.recovery_trial = Some(RecoveryTrialState {
             memo_trial,
@@ -1755,7 +1760,7 @@ impl<'tokens> ParserState<'tokens> {
                 .expect("the precondition requires at least one recovery directive"),
             rule_parser_targets: directives
                 .iter()
-                .map(|directive| (directive.rule, directive.instance_byte_start))
+                .map(|directive| directive.instance)
                 .collect(),
             rule_target_last_indices,
             rule_observation_latest_target_indices: RefCell::new(FxHashMap::default()),
@@ -1767,15 +1772,16 @@ impl<'tokens> ParserState<'tokens> {
             tokens: words.to_vec(),
             source: source.map(Arc::<str>::from),
         });
-        state.continuation_sentinel_index = continuation_sentinel_index;
+        state.continuation_cut = continuation_cut;
         state.continuation_time_limit = continuation_time_limit;
         state
     }
 
     #[requires(true)]
-    #[ensures(ret == (self.continuation_sentinel_index == Some(location)))]
-    pub(super) fn is_continuation_sentinel_location(&self, location: usize) -> bool {
-        self.continuation_sentinel_index == Some(location)
+    #[ensures(ret == self.continuation_cut.is_some_and(|cut| cut.is_sentinel_token(location)))]
+    pub(super) fn is_continuation_sentinel_location(&self, location: TokenLocation) -> bool {
+        self.continuation_cut
+            .is_some_and(|cut| cut.is_sentinel_token(location))
     }
 
     #[requires(true)]
@@ -1823,18 +1829,14 @@ impl<'tokens> ParserState<'tokens> {
             .map_or(0, |trial| trial.consumed_directives)
     }
 
-    #[requires(!rule.is_empty())]
-    #[ensures(ret == (self.recovery_trial.as_ref().is_some_and(|trial| trial.active_directive.as_ref().is_some_and(|active| active.directive.rule == rule && active.directive.instance_byte_start == instance_byte_start) || trial.directives[trial.consumed_directives..].iter().any(|directive| directive.rule == rule && directive.instance_byte_start == instance_byte_start))))]
-    pub(super) fn recovery_rule_parser_enabled(
-        &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
-    ) -> bool {
-        if !self.recovery_trial.as_ref().is_some_and(|trial| {
-            trial
-                .rule_parser_targets
-                .contains(&(rule, instance_byte_start))
-        }) {
+    #[requires(true)]
+    #[ensures(ret == (self.recovery_trial.as_ref().is_some_and(|trial| trial.active_directive.as_ref().is_some_and(|active| active.directive.instance == instance) || trial.directives[trial.consumed_directives..].iter().any(|directive| directive.instance == instance))))]
+    pub(super) fn recovery_rule_parser_enabled(&mut self, instance: RuleInstance) -> bool {
+        if !self
+            .recovery_trial
+            .as_ref()
+            .is_some_and(|trial| trial.rule_parser_targets.contains(&instance))
+        {
             return false;
         }
         self.observe_recovery_directive_state();
@@ -1842,14 +1844,13 @@ impl<'tokens> ParserState<'tokens> {
             .recovery_trial
             .as_ref()
             .expect("recovery parser targets exist only in a recovery trial");
-        trial.active_directive.as_ref().is_some_and(|active| {
-            active.directive.rule == rule
-                && active.directive.instance_byte_start == instance_byte_start
-        }) || trial.directives[trial.consumed_directives..]
-            .iter()
-            .any(|directive| {
-                directive.rule == rule && directive.instance_byte_start == instance_byte_start
-            })
+        trial
+            .active_directive
+            .as_ref()
+            .is_some_and(|active| active.directive.instance == instance)
+            || trial.directives[trial.consumed_directives..]
+                .iter()
+                .any(|directive| directive.instance == instance)
     }
 
     #[requires(true)]
@@ -1933,11 +1934,11 @@ impl<'tokens> ParserState<'tokens> {
     /// a property of that set, so it does not depend on evaluation order (#979).
     #[requires(true)]
     #[ensures(ret.1.is_empty() || ret.0.is_some())]
-    pub(super) fn recovery_frame_ranks(&self) -> (Option<usize>, Vec<RecoveryFrameRank>) {
+    pub(super) fn recovery_frame_ranks(&self) -> (Option<TokenLocation>, Vec<RecoveryFrameRank>) {
         let Some(furthest) = self
             .diagnostic_candidates
             .first()
-            .map(|candidate| candidate.span().start)
+            .map(SyntaxParseError::failure_location)
         else {
             return (None, Vec::new());
         };
@@ -2071,10 +2072,9 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
-    #[requires(!rule.is_empty())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
-    pub(super) fn observe_syntax_rule(&mut self, rule: &'static str, instance_byte_start: usize) {
+    pub(super) fn observe_syntax_rule(&mut self, instance: RuleInstance) {
         if self.recovery_trial.is_none() {
             return;
         }
@@ -2083,10 +2083,7 @@ impl<'tokens> ParserState<'tokens> {
             .last_mut()
             .expect("syntax memo rule frame is active");
         debug_assert!(frame.rule_observation.is_none());
-        frame.rule_observation = Some(new!(SyntaxRuleObservation {
-            rule,
-            instance_byte_start,
-        }));
+        frame.rule_observation = Some(instance);
     }
 
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
@@ -2113,12 +2110,7 @@ impl<'tokens> ParserState<'tokens> {
             .recovery_trial
             .as_ref()
             .and_then(|trial| trial.active_directive.as_ref())
-            && self.syntax_rule_observation_contains(
-                store,
-                node,
-                active.directive.rule,
-                active.directive.instance_byte_start,
-            )
+            && self.syntax_rule_observation_contains(store, node, active.directive.instance)
         {
             return false;
         }
@@ -2161,7 +2153,11 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(start_location <= end_location)]
     #[ensures(true)]
-    fn memo_range_is_reusable(&self, start_location: usize, end_location: usize) -> bool {
+    fn memo_range_is_reusable(
+        &self,
+        start_location: TokenLocation,
+        end_location: TokenLocation,
+    ) -> bool {
         let abandoned_ranges: &[BoundaryAbandonedRange] = self
             .recovery_trial
             .as_ref()
@@ -2183,10 +2179,10 @@ impl<'tokens> ParserState<'tokens> {
             .push(range);
     }
 
-    #[requires(location < self.anchor_token_identities.len())]
+    #[requires(location < TokenLocation::eof(self.anchor_token_identities.len()))]
     #[requires(self.recovery_trial.is_some())]
     #[ensures(self.recovery_trial.as_ref().is_some_and(|trial| trial.completed_boundary_location.is_some_and(|completed| completed >= location)))]
-    pub(super) fn record_completed_recovery_boundary(&mut self, location: usize) {
+    pub(super) fn record_completed_recovery_boundary(&mut self, location: TokenLocation) {
         let trial = self
             .recovery_trial
             .as_mut()
@@ -2199,21 +2195,15 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(node < store.rule_observation_nodes.len())]
-    #[requires(!rule.is_empty())]
     #[ensures(true)]
     fn syntax_rule_observation_contains(
         &self,
         store: &SyntaxRecoveryMemoStore<'tokens>,
         node: usize,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
     ) -> bool {
-        let target = new!(SyntaxRuleObservation {
-            rule,
-            instance_byte_start,
-        });
         let mut cache = store.rule_sensitivity_cache.borrow_mut();
-        let node_results = cache.entry(target).or_default();
+        let node_results = cache.entry(instance).or_default();
         node_results.resize(store.rule_observation_nodes.len(), None);
         if let Some(cached) = node_results[node] {
             return cached;
@@ -2231,8 +2221,7 @@ impl<'tokens> ParserState<'tokens> {
                     .all(|child| *child < current),
                 "observation children are finalized before their parent"
             );
-            let own_match = observation_node.observation.rule == rule
-                && observation_node.observation.instance_byte_start == instance_byte_start;
+            let own_match = observation_node.observation == instance;
             let child_match = !own_match
                 && observation_node
                     .children
@@ -2507,7 +2496,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn syntax_memo_success(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
     ) -> Option<SyntaxMemoSuccessHit<'tokens>> {
         if syntax_memo_lookups_disabled() {
@@ -2519,7 +2508,7 @@ impl<'tokens> ParserState<'tokens> {
                 .then(|| {
                     store
                         .insensitive_successes
-                        .get(&(rule_name, start_location))
+                        .get(&RuleInstance::new(rule_name, start_location))
                         .filter(|memo| {
                             self.memo_range_is_reusable(memo.start_location, memo.end_location)
                                 && self.syntax_rule_observations_are_insensitive(
@@ -2537,17 +2526,18 @@ impl<'tokens> ParserState<'tokens> {
                 let trial_id = context
                     .recovery_trial_id
                     .expect("recovered memo context has a trial identity");
-                let memo = store.sensitive_successes.get(&(
-                    rule_name,
-                    start_location,
+                let memo = store.sensitive_successes.get(&RecoverySyntaxMemoKey {
+                    instance: RuleInstance::new(rule_name, start_location),
                     trial_id,
-                    context.recovery_index,
-                ))?;
+                    recovery_index: context.recovery_index,
+                })?;
                 (memo.clone(), true)
             }
         } else {
             (
-                self.syntax_memo.get(&(rule_name, start_location))?.clone(),
+                self.syntax_memo
+                    .get(&RuleInstance::new(rule_name, start_location))?
+                    .clone(),
                 false,
             )
         };
@@ -2596,7 +2586,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
     ) -> Option<SyntaxMemoFailure<'tokens>> {
         if syntax_memo_lookups_disabled() {
@@ -2608,7 +2598,7 @@ impl<'tokens> ParserState<'tokens> {
                 if !self.syntax_memo_rule_blocks_memo_replay()
                     && let Some(failure) = store
                         .insensitive_failures
-                        .get(&(rule_name, start_location))
+                        .get(&RuleInstance::new(rule_name, start_location))
                         .filter(|failure| {
                             self.memo_range_is_reusable(
                                 failure.start_location,
@@ -2628,7 +2618,11 @@ impl<'tokens> ParserState<'tokens> {
                         .expect("recovered memo context has a trial identity");
                     store
                         .sensitive_failures
-                        .get(&(rule_name, start_location, trial_id, context.recovery_index))
+                        .get(&RecoverySyntaxMemoKey {
+                            instance: RuleInstance::new(rule_name, start_location),
+                            trial_id,
+                            recovery_index: context.recovery_index,
+                        })
                         .cloned()
                         .map(|failure| (failure, true))
                 }
@@ -2651,7 +2645,7 @@ impl<'tokens> ParserState<'tokens> {
             return Some(failure);
         }
         self.syntax_failure_memo
-            .get(&(rule_name, start_location))
+            .get(&RuleInstance::new(rule_name, start_location))
             .cloned()
     }
 
@@ -2659,13 +2653,13 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(end_location >= start_location)]
     #[requires(context.recovery_index <= self.consumed_recovery_directives())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
-    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location < self.syntax_location_byte_offsets.len())]
-    #[requires(self.syntax_location_byte_offsets.is_empty() || end_location < self.syntax_location_byte_offsets.len())]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location.as_index() < self.syntax_location_byte_offsets.len())]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || end_location.as_index() < self.syntax_location_byte_offsets.len())]
     // `ret` is the stop decision already taken above. Repeating `parse_stop`
     // here would load the flag a second time on every store.
     #[ensures(
         !ret || self.recovery_enabled()
-            || self.syntax_memo.contains_key(&(rule_name, start_location))
+            || self.syntax_memo.contains_key(&RuleInstance::new(rule_name, start_location))
     )]
     // Do not fold recovery side-effect snapshots into the recursive wasm rule
     // wrapper; V8 reserves frame space for inlined locals across the descent.
@@ -2673,9 +2667,9 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn store_syntax_memo_success(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
-        end_location: usize,
+        end_location: TokenLocation,
         value: SyntaxMemoValue,
         warnings: Vec<SyntaxWarning>,
     ) -> bool {
@@ -2734,7 +2728,11 @@ impl<'tokens> ParserState<'tokens> {
                 note_syntax_memo_store();
                 note_recovery_memo_store();
                 store.sensitive_successes.insert(
-                    (rule_name, start_location, trial_id, context.recovery_index),
+                    RecoverySyntaxMemoKey {
+                        instance: RuleInstance::new(rule_name, start_location),
+                        trial_id,
+                        recovery_index: context.recovery_index,
+                    },
                     success,
                 );
             } else {
@@ -2742,37 +2740,40 @@ impl<'tokens> ParserState<'tokens> {
                 note_recovery_memo_store();
                 store
                     .insensitive_successes
-                    .insert((rule_name, start_location), success);
+                    .insert(RuleInstance::new(rule_name, start_location), success);
             }
         } else {
             note_syntax_memo_store();
             self.syntax_memo
-                .insert((rule_name, start_location), success);
+                .insert(RuleInstance::new(rule_name, start_location), success);
         }
         true
     }
 
     #[requires(!rule_name.is_empty())]
+    #[requires(error.site().is_some())]
     #[requires(start_location <= exit_location)]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
-    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location < self.syntax_location_byte_offsets.len())]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location.as_index() < self.syntax_location_byte_offsets.len())]
     // Same as the success store: the bool is the stop decision, so this
     // postcondition does not load the flag again.
     #[ensures(
         !ret || self.recovery_enabled()
-            || self.syntax_failure_memo.contains_key(&(rule_name, start_location))
+            || self.syntax_failure_memo.contains_key(&RuleInstance::new(rule_name, start_location))
     )]
     pub(super) fn store_syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
         error: SyntaxParseError<'tokens>,
-        exit_location: usize,
+        exit_location: TokenLocation,
     ) -> bool {
         if !matches!(parse_stop(&self.cancellation, None), ParseStop::Continue) {
             return false;
         }
+        let end_location =
+            start_location.max(error.site().expect("memo failures have a site").extent_end);
         let sensitive = self.syntax_memo_rule_blocks_memo_replay();
         let observations = self
             .recovery_trial
@@ -2786,7 +2787,6 @@ impl<'tokens> ParserState<'tokens> {
         if let Some(trial) = &self.recovery_trial {
             let (rule_observation_node, diagnostic_observations) =
                 observations.expect("recovery memo observations were finalized");
-            let end_location = self.memo_failure_end_location(start_location, &error);
             let failure = new!(SyntaxMemoFailure {
                 start_location,
                 end_location,
@@ -2805,7 +2805,11 @@ impl<'tokens> ParserState<'tokens> {
                 note_syntax_memo_store();
                 note_recovery_memo_store();
                 store.sensitive_failures.insert(
-                    (rule_name, start_location, trial_id, context.recovery_index),
+                    RecoverySyntaxMemoKey {
+                        instance: RuleInstance::new(rule_name, start_location),
+                        trial_id,
+                        recovery_index: context.recovery_index,
+                    },
                     failure,
                 );
             } else {
@@ -2813,15 +2817,14 @@ impl<'tokens> ParserState<'tokens> {
                 note_recovery_memo_store();
                 store
                     .insensitive_failures
-                    .insert((rule_name, start_location), failure);
+                    .insert(RuleInstance::new(rule_name, start_location), failure);
             }
             return true;
         }
         let diagnostic_observations = self.current_strict_diagnostic_observations();
-        let end_location = self.memo_failure_end_location(start_location, &error);
         note_syntax_memo_store();
         self.syntax_failure_memo.insert(
-            (rule_name, start_location),
+            RuleInstance::new(rule_name, start_location),
             new!(SyntaxMemoFailure {
                 start_location,
                 end_location,
@@ -2837,9 +2840,12 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!rule_name.is_empty())]
-    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location < self.syntax_location_byte_offsets.len())]
-    #[ensures(ret == SyntaxMemoRuleEntry::Entered && !self.recovery_enabled() -> self.syntax_memo_in_progress.contains(&(rule_name, start_location)))]
-    #[ensures(ret == SyntaxMemoRuleEntry::Entered && self.recovery_enabled() -> self.syntax_recovery_memo_in_progress.contains(&(rule_name, start_location, context.recovery_index)))]
+    #[requires(self.syntax_location_byte_offsets.is_empty() || start_location.as_index() < self.syntax_location_byte_offsets.len())]
+    #[ensures(ret == SyntaxMemoRuleEntry::Entered && !self.recovery_enabled() -> self.syntax_memo_in_progress.contains(&RuleInstance::new(rule_name, start_location)))]
+    #[ensures(ret == SyntaxMemoRuleEntry::Entered && self.recovery_enabled() -> self.syntax_recovery_memo_in_progress.contains(&RecoverySyntaxMemoInProgressKey {
+                    instance: RuleInstance::new(rule_name, start_location),
+                    recovery_index: context.recovery_index,
+                }))]
     // A completion deadline must be observable inside a single recovery
     // trial. Keep the query in this existing non-generic descent boundary so
     // ordinary generated rule frames retain their original stack shape.
@@ -2847,7 +2853,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn enter_syntax_memo_rule(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
     ) -> SyntaxMemoRuleEntry {
         // Parses stop only through `parse_stop`, including the post-parse
@@ -2862,14 +2868,14 @@ impl<'tokens> ParserState<'tokens> {
             return SyntaxMemoRuleEntry::Stopped;
         }
         let entered = if self.recovery_enabled() {
-            self.syntax_recovery_memo_in_progress.insert((
-                rule_name,
-                start_location,
-                context.recovery_index,
-            ))
+            self.syntax_recovery_memo_in_progress
+                .insert(RecoverySyntaxMemoInProgressKey {
+                    instance: RuleInstance::new(rule_name, start_location),
+                    recovery_index: context.recovery_index,
+                })
         } else {
             self.syntax_memo_in_progress
-                .insert((rule_name, start_location))
+                .insert(RuleInstance::new(rule_name, start_location))
         };
         if entered {
             SyntaxMemoRuleEntry::Entered
@@ -2879,23 +2885,26 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(!rule_name.is_empty())]
-    #[ensures(!self.syntax_memo_in_progress.contains(&(rule_name, start_location)))]
-    #[ensures(!self.syntax_recovery_memo_in_progress.contains(&(rule_name, start_location, context.recovery_index)))]
+    #[ensures(!self.syntax_memo_in_progress.contains(&RuleInstance::new(rule_name, start_location)))]
+    #[ensures(!self.syntax_recovery_memo_in_progress.contains(&RecoverySyntaxMemoInProgressKey {
+                    instance: RuleInstance::new(rule_name, start_location),
+                    recovery_index: context.recovery_index,
+                }))]
     pub(super) fn exit_syntax_memo_rule(
         &mut self,
         rule_name: &'static str,
-        start_location: usize,
+        start_location: TokenLocation,
         context: SyntaxMemoContext,
     ) {
         if self.recovery_enabled() {
-            self.syntax_recovery_memo_in_progress.remove(&(
-                rule_name,
-                start_location,
-                context.recovery_index,
-            ));
+            self.syntax_recovery_memo_in_progress
+                .remove(&RecoverySyntaxMemoInProgressKey {
+                    instance: RuleInstance::new(rule_name, start_location),
+                    recovery_index: context.recovery_index,
+                });
         } else {
             self.syntax_memo_in_progress
-                .remove(&(rule_name, start_location));
+                .remove(&RuleInstance::new(rule_name, start_location));
         }
     }
 
@@ -2942,7 +2951,7 @@ impl<'tokens> ParserState<'tokens> {
         frame.finalized_recovery_checkpoint_observations = Some(Rc::clone(observations));
     }
 
-    #[requires(true)]
+    #[requires(error.site().is_some())]
     #[ensures(true)]
     pub(super) fn record_diagnostic_candidate(&mut self, error: SyntaxParseError<'tokens>) {
         self.record_diagnostic_candidate_as(error, RecordedCandidateKind::Candidate);
@@ -2959,7 +2968,7 @@ impl<'tokens> ParserState<'tokens> {
         let error = error
             .with_active_contexts(self.active_syntax_context_stack.clone())
             .with_active_rule_contexts(self.active_syntax_rule_stack.clone());
-        if self.diagnostic_candidate_is_at_continuation_sentinel(&error)
+        if self.diagnostic_candidate_is_at_continuation_cut(&error)
             && !self
                 .continuation_diagnostic_candidates
                 .iter()
@@ -2992,22 +3001,24 @@ impl<'tokens> ParserState<'tokens> {
         let Some(farthest_start) = self
             .diagnostic_candidates
             .first()
-            .map(|candidate| candidate.span().start)
+            .map(SyntaxParseError::failure_location)
         else {
             self.diagnostic_candidates.push(error);
             return;
         };
-        match error.span().start.cmp(&farthest_start) {
+        match error.failure_location().cmp(&farthest_start) {
             std::cmp::Ordering::Greater => {
                 self.diagnostic_candidates.clear();
                 self.diagnostic_candidates.push(error);
             }
             std::cmp::Ordering::Equal => {
-                if !self
+                if let Some(candidate) = self
                     .diagnostic_candidates
-                    .iter()
-                    .any(|candidate| candidate.same_report_content(&error))
+                    .iter_mut()
+                    .find(|candidate| candidate.same_parser_candidate(&error))
                 {
+                    candidate.keep_larger_extent(error.site());
+                } else {
                     self.diagnostic_candidates.push(error);
                 }
             }
@@ -3021,29 +3032,31 @@ impl<'tokens> ParserState<'tokens> {
         let Some(farthest_start) = self
             .diagnostic_candidates
             .first()
-            .map(|candidate| candidate.span().start)
+            .map(SyntaxParseError::failure_location)
         else {
             self.push_diagnostic_candidate(error);
             return;
         };
-        match error.span().start.cmp(&farthest_start) {
+        match error.failure_location().cmp(&farthest_start) {
             std::cmp::Ordering::Greater => {
                 self.diagnostic_candidates.clear();
                 self.diagnostic_candidate_hash_buckets.clear();
                 self.push_diagnostic_candidate(error);
             }
             std::cmp::Ordering::Equal => {
-                let hash = error.report_content_hash_for_dedup();
-                let duplicate = hash.is_some_and(|hash| {
+                let hash = error.parser_candidate_hash_for_dedup();
+                let duplicate = hash.and_then(|hash| {
                     self.diagnostic_candidate_hash_buckets
                         .get(&hash)
-                        .is_some_and(|indices| {
-                            indices.iter().any(|index| {
-                                self.diagnostic_candidates[*index].same_report_content(&error)
+                        .and_then(|indices| {
+                            indices.iter().copied().find(|index| {
+                                self.diagnostic_candidates[*index].same_parser_candidate(&error)
                             })
                         })
                 });
-                if !duplicate {
+                if let Some(index) = duplicate {
+                    self.diagnostic_candidates[index].keep_larger_extent(error.site());
+                } else {
                     self.push_diagnostic_candidate(error);
                 }
             }
@@ -3054,7 +3067,7 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(self.recovery_trial.is_some())]
     #[ensures(self.diagnostic_candidates.len() == old(self.diagnostic_candidates.len()) + 1)]
     fn push_diagnostic_candidate(&mut self, error: SyntaxParseError<'tokens>) {
-        let hash = error.report_content_hash_for_dedup();
+        let hash = error.parser_candidate_hash_for_dedup();
         let index = self.diagnostic_candidates.len();
         self.diagnostic_candidates.push(error);
         if let Some(hash) = hash {
@@ -3100,11 +3113,11 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(start_location <= failure_location)]
-    #[ensures(self.continuation_sentinel_index.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
+    #[ensures(self.continuation_cut.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
     pub(super) fn record_continuation_rule_failure(
         &mut self,
-        start_location: usize,
-        failure_location: usize,
+        start_location: TokenLocation,
+        failure_location: TokenLocation,
         error: &SyntaxParseError<'tokens>,
     ) {
         if !self.is_continuation_sentinel_location(failure_location)
@@ -3121,46 +3134,35 @@ impl<'tokens> ParserState<'tokens> {
     }
 
     #[requires(start_location <= failure_location)]
-    #[ensures(ret -> self.continuation_sentinel_index == Some(failure_location))]
+    #[requires(self.is_continuation_sentinel_location(failure_location))]
+    #[ensures(true)]
     fn continuation_rule_or_enclosing_context_progressed(
         &self,
-        start_location: usize,
-        failure_location: usize,
+        start_location: TokenLocation,
+        failure_location: TokenLocation,
     ) -> bool {
         if failure_location > start_location {
             return true;
         }
-        let Some(sentinel_index) = self
-            .continuation_sentinel_index
-            .filter(|index| *index == failure_location)
-        else {
-            return false;
-        };
         // At an empty document the grammar cannot consume a token before the
         // sentinel, but descending from the root into a start construct is
         // still meaningful grammar progress. Retain those rule failures so
         // expected continuations cover ordinary statement starts such as a
         // brivla, not only failures recorded directly by terminal parsers.
-        if sentinel_index == 0 {
+        if failure_location == TokenLocation::eof(0) {
             return true;
         }
-        let Some(cut_byte) = self.syntax_location_byte_offsets.get(sentinel_index) else {
-            return false;
-        };
         self.active_syntax_contexts
             .iter()
-            .any(|context| context.byte_start() < *cut_byte)
+            .any(|context| context.start_location < failure_location)
     }
 
     #[requires(true)]
-    #[ensures(ret -> self.continuation_sentinel_index.is_some())]
-    fn diagnostic_candidate_is_at_continuation_sentinel(
-        &self,
-        error: &SyntaxParseError<'_>,
-    ) -> bool {
-        self.continuation_sentinel_index
-            .and_then(|index| self.syntax_location_byte_offsets.get(index))
-            .is_some_and(|byte_offset| error.span().start == *byte_offset)
+    #[ensures(ret -> self.continuation_cut.is_some())]
+    fn diagnostic_candidate_is_at_continuation_cut(&self, error: &SyntaxParseError<'_>) -> bool {
+        self.continuation_cut
+            .zip(error.position())
+            .is_some_and(|(cut, at)| cut.contains(at))
     }
 
     #[requires(checkpoint.replay_log_len <= self.applied_syntax_diagnostic_log.len())]
@@ -3198,7 +3200,7 @@ impl<'tokens> ParserState<'tokens> {
         self.diagnostic_candidate_hash_buckets.clear();
         if self.recovery_trial.is_some() {
             for (index, candidate) in self.diagnostic_candidates.iter().enumerate() {
-                if let Some(hash) = candidate.report_content_hash_for_dedup() {
+                if let Some(hash) = candidate.parser_candidate_hash_for_dedup() {
                     self.diagnostic_candidate_hash_buckets
                         .entry(hash)
                         .or_default()
@@ -3210,15 +3212,15 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn restore_diagnostics_preserving_start(
+    pub(super) fn restore_diagnostics_preserving_location(
         &mut self,
         checkpoint: SyntaxDiagnosticCheckpoint<'tokens>,
-        start: usize,
+        start: TokenLocation,
     ) {
         let preserved = self
             .diagnostic_candidates
             .iter()
-            .filter(|candidate| candidate.span().start == start)
+            .filter(|candidate| candidate.failure_location() == start)
             .cloned()
             .collect::<Vec<_>>();
         // The candidate list keeps one rule stack per candidate content, the one that
@@ -3251,8 +3253,13 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(!construct.is_empty())]
     #[ensures(self.active_syntax_contexts.len() == old(self.active_syntax_contexts.len()) + 1)]
-    pub(super) fn push_syntax_context(&mut self, construct: &'static str, byte_start: usize) {
-        let frame = SyntaxContextFrame::new(construct, byte_start);
+    pub(super) fn push_syntax_context(
+        &mut self,
+        construct: &'static str,
+        start_location: TokenLocation,
+        byte_start: usize,
+    ) {
+        let frame = SyntaxContextFrame::new(construct, start_location, byte_start);
         self.active_syntax_context_stack = self.active_syntax_context_stack.pushed(frame.clone());
         self.active_syntax_contexts.push(frame);
     }
@@ -3266,11 +3273,11 @@ impl<'tokens> ParserState<'tokens> {
         self.active_syntax_context_stack = self.active_syntax_context_stack.popped();
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(self.active_syntax_rules.len() == old(self.active_syntax_rules.len()) + 1)]
-    pub(super) fn push_syntax_rule(&mut self, rule: &'static str, byte_start: usize) {
-        let recovery_enabled = self.recovery_rule_parser_enabled(rule, byte_start);
-        let frame = SyntaxRuleFrame::new(rule, byte_start, recovery_enabled);
+    pub(super) fn push_syntax_rule(&mut self, instance: RuleInstance) {
+        let recovery_enabled = self.recovery_rule_parser_enabled(instance);
+        let frame = SyntaxRuleFrame::new(instance, recovery_enabled);
         self.active_syntax_rule_stack = self.active_syntax_rule_stack.pushed(frame.clone());
         self.active_syntax_rules.push(frame);
     }
@@ -3298,9 +3305,9 @@ impl<'tokens> ParserState<'tokens> {
     /// location-derived values in this parser may be compared with.
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn byte_offset_for_location(&self, location: usize) -> usize {
+    pub(super) fn byte_offset_for_location(&self, location: TokenLocation) -> usize {
         self.syntax_location_byte_offsets
-            .get(location)
+            .get(location.as_index())
             .copied()
             .unwrap_or_else(|| {
                 self.syntax_location_byte_offsets
@@ -3308,25 +3315,6 @@ impl<'tokens> ParserState<'tokens> {
                     .copied()
                     .unwrap_or(0)
             })
-    }
-
-    #[requires(true)]
-    #[ensures(ret < self.syntax_location_byte_offsets.len().max(1))]
-    fn location_for_byte_offset(&self, byte_offset: usize) -> usize {
-        self.syntax_location_byte_offsets
-            .partition_point(|offset| *offset < byte_offset)
-            .min(self.syntax_location_byte_offsets.len().saturating_sub(1))
-    }
-
-    #[requires(true)]
-    #[ensures(ret >= start_location)]
-    fn memo_failure_end_location(
-        &self,
-        start_location: usize,
-        error: &SyntaxParseError<'_>,
-    ) -> usize {
-        self.location_for_byte_offset(error.span().start.max(error.span().end))
-            .max(start_location)
     }
 
     #[requires(true)]
@@ -3347,19 +3335,17 @@ impl<'tokens> ParserState<'tokens> {
         self.active_syntax_rule_stack.clone()
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     pub(super) fn recovery_field_action(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        input_location: usize,
+        input_location: TokenLocation,
         field_can_be_absent: bool,
     ) -> Option<RecoveryFieldAction> {
         self.recovery_field_action_with_match(
-            rule,
-            instance_byte_start,
+            instance,
             field_index,
             input_location,
             field_can_be_absent,
@@ -3367,22 +3353,20 @@ impl<'tokens> ParserState<'tokens> {
         )
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     // Natural-stop matching runs only after the repeated item parser has
     // returned. Keep it out of that parser's live wasm recursion frame.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn recovery_field_action_at_natural_stop(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        input_location: usize,
+        input_location: TokenLocation,
         field_can_be_absent: bool,
     ) -> Option<RecoveryFieldAction> {
         self.recovery_field_action_with_match(
-            rule,
-            instance_byte_start,
+            instance,
             field_index,
             input_location,
             field_can_be_absent,
@@ -3390,14 +3374,13 @@ impl<'tokens> ParserState<'tokens> {
         )
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(ret -> self.recovery_trial.as_ref().is_some_and(|trial| trial.active_directive.is_none()))]
     pub(super) fn boundary_resync_catches_field_failure(
         &self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        field_start_location: usize,
+        field_start_location: TokenLocation,
     ) -> bool {
         if self
             .recovery_trial
@@ -3410,8 +3393,7 @@ impl<'tokens> ParserState<'tokens> {
             .get(self.consumed_recovery_directives())
             .is_some_and(|directive| {
                 directive.kind == RecoveryDirectiveKind::BoundaryResync
-                    && directive.rule == rule
-                    && directive.instance_byte_start == instance_byte_start
+                    && directive.instance == instance
                     && field_index <= directive.resume_field
                     && directive
                         .boundary_unwind_start_token_index
@@ -3421,10 +3403,8 @@ impl<'tokens> ParserState<'tokens> {
             })
     }
 
-    #[requires(!rule.is_empty())]
     #[requires(self.boundary_resync_catches_field_failure(
-        rule,
-        instance_byte_start,
+        instance,
         field_index,
         field_start_location,
     ))]
@@ -3434,10 +3414,9 @@ impl<'tokens> ParserState<'tokens> {
     ))]
     pub(super) fn boundary_resync_field_action_after_failure(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        field_start_location: usize,
+        field_start_location: TokenLocation,
     ) -> RecoveryFieldAction {
         self.observe_recovery_directive_state();
         let directive = {
@@ -3473,15 +3452,14 @@ impl<'tokens> ParserState<'tokens> {
         }
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn recovery_field_action_with_match(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        input_location: usize,
+        input_location: TokenLocation,
         field_can_be_absent: bool,
         allow_earlier_natural_stop: bool,
     ) -> Option<RecoveryFieldAction> {
@@ -3493,8 +3471,7 @@ impl<'tokens> ParserState<'tokens> {
         {
             let directive_index = self.consumed_recovery_directives();
             let directive = self.recovery_directives().get(directive_index)?.clone();
-            if directive.rule != rule
-                || directive.instance_byte_start != instance_byte_start
+            if directive.instance != instance
                 || if allow_earlier_natural_stop {
                     !directive.natural_stop_enabled
                         || input_location >= directive.fail_token_index
@@ -3503,7 +3480,7 @@ impl<'tokens> ParserState<'tokens> {
                     directive.fail_token_index != input_location
                 }
                 || if allow_earlier_natural_stop {
-                    self.byte_offset_for_location(input_location) <= directive.instance_byte_start
+                    input_location <= directive.instance.start
                         || (directive.resume_field != usize::MAX
                             && field_index != directive.resume_field)
                 } else {
@@ -3529,9 +3506,7 @@ impl<'tokens> ParserState<'tokens> {
             .recovery_trial
             .as_ref()
             .and_then(|trial| trial.active_directive.as_ref())?;
-        if active.directive.rule != rule
-            || active.directive.instance_byte_start != instance_byte_start
-        {
+        if active.directive.instance != instance {
             return None;
         }
         if active.directive.resume_field == usize::MAX
@@ -3598,15 +3573,14 @@ impl<'tokens> ParserState<'tokens> {
         None
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     pub(super) fn trailing_recovery_field_action(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
+        instance: RuleInstance,
         field_index: usize,
-        input_location: usize,
-    ) -> Option<(SyntaxRecoveryItem, usize)> {
+        input_location: TokenLocation,
+    ) -> Option<(SyntaxRecoveryItem, TokenLocation)> {
         self.observe_recovery_directive_state();
         if self
             .recovery_trial
@@ -3619,8 +3593,7 @@ impl<'tokens> ParserState<'tokens> {
             .recovery_directives()
             .get(self.consumed_recovery_directives())?
             .clone();
-        if directive.rule != rule
-            || directive.instance_byte_start != instance_byte_start
+        if directive.instance != instance
             || directive.fail_token_index != input_location
             || field_index > directive.resume_field
         {
@@ -3667,20 +3640,25 @@ impl<'tokens> ParserState<'tokens> {
     /// The recovery item for a `SkipThrough` action, built from the range the input actually
     /// advanced over: the skipped tokens when it moved, or the missing-field item when the
     /// directive's region was already empty.
-    #[requires(start <= end && end <= self.recovery_tokens().len())]
+    #[requires(start <= end && end <= TokenLocation::eof(self.recovery_tokens().len()))]
     #[requires(self.recovery_trial.as_ref().is_some_and(|trial| trial.active_directive.as_ref().is_some_and(|active| active.effective_fail_token_index == start)))]
     #[ensures(match ret.as_data() {
-        data!(SyntaxRecoveryItem::SkippedTokens { tokens, .. }) => start < end && tokens.len() == end - start,
+        data!(SyntaxRecoveryItem::SkippedTokens { tokens, .. }) => start < end && tokens.len() == end.as_index() - start.as_index(),
         data!(SyntaxRecoveryItem::MissingRequiredField { .. }) => start == end,
     })]
-    pub(super) fn skipped_item_for_advance(&self, start: usize, end: usize) -> SyntaxRecoveryItem {
+    pub(super) fn skipped_item_for_advance(
+        &self,
+        start: TokenLocation,
+        end: TokenLocation,
+    ) -> SyntaxRecoveryItem {
         let directive = &self
             .recovery_trial
             .as_ref()
             .and_then(|trial| trial.active_directive.as_ref())
             .expect("a skip-through action runs under its active directive")
             .directive;
-        match Vec1::try_from_vec(self.recovery_tokens()[start..end].to_vec()) {
+        match Vec1::try_from_vec(self.recovery_tokens()[start.as_index()..end.as_index()].to_vec())
+        {
             Ok(tokens) => new!(SyntaxRecoveryItem::SkippedTokens {
                 error_index: directive.error_index,
                 tokens,
@@ -3696,7 +3674,7 @@ impl<'tokens> ParserState<'tokens> {
     pub(super) fn recovery_item_for_directive(
         &self,
         directive: &RecoveryDirective,
-        effective_fail_token_index: usize,
+        effective_fail_token_index: TokenLocation,
     ) -> SyntaxRecoveryItem {
         skipped_recovery_item(
             directive.error_index,
@@ -3826,28 +3804,24 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(!rule.is_empty())]
     #[ensures(true)]
-    pub(super) fn recovery_rule_instance_byte_start(
+    pub(super) fn recovery_rule_instance(
         &self,
         rule: &'static str,
-        token_index: usize,
-    ) -> usize {
+        location: TokenLocation,
+    ) -> RuleInstance {
         self.active_syntax_rules
             .iter()
             .rev()
             .find(|frame| frame.rule() == rule)
-            .map_or_else(
-                || self.byte_offset_for_location(token_index),
-                SyntaxRuleFrame::byte_start,
-            )
+            .map_or_else(|| RuleInstance::new(rule, location), |frame| frame.instance)
     }
 
-    #[requires(!rule.is_empty())]
+    #[requires(true)]
     #[ensures(true)]
     pub(super) fn record_recovery_checkpoint(
         &mut self,
-        rule: &'static str,
-        instance_byte_start: usize,
-        token_index: usize,
+        instance: RuleInstance,
+        token_index: TokenLocation,
         field_index: usize,
         kind: RecoveryCheckpointKind,
     ) {
@@ -3863,7 +3837,7 @@ impl<'tokens> ParserState<'tokens> {
             // Rule frames capture ranges of typed IDs, so recording never
             // propagates checkpoint data through ancestors.
             collection.record(
-                RecoveryCheckpoint::new(rule, instance_byte_start, token_index, field_index, kind),
+                RecoveryCheckpoint::new(instance, token_index, field_index, kind),
                 active_frame_start,
             );
         }
@@ -4079,6 +4053,44 @@ fn trace_word_label(token: &Token) -> String {
     token.core_word().to_string()
 }
 
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.token_index < tokens.len()))]
+pub(crate) fn validate_prepared_token_order(
+    tokens: &[Token],
+) -> Result<(), PreparedTokenOrderError> {
+    let mut order = TokenSourceAttributionOrder::new();
+    for (token_index, token) in tokens.iter().enumerate() {
+        order.observe_token(token);
+        if let Some((previous_byte_end, byte_start)) = order.conflict() {
+            return Err(new!(PreparedTokenOrderError {
+                token_index,
+                previous_byte_end,
+                byte_start,
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|error| error.token_index < words.len()))]
+pub(crate) fn validate_word_source_attribution_order(
+    words: &[WordLike],
+) -> Result<(), PreparedTokenOrderError> {
+    let mut order = SourceAttributionOrder::new();
+    for (token_index, word) in words.iter().enumerate() {
+        order.observe_word(word);
+        if let Some((previous_byte_end, byte_start)) = order.conflict() {
+            return Err(new!(PreparedTokenOrderError {
+                token_index,
+                previous_byte_end,
+                byte_start,
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// The byte offset of each syntax location: the *full* span start of the
 /// token at that location, including a leading `ba'e` and any other attached
 /// words, plus one final offset at the full span end of the last token.
@@ -4132,7 +4144,15 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
     words: &[WordLike],
     options: &ParseOptions,
 ) -> SyntaxParseAttempt {
-    let tokens = syntax_tokens(words);
+    let tokens = match crate::syntax_tokens(words) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            return SyntaxParseAttempt {
+                result: Err(error.into()),
+                trace: None,
+            };
+        }
+    };
     let parsed = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
     // No completion limit is armed here. `parse_stop` still owns the read so a
     // later limit cannot disagree with this discard.
@@ -4191,6 +4211,7 @@ pub(crate) fn parse_recovered_generated_model_syntax_tree_with_source_attempt(
             }))
         }
         data!(SyntaxRecoveryParse::Recovered { parse }) => Ok(parse),
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => Err(error.into()),
         data!(SyntaxRecoveryParse::Interrupted) => Err(SyntaxError::Interrupted),
     };
     RecoveredSyntaxParseAttempt {
@@ -4215,30 +4236,13 @@ pub(crate) fn expected_continuations(
         ParseStop::Cancelled => return Err(ContinuationError::Interrupted),
         ParseStop::Continue => {}
     }
-    let cut_byte = words
-        .last()
-        .and_then(WordLike::byte_range)
-        .map_or(0, |range| range.end);
-    let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
-    bare_tokens.push(expected_continuation_sentinel(cut_byte));
-    // The sentinel stands for the word that would follow this prefix, so it
-    // must participate in the same modifier preparation as a real word.
-    // In particular, trailing BAhE decorates the sentinel without changing
-    // which grammar terminals are tested at the cut.
-    let mut tokens = prepare_syntax_tokens(bare_tokens);
-    let sentinel_index = tokens.len() - 1;
-    // BAhE has now been consumed as the sentinel's prefix. Its source span
-    // must not widen the synthetic zero-width parser token back over the
-    // modifier, and CLL 19.11 guarantees that BAhE does not change its target
-    // word's grammar, so the parser-facing sentinel can remain bare.
-    tokens[sentinel_index] = Token::bare(tokens[sentinel_index].core_word().clone());
+    validate_word_source_attribution_order(words)
+        .map_err(ContinuationError::InvalidPreparedTokenOrder)?;
+    let (tokens, cut) = prepare_continuation_tokens(words);
 
     let tracked_attempt =
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
-            &tokens,
-            options,
-            sentinel_index,
-            time_limit,
+            &tokens, options, cut, time_limit,
         );
     let data!(generated::generated_model::GeneratedParsedTextDetailedAttempt {
         result,
@@ -4254,7 +4258,7 @@ pub(crate) fn expected_continuations(
         Ok(_) => unreachable!("the completion sentinel cannot satisfy the root EOF parser"),
         Err(failure) => failure,
     };
-    if syntax_error_start(&failure.public_error) == cut_byte {
+    if cut.contains(failure.reported_location) {
         continuation_expectations.extend(syntax_error_expectations(&failure.public_error));
         return Ok(continuation_expectations);
     }
@@ -4265,7 +4269,7 @@ pub(crate) fn expected_continuations(
         options,
         failure,
         trace,
-        Some(sentinel_index),
+        Some(cut),
         time_limit,
     );
     match recovered.into_data() {
@@ -4288,6 +4292,32 @@ pub(crate) fn expected_continuations(
 }
 
 #[requires(true)]
+#[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
+#[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
+#[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
+fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
+    let cut_byte = words
+        .last()
+        .and_then(WordLike::byte_range)
+        .map_or(0, |range| range.end);
+    let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
+    bare_tokens.push(expected_continuation_sentinel(cut_byte));
+    // The sentinel stands for the word that would follow this prefix, so it
+    // must participate in the same modifier preparation as a real word.
+    // In particular, trailing BAhE decorates the sentinel without changing
+    // which grammar terminals are tested at the cut.
+    let mut tokens = prepare_syntax_tokens(bare_tokens);
+    let cut = CompletionCut::new(tokens.len());
+    // BAhE has now been consumed as the sentinel's prefix. Its source span
+    // must not widen the synthetic zero-width parser token back over the
+    // modifier, and CLL 19.11 guarantees that BAhE does not change its target
+    // word's grammar, so the parser-facing sentinel can remain bare.
+    tokens[cut.sentinel().as_index()] =
+        Token::bare(tokens[cut.sentinel().as_index()].core_word().clone());
+    (tokens, cut)
+}
+
+#[requires(true)]
 #[ensures(ret.core_word().byte_range().is_some_and(|range| range.start == byte_offset && range.end == byte_offset))]
 fn expected_continuation_sentinel(byte_offset: usize) -> Token {
     let span = SourceSpan::new(None, byte_offset, byte_offset, 0, 1)
@@ -4306,7 +4336,9 @@ fn expected_continuation_sentinel(byte_offset: usize) -> Token {
 fn syntax_error_expectations(error: &SyntaxError) -> Vec<SyntaxExpectation> {
     match error {
         SyntaxError::Parse { expectations, .. } => expectations.clone(),
-        SyntaxError::NotImplemented | SyntaxError::Interrupted => Vec::new(),
+        SyntaxError::InvalidPreparedTokenOrder(_)
+        | SyntaxError::NotImplemented
+        | SyntaxError::Interrupted => Vec::new(),
     }
 }
 
@@ -4318,8 +4350,22 @@ pub(crate) fn parse_generated_model_syntax_tree_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
-    let tokens = syntax_tokens(words);
+    let tokens = match crate::syntax_tokens(words) {
+        Ok(tokens) => tokens,
+        Err(error) => return invalid_prepared_token_order_attempt(error),
+    };
     parse_generated_model_syntax_entry_tokens_with_recovery_attempt(entry, tokens, source, options)
+}
+
+#[requires(true)]
+#[ensures(matches!(ret.result.as_data(), data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { .. })))]
+fn invalid_prepared_token_order_attempt(
+    error: PreparedTokenOrderError,
+) -> SyntaxRecoveryParseAttempt {
+    SyntaxRecoveryParseAttempt {
+        result: new!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }),
+        trace: None,
+    }
 }
 
 #[requires(true)]
@@ -4329,6 +4375,9 @@ pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
     source: Option<&str>,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
+    if let Err(error) = validate_prepared_token_order(&tokens) {
+        return invalid_prepared_token_order_attempt(error);
+    }
     parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         SyntaxParseEntry::Text,
         tokens,
@@ -4338,6 +4387,7 @@ pub(crate) fn parse_generated_model_syntax_tokens_with_recovery_attempt(
 }
 
 #[requires(true)]
+#[expensive_requires(validate_prepared_token_order(&tokens).is_ok())]
 #[ensures(true)]
 fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     entry: SyntaxParseEntry,
@@ -4428,7 +4478,7 @@ fn valid_syntax_recovery_attempt(
     }
 }
 
-#[requires(continuation_sentinel_index.is_none_or(|index| index < tokens.len()))]
+#[requires(continuation_cut.is_none_or(|cut| cut.eof() == TokenLocation::eof(tokens.len())))]
 // The variant invariant already holds for every value this function returns.
 #[ensures(true)]
 fn recover_after_strict_failure(
@@ -4438,7 +4488,7 @@ fn recover_after_strict_failure(
     options: &ParseOptions,
     mut failure: generated::generated_model::GeneratedParseFailure,
     mut trace: Option<TraceReport>,
-    continuation_sentinel_index: Option<usize>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> RecoveryParseOutcome {
     let global_hard_cap = options.recovery_error_policy.global_hard_cap().get();
@@ -4584,7 +4634,7 @@ fn recover_after_strict_failure(
                                 &mut recovery_session,
                                 errors.len(),
                                 global_hard_cap,
-                                errors.last().map_or(0, syntax_error_start),
+                                failure.reported_location,
                             );
                             if matches!(verification, RecoveryTrialClassification::Rejected { .. })
                             {
@@ -4602,7 +4652,9 @@ fn recover_after_strict_failure(
                                 let related_checkpoints = failure
                                     .checkpoints
                                     .iter()
-                                    .filter(|checkpoint| checkpoint.rule == directive.rule)
+                                    .filter(|checkpoint| {
+                                        checkpoint.instance.rule == directive.instance.rule
+                                    })
                                     .collect::<Vec<_>>();
                                 panic!(
                                     "exact-site reachability skipped a trial accepted by the #533 classifier: {directive:?}; same-rule checkpoints: {related_checkpoints:?}"
@@ -4629,7 +4681,7 @@ fn recover_after_strict_failure(
                         &mut recovery_session,
                         errors.len(),
                         global_hard_cap,
-                        errors.last().map_or(0, syntax_error_start),
+                        failure.reported_location,
                     );
                     if observe_parse_stop(
                         &options.cancellation,
@@ -4666,42 +4718,46 @@ fn recover_after_strict_failure(
                                 effective_fail_token_indices: applied_effective_fail_token_indices,
                             }) = trial.into_data();
                             if !natural_stop_enabled || fired_left_of_declared_failure {
-                                let winning_expectations =
-                                    if let Some(sentinel_index) = continuation_sentinel_index {
-                                        let expectations =
-                                            replay_winning_continuation_success_expectations(
-                                                entry,
-                                                &tokens,
-                                                &parser_tokens,
-                                                source,
-                                                options,
-                                                &applied_directives,
-                                                0,
-                                                &applied_effective_fail_token_indices,
-                                                sentinel_index,
-                                                continuation_time_limit,
-                                            )
-                                            .unwrap_or_default();
-                                        if observe_parse_stop(
-                                            &options.cancellation,
+                                let winning_expectations = if let Some(cut) = continuation_cut {
+                                    let expectations =
+                                        replay_winning_continuation_success_expectations(
+                                            entry,
+                                            &tokens,
+                                            &parser_tokens,
+                                            source,
+                                            options,
+                                            &applied_directives,
+                                            0,
+                                            &applied_effective_fail_token_indices,
+                                            cut,
                                             continuation_time_limit,
-                                            &mut continuation_time_limit_exhausted,
-                                            &mut cancelled,
-                                        ) {
-                                            break 'recovery_errors;
-                                        }
-                                        expectations
-                                    } else {
-                                        continuation_expectations
-                                    };
+                                        )
+                                        .unwrap_or_default();
+                                    if observe_parse_stop(
+                                        &options.cancellation,
+                                        continuation_time_limit,
+                                        &mut continuation_time_limit_exhausted,
+                                        &mut cancelled,
+                                    ) {
+                                        break 'recovery_errors;
+                                    }
+                                    expectations
+                                } else {
+                                    continuation_expectations
+                                };
                                 recovery_session.clear_memo();
+                                #[cfg(test)]
+                                dialect_recovery_tests::record_selected_recovery(
+                                    &applied_directives,
+                                    &applied_effective_fail_token_indices,
+                                );
                                 // This selected success supplies the report for the returned tree.
                                 return recovered_success(
                                     parsed,
                                     &errors,
                                     attempt_trace,
                                     winning_expectations,
-                                    continuation_sentinel_index.is_some(),
+                                    continuation_cut.is_some(),
                                 );
                             }
                             // Keep the report with its saved success, even while later trials run.
@@ -4794,7 +4850,7 @@ fn recover_after_strict_failure(
                 directives: success_directives,
                 effective_fail_token_indices,
             }) = success.into_data();
-            let winning_expectations = if let Some(sentinel_index) = continuation_sentinel_index {
+            let winning_expectations = if let Some(cut) = continuation_cut {
                 let expectations = replay_winning_continuation_success_expectations(
                     entry,
                     &tokens,
@@ -4804,7 +4860,7 @@ fn recover_after_strict_failure(
                     &success_directives,
                     0,
                     &effective_fail_token_indices,
-                    sentinel_index,
+                    cut,
                     continuation_time_limit,
                 )
                 .unwrap_or_default();
@@ -4821,13 +4877,18 @@ fn recover_after_strict_failure(
                 continuation_expectations
             };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            dialect_recovery_tests::record_selected_recovery(
+                &success_directives,
+                &effective_fail_token_indices,
+            );
             // The saved success wins, so its report replaces later rejected reports.
             return recovered_success(
                 parsed,
                 &errors,
                 attempt_trace,
                 winning_expectations,
-                continuation_sentinel_index.is_some(),
+                continuation_cut.is_some(),
             );
         }
 
@@ -4842,13 +4903,8 @@ fn recover_after_strict_failure(
             completed_recovery_boundary_location,
         }) = progress.into_data();
         let trial_reached_continuation_cut =
-            continuation_sentinel_index.is_some_and(|sentinel_index| {
-                syntax_error_start(&next_failure.public_error)
-                    == recovery_byte_at(&tokens, sentinel_index)
-            });
-        if let Some(sentinel_index) =
-            continuation_sentinel_index.filter(|_| trial_reached_continuation_cut)
-        {
+            continuation_cut.is_some_and(|cut| cut.contains(next_failure.reported_location));
+        if let Some(cut) = continuation_cut.filter(|_| trial_reached_continuation_cut) {
             let replayed_expectations = replay_winning_continuation_expectations(
                 entry,
                 &tokens,
@@ -4859,7 +4915,7 @@ fn recover_after_strict_failure(
                 0,
                 &effective_fail_token_indices,
                 &next_failure,
-                sentinel_index,
+                cut,
                 continuation_time_limit,
             );
             continuation_expectations = replayed_expectations
@@ -4875,8 +4931,7 @@ fn recover_after_strict_failure(
         }
         directives = trial_directives;
         errors.push(next_failure.public_error.clone());
-        let previous_failure_token_index =
-            token_index_for_byte_start(&tokens, syntax_error_start(&failure.public_error));
+        let previous_failure_token_index = failure.reported_location;
         let crossed_completed_boundary = completed_recovery_boundary_location
             .is_some_and(|location| location >= previous_failure_token_index);
         if crossed_completed_boundary
@@ -4914,7 +4969,7 @@ fn recover_after_strict_failure(
             &errors,
             &parser_tokens,
             &mut recovery_session,
-            continuation_sentinel_index,
+            continuation_cut,
             continuation_time_limit,
         ) {
             return recovered;
@@ -4945,7 +5000,7 @@ fn recover_after_strict_failure(
     let parse_tree = degraded_recovered_text(&tokens, source, &errors);
     if !continuation_time_limit_exhausted
         && continuation_time_limit.is_none()
-        && continuation_sentinel_index.is_some()
+        && continuation_cut.is_some()
         && continuation_expectations.is_empty()
     {
         continuation_expectations = errors
@@ -4989,7 +5044,7 @@ fn recovered_success(
 
 #[requires(!directives.is_empty())]
 #[requires(expected_effective_fail_token_indices.len() + expected_unconsumed_directives == directives.len())]
-#[requires(continuation_sentinel_index < tokens.len())]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.as_ref().is_none_or(|expectations| expectations.iter().all(|expectation| !expectation.tokens.is_empty())))]
 fn replay_winning_continuation_expectations<'tokens>(
     entry: SyntaxParseEntry,
@@ -4999,9 +5054,9 @@ fn replay_winning_continuation_expectations<'tokens>(
     options: &ParseOptions,
     directives: &[RecoveryDirective],
     expected_unconsumed_directives: usize,
-    expected_effective_fail_token_indices: &[usize],
+    expected_effective_fail_token_indices: &[TokenLocation],
     expected_failure: &generated::generated_model::GeneratedParseFailure,
-    continuation_sentinel_index: usize,
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<Vec<SyntaxExpectation>> {
     let attempt = replay_winning_continuation_attempt(
@@ -5011,7 +5066,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         source,
         options,
         directives,
-        continuation_sentinel_index,
+        continuation_cut,
         continuation_time_limit,
     );
     let data!(generated::generated_model::GeneratedRecoveredParsedTextAttempt {
@@ -5023,9 +5078,7 @@ fn replay_winning_continuation_expectations<'tokens>(
         ..
     }) = attempt.into_data();
     let replay_matches = result.as_ref().is_err_and(|failure| {
-        failure.public_error == expected_failure.public_error
-            && syntax_error_start(&failure.public_error)
-                == recovery_byte_at(tokens, continuation_sentinel_index)
+        continuation_replay_failure_matches(failure, expected_failure, continuation_cut)
             && unconsumed_directives == expected_unconsumed_directives
             && recovery_directives == directives
             && effective_fail_token_indices == expected_effective_fail_token_indices
@@ -5040,9 +5093,22 @@ fn replay_winning_continuation_expectations<'tokens>(
     Some(continuation_expectations)
 }
 
+#[requires(true)]
+#[ensures(ret -> continuation_cut.contains(actual.reported_location))]
+fn continuation_replay_failure_matches(
+    actual: &generated::generated_model::GeneratedParseFailure,
+    expected: &generated::generated_model::GeneratedParseFailure,
+    continuation_cut: CompletionCut,
+) -> bool {
+    actual.reported_location == expected.reported_location
+        && actual.recovery_location == expected.recovery_location
+        && actual.public_error == expected.public_error
+        && continuation_cut.contains(actual.reported_location)
+}
+
 #[requires(!directives.is_empty())]
 #[requires(expected_effective_fail_token_indices.len() + expected_unconsumed_directives == directives.len())]
-#[requires(continuation_sentinel_index < tokens.len())]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.as_ref().is_none_or(|expectations| expectations.iter().all(|expectation| !expectation.tokens.is_empty())))]
 fn replay_winning_continuation_success_expectations<'tokens>(
     entry: SyntaxParseEntry,
@@ -5052,8 +5118,8 @@ fn replay_winning_continuation_success_expectations<'tokens>(
     options: &ParseOptions,
     directives: &[RecoveryDirective],
     expected_unconsumed_directives: usize,
-    expected_effective_fail_token_indices: &[usize],
-    continuation_sentinel_index: usize,
+    expected_effective_fail_token_indices: &[TokenLocation],
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<Vec<SyntaxExpectation>> {
     let attempt = replay_winning_continuation_attempt(
@@ -5063,7 +5129,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
         source,
         options,
         directives,
-        continuation_sentinel_index,
+        continuation_cut,
         continuation_time_limit,
     );
     let data!(
@@ -5084,7 +5150,7 @@ fn replay_winning_continuation_success_expectations<'tokens>(
 }
 
 #[requires(!directives.is_empty())]
-#[requires(continuation_sentinel_index < tokens.len())]
+#[requires(continuation_cut.eof() == TokenLocation::eof(tokens.len()))]
 #[ensures(ret.recovery_directives == directives)]
 fn replay_winning_continuation_attempt<'tokens>(
     entry: SyntaxParseEntry,
@@ -5093,13 +5159,13 @@ fn replay_winning_continuation_attempt<'tokens>(
     source: Option<&str>,
     options: &ParseOptions,
     directives: &[RecoveryDirective],
-    continuation_sentinel_index: usize,
+    continuation_cut: CompletionCut,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> generated::generated_model::GeneratedRecoveredParsedTextAttempt {
     let mut recovery_session =
         generated::generated_model::GeneratedRecoveryParseSession::new_for_expected_continuations(
             entry,
-            continuation_sentinel_index,
+            continuation_cut,
             continuation_time_limit,
         );
     generated::generated_model::parse_recovered_text_attempt_with_session(
@@ -5176,7 +5242,7 @@ fn run_recovery_trial<'tokens>(
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
     current_error_count: usize,
     global_hard_cap: usize,
-    previous_error_start: usize,
+    previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
     note_recovery_trial();
     let attempt = generated::generated_model::parse_recovered_text_attempt_with_session(
@@ -5188,24 +5254,22 @@ fn run_recovery_trial<'tokens>(
         recovery_session,
     );
     classify_recovery_trial(
-        tokens,
         directive,
         attempt,
         current_error_count,
         global_hard_cap,
-        previous_error_start,
+        previous_reported_location,
     )
 }
 
 #[requires(current_error_count > 0)]
 #[ensures(true)]
 fn classify_recovery_trial(
-    tokens: &[Token],
     directive: &RecoveryDirective,
     attempt: generated::generated_model::GeneratedRecoveredParsedTextAttempt,
     current_error_count: usize,
     global_hard_cap: usize,
-    previous_error_start: usize,
+    previous_reported_location: TokenLocation,
 ) -> RecoveryTrialClassification {
     let data!(
         generated::generated_model::GeneratedRecoveredParsedTextAttempt {
@@ -5236,11 +5300,11 @@ fn classify_recovery_trial(
         },
         Ok(_) => RecoveryTrialClassification::Rejected { trace },
         Err(failure) => {
-            let next_error_start = syntax_error_start(&failure.public_error);
+            let next_location = failure.reported_location;
             if unconsumed_directives == 0
                 && current_error_count < global_hard_cap
-                && next_error_start > recovery_byte_at(tokens, directive.resume_token_index)
-                && next_error_start > previous_error_start
+                && next_location > directive.resume_token_index
+                && next_location > previous_reported_location
             {
                 RecoveryTrialClassification::AcceptedProgress {
                     trial: new!(RecoveryProgressTrial {
@@ -5278,7 +5342,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
     errors: &[SyntaxError],
     parser_tokens: &'tokens [SpannedToken],
     recovery_session: &mut generated::generated_model::GeneratedRecoveryParseSession<'tokens>,
-    continuation_sentinel_index: Option<usize>,
+    continuation_cut: Option<CompletionCut>,
     continuation_time_limit: Option<ContinuationTimeLimit>,
 ) -> Option<RecoveryParseOutcome> {
     for directive in select_final_recovery_directives(tokens, failure, errors.len() - 1) {
@@ -5300,7 +5364,7 @@ fn try_final_recovery_from_current_failure<'tokens>(
             recovery_session,
             errors.len(),
             options.recovery_error_policy.global_hard_cap().get(),
-            errors.last().map_or(0, syntax_error_start),
+            failure.reported_location,
         );
         if !matches!(
             parse_stop(&options.cancellation, continuation_time_limit),
@@ -5319,39 +5383,43 @@ fn try_final_recovery_from_current_failure<'tokens>(
                 directives: recovery_directives,
                 effective_fail_token_indices,
             }) = trial.into_data();
-            let continuation_expectations =
-                if let Some(sentinel_index) = continuation_sentinel_index {
-                    let expectations = replay_winning_continuation_success_expectations(
-                        entry,
-                        tokens,
-                        parser_tokens,
-                        source,
-                        options,
-                        &recovery_directives,
-                        0,
-                        &effective_fail_token_indices,
-                        sentinel_index,
-                        continuation_time_limit,
-                    )
-                    .unwrap_or_default();
-                    if !matches!(
-                        parse_stop(&options.cancellation, continuation_time_limit),
-                        ParseStop::Continue
-                    ) {
-                        return None;
-                    }
-                    expectations
-                } else {
-                    Vec::new()
-                };
+            let continuation_expectations = if let Some(cut) = continuation_cut {
+                let expectations = replay_winning_continuation_success_expectations(
+                    entry,
+                    tokens,
+                    parser_tokens,
+                    source,
+                    options,
+                    &recovery_directives,
+                    0,
+                    &effective_fail_token_indices,
+                    cut,
+                    continuation_time_limit,
+                )
+                .unwrap_or_default();
+                if !matches!(
+                    parse_stop(&options.cancellation, continuation_time_limit),
+                    ParseStop::Continue
+                ) {
+                    return None;
+                }
+                expectations
+            } else {
+                Vec::new()
+            };
             recovery_session.clear_memo();
+            #[cfg(test)]
+            dialect_recovery_tests::record_selected_recovery(
+                &recovery_directives,
+                &effective_fail_token_indices,
+            );
             // This last pass supplies the selected report and tree together.
             return Some(recovered_success(
                 parsed,
                 errors,
                 trace,
                 continuation_expectations,
-                continuation_sentinel_index.is_some(),
+                continuation_cut.is_some(),
             ));
         }
     }
@@ -5365,8 +5433,7 @@ fn same_recovery_site(left: &RecoveryDirective, right: &RecoveryDirective) -> bo
         && left.fail_token_index == right.fail_token_index
         && left.resume_token_index == right.resume_token_index
         && left.resume_field == right.resume_field
-        && left.rule == right.rule
-        && left.instance_byte_start == right.instance_byte_start
+        && left.instance == right.instance
         && left.boundary_unwind_start_token_index == right.boundary_unwind_start_token_index
 }
 
@@ -5376,8 +5443,7 @@ fn same_recovery_site(left: &RecoveryDirective, right: &RecoveryDirective) -> bo
 fn same_boundary_resync_group(left: &RecoveryDirective, right: &RecoveryDirective) -> bool {
     left.kind == RecoveryDirectiveKind::BoundaryResync
         && right.kind == RecoveryDirectiveKind::BoundaryResync
-        && left.rule == right.rule
-        && left.instance_byte_start == right.instance_byte_start
+        && left.instance == right.instance
         && left.resume_token_index == right.resume_token_index
         && left.resume_field == right.resume_field
 }
@@ -5408,14 +5474,13 @@ fn exact_trial_reachable(
 ) -> bool {
     directive.kind == RecoveryDirectiveKind::BoundaryResync
         || failure.checkpoints.contains_local_exact_site(
-            directive.rule,
-            directive.instance_byte_start,
+            directive.instance,
             directive.fail_token_index,
             directive.resume_field,
         )
 }
 
-#[invariant(!rule.is_empty())]
+#[invariant(!instance.rule.is_empty())]
 #[invariant(match (kind, boundary_unwind_start_token_index) {
     (RecoveryDirectiveKind::Local, None) => true,
     (RecoveryDirectiveKind::BoundaryResync, Some(start)) => *start < *resume_token_index,
@@ -5425,10 +5490,9 @@ fn exact_trial_reachable(
 struct RecoveryClaim {
     inner_rank: SyntaxFrameRank,
     kind: RecoveryDirectiveKind,
-    boundary_unwind_start_token_index: Option<usize>,
-    rule: &'static str,
-    instance_byte_start: usize,
-    resume_token_index: usize,
+    boundary_unwind_start_token_index: Option<TokenLocation>,
+    instance: RuleInstance,
+    resume_token_index: TokenLocation,
     resume_field: usize,
 }
 
@@ -5438,8 +5502,8 @@ struct RecoveryProgressTrial {
     directives: Vec<RecoveryDirective>,
     failure: generated::generated_model::GeneratedParseFailure,
     trace: Option<TraceReport>,
-    effective_fail_token_indices: Vec<usize>,
-    completed_recovery_boundary_location: Option<usize>,
+    effective_fail_token_indices: Vec<TokenLocation>,
+    completed_recovery_boundary_location: Option<TokenLocation>,
 }
 
 #[invariant(!directives.is_empty())]
@@ -5448,7 +5512,7 @@ struct RecoverySuccessTrial {
     parsed: generated::generated_model::GeneratedRecoveredParsedText,
     trace: Option<TraceReport>,
     directives: Vec<RecoveryDirective>,
-    effective_fail_token_indices: Vec<usize>,
+    effective_fail_token_indices: Vec<TokenLocation>,
 }
 
 #[invariant(::AcceptedSuccess => true)]
@@ -5534,10 +5598,10 @@ impl RecoveryTokenScan {
         })
     }
 
-    #[requires(index <= self.cmavo.len())]
+    #[requires(index <= TokenLocation::eof(self.cmavo.len()))]
     #[ensures(true)]
-    fn container_depth_before(&self, index: usize) -> usize {
-        self.container_depth_before[index]
+    fn container_depth_before(&self, index: TokenLocation) -> usize {
+        self.container_depth_before[index.as_index()]
     }
 }
 
@@ -5550,13 +5614,7 @@ fn select_recovery_directives(
     options: &ParseOptions,
     error_index: usize,
 ) -> Vec<RecoveryDirective> {
-    let fail_token_index = token_index_for_byte_start(
-        tokens,
-        failure
-            .furthest_start
-            .unwrap_or_else(|| syntax_error_start(&failure.public_error)),
-    );
-    let fail_byte_start = recovery_byte_at(tokens, fail_token_index);
+    let fail_token_index = failure.recovery_location;
     let env = generated_runtime::SyntaxGrammarEnv::from_options(options);
     let mut claims = Vec::new();
 
@@ -5577,7 +5635,7 @@ fn select_recovery_directives(
                     {
                         continue;
                     }
-                    let frame_token_index = token_index_for_byte_start(tokens, frame.byte_start());
+                    let frame_token_index = frame.instance.start;
                     let frame_container_depth = scan.container_depth_before(frame_token_index);
                     let Some(resume_token_index) = scan_for_recovery_anchor(
                         scan,
@@ -5587,7 +5645,7 @@ fn select_recovery_directives(
                     ) else {
                         continue;
                     };
-                    if frame.byte_start() >= fail_byte_start
+                    if frame.instance.start >= fail_token_index
                         && resume_token_index > fail_token_index
                     {
                         continue;
@@ -5602,8 +5660,7 @@ fn select_recovery_directives(
                         boundary_unwind_start_token_index: (anchor.boundary_resync
                             && frame_token_index < resume_token_index)
                             .then_some(frame_token_index),
-                        rule: metadata.rule,
-                        instance_byte_start: frame.byte_start(),
+                        instance: frame.instance,
                         resume_token_index,
                         resume_field: anchor.resume_field,
                     });
@@ -5617,8 +5674,7 @@ fn select_recovery_directives(
     let mut directives = Vec::new();
     for selected in claims {
         let directive = RecoveryDirective::new(
-            selected.rule,
-            selected.instance_byte_start,
+            selected.instance,
             fail_token_index,
             selected.resume_token_index,
             selected.resume_field,
@@ -5645,36 +5701,31 @@ fn select_recovery_directives(
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|directive| directive.resume_token_index == tokens.len()))]
+#[ensures(ret.iter().all(|directive| directive.resume_token_index == TokenLocation::eof(tokens.len())))]
 fn select_final_recovery_directives(
     tokens: &[Token],
     failure: &generated::generated_model::GeneratedParseFailure,
     error_index: usize,
 ) -> Vec<RecoveryDirective> {
-    let fail_token_index =
-        token_index_for_byte_start(tokens, syntax_error_start(&failure.public_error));
-    let fail_byte_start = recovery_byte_at(tokens, fail_token_index);
+    let fail_token_index = failure.reported_location;
     let mut claims = Vec::new();
     for frame_rank in &failure.frame_ranks {
         let (frame, inner_rank) = (&frame_rank.frame, frame_rank.rank);
         {
-            if frame.byte_start() >= fail_byte_start {
+            if frame.instance.start >= fail_token_index {
                 continue;
             }
-            let Some(metadata) =
-                generated::generated_model::syntax_grammar_anchor_metadata_by_rule_name(
-                    frame.rule(),
-                )
-            else {
+            if generated::generated_model::syntax_grammar_anchor_metadata_by_rule_name(frame.rule())
+                .is_none()
+            {
                 continue;
-            };
+            }
             claims.push(new!(RecoveryClaim {
                 inner_rank,
                 kind: RecoveryDirectiveKind::Local,
                 boundary_unwind_start_token_index: None,
-                rule: metadata.rule,
-                instance_byte_start: frame.byte_start(),
-                resume_token_index: tokens.len(),
+                instance: frame.instance,
+                resume_token_index: TokenLocation::eof(tokens.len()),
                 resume_field: usize::MAX,
             }));
         }
@@ -5683,10 +5734,9 @@ fn select_final_recovery_directives(
     let mut directives = Vec::new();
     for claim in claims {
         let directive = RecoveryDirective::new(
-            claim.rule,
-            claim.instance_byte_start,
+            claim.instance,
             fail_token_index,
-            tokens.len(),
+            TokenLocation::eof(tokens.len()),
             claim.resume_field,
             error_index,
             failure.public_error.clone(),
@@ -5706,7 +5756,15 @@ fn select_final_recovery_directives(
 #[ensures(true)]
 fn recovery_claim_sort_key(
     claim: &RecoveryClaim,
-) -> (usize, usize, bool, usize, usize, &'static str, usize) {
+) -> (
+    TokenLocation,
+    usize,
+    bool,
+    usize,
+    TokenLocation,
+    &'static str,
+    usize,
+) {
     // A boundary at an enclosing text layer must not preempt a more precise
     // claim from the grammar construct that actually owns the same token
     // (notably connective I inside a statement). Boundary resync wins only
@@ -5722,33 +5780,10 @@ fn recovery_claim_sort_key(
         claim.inner_rank.rank,
         matches!(claim.kind, RecoveryDirectiveKind::Local),
         claim.inner_rank.order,
-        claim.instance_byte_start,
-        claim.rule,
+        claim.instance.start,
+        claim.instance.rule,
         claim.resume_field,
     )
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn syntax_error_start(error: &SyntaxError) -> usize {
-    match error {
-        SyntaxError::Parse { byte_start, .. } => *byte_start,
-        SyntaxError::NotImplemented | SyntaxError::Interrupted => 0,
-    }
-}
-
-#[requires(true)]
-#[ensures(ret <= tokens.len())]
-fn token_index_for_byte_start(tokens: &[Token], byte_start: usize) -> usize {
-    // `byte_start` is a full-token byte position (see
-    // `syntax_location_byte_offsets`), so token starts are the full span
-    // starts, including a leading `ba'e` (#1174).
-    tokens
-        .iter()
-        .position(|token| {
-            tokens::word_byte_range(token).is_some_and(|range| range.start >= byte_start)
-        })
-        .unwrap_or(tokens.len())
 }
 
 #[requires(true)]
@@ -5785,18 +5820,18 @@ fn recovery_condition_matches(
     condition.enabled(env.dialect.features)
 }
 
-#[requires(start <= scan.cmavo.len())]
-#[ensures(ret.is_none_or(|index| index >= start && index < scan.cmavo.len()))]
+#[requires(start <= TokenLocation::eof(scan.cmavo.len()))]
+#[ensures(ret.is_none_or(|index| index >= start && index < TokenLocation::eof(scan.cmavo.len())))]
 fn scan_for_recovery_anchor(
     scan: &RecoveryTokenScan,
-    start: usize,
+    start: TokenLocation,
     base_depth: usize,
     anchors: &[generated::generated_model::SyntaxGrammarAnchorToken],
-) -> Option<usize> {
+) -> Option<TokenLocation> {
     let mut depth = scan
         .container_depth_before(start)
         .saturating_sub(base_depth);
-    for (index, cmavo) in scan.cmavo.iter().enumerate().skip(start) {
+    for (index, cmavo) in scan.cmavo.iter().enumerate().skip(start.as_index()) {
         let opens = scan.opens_subtext_container[index];
         let closes = scan.closes_subtext_container[index];
         if closes {
@@ -5810,7 +5845,7 @@ fn scan_for_recovery_anchor(
                 .iter()
                 .any(|anchor| recovery_anchor_matches_cmavo(*anchor, *cmavo))
         {
-            return Some(index);
+            return Some(TokenLocation::at_index(index, scan.cmavo.len()));
         }
         if opens {
             depth += 1;
@@ -5884,6 +5919,7 @@ fn all_tokens_recovery_item(error_index: usize, tokens: &[Token]) -> Option<Synt
 }
 
 #[requires(error_index < usize::MAX)]
+#[requires(tokens.is_empty())]
 #[ensures(true)]
 fn fallback_recovery_item(
     tokens: &[Token],
@@ -5891,10 +5927,9 @@ fn fallback_recovery_item(
     error_index: usize,
     error: &SyntaxError,
 ) -> SyntaxRecoveryItem {
-    let fail_token_index = token_index_for_byte_start(tokens, syntax_error_start(error));
+    let fail_token_index = TokenLocation::eof(0);
     let directive = RecoveryDirective::new(
-        "text",
-        0,
+        RuleInstance::new("text", TokenLocation::eof(0)),
         fail_token_index,
         fail_token_index,
         usize::MAX,
@@ -5911,10 +5946,10 @@ fn skipped_recovery_item(
     error_index: usize,
     tokens: &[Token],
     directive: &RecoveryDirective,
-    effective_fail_token_index: usize,
+    effective_fail_token_index: TokenLocation,
 ) -> Option<SyntaxRecoveryItem> {
-    let start = effective_fail_token_index.min(tokens.len());
-    let end = directive.resume_token_index.min(tokens.len());
+    let start = effective_fail_token_index.as_index().min(tokens.len());
+    let end = directive.resume_token_index.as_index().min(tokens.len());
     if start >= end {
         return None;
     }
@@ -5943,17 +5978,16 @@ fn missing_recovery_item(
     new!(SyntaxRecoveryItem::MissingRequiredField {
         error_index,
         span: Arc::new(span),
-        expected: directive.rule.to_owned(),
+        expected: directive.instance.rule.to_owned(),
     })
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn recovery_byte_at(tokens: &[Token], index: usize) -> usize {
-    // A full-token byte position, matching the rule-instance starts it is
-    // compared with (#1174).
+fn recovery_byte_at(tokens: &[Token], index: TokenLocation) -> usize {
+    // Missing items use the full start of the failure token, or the EOF byte.
     tokens
-        .get(index)
+        .get(index.as_index())
         .and_then(|token| tokens::word_byte_range(token).map(|range| range.start))
         .or_else(|| {
             tokens
@@ -6247,13 +6281,16 @@ fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
 }
 
 #[requires(true)]
+#[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(true)]
 pub(crate) fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
     prepare_syntax_tokens(words.iter().cloned().map(Token::bare).collect())
 }
 
 #[requires(true)]
+#[expensive_requires(validate_prepared_token_order(&tokens).is_ok())]
 #[ensures(true)]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
     attach_indicators(attach_bahe(tokens))
 }
@@ -6409,11 +6446,13 @@ fn should_attach_indicator(prev: &Token, indicator: &Word) -> bool {
 /// the observations that cannot have a candidate at a position.
 #[requires(true)]
 #[ensures(true)]
-fn furthest_candidate_start(observations: &[SyntaxDiagnosticObservation<'_>]) -> Option<usize> {
+fn furthest_candidate_start(
+    observations: &[SyntaxDiagnosticObservation<'_>],
+) -> Option<TokenLocation> {
     observations
         .iter()
         .filter_map(|observation| match observation.as_data() {
-            data!(SyntaxDiagnosticObservation::Candidate(error)) => Some(error.span().start),
+            data!(SyntaxDiagnosticObservation::Candidate(error)) => Some(error.failure_location()),
             data!(SyntaxDiagnosticObservation::Nested(nested)) => {
                 nested_furthest_candidate_start(&nested.observations)
             }
@@ -6434,7 +6473,7 @@ fn furthest_candidate_start(observations: &[SyntaxDiagnosticObservation<'_>]) ->
 #[ensures(true)]
 fn nested_furthest_candidate_start(
     observations: &SyntaxDiagnosticObservations<'_>,
-) -> Option<usize> {
+) -> Option<TokenLocation> {
     *observations
         .furthest_start
         .get_or_init(|| furthest_candidate_start(&observations.observations))
@@ -6446,7 +6485,7 @@ fn nested_furthest_candidate_start(
 #[expensive_ensures(ret.iter().enumerate().all(|(index, rank)| ret[..index].iter().all(|earlier| earlier.frame != rank.frame)))]
 fn recovery_frame_ranks_at(
     observations: &[SyntaxDiagnosticObservation<'_>],
-    position: usize,
+    position: TokenLocation,
 ) -> Vec<RecoveryFrameRank> {
     let mut walk = SyntaxFrameRankWalk::new(position);
     walk.observations(observations, 0);
@@ -6456,11 +6495,16 @@ fn recovery_frame_ranks_at(
         .map(|(frame, rank)| RecoveryFrameRank { frame, rank })
         .collect::<Vec<_>>();
     ranks.sort_by(|left, right| {
-        (left.frame.byte_start, left.frame.rule, left.rank).cmp(&(
-            right.frame.byte_start,
-            right.frame.rule,
-            right.rank,
-        ))
+        (
+            left.frame.instance.start,
+            left.frame.instance.rule,
+            left.rank,
+        )
+            .cmp(&(
+                right.frame.instance.start,
+                right.frame.instance.rule,
+                right.rank,
+            ))
     });
     ranks
 }
@@ -6486,7 +6530,7 @@ fn recovery_frame_ranks_at(
 /// which shared evaluations can make exponential in the number of observations.
 #[invariant(true)]
 struct SyntaxFrameRankWalk<'tokens> {
-    position: usize,
+    position: TokenLocation,
     ranks: HashMap<SyntaxRuleFrame, SyntaxFrameRank>,
     next_order: usize,
     /// The smallest inner length of each evaluation visited, with the order of the candidate
@@ -6499,7 +6543,7 @@ struct SyntaxFrameRankWalk<'tokens> {
 impl<'tokens> SyntaxFrameRankWalk<'tokens> {
     #[requires(true)]
     #[ensures(ret.ranks.is_empty() && ret.next_order == 0)]
-    fn new(position: usize) -> Self {
+    fn new(position: TokenLocation) -> Self {
         Self {
             position,
             ranks: HashMap::new(),
@@ -6541,7 +6585,7 @@ impl<'tokens> SyntaxFrameRankWalk<'tokens> {
         for observation in observations {
             match observation.as_data() {
                 data!(SyntaxDiagnosticObservation::Candidate(error)) => {
-                    if error.span().start != self.position {
+                    if error.failure_location() != self.position {
                         continue;
                     }
                     let inner = error.active_rule_frame_count().saturating_sub(base);
@@ -6654,6 +6698,23 @@ mod tests {
 
     use super::*;
 
+    /// Return an ordinal for synthetic state that has no token slice.
+    #[requires(true)]
+    #[ensures(ret.as_index() == index)]
+    fn synthetic_location(index: usize) -> TokenLocation {
+        TokenLocation::eof(index)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.position() == Some(at))]
+    fn synthetic_failure(
+        span: Span,
+        message: &str,
+        at: TokenLocation,
+    ) -> SyntaxParseError<'static> {
+        SyntaxParseError::custom(span, message.to_owned()).at_site(FailureSite::new(at, at))
+    }
+
     const RECOVERY_ANCHOR_SNAPSHOT_PATH: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/recovery-anchor-metadata.snapshot.txt"
@@ -6735,9 +6796,9 @@ mod tests {
         let words = segment_words_with_modifiers("mi viska ba'e le ku").unwrap();
         let tokens = syntax_tokens(&words);
         let state = ParserState::new(&tokens, &ParseOptions::default());
-        assert_eq!(state.byte_offset_for_location(2), 9);
+        assert_eq!(state.byte_offset_for_location(synthetic_location(2)), 9);
         assert_eq!(
-            state.byte_offset_for_location(2),
+            state.byte_offset_for_location(synthetic_location(2)),
             tokens::word_byte_range(&tokens[2])
                 .map(|range| range.start)
                 .unwrap()
@@ -6745,10 +6806,10 @@ mod tests {
         let words = segment_words_with_modifiers("mi klama ui").unwrap();
         let tokens = syntax_tokens(&words);
         let state = ParserState::new(&tokens, &ParseOptions::default());
-        assert_eq!(state.byte_offset_for_location(1), 3);
-        assert_eq!(state.byte_offset_for_location(2), 11);
+        assert_eq!(state.byte_offset_for_location(synthetic_location(1)), 3);
+        assert_eq!(state.byte_offset_for_location(synthetic_location(2)), 11);
         assert_eq!(
-            state.byte_offset_for_location(2),
+            state.byte_offset_for_location(synthetic_location(2)),
             tokens::word_byte_range(&tokens[1])
                 .map(|range| range.end)
                 .unwrap()
@@ -6862,14 +6923,14 @@ mod tests {
         strict.begin_syntax_memo_rule_frame();
         let context = strict.syntax_memo_context();
         assert_eq!(
-            strict.enter_syntax_memo_rule("example_rule", 0, context),
+            strict.enter_syntax_memo_rule("example_rule", TokenLocation::eof(0), context),
             SyntaxMemoRuleEntry::Entered
         );
         assert_eq!(
-            strict.enter_syntax_memo_rule("example_rule", 0, context),
+            strict.enter_syntax_memo_rule("example_rule", TokenLocation::eof(0), context),
             SyntaxMemoRuleEntry::AlreadyInProgress
         );
-        strict.exit_syntax_memo_rule("example_rule", 0, context);
+        strict.exit_syntax_memo_rule("example_rule", TokenLocation::eof(0), context);
         strict.finish_syntax_memo_rule_frame();
 
         let source = jbotci_interrupt::CancellationSource::new();
@@ -6880,7 +6941,7 @@ mod tests {
         cancelled.begin_syntax_memo_rule_frame();
         let context = cancelled.syntax_memo_context();
         assert_eq!(
-            cancelled.enter_syntax_memo_rule("example_rule", 0, context),
+            cancelled.enter_syntax_memo_rule("example_rule", TokenLocation::eof(0), context),
             SyntaxMemoRuleEntry::Stopped
         );
         cancelled.finish_syntax_memo_rule_frame();
@@ -6889,13 +6950,13 @@ mod tests {
         let mut timed = ParserState::new_for_expected_continuations(
             &tokens,
             &ParseOptions::default(),
-            tokens.len() - 1,
+            CompletionCut::new(tokens.len()),
             Some(deadline),
         );
         timed.begin_syntax_memo_rule_frame();
         let context = timed.syntax_memo_context();
         assert_eq!(
-            timed.enter_syntax_memo_rule("example_rule", 0, context),
+            timed.enter_syntax_memo_rule("example_rule", TokenLocation::eof(0), context),
             SyntaxMemoRuleEntry::Stopped
         );
         timed.finish_syntax_memo_rule_frame();
@@ -6912,15 +6973,7 @@ mod tests {
             crate::TraceOptions::enabled(crate::TraceLevel::Top, None, TracePhase::Syntax, 100_000),
         );
         let words = segment_words_with_modifiers("mi klama").expect("valid morphology");
-        let cut_byte = words
-            .last()
-            .and_then(WordLike::byte_range)
-            .map_or(0, |range| range.end);
-        let mut bare_tokens = words.iter().cloned().map(Token::bare).collect::<Vec<_>>();
-        bare_tokens.push(expected_continuation_sentinel(cut_byte));
-        let mut tokens = prepare_syntax_tokens(bare_tokens);
-        let sentinel_index = tokens.len() - 1;
-        tokens[sentinel_index] = Token::bare(tokens[sentinel_index].core_word().clone());
+        let (tokens, cut) = prepare_continuation_tokens(&words);
         let deadline = ContinuationTimeLimit::new(Duration::from_nanos(1));
         while !deadline.exhausted() {
             std::hint::spin_loop();
@@ -6930,7 +6983,7 @@ mod tests {
             parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
                 &traced_options,
-                sentinel_index,
+                cut,
                 Some(deadline),
             );
         let stopped = take_rule_enter_stopped_returns();
@@ -6953,6 +7006,170 @@ mod tests {
         );
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn completion_cut_collects_both_locations_and_only_one_is_a_sentinel() {
+        use parser_core::{Input, Parser};
+
+        let options = issue_1180_test_options();
+        let words = segment_words_with_modifiers("mi klama ba'e").unwrap();
+        let (tokens, cut) = prepare_continuation_tokens(&words);
+        let spanned = tokens::spanned_tokens(&tokens);
+        let cut_byte = spanned.last().unwrap().span.start;
+        let mut state = ParserState::new_for_expected_continuations(&tokens, &options, cut, None);
+        parser_core::custom(|input| {
+            for index in 0..cut.sentinel().as_index() {
+                assert_eq!(
+                    input.position(),
+                    TokenLocation::at_index(index, tokens.len())
+                );
+                assert!(!cut.contains(input.position()));
+                assert!(!input.next_is_continuation_sentinel());
+                assert!(input.next().is_some());
+            }
+            assert_ne!(cut.sentinel(), cut.eof());
+            assert_eq!(input.position(), cut.sentinel());
+            assert!(cut.contains(input.position()));
+            assert!(input.next_is_continuation_sentinel());
+            assert!(input.next().is_some());
+            assert_eq!(input.position(), cut.eof());
+            assert!(cut.contains(input.position()));
+            assert!(!input.next_is_continuation_sentinel());
+            assert!(input.next().is_none());
+            Ok(())
+        })
+        .parse_with_state(
+            spanned
+                .as_slice()
+                .split_spanned(SimpleSpan::from(cut_byte..cut_byte)),
+            &mut state,
+        )
+        .into_result()
+        .unwrap();
+
+        // Equal source spans must not pull earlier tokens into the cut.
+        for index in 0..=tokens.len() {
+            let at = TokenLocation::at_index(index, tokens.len());
+            let error = SyntaxParseError::expected(
+                SimpleSpan::from(cut_byte..cut_byte),
+                vec![new!(crate::SyntaxExpectedToken::Named(format!(
+                    "token {index}"
+                )))],
+            )
+            .at_site(FailureSite::new(at, at));
+            state.record_diagnostic_candidate(error);
+        }
+        assert_eq!(
+            state
+                .continuation_diagnostic_candidates
+                .iter()
+                .map(SyntaxParseError::failure_location)
+                .collect::<Vec<_>>(),
+            [cut.sentinel(), cut.eof()],
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn descriptor_completion_replay_returns_expectations_at_eof() {
+        use generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations;
+
+        let words = jbotci_morphology::segment_words_with_modifiers_recovered("mi klama le bar")
+            .into_data()
+            .words;
+        let (tokens, cut) = prepare_continuation_tokens(&words);
+        let options = issue_1180_test_options();
+        let parser_tokens = tokens::spanned_tokens(&tokens);
+        let Err(failure) = parse_text_detailed_tracked_attempt_for_expected_continuations(
+            &tokens, &options, cut, None,
+        )
+        .into_data()
+        .result
+        else {
+            panic!("CMEVLA cannot fill the description tail");
+        };
+        let descriptor_start = TokenLocation::at_index(2, tokens.len());
+        let bar = TokenLocation::at_index(3, tokens.len());
+        assert_eq!(failure.reported_location, bar);
+        assert_eq!(cut.sentinel().as_index(), 4);
+        assert_eq!(cut.eof().as_index(), 5);
+
+        let directive = select_final_recovery_directives(&tokens, &failure, 0)
+            .into_iter()
+            .find(|directive| directive.instance.rule == "descriptor_with_gadri_sumti")
+            .expect("the strict attempt records the description checkpoint");
+        assert_eq!(directive.instance.start, descriptor_start);
+        assert_eq!(directive.fail_token_index, bar);
+        assert_eq!(directive.resume_field, usize::MAX);
+        assert_eq!(directive.resume_token_index, cut.eof());
+
+        let directives = [directive];
+        let replay = replay_winning_continuation_attempt(
+            SyntaxParseEntry::Text,
+            &tokens,
+            &parser_tokens,
+            None,
+            &options,
+            &directives,
+            cut,
+            None,
+        )
+        .into_data();
+        assert!(replay.result.is_ok());
+        assert_eq!(replay.unconsumed_directives, 0);
+        assert_eq!(replay.effective_fail_token_indices, [bar]);
+        assert_eq!(replay.recovery_directives, directives);
+        assert!(!replay.continuation_expectations.is_empty());
+        assert_eq!(
+            expected_continuations(&words, &options, None).unwrap(),
+            replay.continuation_expectations,
+        );
+        assert_eq!(
+            replay_winning_continuation_success_expectations(
+                SyntaxParseEntry::Text,
+                &tokens,
+                &parser_tokens,
+                None,
+                &options,
+                &directives,
+                0,
+                &[descriptor_start],
+                cut,
+                None,
+            ),
+            None,
+        );
+
+        // Replay compares each exact location even when both are at the cut.
+        let at_sentinel = failure.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.sentinel(),
+        });
+        let matching = at_sentinel.clone();
+        assert!(continuation_replay_failure_matches(
+            &matching,
+            &at_sentinel,
+            cut
+        ));
+        let reported_at_eof = matching.with_data(data! { reported_location: cut.eof() });
+        assert!(!continuation_replay_failure_matches(
+            &reported_at_eof,
+            &at_sentinel,
+            cut
+        ));
+        let recovery_at_eof = reported_at_eof.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.eof(),
+        });
+        assert!(!continuation_replay_failure_matches(
+            &recovery_at_eof,
+            &at_sentinel,
+            cut
+        ));
+    }
+
     #[requires(true)]
     #[ensures(ret.0.recovery_trial.as_ref().is_some_and(|trial| trial.directives.len() == 1))]
     fn boundary_recovery_test_state() -> (
@@ -6962,8 +7179,15 @@ mod tests {
         let source = "mi zo'u do .i mi klama";
         let words = segment_words_with_modifiers(source).expect("valid morphology");
         let tokens = syntax_tokens(&words);
-        let directive = RecoveryDirective::new("owner", 0, 3, 3, 2, 0, SyntaxError::NotImplemented)
-            .into_boundary_resync(0);
+        let directive = RecoveryDirective::new(
+            RuleInstance::new("owner", synthetic_location(0)),
+            synthetic_location(3),
+            synthetic_location(3),
+            2,
+            0,
+            SyntaxError::NotImplemented,
+        )
+        .into_boundary_resync(TokenLocation::eof(0));
         let mut session = SyntaxRecoveryMemoSession::new();
         let trial = session.begin_trial();
         let store = Rc::clone(&trial.store);
@@ -7015,8 +7239,12 @@ mod tests {
     #[ensures(true)]
     fn recovery_frame_ranks_stay_bounded_on_a_compact_shared_graph() {
         const LEVELS: usize = 65;
-        let frame =
-            |rule: &'static str, byte_start: usize| SyntaxRuleFrame::new(rule, byte_start, false);
+        let frame = |rule: &'static str, byte_start: usize| {
+            SyntaxRuleFrame::new(
+                RuleInstance::new(rule, synthetic_location(byte_start)),
+                false,
+            )
+        };
         let observations = |id: usize, observations: Vec<SyntaxDiagnosticObservation<'static>>| {
             Rc::new(new!(SyntaxDiagnosticObservations {
                 id: SyntaxDiagnosticObservationId::Strict {
@@ -7027,7 +7255,7 @@ mod tests {
                 furthest_start: std::cell::OnceCell::new(),
             }))
         };
-        let candidate = SyntaxParseError::custom((8..8).into(), "deep".to_owned())
+        let candidate = synthetic_failure((8..8).into(), "deep", synthetic_location(8))
             .with_active_rule_contexts(
                 SharedStack::empty()
                     .pushed(frame("outer", 0))
@@ -7057,11 +7285,14 @@ mod tests {
                 invoked_at: SharedStack::empty(),
             }
         )))];
-        let ranks = recovery_frame_ranks_at(&root, 8);
+        let ranks = recovery_frame_ranks_at(&root, synthetic_location(8));
         let rank_of = |rule: &str, byte_start: usize| {
             ranks
                 .iter()
-                .find(|rank| rank.frame.rule() == rule && rank.frame.byte_start() == byte_start)
+                .find(|rank| {
+                    rank.frame.rule() == rule
+                        && rank.frame.instance.start == synthetic_location(byte_start)
+                })
                 .map(|rank| (rank.rank.rank, rank.rank.order))
         };
         assert_eq!(ranks.len(), 2 + 2 * (LEVELS - 1));
@@ -7092,25 +7323,33 @@ mod tests {
     #[ensures(true)]
     fn evaluate_shared_rule(state: &mut ParserState<'_>, caller: &[(&'static str, usize)]) {
         for (rule, start) in caller {
-            state.push_syntax_rule(rule, *start);
+            state.push_syntax_rule(RuleInstance::new(rule, synthetic_location(*start)));
         }
         state.begin_syntax_memo_rule_frame();
         let context = state.syntax_memo_context();
-        if let Some(hit) = state.syntax_memo_failure("shared", 0, context.clone()) {
+        if let Some(hit) =
+            state.syntax_memo_failure("shared", TokenLocation::eof(0), context.clone())
+        {
             state.replay_syntax_diagnostic_observations(
                 hit.diagnostic_observations.as_ref(),
                 &hit.caller_rules,
             );
         } else {
-            state.push_syntax_rule("shared", 4);
-            state.push_syntax_rule("inner", 6);
-            let deep = SyntaxParseError::custom((8..8).into(), "deep".to_owned());
+            state.push_syntax_rule(RuleInstance::new("shared", synthetic_location(4)));
+            state.push_syntax_rule(RuleInstance::new("inner", synthetic_location(6)));
+            let deep = synthetic_failure((8..8).into(), "deep", synthetic_location(8));
             state.record_diagnostic_candidate(deep);
             state.pop_syntax_rule();
-            let shallow = SyntaxParseError::custom((8..8).into(), "shallow".to_owned());
+            let shallow = synthetic_failure((8..8).into(), "shallow", synthetic_location(8));
             state.record_diagnostic_candidate(shallow.clone());
             state.pop_syntax_rule();
-            state.store_syntax_memo_failure("shared", 0, context, shallow, 0);
+            state.store_syntax_memo_failure(
+                "shared",
+                TokenLocation::eof(0),
+                context,
+                shallow,
+                TokenLocation::eof(0),
+            );
         }
         state.finish_syntax_memo_rule_frame();
         for _ in caller {
@@ -7144,8 +7383,8 @@ mod tests {
         };
         let forward = ranks([first, second], true);
         let backward = ranks([second, first], true);
-        assert_eq!(forward.0, Some(8));
-        assert_eq!(backward.0, Some(8));
+        assert_eq!(forward.0, Some(synthetic_location(8)));
+        assert_eq!(backward.0, Some(synthetic_location(8)));
         let forward = order_ranked_frame_ranks(&forward.1);
         let backward = order_ranked_frame_ranks(&backward.1);
         assert_eq!(
@@ -7212,7 +7451,7 @@ mod tests {
                             .map(|directive| format!("{directive:?}"))
                             .collect::<Vec<_>>();
                     (
-                        failure.furthest_start,
+                        failure.recovery_location,
                         order_ranked_frame_ranks(&failure.frame_ranks),
                         directives,
                     )
@@ -7265,22 +7504,29 @@ mod tests {
                 };
                 let root = state.diagnostic_checkpoint(); // no active frame
                 state.begin_syntax_memo_rule_frame();
-                state.observe_syntax_rule("parent", 0);
+                state.observe_syntax_rule(RuleInstance::new("parent", synthetic_location(0)));
                 let parent_context = state.syntax_memo_context();
                 let parent = state.diagnostic_checkpoint();
                 state.begin_syntax_memo_rule_frame();
-                state.observe_syntax_rule("child", 0);
+                state.observe_syntax_rule(RuleInstance::new("child", synthetic_location(0)));
                 let context = state.syntax_memo_context();
-                let error = SyntaxParseError::custom((0..0).into(), "child diagnostic".to_owned());
+                let error =
+                    synthetic_failure((0..0).into(), "child diagnostic", TokenLocation::eof(0));
                 state.record_diagnostic_candidate(error.clone());
                 if failure {
-                    state.store_syntax_memo_failure("child", 0, context, error, 0);
+                    state.store_syntax_memo_failure(
+                        "child",
+                        TokenLocation::eof(0),
+                        context,
+                        error,
+                        TokenLocation::eof(0),
+                    );
                 } else {
                     state.store_syntax_memo_success(
                         "child",
-                        0,
+                        TokenLocation::eof(0),
                         context,
-                        0,
+                        TokenLocation::eof(0),
                         SyntaxMemoValue::from_shared(Rc::new(())),
                         Vec::new(),
                     );
@@ -7300,9 +7546,9 @@ mod tests {
                 );
                 state.store_syntax_memo_success(
                     "parent",
-                    0,
+                    TokenLocation::eof(0),
                     parent_context,
-                    0,
+                    TokenLocation::eof(0),
                     SyntaxMemoValue::from_shared(Rc::new(())),
                     Vec::new(),
                 );
@@ -7312,7 +7558,7 @@ mod tests {
                 state.begin_syntax_memo_rule_frame();
                 let context = state.syntax_memo_context();
                 let hit = state
-                    .syntax_memo_success("parent", 0, context)
+                    .syntax_memo_success("parent", TokenLocation::eof(0), context)
                     .expect("actual parent cache hit");
                 let effects = state.apply_syntax_memo_success(hit);
                 state.replay_syntax_memo_side_effects(&effects.side_effects);
@@ -7328,7 +7574,7 @@ mod tests {
                     let context = state.syntax_memo_context();
                     if failure {
                         let hit = state
-                            .syntax_memo_failure("child", 0, context)
+                            .syntax_memo_failure("child", TokenLocation::eof(0), context)
                             .expect("actual failure cache hit");
                         state.replay_syntax_diagnostic_observations(
                             hit.diagnostic_observations.as_ref(),
@@ -7336,7 +7582,7 @@ mod tests {
                         );
                     } else {
                         let hit = state
-                            .syntax_memo_success("child", 0, context)
+                            .syntax_memo_success("child", TokenLocation::eof(0), context)
                             .expect("actual success cache hit");
                         let effects = state.apply_syntax_memo_success(hit);
                         state.replay_syntax_memo_side_effects(&effects.side_effects);
@@ -7365,13 +7611,17 @@ mod tests {
                 state.begin_syntax_memo_rule_frame();
                 let context = state.syntax_memo_context();
                 let (observations, caller_rules) = if failure {
-                    let hit = state.syntax_memo_failure("child", 0, context).unwrap();
+                    let hit = state
+                        .syntax_memo_failure("child", TokenLocation::eof(0), context)
+                        .unwrap();
                     (
                         hit.diagnostic_observations.clone(),
                         hit.caller_rules.clone(),
                     )
                 } else {
-                    let hit = state.syntax_memo_success("child", 0, context).unwrap();
+                    let hit = state
+                        .syntax_memo_success("child", TokenLocation::eof(0), context)
+                        .unwrap();
                     let side_effects = state.apply_syntax_memo_success(hit).side_effects;
                     (
                         side_effects.diagnostic_observations,
@@ -7426,15 +7676,15 @@ mod tests {
         let options = ParseOptions::default();
         let mut state = ParserState::new(words, &options);
         let far_failure = custom(move |input| {
-            input
-                .state()
-                .record_diagnostic_candidate(SyntaxParseError::custom(
-                    far,
-                    "probe candidate".to_owned(),
-                ));
-            Err::<(), _>(SyntaxParseError::custom(
+            input.state().record_diagnostic_candidate(synthetic_failure(
                 far,
-                "probe alternative".to_owned(),
+                "probe candidate",
+                TokenLocation::at_index(2, tokens.len()),
+            ));
+            Err::<(), _>(synthetic_failure(
+                far,
+                "probe alternative",
+                TokenLocation::at_index(2, tokens.len()),
             ))
         })
         .boxed();
@@ -7446,15 +7696,20 @@ mod tests {
             }))
             .boxed();
         let pending = custom(move |_| {
-            Err::<(), _>(SyntaxParseError::custom(
+            Err::<(), _>(synthetic_failure(
                 first,
-                "pending alternative".to_owned(),
+                "pending alternative",
+                TokenLocation::eof(0),
             ))
         })
         .or(empty())
         .boxed();
         let failure = custom(move |_| {
-            Err::<(), _>(SyntaxParseError::custom(first, "real failure".to_owned()))
+            Err::<(), _>(synthetic_failure(
+                first,
+                "real failure",
+                TokenLocation::eof(0),
+            ))
         });
         let parser = pending
             .ignore_then(probed(matching, far_failure))
@@ -7573,15 +7828,15 @@ mod tests {
         let eoi = SimpleSpan::from(far.end..far.end);
         let further_in = custom(move |input| {
             let _ = input.next();
-            input
-                .state()
-                .record_diagnostic_candidate(SyntaxParseError::custom(
-                    far,
-                    "probe candidate".to_owned(),
-                ));
-            Err::<(), _>(SyntaxParseError::custom(
+            input.state().record_diagnostic_candidate(synthetic_failure(
                 far,
-                "probe alternative".to_owned(),
+                "probe candidate",
+                TokenLocation::at_index(2, tokens.len()),
+            ));
+            Err::<(), _>(synthetic_failure(
+                far,
+                "probe alternative",
+                TokenLocation::at_index(2, tokens.len()),
             ))
         })
         .boxed();
@@ -7723,7 +7978,11 @@ mod tests {
         let [error] = errors.as_slice() else {
             panic!("one error expected: {errors:?}");
         };
-        assert_eq!(error.position(), Some(lo_index), "{error:?}");
+        assert_eq!(
+            error.position(),
+            Some(TokenLocation::at_index(lo_index, tokens.len())),
+            "{error:?}"
+        );
         let error = format!("{error:?}");
         assert!(
             error.contains("Named(\"probed construct\")") && !error.contains("Kei"),
@@ -7751,7 +8010,7 @@ mod tests {
         let first = tokens[0].span;
         let eoi = SimpleSpan::from(first.end..first.end);
         let failing = |message: &'static str| {
-            custom(move |_| Err::<(), _>(SyntaxParseError::custom(first, message.to_owned())))
+            custom(move |_| Err::<(), _>(synthetic_failure(first, message, TokenLocation::eof(0))))
                 .boxed()
         };
         let report = |parser: Boxed<'static, ()>, options: &ParseOptions| {
@@ -8170,9 +8429,8 @@ mod tests {
         for success in [true, false] {
             let mut state = ParserState::new_with_recovery_branches(&words, &options);
             state.record_recovery_checkpoint(
-                "existing",
-                0,
-                0,
+                RuleInstance::new("existing", synthetic_location(0)),
+                TokenLocation::eof(0),
                 0,
                 RecoveryCheckpointKind::FieldStart,
             );
@@ -8180,10 +8438,10 @@ mod tests {
             let context = state.syntax_memo_context();
             state.store_syntax_memo_failure(
                 "existing",
-                0,
+                TokenLocation::eof(0),
                 context,
-                SyntaxParseError::custom((0..0).into(), "existing memo".to_owned()),
-                0,
+                synthetic_failure((0..0).into(), "existing memo", TokenLocation::eof(0)),
+                TokenLocation::eof(0),
             );
             state.finish_syntax_memo_rule_frame();
             let inner = cmavo(Cmavo::Mi)
@@ -8191,16 +8449,14 @@ mod tests {
                     extra
                         .state()
                         .warn(ExperimentalConstruct::ExperimentalSplitNumberLerfu, &token);
-                    extra
-                        .state()
-                        .record_diagnostic_candidate(SyntaxParseError::custom(
-                            (3..5).into(),
-                            "probe candidate".to_owned(),
-                        ));
+                    extra.state().record_diagnostic_candidate(synthetic_failure(
+                        (3..5).into(),
+                        "probe candidate",
+                        TokenLocation::at_index(1, 2),
+                    ));
                     extra.state().record_recovery_checkpoint(
-                        "probe",
-                        0,
-                        0,
+                        RuleInstance::new("probe", synthetic_location(0)),
+                        TokenLocation::eof(0),
                         0,
                         RecoveryCheckpointKind::FieldStart,
                     );
@@ -8226,7 +8482,11 @@ mod tests {
             assert!(state.diagnostic_candidates_snapshot().is_empty());
             assert!(state.syntax_memo.is_empty());
             assert_eq!(state.syntax_failure_memo.len(), 1);
-            assert!(state.syntax_failure_memo.contains_key(&("existing", 0)));
+            assert!(
+                state
+                    .syntax_failure_memo
+                    .contains_key(&RuleInstance::new("existing", TokenLocation::eof(0)))
+            );
             assert_eq!(
                 state
                     .recovery_checkpoint_collection
@@ -8259,12 +8519,11 @@ mod tests {
                         ExperimentalConstruct::ExperimentalNaheArgumentWithoutBo,
                         &token,
                     );
-                    extra
-                        .state()
-                        .record_diagnostic_candidate(SyntaxParseError::custom(
-                            SimpleSpan::from(3..5),
-                            "probe candidate".to_owned(),
-                        ));
+                    extra.state().record_diagnostic_candidate(synthetic_failure(
+                        SimpleSpan::from(3..5),
+                        "probe candidate",
+                        TokenLocation::at_index(1, 2),
+                    ));
                     token
                 })
                 .then(cmavo(if success { Cmavo::Do } else { Cmavo::Ko }));
@@ -8467,10 +8726,11 @@ mod tests {
         let mut state = ParserState::new(&[], &ParseOptions::default());
         let checkpoint = state.diagnostic_checkpoint();
         state.begin_syntax_memo_rule_frame();
-        state.observe_syntax_rule("empty-restore", 0);
-        state.record_diagnostic_candidate(SyntaxParseError::custom(
+        state.observe_syntax_rule(RuleInstance::new("empty-restore", synthetic_location(0)));
+        state.record_diagnostic_candidate(synthetic_failure(
             (0..0).into(),
-            "transient diagnostic".to_owned(),
+            "transient diagnostic",
+            TokenLocation::eof(0),
         ));
         state.finish_syntax_memo_rule_frame();
         assert!(!state.diagnostic_candidates.is_empty());
@@ -8492,22 +8752,23 @@ mod tests {
                 ParserState::new(&[], &ParseOptions::default())
             };
             let empty = state.diagnostic_checkpoint();
-            state.record_diagnostic_candidate(SyntaxParseError::custom(
+            state.record_diagnostic_candidate(synthetic_failure(
                 (2..2).into(),
-                "far".to_owned(),
+                "far",
+                synthetic_location(2),
             ));
             state.begin_syntax_memo_rule_frame();
-            state.observe_syntax_rule("near", 0);
+            state.observe_syntax_rule(RuleInstance::new("near", synthetic_location(0)));
             let context = state.syntax_memo_context();
-            let near = SyntaxParseError::custom((1..1).into(), "near".to_owned())
+            let near = synthetic_failure((1..1).into(), "near", synthetic_location(1))
                 .with_rule_context("description", (0..1).into());
             state.record_diagnostic_candidate(near.clone());
             assert_eq!(state.diagnostic_candidates[0].span().start, 2);
             state.store_syntax_memo_success(
                 "near",
-                0,
+                TokenLocation::eof(0),
                 context,
-                0,
+                TokenLocation::eof(0),
                 SyntaxMemoValue::from_shared(Rc::new(())),
                 Vec::new(),
             );
@@ -8516,7 +8777,7 @@ mod tests {
             state.begin_syntax_memo_rule_frame();
             let context = state.syntax_memo_context();
             let hit = state
-                .syntax_memo_success("near", 0, context)
+                .syntax_memo_success("near", TokenLocation::eof(0), context)
                 .expect("actual suppressed-child memo hit");
             let effects = state.apply_syntax_memo_success(hit);
             state.replay_syntax_memo_side_effects(&effects.side_effects);
@@ -8525,16 +8786,16 @@ mod tests {
             assert!(state.diagnostic_candidates[0].same_report_content(&near));
 
             state.begin_syntax_memo_rule_frame();
-            state.observe_syntax_rule("retaining-parent", 0);
+            state.observe_syntax_rule(RuleInstance::new("retaining-parent", synthetic_location(0)));
             let checkpoint = state.diagnostic_checkpoint();
             state.begin_syntax_memo_rule_frame();
-            state.observe_syntax_rule("mixed-child", 0);
+            state.observe_syntax_rule(RuleInstance::new("mixed-child", synthetic_location(0)));
             state.record_diagnostic_candidate(near);
-            let retained = SyntaxParseError::custom((2..2).into(), "retained".to_owned())
+            let retained = synthetic_failure((2..2).into(), "retained", synthetic_location(2))
                 .with_rule_context("sumti", (0..2).into());
             state.record_diagnostic_candidate(retained.clone());
             state.finish_syntax_memo_rule_frame();
-            state.restore_diagnostics_preserving_start(checkpoint, 2);
+            state.restore_diagnostics_preserving_location(checkpoint, synthetic_location(2));
             assert_eq!(state.diagnostic_candidates.len(), 1);
             assert!(state.diagnostic_candidates[0].same_report_content(&retained));
             // The removed child stays as a region restricted to the kept start, for the
@@ -8544,7 +8805,7 @@ mod tests {
             assert_eq!(frame.diagnostic_observations.len(), 2);
             assert!(matches!(
                 frame.diagnostic_observations[0].as_data(),
-                data!(SyntaxDiagnosticObservation::Restricted { start: 2, .. })
+                data!(SyntaxDiagnosticObservation::Restricted { start, .. }) if *start == synthetic_location(2)
             ));
             match frame.diagnostic_observations[1].as_data() {
                 data!(SyntaxDiagnosticObservation::Preserved(error)) => {
@@ -8561,7 +8822,14 @@ mod tests {
     #[ensures(true)]
     fn diagnostic_shared_nodes_distinguish_overlapping_trial_frame_ids() {
         let mut session = SyntaxRecoveryMemoSession::new();
-        let directive = RecoveryDirective::new("owner", 0, 0, 0, 0, 0, SyntaxError::NotImplemented);
+        let directive = RecoveryDirective::new(
+            RuleInstance::new("owner", synthetic_location(0)),
+            TokenLocation::eof(0),
+            TokenLocation::eof(0),
+            0,
+            0,
+            SyntaxError::NotImplemented,
+        );
         let mut first = ParserState::new_with_recovery(
             &[],
             None,
@@ -8581,18 +8849,18 @@ mod tests {
             None,
         );
         first.begin_syntax_memo_rule_frame();
-        first.observe_syntax_rule("first", 0);
+        first.observe_syntax_rule(RuleInstance::new("first", synthetic_location(0)));
         first.record_diagnostic_candidate(
-            SyntaxParseError::custom((0..0).into(), "first".to_owned())
+            synthetic_failure((0..0).into(), "first", TokenLocation::eof(0))
                 .with_rule_context("description", (0..0).into()),
         );
         let (_, earlier) = first.current_syntax_memo_observations();
         let earlier = earlier.unwrap();
         first.finish_syntax_memo_rule_frame();
         second.begin_syntax_memo_rule_frame();
-        second.observe_syntax_rule("second", 0);
+        second.observe_syntax_rule(RuleInstance::new("second", synthetic_location(0)));
         second.record_diagnostic_candidate(
-            SyntaxParseError::custom((0..0).into(), "second".to_owned())
+            synthetic_failure((0..0).into(), "second", TokenLocation::eof(0))
                 .with_rule_context("sumti", (0..0).into()),
         );
         let (_, later) = second.current_syntax_memo_observations();
@@ -8640,11 +8908,15 @@ mod tests {
     #[ensures(true)]
     fn incomplete_boundary_resync_is_retracted_before_driver_acceptance() {
         let (mut state, _store) = boundary_recovery_test_state();
-        let action = state.boundary_resync_field_action_after_failure("owner", 0, 0, 0);
+        let action = state.boundary_resync_field_action_after_failure(
+            RuleInstance::new("owner", synthetic_location(0)),
+            0,
+            TokenLocation::eof(0),
+        );
         let (kind, item, resume_token_index) = action.into_parts();
         assert_eq!(kind, RecoveryFieldActionKind::BoundaryResync);
         assert!(item.is_some());
-        assert_eq!(resume_token_index, Some(3));
+        assert_eq!(resume_token_index, Some(synthetic_location(3)));
         assert_eq!(state.consumed_recovery_directives(), 1);
         assert!(
             state
@@ -8670,10 +8942,7 @@ mod tests {
         store
             .rule_observation_nodes
             .push(SyntaxRuleObservationNode {
-                observation: new!(SyntaxRuleObservation {
-                    rule: "sibling",
-                    instance_byte_start: 0,
-                }),
+                observation: RuleInstance::new("sibling", synthetic_location(0)),
                 children: Vec::new(),
             });
         let memo = |start_location, end_location| {
@@ -8693,12 +8962,14 @@ mod tests {
                 rule_observation_node: Some(0),
             })
         };
-        store
-            .insensitive_successes
-            .insert(("intersecting", 1), memo(1, 2));
-        store
-            .insensitive_successes
-            .insert(("disjoint", 3), memo(3, 4));
+        store.insensitive_successes.insert(
+            RuleInstance::new("intersecting", synthetic_location(1)),
+            memo(synthetic_location(1), synthetic_location(2)),
+        );
+        store.insensitive_successes.insert(
+            RuleInstance::new("disjoint", synthetic_location(3)),
+            memo(synthetic_location(3), synthetic_location(4)),
+        );
         drop(store);
 
         let trial = state
@@ -8706,20 +8977,25 @@ mod tests {
             .as_mut()
             .expect("the boundary test state is a recovery trial");
         trial.consumed_directives = 1;
-        trial.effective_fail_token_indices.push(0);
         trial
-            .abandoned_ranges
-            .push(BoundaryAbandonedRange::new(0, 3));
+            .effective_fail_token_indices
+            .push(TokenLocation::eof(0));
+        trial.abandoned_ranges.push(BoundaryAbandonedRange::new(
+            TokenLocation::eof(0),
+            synthetic_location(3),
+        ));
         state.begin_syntax_memo_rule_frame();
         let context = state.syntax_memo_context();
         assert!(
             state
-                .syntax_memo_success("intersecting", 1, context)
+                .syntax_memo_success("intersecting", synthetic_location(1), context)
                 .is_none(),
             "a sibling memo evaluated inside the abandoned range is stale",
         );
         assert!(
-            state.syntax_memo_success("disjoint", 3, context).is_some(),
+            state
+                .syntax_memo_success("disjoint", synthetic_location(3), context)
+                .is_some(),
             "memo reuse outside the abandoned range remains available",
         );
     }
@@ -8729,25 +9005,69 @@ mod tests {
     #[ensures(true)]
     fn recovery_checkpoint_index_preserves_exact_site_semantics() {
         let checkpoints = vec![
-            RecoveryCheckpoint::new("observed", 7, 11, 4, RecoveryCheckpointKind::Trailing),
-            RecoveryCheckpoint::new("observed", 7, 11, 1, RecoveryCheckpointKind::FieldStart),
+            RecoveryCheckpoint::new(
+                RuleInstance::new("observed", synthetic_location(7)),
+                synthetic_location(11),
+                4,
+                RecoveryCheckpointKind::Trailing,
+            ),
+            RecoveryCheckpoint::new(
+                RuleInstance::new("observed", synthetic_location(7)),
+                synthetic_location(11),
+                1,
+                RecoveryCheckpointKind::FieldStart,
+            ),
         ];
         let index = RecoveryCheckpointIndex::from_checkpoints(checkpoints);
 
-        assert!(!index.contains_local_exact_site("observed", 7, 11, 0));
-        assert!(index.contains_local_exact_site("observed", 7, 11, 1));
-        assert!(index.contains_local_exact_site("observed", 7, 11, 4));
-        assert!(!index.contains_local_exact_site("other", 7, 11, 4));
-        assert!(!index.contains_local_exact_site("observed", 8, 11, 4));
-        assert!(!index.contains_local_exact_site("observed", 7, 12, 4));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(7)),
+            synthetic_location(11),
+            0
+        ));
+        assert!(index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(7)),
+            synthetic_location(11),
+            1
+        ));
+        assert!(index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(7)),
+            synthetic_location(11),
+            4
+        ));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("other", synthetic_location(7)),
+            synthetic_location(11),
+            4
+        ));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(8)),
+            synthetic_location(11),
+            4
+        ));
+        assert!(!index.contains_local_exact_site(
+            RuleInstance::new("observed", synthetic_location(7)),
+            synthetic_location(12),
+            4
+        ));
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn recovery_checkpoint_collection_deduplicates_captured_ranges() {
-        let first = RecoveryCheckpoint::new("first", 0, 1, 2, RecoveryCheckpointKind::FieldStart);
-        let second = RecoveryCheckpoint::new("second", 0, 2, 3, RecoveryCheckpointKind::Trailing);
+        let first = RecoveryCheckpoint::new(
+            RuleInstance::new("first", synthetic_location(0)),
+            synthetic_location(1),
+            2,
+            RecoveryCheckpointKind::FieldStart,
+        );
+        let second = RecoveryCheckpoint::new(
+            RuleInstance::new("second", synthetic_location(0)),
+            synthetic_location(2),
+            3,
+            RecoveryCheckpointKind::Trailing,
+        );
         let mut collection = RecoveryCheckpointCollection::new();
         collection.record(first.clone(), None);
         let frame_start = collection.observation_count();
@@ -8776,17 +9096,24 @@ mod tests {
     #[ensures(true)]
     fn memo_checkpoint_observations_share_child_nodes_and_replay_recursively() {
         let (mut state, store) = boundary_recovery_test_state();
-        let parent_checkpoint =
-            RecoveryCheckpoint::new("parent", 0, 1, 1, RecoveryCheckpointKind::FieldStart);
-        let child_checkpoint =
-            RecoveryCheckpoint::new("child", 0, 2, 2, RecoveryCheckpointKind::Trailing);
+        let parent_checkpoint = RecoveryCheckpoint::new(
+            RuleInstance::new("parent", synthetic_location(0)),
+            synthetic_location(1),
+            1,
+            RecoveryCheckpointKind::FieldStart,
+        );
+        let child_checkpoint = RecoveryCheckpoint::new(
+            RuleInstance::new("child", synthetic_location(0)),
+            synthetic_location(2),
+            2,
+            RecoveryCheckpointKind::Trailing,
+        );
 
         state.begin_syntax_memo_rule_frame();
         let parent_context = state.syntax_memo_context();
-        state.observe_syntax_rule("parent-memo", 0);
+        state.observe_syntax_rule(RuleInstance::new("parent-memo", synthetic_location(0)));
         state.record_recovery_checkpoint(
-            parent_checkpoint.rule,
-            parent_checkpoint.instance_byte_start,
+            parent_checkpoint.instance,
             parent_checkpoint.token_index,
             parent_checkpoint.field_index,
             parent_checkpoint.kind,
@@ -8794,19 +9121,18 @@ mod tests {
 
         state.begin_syntax_memo_rule_frame();
         let child_context = state.syntax_memo_context();
-        state.observe_syntax_rule("child-memo", 0);
+        state.observe_syntax_rule(RuleInstance::new("child-memo", synthetic_location(0)));
         state.record_recovery_checkpoint(
-            child_checkpoint.rule,
-            child_checkpoint.instance_byte_start,
+            child_checkpoint.instance,
             child_checkpoint.token_index,
             child_checkpoint.field_index,
             child_checkpoint.kind,
         );
         state.store_syntax_memo_success(
             "child-memo",
-            0,
+            TokenLocation::eof(0),
             child_context,
-            0,
+            TokenLocation::eof(0),
             SyntaxMemoValue::from_shared(Rc::new(())),
             Vec::new(),
         );
@@ -8814,9 +9140,9 @@ mod tests {
 
         state.store_syntax_memo_success(
             "parent-memo",
-            0,
+            TokenLocation::eof(0),
             parent_context,
-            0,
+            TokenLocation::eof(0),
             SyntaxMemoValue::from_shared(Rc::new(())),
             Vec::new(),
         );
@@ -8826,14 +9152,14 @@ mod tests {
         let child_observations = Rc::clone(
             store_ref
                 .insensitive_successes
-                .get(&("child-memo", 0))
+                .get(&RuleInstance::new("child-memo", TokenLocation::eof(0)))
                 .and_then(|memo| memo.side_effects.recovery_checkpoint_observations.as_ref())
                 .expect("the child memo retained checkpoint observations"),
         );
         let parent_observations = Rc::clone(
             store_ref
                 .insensitive_successes
-                .get(&("parent-memo", 0))
+                .get(&RuleInstance::new("parent-memo", TokenLocation::eof(0)))
                 .and_then(|memo| memo.side_effects.recovery_checkpoint_observations.as_ref())
                 .expect("the parent memo retained checkpoint observations"),
         );
@@ -8860,7 +9186,7 @@ mod tests {
         state.begin_syntax_memo_rule_frame();
         let replay_context = state.syntax_memo_context();
         let hit = state
-            .syntax_memo_success("parent-memo", 0, replay_context)
+            .syntax_memo_success("parent-memo", TokenLocation::eof(0), replay_context)
             .expect("the parent memo can be reused");
         let replay = state.apply_syntax_memo_success(hit);
         state.replay_syntax_memo_side_effects(&replay.side_effects);
@@ -8879,11 +9205,14 @@ mod tests {
     #[ensures(true)]
     fn memo_side_effects_retain_duplicate_checkpoint_observations() {
         let (mut state, store) = boundary_recovery_test_state();
-        let checkpoint =
-            RecoveryCheckpoint::new("observed", 0, 1, 2, RecoveryCheckpointKind::FieldStart);
+        let checkpoint = RecoveryCheckpoint::new(
+            RuleInstance::new("observed", synthetic_location(0)),
+            synthetic_location(1),
+            2,
+            RecoveryCheckpointKind::FieldStart,
+        );
         state.record_recovery_checkpoint(
-            checkpoint.rule,
-            checkpoint.instance_byte_start,
+            checkpoint.instance,
             checkpoint.token_index,
             checkpoint.field_index,
             checkpoint.kind,
@@ -8891,19 +9220,18 @@ mod tests {
 
         state.begin_syntax_memo_rule_frame();
         let context = state.syntax_memo_context();
-        state.observe_syntax_rule("memo", 0);
+        state.observe_syntax_rule(RuleInstance::new("memo", synthetic_location(0)));
         state.record_recovery_checkpoint(
-            checkpoint.rule,
-            checkpoint.instance_byte_start,
+            checkpoint.instance,
             checkpoint.token_index,
             checkpoint.field_index,
             checkpoint.kind,
         );
         state.store_syntax_memo_success(
             "memo",
-            0,
+            TokenLocation::eof(0),
             context,
-            0,
+            TokenLocation::eof(0),
             SyntaxMemoValue::from_shared(Rc::new(())),
             Vec::new(),
         );
@@ -8912,7 +9240,7 @@ mod tests {
         let store = store.borrow();
         let memo = store
             .insensitive_successes
-            .get(&("memo", 0))
+            .get(&RuleInstance::new("memo", TokenLocation::eof(0)))
             .expect("the insensitive memo was stored");
         assert_eq!(
             memo.side_effects
@@ -8942,7 +9270,7 @@ mod tests {
         state.begin_syntax_memo_rule_frame();
         let replay_context = state.syntax_memo_context();
         let hit = state
-            .syntax_memo_success("memo", 0, replay_context)
+            .syntax_memo_success("memo", TokenLocation::eof(0), replay_context)
             .expect("the insensitive memo can be reused");
         let replay = state.apply_syntax_memo_success(hit);
         state.replay_syntax_memo_side_effects(&replay.side_effects);
@@ -8965,9 +9293,30 @@ mod tests {
         let words = segment_words_with_modifiers(source).expect("valid morphology");
         let tokens = syntax_tokens(&words);
         let directives = [
-            RecoveryDirective::new("a", 0, 0, 1, 0, 0, SyntaxError::NotImplemented),
-            RecoveryDirective::new("b", 0, 0, 1, 0, 1, SyntaxError::NotImplemented),
-            RecoveryDirective::new("a", 0, 0, 1, 0, 2, SyntaxError::NotImplemented),
+            RecoveryDirective::new(
+                RuleInstance::new("a", synthetic_location(0)),
+                TokenLocation::eof(0),
+                synthetic_location(1),
+                0,
+                0,
+                SyntaxError::NotImplemented,
+            ),
+            RecoveryDirective::new(
+                RuleInstance::new("b", synthetic_location(0)),
+                TokenLocation::eof(0),
+                synthetic_location(1),
+                0,
+                1,
+                SyntaxError::NotImplemented,
+            ),
+            RecoveryDirective::new(
+                RuleInstance::new("a", synthetic_location(0)),
+                TokenLocation::eof(0),
+                synthetic_location(1),
+                0,
+                2,
+                SyntaxError::NotImplemented,
+            ),
         ];
         let mut session = SyntaxRecoveryMemoSession::new();
         let trial = session.begin_trial();
@@ -8984,24 +9333,15 @@ mod tests {
         let mut store = store.borrow_mut();
         store.rule_observation_nodes.extend([
             SyntaxRuleObservationNode {
-                observation: new!(SyntaxRuleObservation {
-                    rule: "a",
-                    instance_byte_start: 0,
-                }),
+                observation: RuleInstance::new("a", synthetic_location(0)),
                 children: vec![1],
             },
             SyntaxRuleObservationNode {
-                observation: new!(SyntaxRuleObservation {
-                    rule: "b",
-                    instance_byte_start: 0,
-                }),
+                observation: RuleInstance::new("b", synthetic_location(0)),
                 children: Vec::new(),
             },
             SyntaxRuleObservationNode {
-                observation: new!(SyntaxRuleObservation {
-                    rule: "c",
-                    instance_byte_start: 0,
-                }),
+                observation: RuleInstance::new("c", synthetic_location(0)),
                 children: Vec::new(),
             },
         ]);
@@ -9024,7 +9364,7 @@ mod tests {
             .as_mut()
             .expect("the boundary test state is a recovery trial");
         trial.consumed_directives = 3;
-        trial.effective_fail_token_indices = vec![0; 3];
+        trial.effective_fail_token_indices = vec![TokenLocation::eof(0); 3];
         assert!(state.syntax_rule_observations_are_insensitive(&store, 0));
     }
 
@@ -9050,13 +9390,13 @@ mod tests {
         assert_ne!(inner_i, outer_i);
 
         assert_eq!(
-            scan_for_recovery_anchor(&scan, 1, 0, &i_anchor),
-            Some(outer_i),
+            scan_for_recovery_anchor(&scan, synthetic_location(1), 0, &i_anchor),
+            Some(TokenLocation::at_index(outer_i, tokens.len())),
             "an outer owner must ignore the I inside TUhE",
         );
         assert_eq!(
-            scan_for_recovery_anchor(&scan, 1, 1, &i_anchor),
-            Some(inner_i),
+            scan_for_recovery_anchor(&scan, synthetic_location(1), 1, &i_anchor),
+            Some(TokenLocation::at_index(inner_i, tokens.len())),
             "the nested text owner may use its same-depth I",
         );
     }
@@ -9121,13 +9461,13 @@ mod tests {
                 "the syntax cut must follow mukti immediately before the current lo seed",
             );
             tokens.push(expected_continuation_sentinel(cut_byte));
-            let sentinel_index = tokens.len() - 1;
+            let cut = CompletionCut::new(tokens.len());
 
             let started = Instant::now();
             let tracked_attempt = generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
                 &tokens,
                 &options,
-                sentinel_index,
+                cut,
                 None,
             );
             let data!(
@@ -9148,7 +9488,7 @@ mod tests {
                 &options,
                 failure,
                 trace,
-                Some(sentinel_index),
+                Some(cut),
                 None,
             );
             let elapsed = started.elapsed();
@@ -10518,19 +10858,14 @@ mod tests {
     #[ensures(true)]
     fn core_word_strips_syntax_wrappers_but_preserves_word_like_unit() {
         run_on_normal_stack(|| {
-            let mut words = segment_words_with_modifiers("zo coi").expect("valid morphology");
-            let quote = words.remove(0);
+            let words = segment_words_with_modifiers("ba'e zo coi ui").expect("valid morphology");
+            let quote = &words[1];
+            let mut tokens = syntax_tokens(&words);
+            assert_eq!(tokens.len(), 1);
             let wrapped: WithFreeModifiers<Token, generated::generated_model::FreeModifierSyntax> =
-                WithFreeModifiers::new(
-                    Token::with_indicator(
-                        Token::emphasized(single_bare_word("ba'e"), quote.clone()),
-                        single_bare_word("ui"),
-                        None,
-                    ),
-                    Vec::new(),
-                );
+                WithFreeModifiers::new(tokens.pop().unwrap(), Vec::new());
 
-            assert_eq!(wrapped.core_word(), &quote);
+            assert_eq!(wrapped.core_word(), quote);
             assert_eq!(wrapped.quote_marker_cmavo(), Some(Cmavo::Zo));
             assert!(!wrapped.is_cmavo(Cmavo::Zo));
             assert!(!wrapped.is_selmaho(Selmaho::Zo));
@@ -11455,18 +11790,6 @@ mod tests {
         });
     }
 
-    #[requires(!text.is_empty())]
-    #[ensures(true)]
-    fn single_bare_word(text: &str) -> Word {
-        let mut words = segment_words_with_modifiers(text).expect("valid morphology");
-        assert_eq!(words.len(), 1, "test helper expects one word");
-        words
-            .remove(0)
-            .bare_word()
-            .expect("test helper expects a bare word")
-            .clone()
-    }
-
     #[requires(true)]
     #[ensures(ret[0] <= ret[1])]
     fn warning_span(warning: &SyntaxWarning) -> [usize; 2] {
@@ -11511,10 +11834,9 @@ mod tests {
         let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
 
         let directives = [RecoveryDirective::new(
-            "unrelated_rule",
-            0,
-            0,
-            0,
+            RuleInstance::new("unrelated_rule", synthetic_location(0)),
+            TokenLocation::eof(0),
+            TokenLocation::eof(0),
             0,
             0,
             strict_error,
@@ -11537,14 +11859,17 @@ mod tests {
                 let call = calls.get();
                 calls.set(call + 1);
                 if call == 0 {
-                    input.state().record_completed_recovery_boundary(0);
+                    input
+                        .state()
+                        .record_completed_recovery_boundary(TokenLocation::eof(0));
                     Ok(jbotci_tree::Recovered::valid(42))
                 } else {
                     Err(super::parse_error::SyntaxParseError::expected_found(
                         (0..0).into(),
                         vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
                         new!(super::parse_error::SyntaxFound::EndOfInput),
-                    ))
+                    )
+                    .at_site(FailureSite::new(input.position(), input.position())))
                 }
             });
         let repetition = recovered_greedy_many_field_parser(
@@ -11588,10 +11913,9 @@ mod tests {
         let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
 
         let directives = [RecoveryDirective::new(
-            "unrelated_rule",
-            0,
-            0,
-            0,
+            RuleInstance::new("unrelated_rule", synthetic_location(0)),
+            TokenLocation::eof(0),
+            TokenLocation::eof(0),
             0,
             0,
             strict_error,
@@ -11655,14 +11979,17 @@ mod tests {
             let call = strict_calls.get();
             strict_calls.set(call + 1);
             if call == 0 {
-                input.state().record_completed_recovery_boundary(0);
+                input
+                    .state()
+                    .record_completed_recovery_boundary(TokenLocation::eof(0));
                 Ok(1)
             } else {
                 Err(super::parse_error::SyntaxParseError::expected_found(
                     (0..0).into(),
                     vec![new!(crate::SyntaxExpectedToken::Named("item".to_owned()))],
                     new!(super::parse_error::SyntaxFound::EndOfInput),
-                ))
+                )
+                .at_site(FailureSite::new(input.position(), input.position())))
             }
         });
         let mut strict_session = SyntaxRecoveryMemoSession::new();
@@ -11727,10 +12054,9 @@ mod tests {
         let eoi = SimpleSpan::from(eoi_offset..eoi_offset);
 
         let directives = [RecoveryDirective::new(
-            "unrelated_rule",
-            0,
-            0,
-            0,
+            RuleInstance::new("unrelated_rule", synthetic_location(0)),
+            TokenLocation::eof(0),
+            TokenLocation::eof(0),
             0,
             0,
             strict_error,
@@ -11774,3 +12100,6 @@ mod tests {
 
 #[cfg(test)]
 mod trace_selection_tests;
+
+#[cfg(test)]
+mod dialect_recovery_tests;

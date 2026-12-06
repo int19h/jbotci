@@ -80,7 +80,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥207) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥207) {
     lu: Cmavo @[3‥5) "lu",
@@ -100,7 +102,9 @@ Text @[1‥207) {
           selbri: Lujvo @[18‥25) "xlazé'a",
           terms: [
             TaggedSumtiTerm @[26‥86) {
-              tense_modal: Cmavo @[26‥30) "va'o",
+              tense_modal: ModalTense @[26‥30) {
+                bai: Cmavo @[26‥30) "va'o",
+              },
               sumti: DescriptorWithGadriSumti @[31‥86) {
                 description: Cmavo @[31‥33) "le",
                 tail: DescriptionTail @[34‥86) {
@@ -195,7 +199,9 @@ Text @[1‥207) {
                 TaggedSumtiTerm @[130‥153) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[130‥137) {
-                      number: Cmavo @[130‥132) "ro",
+                      number: NumberWords @[130‥132) {
+                        first_number: Cmavo @[130‥132) "ro",
+                      },
                       roi: Cmavo @[132‥137) "mu'eĭ",
                     },
                   ],
@@ -220,7 +226,9 @@ Text @[1‥207) {
                   na: Cmavo @[157‥161) "ja'a",
                   inner_selbri: TaggedSelbri @[162‥170) {
                     tense_modal: [
-                      Cmavo @[162‥164) "pu",
+                      PuTimeOffsetTense @[162‥164) {
+                        pu: Cmavo @[162‥164) "pu",
+                      },
                     ],
                     inner_selbri: Gismu @[165‥170) "císka",
                   },
@@ -234,7 +242,9 @@ Text @[1‥207) {
                     },
                   },
                   TaggedSumtiTerm @[183‥202) {
-                    tense_modal: Cmavo @[183‥186) "taĭ",
+                    tense_modal: ModalTense @[183‥186) {
+                      bai: Cmavo @[183‥186) "taĭ",
+                    },
                     sumti: LaheSumti @[187‥202) {
                       lahe: Cmavo @[187‥191) "tu'a",
                       DescriptorWithGadriSumti @[192‥202) {

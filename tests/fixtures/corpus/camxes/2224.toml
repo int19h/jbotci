@@ -85,7 +85,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥266) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥266) {
     BridiWithLeadingTerms @[3‥89) {
@@ -126,10 +128,14 @@ Text @[1‥266) {
                         },
                       },
                       TaggedSumtiTerm @[57‥89) {
-                        tense_modal: Cmavo @[57‥61) "ve'a",
+                        tense_modal: VehaSpaceIntervalTense @[57‥61) {
+                          veha: Cmavo @[57‥61) "ve'a",
+                        },
                         sumti: SumtiAfterthought @[62‥89) {
                           leading_sumti: DescriptorWithOuterQuantifierSumti @[62‥76) {
-                            outer_quantifier: Cmavo @[62‥64) "pa",
+                            outer_quantifier: NumberWords @[62‥64) {
+                              first_number: Cmavo @[62‥64) "pa",
+                            },
                             description: Cmavo @[65‥67) "le",
                             tail: DescriptionTail @[68‥73) {
                               leading_tail_elements: LeadingDescriptionTailElements {},
@@ -192,7 +198,9 @@ Text @[1‥266) {
                 },
                 TaggedSumtiTerm @[137‥150) {
                   tense_modal: [
-                    Cmavo @[137‥141) "bu'u",
+                    FahaSpaceOffsetTense @[137‥141) {
+                      faha: Cmavo @[137‥141) "bu'u",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[142‥150) {
                     description: Cmavo @[142‥144) "le",
@@ -239,7 +247,9 @@ Text @[1‥266) {
               terms: [
                 TaggedSumtiTerm @[191‥204) {
                   tense_modal: [
-                    Cmavo @[191‥195) "ga'u",
+                    FahaSpaceOffsetTense @[191‥195) {
+                      faha: Cmavo @[191‥195) "ga'u",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[196‥204) {
                     description: Cmavo @[196‥198) "le",
@@ -256,7 +266,9 @@ Text @[1‥266) {
               selbri: Gismu @[210‥215) "jícla",
               terms: [
                 TaggedSumtiTerm @[216‥266) {
-                  tense_modal: Cmavo @[216‥220) "do'e",
+                  tense_modal: ModalTense @[216‥220) {
+                    bai: Cmavo @[216‥220) "do'e",
+                  },
                   sumti: DescriptorWithGadriSumti @[221‥266) {
                     description: Cmavo @[221‥223) "lo",
                     tail: DescriptionTail @[224‥266) {

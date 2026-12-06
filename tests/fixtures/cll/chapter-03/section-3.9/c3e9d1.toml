@@ -43,7 +43,9 @@ tree = """
 TaggedSumtiTerm @[0‥13) {
   tense_modal: ConnectedTenseModal @[0‥13) {
     first: [
-      Cmavo @[0‥2) "pu",
+      PuTimeOffsetTense @[0‥2) {
+        pu: Cmavo @[0‥2) "pu",
+      },
     ],
     continuations: [
       ConnectedTenseModalContinuation @[2‥9) {
@@ -52,13 +54,17 @@ TaggedSumtiTerm @[0‥13) {
           nai: Cmavo @[4‥7) "naĭ",
         },
         tense_modal: [
-          Cmavo @[7‥9) "ca",
+          PuTimeOffsetTense @[7‥9) {
+            pu: Cmavo @[7‥9) "ca",
+          },
         ],
       },
       ConnectedTenseModalContinuation @[9‥13) {
         connective: Cmavo @[9‥11) "je",
         tense_modal: [
-          Cmavo @[11‥13) "ba",
+          PuTimeOffsetTense @[11‥13) {
+            pu: Cmavo @[11‥13) "ba",
+          },
         ],
       },
     ],

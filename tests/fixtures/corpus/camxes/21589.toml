@@ -43,7 +43,9 @@ SelbriSimpleBridiTail @[0‥28) {
   terms: [
     TaggedSumtiTerm @[12‥28) {
       tense_modal: [
-        Cmavo @[12‥16) "ru'i",
+        TaheIntervalPropertyTense @[12‥16) {
+          tahe: Cmavo @[12‥16) "ru'i",
+        },
       ],
       sumti: DescriptorWithGadriSumti @[17‥28) {
         description: Cmavo @[17‥19) "le",
@@ -51,7 +53,9 @@ SelbriSimpleBridiTail @[0‥28) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: TaggedSelbri @[20‥28) {
             tense_modal: [
-              Cmavo @[20‥22) "ca",
+              PuTimeOffsetTense @[20‥22) {
+                pu: Cmavo @[20‥22) "ca",
+              },
             ],
             inner_selbri: Gismu @[23‥28) "dónri",
           },

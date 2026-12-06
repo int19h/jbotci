@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, new, requires};
+use bityzba::{contract_trait, data, ensures, expensive_ensures, invariant, new, requires};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use clx::progress::{ProgressJobBuilder, ProgressStatus};
 use jbotci_cll::{
@@ -27,6 +27,7 @@ use jbotci_cll::{
 };
 use jbotci_diagnostics::{Diagnostic, DiagnosticSeverity};
 use jbotci_dictionary::import::parse_lensisku_json;
+use jbotci_hex::{HexAlphabet, HexDecodeError};
 use jbotci_morphology::{
     MorphologyError, MorphologyOptions, MorphologyWarning, WordLike,
     segment_words_with_modifiers_recovered_with_options_and_source_id,
@@ -63,6 +64,7 @@ use xtask_common::fixtures::{
 use xtask_common::service_worker::{
     RELEASE_SERVICE_WORKER_TEMPLATE, render_release_service_worker,
 };
+use xtask_common::tree_comparison::remove_source_span_fields;
 use xtask_common::web_assets::{WEB_ASSET_SYNC_TEMP_DIR_NAME, remove_web_asset_sync_temp_dir};
 
 const DEFAULT_LENSISKU_SOURCE_LANGUAGE: &str = "jbo";
@@ -2171,30 +2173,14 @@ fn require_json_equality(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|bytes| bytes.len() * 2 == encoded.len()) || ret.is_err())]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() * 2 == encoded.len()))]
+#[expensive_ensures(ret.is_err() || encoded.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))]
 fn decode_lower_hex(encoded: &str) -> Result<Vec<u8>> {
-    if encoded.len() % 2 != 0 {
-        bail!("hexadecimal text must contain complete byte pairs");
-    }
-    encoded
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = lower_hex_nibble(pair[0])?;
-            let low = lower_hex_nibble(pair[1])?;
-            Ok((high << 4) | low)
-        })
-        .collect()
-}
-
-#[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|nibble| *nibble < 16) || ret.is_err())]
-fn lower_hex_nibble(byte: u8) -> Result<u8> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => bail!("expected lowercase hexadecimal"),
-    }
+    // Fixture text is lowercase. An uppercase letter is not a second spelling.
+    jbotci_hex::decode_hex(encoded.as_bytes(), HexAlphabet::Lower).map_err(|error| match error {
+        HexDecodeError::Length => anyhow!("hexadecimal text must contain complete byte pairs"),
+        HexDecodeError::Encoding => anyhow!("expected lowercase hexadecimal"),
+    })
 }
 
 #[requires(!args.required.is_empty())]
@@ -14171,31 +14157,9 @@ fn generated_syntax_tree_eq_ignoring_spans(
         serde_json::to_value(left).context("serializing expected generated syntax tree")?;
     let mut right =
         serde_json::to_value(right).context("serializing actual generated syntax tree")?;
-    remove_generated_syntax_source_spans(&mut left);
-    remove_generated_syntax_source_spans(&mut right);
+    remove_source_span_fields(&mut left);
+    remove_source_span_fields(&mut right);
     Ok(left == right)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn remove_generated_syntax_source_spans(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("span");
-            for child in object.values_mut() {
-                remove_generated_syntax_source_spans(child);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                remove_generated_syntax_source_spans(item);
-            }
-        }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
-    }
 }
 
 #[requires(fixture.test_case.is_valid_fixture_metadata())]
@@ -14904,6 +14868,9 @@ fn run_syntax_fixture(fixture: &LoadedTestCase) -> FacetResult {
                 FacetResult::skipped(format!("syntax expectation is {:?}", expectation.status))
             }
         },
+        Err(SyntaxError::InvalidPreparedTokenOrder(error)) => {
+            FacetResult::failed(error.to_string())
+        }
         Err(SyntaxError::NotImplemented) => {
             FacetResult::failed("syntax parser returned NotImplemented")
         }
@@ -16161,6 +16128,37 @@ elif 'build-vector-pack.py' in args[0]:
             "embedding_f32le_hex": encoded,
             "embedding_f32le_sha256": sha256_hex(&bytes),
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn decode_lower_hex_accepts_only_lowercase_byte_pairs() {
+        assert_eq!(decode_lower_hex("00ff").unwrap(), vec![0x00, 0xff]);
+        assert_eq!(decode_lower_hex("0a").unwrap(), vec![0x0a]);
+        assert_eq!(decode_lower_hex("").unwrap(), Vec::<u8>::new());
+        for text in ["a", "abc", "aa\n", "\u{0660}0"] {
+            assert_eq!(text.len() % 2, 1, "{text:?}");
+            let error = decode_lower_hex(text).unwrap_err().to_string();
+            assert!(error.contains("complete byte pairs"), "{text:?} -> {error}");
+        }
+        for text in [
+            "+a",
+            "-a",
+            "g0",
+            " a",
+            "a ",
+            "\t0",
+            "0A",
+            "AB",
+            "\u{0660}",
+            "\u{FF10}\u{FF10}",
+            "0\u{FF10}",
+        ] {
+            assert_eq!(text.len() % 2, 0, "{text:?}");
+            let error = decode_lower_hex(text).unwrap_err().to_string();
+            assert!(error.contains("lowercase"), "{text:?} -> {error}");
+        }
     }
 
     #[test]

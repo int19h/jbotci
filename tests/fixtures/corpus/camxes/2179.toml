@@ -97,7 +97,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥278) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥278) {
     BridiWithLeadingTerms @[3‥160) {
@@ -183,7 +185,9 @@ Text @[1‥278) {
                         },
                         TaggedSumtiTerm @[115‥160) {
                           tense_modal: [
-                            Cmavo @[115‥117) "ca",
+                            PuTimeOffsetTense @[115‥117) {
+                              pu: Cmavo @[115‥117) "ca",
+                            },
                           ],
                           sumti: DescriptorWithGadriSumti @[118‥160) {
                             description: Cmavo @[118‥120) "le",
@@ -250,8 +254,12 @@ Text @[1‥278) {
           bridi_tail: AfterthoughtBridiTail @[167‥278) {
             TaggedSelbri @[167‥181) {
               tense_modal: [
-                Cmavo @[167‥171) "fa'a",
-                Cmavo @[171‥175) "ni'a",
+                FahaSpaceOffsetTense @[167‥171) {
+                  faha: Cmavo @[167‥171) "fa'a",
+                },
+                FahaSpaceOffsetTense @[171‥175) {
+                  faha: Cmavo @[171‥175) "ni'a",
+                },
               ],
               inner_selbri: Gismu @[176‥181) "cátlu",
             },
@@ -302,7 +310,9 @@ Text @[1‥278) {
                                           tail: TaggedSelbri @[260‥278) {
                                             tense_modal: SpaceThenTimeCahaTense @[260‥266) {
                                               space: [
-                                                Cmavo @[260‥264) "ni'a",
+                                                FahaSpaceOffsetTense @[260‥264) {
+                                                  faha: Cmavo @[260‥264) "ni'a",
+                                                },
                                               ],
                                               time: Cmavo @[264‥266) "zu",
                                             },

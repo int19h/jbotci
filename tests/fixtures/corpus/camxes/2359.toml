@@ -64,7 +64,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥143) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥143) {
     TextQuote @[2‥96) {
@@ -73,7 +75,9 @@ Text @[0‥143) {
         BridiWithLeadingTerms @[5‥64) {
           leading_terms: [
             TaggedSumtiTerm @[5‥19) {
-              tense_modal: Cmavo @[5‥9) "va'o",
+              tense_modal: ModalTense @[5‥9) {
+                bai: Cmavo @[5‥9) "va'o",
+              },
               sumti: LaheSumti @[10‥19) {
                 lahe: Cmavo @[10‥14) "la'e",
                 Cmavo @[15‥19) "di'u",
@@ -89,7 +93,9 @@ Text @[0‥143) {
           ],
           bridi_tail: TaggedSelbri @[32‥64) {
             tense_modal: [
-              Cmavo @[32‥34) "ba",
+              PuTimeOffsetTense @[32‥34) {
+                pu: Cmavo @[32‥34) "ba",
+              },
             ],
             inner_selbri: ProBridiTanruUnit @[35‥64) {
               goha: Cmavo @[35‥39) "co'e",
@@ -102,7 +108,9 @@ Text @[0‥143) {
                       tail: DescriptionTail @[47‥52) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: OrdinalTanruUnit @[47‥52) {
-                          number: Cmavo @[47‥49) "re",
+                          number: NumberWords @[47‥49) {
+                            first_number: Cmavo @[47‥49) "re",
+                          },
                           moi: Cmavo @[49‥52) "meĭ",
                         },
                       },
@@ -152,7 +160,9 @@ Text @[0‥143) {
               tail: DescriptionTail @[102‥107) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: OrdinalTanruUnit @[102‥107) {
-                  number: Cmavo @[102‥104) "re",
+                  number: NumberWords @[102‥104) {
+                    first_number: Cmavo @[102‥104) "re",
+                  },
                   moi: Cmavo @[104‥107) "meĭ",
                 },
               },
@@ -168,14 +178,18 @@ Text @[0‥143) {
                 tail: DescriptionTail @[123‥131) {
                   leading_tail_elements: LeadingDescriptionTailElements {},
                   tail: QuantifierRelationDescriptionTail @[123‥131) {
-                    quantifier: Cmavo @[123‥125) "re",
+                    quantifier: NumberWords @[123‥125) {
+                      first_number: Cmavo @[123‥125) "re",
+                    },
                     selbri: Gismu @[126‥131) "mlána",
                   },
                 },
               },
               TaggedSumtiTerm @[132‥143) {
                 tense_modal: [
-                  Cmavo @[132‥134) "ca",
+                  PuTimeOffsetTense @[132‥134) {
+                    pu: Cmavo @[132‥134) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[135‥143) {
                   description: Cmavo @[135‥137) "le",

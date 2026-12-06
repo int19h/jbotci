@@ -50,7 +50,9 @@ ParagraphStatementSequence @[0‥58) {
     bridi_tail: AfterthoughtBridiTail @[3‥28) {
       TaggedSelbri @[3‥14) {
         tense_modal: [
-          Cmavo @[3‥5) "pu",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "pu",
+          },
         ],
         inner_selbri: NegatedSelbri @[6‥14) {
           na: Cmavo @[6‥8) "na",
@@ -77,7 +79,9 @@ ParagraphStatementSequence @[0‥58) {
         bridi_tail: SelbriSimpleBridiTail @[39‥58) {
           selbri: TaggedSelbri @[39‥47) {
             tense_modal: [
-              Cmavo @[39‥41) "pu",
+              PuTimeOffsetTense @[39‥41) {
+                pu: Cmavo @[39‥41) "pu",
+              },
             ],
             inner_selbri: Gismu @[42‥47) "pácna",
           },
@@ -87,7 +91,9 @@ ParagraphStatementSequence @[0‥58) {
               tail: DescriptionTail @[51‥58) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: OrdinalTanruUnit @[51‥58) {
-                  number: Cmavo @[51‥55) "za'u",
+                  number: NumberWords @[51‥55) {
+                    first_number: Cmavo @[51‥55) "za'u",
+                  },
                   moi: Cmavo @[55‥58) "meĭ",
                 },
               },

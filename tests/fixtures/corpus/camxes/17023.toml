@@ -37,15 +37,19 @@ Text @[0‥25) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "jaden",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "jaden",
+        ],
+      },
     },
   ],
   leading_i_statements: [
-    WithIndicator @[12‥16) {
-      Cmavo @[12‥13) "i",
-      indicator: Cmavo @[14‥16) "xu",
+    LeadingIStatement @[12‥16) {
+      i: WithIndicator @[12‥16) {
+        Cmavo @[12‥13) "i",
+        indicator: Cmavo @[14‥16) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥25) {

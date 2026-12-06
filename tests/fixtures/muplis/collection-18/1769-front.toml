@@ -45,9 +45,11 @@ brackets = "([.i .a'o] [{(le [bálvi nícte]) do} {zábna (se [lífri {doĭ (la 
 tree = """
 Text @[1‥52) {
   leading_i_statements: [
-    WithIndicator @[1‥6) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥6) "a'o",
+    LeadingIStatement @[1‥6) {
+      i: WithIndicator @[1‥6) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥6) "a'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥52) {

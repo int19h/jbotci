@@ -195,7 +195,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥700) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥700) {
     BridiWithLeadingTerms @[2‥120) {
@@ -363,7 +365,9 @@ Text @[0‥700) {
                                           additional_selbri: [
                                             Gismu @[203‥208) "glúta",
                                             OrdinalTanruUnit @[209‥214) {
-                                              number: Cmavo @[209‥211) "re",
+                                              number: NumberWords @[209‥211) {
+                                                first_number: Cmavo @[209‥211) "re",
+                                              },
                                               moi: Cmavo @[211‥214) "meĭ",
                                             },
                                           ],
@@ -397,7 +401,9 @@ Text @[0‥700) {
                               tail: DescriptionTail @[242‥250) {
                                 leading_tail_elements: LeadingDescriptionTailElements {},
                                 tail: QuantifierRelationDescriptionTail @[242‥250) {
-                                  quantifier: Cmavo @[242‥244) "re",
+                                  quantifier: NumberWords @[242‥244) {
+                                    first_number: Cmavo @[242‥244) "re",
+                                  },
                                   selbri: Gismu @[245‥250) "xánce",
                                 },
                               },
@@ -457,7 +463,9 @@ Text @[0‥700) {
                       bridi_tail: SelbriSimpleBridiTail @[320‥369) {
                         selbri: TaggedSelbri @[320‥334) {
                           tense_modal: [
-                            Cmavo @[320‥322) "ba",
+                            PuTimeOffsetTense @[320‥322) {
+                              pu: Cmavo @[320‥322) "ba",
+                            },
                           ],
                           inner_selbri: TanruSelbri @[323‥334) {
                             first_selbri: Gismu @[323‥328) "cílce",
@@ -468,7 +476,9 @@ Text @[0‥700) {
                         },
                         terms: [
                           TaggedSumtiTerm @[335‥369) {
-                            tense_modal: Cmavo @[335‥339) "va'o",
+                            tense_modal: ModalTense @[335‥339) {
+                              bai: Cmavo @[335‥339) "va'o",
+                            },
                             sumti: DescriptorWithGadriSumti @[340‥369) {
                               description: Cmavo @[340‥342) "le",
                               tail: DescriptionTail @[343‥369) {
@@ -529,7 +539,9 @@ Text @[0‥700) {
             ],
             bridi_tail: SelbriSimpleBridiTail @[385‥462) {
               selbri: TaggedSelbri @[385‥394) {
-                tense_modal: Cmavo @[385‥388) "taĭ",
+                tense_modal: ModalTense @[385‥388) {
+                  bai: Cmavo @[385‥388) "taĭ",
+                },
                 inner_selbri: Gismu @[389‥394) "cínmo",
               },
               terms: [
@@ -545,7 +557,9 @@ Text @[0‥700) {
                   },
                 },
                 TaggedSumtiTerm @[414‥462) {
-                  tense_modal: Cmavo @[414‥418) "ja'e",
+                  tense_modal: ModalTense @[414‥418) {
+                    bai: Cmavo @[414‥418) "ja'e",
+                  },
                   sumti: DescriptorWithGadriSumti @[419‥462) {
                     description: Cmavo @[419‥421) "le",
                     tail: DescriptionTail @[422‥462) {
@@ -605,7 +619,9 @@ Text @[0‥700) {
               },
               TaggedSumtiTerm @[477‥503) {
                 tense_modal: [
-                  Cmavo @[477‥479) "ca",
+                  PuTimeOffsetTense @[477‥479) {
+                    pu: Cmavo @[477‥479) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[480‥503) {
                   description: Cmavo @[480‥482) "le",
@@ -635,7 +651,9 @@ Text @[0‥700) {
             bridi_tail: SelbriSimpleBridiTail @[507‥575) {
               selbri: TaggedSelbri @[507‥517) {
                 tense_modal: [
-                  Cmavo @[507‥511) "co'a",
+                  ZahoIntervalPropertyTense @[507‥511) {
+                    zaho: Cmavo @[507‥511) "co'a",
+                  },
                 ],
                 inner_selbri: Gismu @[512‥517) "cúsku",
               },
@@ -757,7 +775,9 @@ Text @[0‥700) {
                 TaggedSumtiTerm @[665‥682) {
                   tense_modal: MohiSpaceOffsetTense @[665‥673) {
                     mohi: Cmavo @[665‥669) "mo'i",
-                    offset: Cmavo @[669‥673) "ne'i",
+                    offset: FahaSpaceOffsetTense @[669‥673) {
+                      faha: Cmavo @[669‥673) "ne'i",
+                    },
                   },
                   sumti: DescriptorWithGadriSumti @[674‥682) {
                     description: Cmavo @[674‥676) "le",

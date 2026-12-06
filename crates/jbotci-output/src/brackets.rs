@@ -72,7 +72,11 @@ pub fn pretty_valsi_brackets_with_limit(
             data!(ValsiUnit::PlainWord(word)) => word_leaf(word, context),
             data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
             data!(ValsiUnit::Hesitation { phonemes, .. }) => sexpr::leaf_with_range(
-                format!("[hesitation {}]", phonemes.render(context.options.phonemes)),
+                format!(
+                    "[{} {}]",
+                    unit.category().name(),
+                    phonemes.render(context.options.phonemes)
+                ),
                 None,
             ),
         })

@@ -51,7 +51,9 @@ tree = """
 TermsFragment @[1‥93) {
   TaggedSumtiTerm @[1‥26) {
     tense_modal: [
-      Cmavo @[1‥5) "co'a",
+      ZahoIntervalPropertyTense @[1‥5) {
+        zaho: Cmavo @[1‥5) "co'a",
+      },
     ],
     sumti: DescriptorWithGadriSumti @[6‥26) {
       description: Cmavo @[6‥8) "le",
@@ -75,7 +77,9 @@ TermsFragment @[1‥93) {
   },
   TaggedSumtiTerm @[27‥93) {
     tense_modal: [
-      Cmavo @[27‥31) "co'u",
+      ZahoIntervalPropertyTense @[27‥31) {
+        zaho: Cmavo @[27‥31) "co'u",
+      },
     ],
     sumti: DescriptorWithGadriSumti @[32‥93) {
       description: Cmavo @[32‥34) "le",
@@ -90,13 +94,17 @@ TermsFragment @[1‥93) {
             noi: Cmavo @[44‥47) "noĭ",
             subbridi: SelbriSimpleBridiTail @[48‥93) {
               selbri: TaggedSelbri @[48‥58) {
-                tense_modal: Cmavo @[48‥52) "ze'a",
+                tense_modal: ZehaTimeIntervalTense @[48‥52) {
+                  zeha: Cmavo @[48‥52) "ze'a",
+                },
                 inner_selbri: Gismu @[53‥58) "rénvi",
               },
               terms: [
                 TaggedSumtiTerm @[59‥93) {
                   tense_modal: [
-                    Cmavo @[59‥61) "ba",
+                    PuTimeOffsetTense @[59‥61) {
+                      pu: Cmavo @[59‥61) "ba",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[62‥93) {
                     description: Cmavo @[62‥64) "le",
@@ -121,7 +129,9 @@ TermsFragment @[1‥93) {
                           ],
                           bridi_tail: TaggedSelbri @[83‥93) {
                             tense_modal: [
-                              Cmavo @[83‥87) "ba'o",
+                              ZahoIntervalPropertyTense @[83‥87) {
+                                zaho: Cmavo @[83‥87) "ba'o",
+                              },
                             ],
                             inner_selbri: Gismu @[88‥93) "cánci",
                           },

@@ -85,10 +85,10 @@ use search::{build_search_chunks, example_plain_text};
 mod render;
 use render::render_status_note_html;
 pub use render::{
-    DISCORD_MARKDOWN_ESCAPED, discord_code_block, discord_code_block_in_scope, discord_inline_code,
-    discord_inline_code_in_scope, escape_discord_markdown, escape_discord_markdown_in_scope,
-    escape_discord_markdown_line, escape_discord_markdown_line_in_scope, status_note_markdown,
-    status_note_markdown_in_scope,
+    DISCORD_MARKDOWN_ESCAPED, cll_language_span_classes, discord_code_block,
+    discord_code_block_in_scope, discord_inline_code, discord_inline_code_in_scope,
+    escape_discord_markdown, escape_discord_markdown_in_scope, escape_discord_markdown_line,
+    escape_discord_markdown_line_in_scope, status_note_markdown, status_note_markdown_in_scope,
 };
 #[cfg(test)]
 use render::{render_block_html, render_block_markdown};
@@ -888,6 +888,12 @@ struct InlinePlainTextVisitor {
 
 #[contract_trait]
 impl CllBlockVisitor for InlinePlainTextVisitor {
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_inline_run(&mut self, inlines: &[CllInline]) {
+        visitor::visit_inline_run_without_phrase_spans(inlines, |inline| self.visit_inline(inline));
+    }
+
     #[requires(true)]
     #[ensures(true)]
     fn visit_inline(&mut self, inline: &CllInline) {

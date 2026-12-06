@@ -78,7 +78,9 @@ ParagraphStatementSequence @[0‥56) {
       terms: [
         TaggedSumtiTerm @[32‥44) {
           tense_modal: [
-            Cmavo @[32‥34) "ca",
+            PuTimeOffsetTense @[32‥34) {
+              pu: Cmavo @[32‥34) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[35‥44) {
             description: Cmavo @[35‥37) "le",
@@ -96,9 +98,13 @@ ParagraphStatementSequence @[0‥56) {
       i: Cmavo @[46‥47) "i",
       free_modifiers: [
         VocativeFreeModifier @[48‥56) {
-          vocative_markers: Cmavo @[48‥51) "coĭ",
+          vocative_markers: CoiVocativeMarkerWords @[48‥51) {
+            first_coi: Cmavo @[48‥51) "coĭ",
+          },
           sumti: QuantifiedSumti @[52‥56) {
-            quantifier: Cmavo @[52‥54) "ro",
+            quantifier: NumberWords @[52‥54) {
+              first_number: Cmavo @[52‥54) "ro",
+            },
             inner_sumti: Cmavo @[54‥56) "do",
           },
         },

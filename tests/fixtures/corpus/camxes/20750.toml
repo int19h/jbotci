@@ -34,7 +34,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ma'i","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 TaggedSumtiTerm @[0‥28) {
-  tense_modal: Cmavo @[0‥4) "ma'i",
+  tense_modal: ModalTense @[0‥4) {
+    bai: Cmavo @[0‥4) "ma'i",
+  },
   sumti: DescriptorWithGadriSumti @[5‥28) {
     description: Cmavo @[5‥7) "lo",
     tail: DescriptionTail @[8‥28) {

@@ -40,13 +40,17 @@ BridiWithLeadingTerms @[0‥26) {
   bridi_tail: SelbriSimpleBridiTail @[3‥26) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "ca",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "ca",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "távla",
     },
     terms: [
       TaggedSumtiTerm @[12‥26) {
-        tense_modal: Cmavo @[12‥16) "do'e",
+        tense_modal: ModalTense @[12‥16) {
+          bai: Cmavo @[12‥16) "do'e",
+        },
         sumti: NameSumti @[17‥26) {
           la: Cmavo @[17‥19) "la",
           names: [

@@ -52,7 +52,9 @@ ParagraphStatementSequence @[0‥76) {
     bridi_tail: SelbriSimpleBridiTail @[3‥61) {
       selbri: TaggedSelbri @[3‥11) {
         tense_modal: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         inner_selbri: Gismu @[6‥11) "sánli",
       },
@@ -78,7 +80,9 @@ ParagraphStatementSequence @[0‥76) {
         },
         TaggedSumtiTerm @[33‥61) {
           tense_modal: [
-            Cmavo @[33‥37) "ca'u",
+            FahaSpaceOffsetTense @[33‥37) {
+              faha: Cmavo @[33‥37) "ca'u",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[38‥61) {
             description: Cmavo @[38‥40) "lo",

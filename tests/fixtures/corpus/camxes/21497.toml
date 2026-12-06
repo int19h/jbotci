@@ -31,7 +31,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"re","span":[0,2]}}},{"PlainWord":{"C
 [expectations.output.gentufa]
 tree = """
 DescriptorWithoutGadriSumti @[0‥9) {
-  quantifier: Cmavo @[0‥2) "re",
+  quantifier: NumberWords @[0‥2) {
+    first_number: Cmavo @[0‥2) "re",
+  },
   TaggedSelbri @[2‥9) {
     tense_modal: Cmavo @[2‥4) "fe",
     inner_selbri: Gismu @[4‥9) "rénce",

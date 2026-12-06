@@ -80,7 +80,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥217) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥217) {
     lu: Cmavo @[3‥5) "lu",
@@ -146,7 +148,9 @@ Text @[1‥217) {
                 selbri: TaggedSelbri @[63‥76) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[63‥70) {
-                      number: Cmavo @[63‥67) "so'i",
+                      number: NumberWords @[63‥67) {
+                        first_number: Cmavo @[63‥67) "so'i",
+                      },
                       roi: Cmavo @[67‥70) "roĭ",
                     },
                   ],
@@ -165,7 +169,9 @@ Text @[1‥217) {
                   },
                   TaggedSumtiTerm @[90‥107) {
                     tense_modal: [
-                      Cmavo @[90‥92) "ca",
+                      PuTimeOffsetTense @[90‥92) {
+                        pu: Cmavo @[90‥92) "ca",
+                      },
                     ],
                     sumti: DescriptorWithGadriSumti @[93‥107) {
                       description: Cmavo @[93‥95) "le",
@@ -173,7 +179,9 @@ Text @[1‥217) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: TaggedSelbri @[96‥107) {
                           tense_modal: [
-                            Cmavo @[96‥100) "mo'u",
+                            ZahoIntervalPropertyTense @[96‥100) {
+                              zaho: Cmavo @[96‥100) "mo'u",
+                            },
                           ],
                           inner_selbri: Lujvo @[101‥107) "núnpaĭ",
                         },
@@ -241,11 +249,15 @@ Text @[1‥217) {
                 selbri: TaggedSelbri @[178‥192) {
                   tense_modal: TimeTenseWithOffset @[178‥186) {
                     offsets: [
-                      Cmavo @[178‥180) "pu",
+                      PuTimeOffsetTense @[178‥180) {
+                        pu: Cmavo @[178‥180) "pu",
+                      },
                     ],
                     properties: [
                       NumberedIntervalPropertyTense @[181‥186) {
-                        number: Cmavo @[181‥183) "no",
+                        number: NumberWords @[181‥183) {
+                          first_number: Cmavo @[181‥183) "no",
+                        },
                         roi: Cmavo @[183‥186) "roĭ",
                       },
                     ],

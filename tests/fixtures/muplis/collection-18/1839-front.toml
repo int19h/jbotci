@@ -47,27 +47,37 @@ brackets = "(.i [{(ba ku) (ca [pa djédi]) (su'o da) mi} {ge (se bádri) (gi gl�
 tree = """
 Text @[0‥51) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   BridiWithLeadingTerms @[2‥51) {
     leading_terms: [
       TaggedSumtiTerm @[2‥7) {
         tense_modal: [
-          Cmavo @[2‥4) "ba",
+          PuTimeOffsetTense @[2‥4) {
+            pu: Cmavo @[2‥4) "ba",
+          },
         ],
         sumti: Cmavo @[5‥7) "ku",
       },
       TaggedSumtiTerm @[8‥19) {
         tense_modal: [
-          Cmavo @[8‥10) "ca",
+          PuTimeOffsetTense @[8‥10) {
+            pu: Cmavo @[8‥10) "ca",
+          },
         ],
         sumti: DescriptorWithoutGadriSumti @[11‥19) {
-          quantifier: Cmavo @[11‥13) "pa",
+          quantifier: NumberWords @[11‥13) {
+            first_number: Cmavo @[11‥13) "pa",
+          },
           Gismu @[14‥19) "djédi",
         },
       },
       QuantifiedSumti @[20‥27) {
-        quantifier: Cmavo @[20‥24) "su'o",
+        quantifier: NumberWords @[20‥24) {
+          first_number: Cmavo @[20‥24) "su'o",
+        },
         inner_sumti: Cmavo @[25‥27) "da",
       },
       Cmavo @[28‥30) "mi",

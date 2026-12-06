@@ -40,12 +40,14 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"oĭ","span":[1,3]}}},{"PlainWord":{"
 tree = """
 Text @[1‥43) {
   leading_indicators: [
-    WithIndicator @[1‥9) {
-      WithIndicator @[1‥6) {
-        Cmavo @[1‥3) "oĭ",
-        indicator: Cmavo @[3‥6) "saĭ",
+    LeadingIndicator @[1‥9) {
+      indicator: WithIndicator @[1‥9) {
+        WithIndicator @[1‥6) {
+          Cmavo @[1‥3) "oĭ",
+          indicator: Cmavo @[3‥6) "saĭ",
+        },
+        indicator: Cmavo @[7‥9) "xu",
       },
-      indicator: Cmavo @[7‥9) "xu",
     },
   ],
   BridiWithLeadingTerms @[10‥43) {
@@ -57,7 +59,9 @@ Text @[1‥43) {
       terms: [
         SimpleSumti @[19‥43) {
           base_sumti: QuantifiedSumti @[19‥24) {
-            quantifier: Cmavo @[19‥21) "ro",
+            quantifier: NumberWords @[19‥21) {
+              first_number: Cmavo @[19‥21) "ro",
+            },
             inner_sumti: Cmavo @[22‥24) "da",
           },
           relative_clauses: RestrictiveBridiRelativeClause @[25‥43) {

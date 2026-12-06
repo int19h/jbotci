@@ -48,9 +48,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ŭe","span":[0,2]}}},{"PlainWord":
 tree = """
 Text @[0‥74) {
   leading_indicators: [
-    WithIndicator @[0‥5) {
-      Cmavo @[0‥2) "ŭe",
-      indicator: Cmavo @[2‥5) "caĭ",
+    LeadingIndicator @[0‥5) {
+      indicator: WithIndicator @[0‥5) {
+        Cmavo @[0‥2) "ŭe",
+        indicator: Cmavo @[2‥5) "caĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥74) {
@@ -77,7 +79,9 @@ Text @[0‥74) {
               subbridi: BridiWithLeadingTerms @[27‥74) {
                 leading_terms: [
                   DescriptorWithOuterQuantifierSumti @[27‥43) {
-                    outer_quantifier: Cmavo @[27‥29) "pa",
+                    outer_quantifier: NumberWords @[27‥29) {
+                      first_number: Cmavo @[27‥29) "pa",
+                    },
                     description: Cmavo @[30‥32) "le",
                     tail: DescriptionTail @[33‥43) {
                       leading_tail_elements: LeadingDescriptionTailElements {},

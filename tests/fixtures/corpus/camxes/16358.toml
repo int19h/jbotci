@@ -35,15 +35,21 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ci","span":[0,2]}}},{"PlainWord":{
 tree = """
 TermsFragment @[0‥22) {
   NumberedIntervalPropertyTense @[0‥7) {
-    number: Cmavo @[0‥2) "ci",
+    number: NumberWords @[0‥2) {
+      first_number: Cmavo @[0‥2) "ci",
+    },
     roi: Cmavo @[3‥7) "re'u",
   },
   TaggedSumtiTerm @[8‥22) {
     tense_modal: [
-      Cmavo @[8‥10) "ca",
+      PuTimeOffsetTense @[8‥10) {
+        pu: Cmavo @[8‥10) "ca",
+      },
     ],
     sumti: DescriptorWithOuterQuantifierSumti @[11‥22) {
-      outer_quantifier: Cmavo @[11‥13) "pa",
+      outer_quantifier: NumberWords @[11‥13) {
+        first_number: Cmavo @[11‥13) "pa",
+      },
       description: Cmavo @[14‥16) "lo",
       tail: DescriptionTail @[17‥22) {
         leading_tail_elements: LeadingDescriptionTailElements {},

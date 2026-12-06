@@ -45,12 +45,16 @@ brackets = "(.e'o [{(va'o [lo {nu (do [gánse {lo (se sréra)}]) keĭ}]) do} cí
 tree = """
 Text @[1‥49) {
   leading_indicators: [
-    Cmavo @[1‥4) "e'o",
+    LeadingIndicator @[1‥4) {
+      indicator: Cmavo @[1‥4) "e'o",
+    },
   ],
   BridiWithLeadingTerms @[5‥49) {
     leading_terms: [
       TaggedSumtiTerm @[5‥40) {
-        tense_modal: Cmavo @[5‥9) "va'o",
+        tense_modal: ModalTense @[5‥9) {
+          bai: Cmavo @[5‥9) "va'o",
+        },
         sumti: DescriptorWithGadriSumti @[10‥40) {
           description: Cmavo @[10‥12) "lo",
           tail: DescriptionTail @[13‥40) {

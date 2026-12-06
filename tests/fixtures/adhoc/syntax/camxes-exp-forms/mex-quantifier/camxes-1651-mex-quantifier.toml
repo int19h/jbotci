@@ -24,7 +24,9 @@ InfixMekso @[0‥26) {
     mohe: Cmavo @[0‥4) "mo'e",
     sumti: DescriptorWithoutGadriSumti @[5‥18) {
       quantifier: PaRunQuantifier @[5‥10) {
-        number: Cmavo @[5‥7) "vo",
+        number: NumberWords @[5‥7) {
+          first_number: Cmavo @[5‥7) "vo",
+        },
         boi: Cmavo @[7‥10) "boĭ",
       },
       OrdinalTanruUnit @[11‥18) {
@@ -41,7 +43,9 @@ InfixMekso @[0‥26) {
   continuations: [
     InfixMeksoContinuation @[19‥26) {
       operator: Cmavo @[19‥23) "su'i",
-      right_expression: Cmavo @[24‥26) "ze",
+      right_expression: NumberWords @[24‥26) {
+        first_number: Cmavo @[24‥26) "ze",
+      },
     },
   ],
 }"""

@@ -41,9 +41,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"ju'o","span":[0,4]}}},{"PlainWord"
 tree = """
 Text @[0‥53) {
   leading_indicators: [
-    WithIndicator @[0‥8) {
-      Cmavo @[0‥4) "ju'o",
-      indicator: Cmavo @[4‥8) "ru'e",
+    LeadingIndicator @[0‥8) {
+      indicator: WithIndicator @[0‥8) {
+        Cmavo @[0‥4) "ju'o",
+        indicator: Cmavo @[4‥8) "ru'e",
+      },
     },
   ],
   BridiWithLeadingTerms @[9‥53) {
@@ -62,15 +64,21 @@ Text @[0‥53) {
               linkargs: Linkargs @[27‥53) {
                 be: Cmavo @[27‥29) "be",
                 first_link: TenseTaggedLinkedSumti @[30‥53) {
-                  tense_modal: Cmavo @[30‥34) "le'a",
+                  tense_modal: ModalTense @[30‥34) {
+                    bai: Cmavo @[30‥34) "le'a",
+                  },
                   sumti: DescriptorWithGadriSumti @[35‥53) {
                     description: Cmavo @[35‥37) "lo",
                     tail: DescriptionTail @[38‥53) {
                       leading_tail_elements: LeadingDescriptionTailElements {},
                       tail: TaggedSelbri @[38‥53) {
                         tense_modal: [
-                          Cmavo @[38‥42) "ba'o",
-                          Cmavo @[43‥47) "ba'o",
+                          ZahoIntervalPropertyTense @[38‥42) {
+                            zaho: Cmavo @[38‥42) "ba'o",
+                          },
+                          ZahoIntervalPropertyTense @[43‥47) {
+                            zaho: Cmavo @[43‥47) "ba'o",
+                          },
                         ],
                         inner_selbri: Gismu @[48‥53) "tádni",
                       },

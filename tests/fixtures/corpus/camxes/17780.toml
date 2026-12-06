@@ -19,17 +19,21 @@ raw = '{"frames":[{"index":0,"node":{"offset":20,"length":5},"kind":"tanru-unit"
 tree = """
 Text @[0‥66) {
   leading_indicators: [
-    Cmavo @[0‥4) "zo'o",
+    LeadingIndicator @[0‥4) {
+      indicator: Cmavo @[0‥4) "zo'o",
+    },
   ],
   leading_free_modifiers: [
     VocativeFreeModifier @[5‥16) {
       vocative_markers: Cmavo @[5‥8) "doĭ",
-      sumti: [
-        WithIndicator @[9‥16) {
-          Cmevla @[9‥13) "pĭer",
-          indicator: Cmavo @[14‥16) "xu",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[9‥16) {
+        names: [
+          WithIndicator @[9‥16) {
+            Cmevla @[9‥13) "pĭer",
+            indicator: Cmavo @[14‥16) "xu",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥66) {

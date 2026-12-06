@@ -101,9 +101,11 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥274) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "ŭo",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "ŭo",
+      },
     },
   ],
   ParagraphStatementSequence @[6‥274) {
@@ -131,7 +133,9 @@ Text @[1‥274) {
                       tail: DescriptionTail @[37‥42) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: OrdinalTanruUnit @[37‥42) {
-                          number: Cmavo @[37‥39) "ro",
+                          number: NumberWords @[37‥39) {
+                            first_number: Cmavo @[37‥39) "ro",
+                          },
                           moi: Cmavo @[39‥42) "meĭ",
                         },
                       },
@@ -161,7 +165,9 @@ Text @[1‥274) {
                       VocativeFreeModifier @[64‥72) {
                         vocative_markers: Cmavo @[64‥67) "doĭ",
                         sumti: QuantifiedSumti @[68‥72) {
-                          quantifier: Cmavo @[68‥70) "ro",
+                          quantifier: NumberWords @[68‥70) {
+                            first_number: Cmavo @[68‥70) "ro",
+                          },
                           inner_sumti: Cmavo @[70‥72) "do",
                         },
                       },
@@ -219,7 +225,9 @@ Text @[1‥274) {
               tail: DescriptionTail @[124‥129) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: OrdinalTanruUnit @[124‥129) {
-                  number: Cmavo @[124‥126) "ro",
+                  number: NumberWords @[124‥126) {
+                    first_number: Cmavo @[124‥126) "ro",
+                  },
                   moi: Cmavo @[126‥129) "meĭ",
                 },
               },
@@ -281,7 +289,9 @@ Text @[1‥274) {
           bridi_tail: SelbriSimpleBridiTail @[189‥274) {
             selbri: TaggedSelbri @[189‥205) {
               tense_modal: [
-                Cmavo @[189‥193) "ca'o",
+                ZahoIntervalPropertyTense @[189‥193) {
+                  zaho: Cmavo @[189‥193) "ca'o",
+                },
               ],
               inner_selbri: TanruSelbri @[194‥205) {
                 first_selbri: Gismu @[194‥199) "xánka",
@@ -293,7 +303,9 @@ Text @[1‥274) {
             terms: [
               Cmavo @[206‥208) "sy",
               TaggedSumtiTerm @[209‥274) {
-                tense_modal: Cmavo @[209‥213) "ki'u",
+                tense_modal: ModalTense @[209‥213) {
+                  bai: Cmavo @[209‥213) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[214‥274) {
                   description: Cmavo @[214‥216) "le",
                   tail: DescriptionTail @[217‥274) {
@@ -319,13 +331,17 @@ Text @[1‥274) {
                                   subbridi: SelbriSimpleBridiTail @[238‥274) {
                                     selbri: TaggedSelbri @[238‥248) {
                                       tense_modal: [
-                                        Cmavo @[238‥242) "co'a",
+                                        ZahoIntervalPropertyTense @[238‥242) {
+                                          zaho: Cmavo @[238‥242) "co'a",
+                                        },
                                       ],
                                       inner_selbri: Gismu @[243‥248) "bílma",
                                     },
                                     terms: [
                                       TaggedSumtiTerm @[249‥274) {
-                                        tense_modal: Cmavo @[249‥252) "baĭ",
+                                        tense_modal: ModalTense @[249‥252) {
+                                          bai: Cmavo @[249‥252) "baĭ",
+                                        },
                                         sumti: DescriptorWithGadriSumti @[253‥274) {
                                           description: Cmavo @[253‥255) "le",
                                           tail: DescriptionTail @[256‥274) {

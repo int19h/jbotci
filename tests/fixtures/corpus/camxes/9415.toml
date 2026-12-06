@@ -50,12 +50,14 @@ ParentheticalText @[0‥55) {
     bridi_tail: SelbriSimpleBridiTail @[6‥51) {
       selbri: TaggedSelbri @[6‥23) {
         tense_modal: [
-          WithIndicator @[6‥17) {
-            WithIndicator @[6‥13) {
-              Cmavo @[6‥8) "pu",
-              indicator: Cmavo @[9‥13) "ju'o",
+          PuTimeOffsetTense @[6‥17) {
+            pu: WithIndicator @[6‥17) {
+              WithIndicator @[6‥13) {
+                Cmavo @[6‥8) "pu",
+                indicator: Cmavo @[9‥13) "ju'o",
+              },
+              indicator: Cmavo @[13‥17) "cu'i",
             },
-            indicator: Cmavo @[13‥17) "cu'i",
           },
         ],
         inner_selbri: Gismu @[18‥23) "jínvi",
@@ -76,7 +78,9 @@ ParentheticalText @[0‥55) {
                       bai: Cmavo @[38‥42) "pi'o",
                     },
                     sumti: DescriptorWithoutGadriSumti @[43‥51) {
-                      quantifier: Cmavo @[43‥45) "no",
+                      quantifier: NumberWords @[43‥45) {
+                        first_number: Cmavo @[43‥45) "no",
+                      },
                       Gismu @[46‥51) "bángu",
                     },
                   },

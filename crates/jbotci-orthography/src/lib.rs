@@ -301,6 +301,9 @@ mod tests {
     #[allow(unused_imports)]
     use bityzba::ensures;
     use bityzba::requires;
+    use jbotci_morphology::{
+        MorphologyOptions, lex_single_word_shape, normalize_lojban_input_text,
+    };
 
     use super::*;
 
@@ -312,6 +315,46 @@ mod tests {
             render_latin_word_surface_for_script(LojbanScript::Cyrillic, WordKind::Gismu, "kláma"),
             "кла\u{0301}ма"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cyrillic_commas_round_trip_the_same_word() {
+        let options = MorphologyOptions::default();
+        for (plain, spellings) in [
+            ("co'i", ["co'i", "co,'i", "co',i"]),
+            ("y'y", ["y'y", "y,'y", "y',y"]),
+            ("a'a'a'a", ["a'a'a'a", "a'a,'a'a", "a'a',a'a"]),
+            (".ma'an.", [".ma'an.", ".ma,'an.", ".ma',an."]),
+            (".ma'a'an.", [".ma'a'an.", ".ma'a,'an.", ".ma'a',an."]),
+        ] {
+            let expected = lex_single_word_shape(plain, &options)
+                .unwrap()
+                .expect(plain);
+            let expected_phonemes = expected.canonical_phonemes();
+            for latin in spellings {
+                let cyrillic = render_latin_word_surface_for_script(
+                    LojbanScript::Cyrillic,
+                    expected.kind(),
+                    latin,
+                );
+                assert_eq!(
+                    normalize_lojban_input_text(&cyrillic).as_deref(),
+                    Some(plain),
+                    "{latin:?} -> {cyrillic:?}"
+                );
+                let read = lex_single_word_shape(&cyrillic, &options)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{latin:?} renders as {cyrillic:?}"));
+                assert_eq!(read.kind(), expected.kind(), "{latin:?} -> {cyrillic:?}");
+                assert_eq!(
+                    read.canonical_phonemes(),
+                    expected_phonemes,
+                    "{latin:?} -> {cyrillic:?}"
+                );
+            }
+        }
     }
 
     #[test]

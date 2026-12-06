@@ -85,7 +85,9 @@ Text @[0‥108) {
           prenex_terms: [
             QuantifiedSumti @[18‥29) {
               quantifier: PaRunQuantifier @[18‥26) {
-                number: Cmavo @[18‥22) "so'i",
+                number: NumberWords @[18‥22) {
+                  first_number: Cmavo @[18‥22) "so'i",
+                },
                 boi: Cmavo @[23‥26) "boĭ",
               },
               inner_sumti: Cmavo @[27‥29) "da",
@@ -132,7 +134,9 @@ Text @[0‥108) {
           prenex_terms: [
             TaggedSumtiTerm @[80‥85) {
               tense_modal: [
-                Cmavo @[80‥82) "pu",
+                PuTimeOffsetTense @[80‥82) {
+                  pu: Cmavo @[80‥82) "pu",
+                },
               ],
               sumti: Cmavo @[83‥85) "ku",
             },

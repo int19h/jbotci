@@ -40,9 +40,11 @@ Text @[0‥37) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "robin",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "robin",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[10‥37) {
@@ -58,7 +60,9 @@ Text @[0‥37) {
     bridi_tail: SelbriSimpleBridiTail @[23‥37) {
       selbri: TaggedSelbri @[23‥31) {
         tense_modal: [
-          Cmavo @[23‥25) "pu",
+          PuTimeOffsetTense @[23‥25) {
+            pu: Cmavo @[23‥25) "pu",
+          },
         ],
         inner_selbri: Gismu @[26‥31) "jmáji",
       },

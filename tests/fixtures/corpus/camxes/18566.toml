@@ -47,13 +47,15 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥78) {
   leading_i_statements: [
-    WithIndicator @[1‥13) {
-      WithIndicator @[1‥6) {
-        Cmavo @[1‥2) "i",
-        indicator: Cmavo @[2‥6) "ku'i",
+    LeadingIStatement @[1‥13) {
+      i: WithIndicator @[1‥13) {
+        WithIndicator @[1‥6) {
+          Cmavo @[1‥2) "i",
+          indicator: Cmavo @[2‥6) "ku'i",
+        },
+        indicator: Cmavo @[8‥10) "ŭi",
+        nai: Cmavo @[10‥13) "naĭ",
       },
-      indicator: Cmavo @[8‥10) "ŭi",
-      nai: Cmavo @[10‥13) "naĭ",
     },
   ],
   BridiWithLeadingTerms @[14‥78) {
@@ -81,7 +83,9 @@ Text @[1‥78) {
       },
       terms: [
         TaggedSumtiTerm @[44‥78) {
-          tense_modal: Cmavo @[44‥48) "ri'a",
+          tense_modal: ModalTense @[44‥48) {
+            bai: Cmavo @[44‥48) "ri'a",
+          },
           sumti: DescriptorWithGadriSumti @[48‥78) {
             description: Cmavo @[48‥50) "le",
             tail: DescriptionTail @[50‥78) {
@@ -99,7 +103,9 @@ Text @[1‥78) {
                   terms: [
                     TaggedSumtiTerm @[69‥78) {
                       tense_modal: [
-                        Cmavo @[69‥73) "bu'u",
+                        FahaSpaceOffsetTense @[69‥73) {
+                          faha: Cmavo @[69‥73) "bu'u",
+                        },
                       ],
                       sumti: Cmavo @[74‥78) "vo'a",
                     },

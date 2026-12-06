@@ -81,7 +81,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[0,1]}}},{"PlainWord":{"
 tree = """
 Text @[0‥189) {
   leading_i_statements: [
-    Cmavo @[0‥1) "i",
+    LeadingIStatement @[0‥1) {
+      i: Cmavo @[0‥1) "i",
+    },
   ],
   ParagraphStatementSequence @[2‥189) {
     BridiWithLeadingTerms @[2‥78) {
@@ -209,7 +211,9 @@ Text @[0‥189) {
             bridi_tail: SelbriSimpleBridiTail @[122‥189) {
               selbri: TaggedSelbri @[122‥132) {
                 tense_modal: [
-                  Cmavo @[122‥126) "di'a",
+                  ZahoIntervalPropertyTense @[122‥126) {
+                    zaho: Cmavo @[122‥126) "di'a",
+                  },
                 ],
                 inner_selbri: Gismu @[127‥132) "cúsku",
               },
@@ -218,15 +222,19 @@ Text @[0‥189) {
                   lu: Cmavo @[133‥135) "lu",
                   text: Text @[136‥184) {
                     leading_i_statements: [
-                      WithIndicator @[136‥142) {
-                        Cmavo @[136‥137) "i",
-                        indicator: Cmavo @[138‥142) "ku'i",
+                      LeadingIStatement @[136‥142) {
+                        i: WithIndicator @[136‥142) {
+                          Cmavo @[136‥137) "i",
+                          indicator: Cmavo @[138‥142) "ku'i",
+                        },
                       },
                     ],
                     BridiWithLeadingTerms @[143‥184) {
                       leading_terms: [
                         TaggedSumtiTerm @[143‥150) {
-                          tense_modal: Cmavo @[143‥147) "ki'u",
+                          tense_modal: ModalTense @[143‥147) {
+                            bai: Cmavo @[143‥147) "ki'u",
+                          },
                           sumti: Cmavo @[148‥150) "ma",
                         },
                         Cmavo @[151‥153) "my",

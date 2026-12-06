@@ -62,7 +62,9 @@ SelbriSimpleBridiTail @[0‥74) {
                 SelbriSimpleBridiTail @[20‥45) {
                   selbri: TaggedSelbri @[20‥30) {
                     tense_modal: [
-                      Cmavo @[20‥24) "co'a",
+                      ZahoIntervalPropertyTense @[20‥24) {
+                        zaho: Cmavo @[20‥24) "co'a",
+                      },
                     ],
                     inner_selbri: Gismu @[25‥30) "cásnu",
                   },
@@ -91,7 +93,9 @@ SelbriSimpleBridiTail @[0‥74) {
                         leading_tail_elements: LeadingDescriptionTailElements {},
                         tail: TaggedSelbri @[63‥74) {
                           tense_modal: [
-                            Cmavo @[63‥65) "ca",
+                            PuTimeOffsetTense @[63‥65) {
+                              pu: Cmavo @[63‥65) "ca",
+                            },
                           ],
                           inner_selbri: TanruUnitAtom @[66‥74) {
                             conversions: [

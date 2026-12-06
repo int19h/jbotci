@@ -48,7 +48,9 @@ BridiWithLeadingTerms @[0‥30) {
     NumberSumti @[0‥21) {
       li: Cmavo @[0‥2) "li",
       InfixMekso @[3‥21) {
-        first_expression: Cmavo @[3‥5) "re",
+        first_expression: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "re",
+        },
         continuations: [
           InfixMeksoContinuation @[6‥21) {
             operator: MeksoOperator @[6‥18) {
@@ -60,7 +62,9 @@ BridiWithLeadingTerms @[0‥30) {
                 },
               ],
             },
-            right_expression: Cmavo @[19‥21) "re",
+            right_expression: NumberWords @[19‥21) {
+              first_number: Cmavo @[19‥21) "re",
+            },
           },
         ],
       },
@@ -71,7 +75,9 @@ BridiWithLeadingTerms @[0‥30) {
     terms: [
       NumberSumti @[25‥30) {
         li: Cmavo @[25‥27) "li",
-        Cmavo @[28‥30) "vo",
+        NumberWords @[28‥30) {
+          first_number: Cmavo @[28‥30) "vo",
+        },
       },
     ],
   },

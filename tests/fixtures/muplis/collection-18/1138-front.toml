@@ -38,18 +38,24 @@ brackets = "(.i [{su'o jmíve} {ca bártu}])"
 tree = """
 Text @[1‥22) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥22) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[3‥13) {
-        quantifier: Cmavo @[3‥7) "su'o",
+        quantifier: NumberWords @[3‥7) {
+          first_number: Cmavo @[3‥7) "su'o",
+        },
         Gismu @[8‥13) "jmíve",
       },
     ],
     bridi_tail: TaggedSelbri @[14‥22) {
       tense_modal: [
-        Cmavo @[14‥16) "ca",
+        PuTimeOffsetTense @[14‥16) {
+          pu: Cmavo @[14‥16) "ca",
+        },
       ],
       inner_selbri: Gismu @[17‥22) "bártu",
     },

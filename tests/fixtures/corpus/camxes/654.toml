@@ -101,7 +101,9 @@ DirectForethoughtBridiConnection @[0‥205) {
                   continuations: [
                     InfixMeksoContinuation @[28‥35) {
                       operator: Cmavo @[28‥32) "te'a",
-                      right_expression: Cmavo @[33‥35) "re",
+                      right_expression: NumberWords @[33‥35) {
+                        first_number: Cmavo @[33‥35) "re",
+                      },
                     },
                   ],
                 },
@@ -134,7 +136,9 @@ DirectForethoughtBridiConnection @[0‥205) {
       terms: [
         NumberSumti @[76‥81) {
           li: Cmavo @[76‥78) "li",
-          Cmavo @[79‥81) "no",
+          NumberWords @[79‥81) {
+            first_number: Cmavo @[79‥81) "no",
+          },
         },
       ],
     },
@@ -185,14 +189,18 @@ DirectForethoughtBridiConnection @[0‥205) {
                               tail: MeksoPrecedenceTail @[142‥153) {
                                 bihe: Cmavo @[142‥146) "bi'e",
                                 operator: Cmavo @[146‥150) "te'a",
-                                right_expression: Cmavo @[151‥153) "re",
+                                right_expression: NumberWords @[151‥153) {
+                                  first_number: Cmavo @[151‥153) "re",
+                                },
                               },
                             },
                             continuations: [
                               InfixMeksoContinuation @[154‥187) {
                                 operator: Cmavo @[154‥158) "vu'u",
                                 right_expression: MeksoPrecedence @[159‥187) {
-                                  left_expression: Cmavo @[159‥161) "vo",
+                                  left_expression: NumberWords @[159‥161) {
+                                    first_number: Cmavo @[159‥161) "vo",
+                                  },
                                   tail: MeksoPrecedenceTail @[162‥187) {
                                     bihe: Cmavo @[162‥166) "bi'e",
                                     operator: Cmavo @[166‥170) "pi'i",

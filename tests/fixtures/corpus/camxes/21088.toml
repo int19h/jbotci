@@ -61,9 +61,11 @@ Text @[1‥113) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         VocativeFreeModifier @[3‥15) {
-          vocative_markers: WithIndicator @[3‥12) {
-            Cmavo @[3‥7) "je'e",
-            indicator: Cmavo @[8‥12) "ku'i",
+          vocative_markers: CoiVocativeMarkerWords @[3‥12) {
+            first_coi: WithIndicator @[3‥12) {
+              Cmavo @[3‥7) "je'e",
+              indicator: Cmavo @[8‥12) "ku'i",
+            },
           },
           sumti: Cmavo @[13‥15) "mi",
         },
@@ -74,7 +76,9 @@ Text @[1‥113) {
     selbri: TaggedSelbri @[16‥29) {
       tense_modal: [
         NumberedIntervalPropertyTense @[16‥23) {
-          number: Cmavo @[16‥20) "so'e",
+          number: NumberWords @[16‥20) {
+            first_number: Cmavo @[16‥20) "so'e",
+          },
           roi: Cmavo @[20‥23) "roĭ",
         },
       ],
@@ -112,7 +116,9 @@ Text @[1‥113) {
                 },
                 TaggedSumtiTerm @[69‥90) {
                   tense_modal: [
-                    Cmavo @[69‥71) "ca",
+                    PuTimeOffsetTense @[69‥71) {
+                      pu: Cmavo @[69‥71) "ca",
+                    },
                   ],
                   sumti: DescriptorWithGadriSumti @[72‥90) {
                     description: Cmavo @[72‥74) "le",
@@ -134,7 +140,9 @@ Text @[1‥113) {
                   },
                 },
                 TaggedSumtiTerm @[91‥113) {
-                  tense_modal: Cmavo @[91‥95) "mu'i",
+                  tense_modal: ModalTense @[91‥95) {
+                    bai: Cmavo @[91‥95) "mu'i",
+                  },
                   sumti: DescriptorWithGadriSumti @[96‥113) {
                     description: Cmavo @[96‥98) "le",
                     tail: DescriptionTail @[99‥113) {

@@ -41,9 +41,11 @@ brackets = "([.i .a'o] [do {gléki (ca [le {cníno detná'a}])}])"
 tree = """
 Text @[1‥36) {
   leading_i_statements: [
-    WithIndicator @[1‥7) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[4‥7) "a'o",
+    LeadingIStatement @[1‥7) {
+      i: WithIndicator @[1‥7) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[4‥7) "a'o",
+      },
     },
   ],
   BridiWithLeadingTerms @[8‥36) {
@@ -55,7 +57,9 @@ Text @[1‥36) {
       terms: [
         TaggedSumtiTerm @[17‥36) {
           tense_modal: [
-            Cmavo @[17‥19) "ca",
+            PuTimeOffsetTense @[17‥19) {
+              pu: Cmavo @[17‥19) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[20‥36) {
             description: Cmavo @[20‥22) "le",

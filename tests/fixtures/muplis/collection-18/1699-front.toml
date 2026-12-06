@@ -39,9 +39,11 @@ brackets = "([.i xu] [do {spéni (su'o da)}])"
 tree = """
 Text @[1‥22) {
   leading_i_statements: [
-    WithIndicator @[1‥5) {
-      Cmavo @[1‥2) "i",
-      indicator: Cmavo @[3‥5) "xu",
+    LeadingIStatement @[1‥5) {
+      i: WithIndicator @[1‥5) {
+        Cmavo @[1‥2) "i",
+        indicator: Cmavo @[3‥5) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[6‥22) {
@@ -52,7 +54,9 @@ Text @[1‥22) {
       selbri: Gismu @[9‥14) "spéni",
       terms: [
         QuantifiedSumti @[15‥22) {
-          quantifier: Cmavo @[15‥19) "su'o",
+          quantifier: NumberWords @[15‥19) {
+            first_number: Cmavo @[15‥19) "su'o",
+          },
           inner_sumti: Cmavo @[20‥22) "da",
         },
       ],

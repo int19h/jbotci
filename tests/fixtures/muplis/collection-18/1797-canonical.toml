@@ -113,7 +113,9 @@ Text @[0‥248) {
     PrenexStatement @[9‥95) {
       prenex_terms: [
         QuantifiedSumti @[9‥14) {
-          quantifier: Cmavo @[9‥11) "ro",
+          quantifier: NumberWords @[9‥11) {
+            first_number: Cmavo @[9‥11) "ro",
+          },
           inner_sumti: Cmavo @[12‥14) "da",
         },
       ],
@@ -177,7 +179,9 @@ Text @[0‥248) {
               },
             ],
             bridi_tail: OrdinalTanruUnit @[89‥95) {
-              number: Cmavo @[89‥91) "re",
+              number: NumberWords @[89‥91) {
+                first_number: Cmavo @[89‥91) "re",
+              },
               moi: Cmavo @[92‥95) "meĭ",
             },
           },
@@ -224,7 +228,9 @@ Text @[0‥248) {
         PrenexStatement @[149‥170) {
           prenex_terms: [
             TaggedSumtiTerm @[149‥159) {
-              tense_modal: Cmavo @[149‥153) "ma'i",
+              tense_modal: ModalTense @[149‥153) {
+                bai: Cmavo @[149‥153) "ma'i",
+              },
               sumti: LetterString @[154‥159) {
                 first_letter: Cmavo @[154‥156) "cy",
                 continuations: [
@@ -242,7 +248,9 @@ Text @[0‥248) {
         PrenexStatement @[174‥195) {
           prenex_terms: [
             TaggedSumtiTerm @[174‥184) {
-              tense_modal: Cmavo @[174‥178) "ma'i",
+              tense_modal: ModalTense @[174‥178) {
+                bai: Cmavo @[174‥178) "ma'i",
+              },
               sumti: LetterString @[179‥184) {
                 first_letter: Cmavo @[179‥181) "cy",
                 continuations: [
@@ -260,11 +268,15 @@ Text @[0‥248) {
         PrenexStatement @[199‥248) {
           prenex_terms: [
             QuantifiedSumti @[199‥206) {
-              quantifier: Cmavo @[199‥203) "su'o",
+              quantifier: NumberWords @[199‥203) {
+                first_number: Cmavo @[199‥203) "su'o",
+              },
               inner_sumti: Cmavo @[204‥206) "da",
             },
             TaggedSumtiTerm @[207‥237) {
-              tense_modal: Cmavo @[207‥211) "ma'i",
+              tense_modal: ModalTense @[207‥211) {
+                bai: Cmavo @[207‥211) "ma'i",
+              },
               sumti: NumberSumti @[212‥237) {
                 li: Cmavo @[212‥214) "li",
                 ForethoughtCallMekso @[215‥232) {

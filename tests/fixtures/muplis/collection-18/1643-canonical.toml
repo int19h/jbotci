@@ -116,12 +116,16 @@ Text @[0‥112) {
           prenex_terms: [
             TaggedSumtiTerm @[60‥65) {
               tense_modal: [
-                Cmavo @[60‥62) "pu",
+                PuTimeOffsetTense @[60‥62) {
+                  pu: Cmavo @[60‥62) "pu",
+                },
               ],
               sumti: Cmavo @[63‥65) "ku",
             },
             TaggedSumtiTerm @[66‥86) {
-              tense_modal: Cmavo @[66‥70) "ri'a",
+              tense_modal: ModalTense @[66‥70) {
+                bai: Cmavo @[66‥70) "ri'a",
+              },
               sumti: LaheSumti @[71‥86) {
                 lahe: Cmavo @[71‥75) "tu'a",
                 LetterString @[76‥81) {

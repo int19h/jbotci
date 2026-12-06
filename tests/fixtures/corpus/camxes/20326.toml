@@ -37,7 +37,9 @@ tree = """
 Text @[0‥33) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥16) {
-      vocative_markers: Cmavo @[0‥4) "mi'e",
+      vocative_markers: CoiVocativeMarkerWords @[0‥4) {
+        first_coi: Cmavo @[0‥4) "mi'e",
+      },
       sumti: TanruSelbri @[5‥16) {
         first_selbri: Gismu @[5‥10) "tcídu",
         additional_selbri: [
@@ -49,7 +51,9 @@ Text @[0‥33) {
   TermsFragment @[17‥33) {
     Cmavo @[17‥19) "da",
     TaggedSumtiTerm @[20‥33) {
-      tense_modal: Cmavo @[20‥23) "baŭ",
+      tense_modal: ModalTense @[20‥23) {
+        bai: Cmavo @[20‥23) "baŭ",
+      },
       sumti: NameSumti @[24‥33) {
         la: Cmavo @[24‥26) "la",
         names: [

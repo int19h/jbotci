@@ -52,7 +52,9 @@ BridiWithLeadingTerms @[0‥73) {
     SelbriSimpleBridiTail @[3‥53) {
       selbri: TaggedSelbri @[3‥13) {
         tense_modal: [
-          Cmavo @[3‥7) "ba'o",
+          ZahoIntervalPropertyTense @[3‥7) {
+            zaho: Cmavo @[3‥7) "ba'o",
+          },
         ],
         inner_selbri: Gismu @[8‥13) "víska",
       },
@@ -66,7 +68,9 @@ BridiWithLeadingTerms @[0‥73) {
               linkargs: Linkargs @[23‥53) {
                 be: Cmavo @[23‥25) "be",
                 first_link: TenseTaggedLinkedSumti @[26‥53) {
-                  tense_modal: Cmavo @[26‥30) "me'e",
+                  tense_modal: ModalTense @[26‥30) {
+                    bai: Cmavo @[26‥30) "me'e",
+                  },
                   sumti: DelimitedNonLojbanQuote @[31‥53) {
                     zoi: Cmavo @[31‥34) "zoĭ",
                     opening_delimiter: Cmavo @[35‥37) "gy",

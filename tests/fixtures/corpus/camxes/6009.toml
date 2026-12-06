@@ -38,14 +38,18 @@ TaggedSumtiTerm @[0‥8) {
     first: SpaceThenTimeCahaTense @[0‥4) {
       space: Cmavo @[0‥2) "vi",
       time: [
-        Cmavo @[2‥4) "ca",
+        PuTimeOffsetTense @[2‥4) {
+          pu: Cmavo @[2‥4) "ca",
+        },
       ],
     },
     continuations: [
       ConnectedTenseModalContinuation @[4‥8) {
         connective: Cmavo @[4‥6) "ja",
         tense_modal: [
-          Cmavo @[6‥8) "pu",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "pu",
+          },
         ],
       },
     ],

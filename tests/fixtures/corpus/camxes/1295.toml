@@ -39,12 +39,16 @@ BridiWithLeadingTerms @[0‥26) {
   ],
   bridi_tail: SelbriSimpleBridiTail @[3‥26) {
     selbri: TaggedSelbri @[3‥12) {
-      tense_modal: Cmavo @[3‥6) "baĭ",
+      tense_modal: ModalTense @[3‥6) {
+        bai: Cmavo @[3‥6) "baĭ",
+      },
       inner_selbri: Gismu @[7‥12) "távla",
     },
     terms: [
       TaggedSumtiTerm @[13‥26) {
-        tense_modal: Cmavo @[13‥16) "baŭ",
+        tense_modal: ModalTense @[13‥16) {
+          bai: Cmavo @[13‥16) "baŭ",
+        },
         sumti: NameSumti @[17‥26) {
           la: Cmavo @[17‥19) "la",
           names: [

@@ -42,9 +42,11 @@ brackets = "([.e'o saĭ] [ko {sárji (la .lojban.)}])"
 tree = """
 Text @[0‥26) {
   leading_indicators: [
-    WithIndicator @[0‥6) {
-      Cmavo @[0‥3) "e'o",
-      indicator: Cmavo @[3‥6) "saĭ",
+    LeadingIndicator @[0‥6) {
+      indicator: WithIndicator @[0‥6) {
+        Cmavo @[0‥3) "e'o",
+        indicator: Cmavo @[3‥6) "saĭ",
+      },
     },
   ],
   BridiWithLeadingTerms @[7‥26) {

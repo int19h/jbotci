@@ -49,7 +49,9 @@ ParagraphStatementSequence @[0‥53) {
       selbri: Gismu @[3‥8) "clíva",
       terms: [
         TaggedSumtiTerm @[9‥40) {
-          tense_modal: Cmavo @[9‥13) "mu'i",
+          tense_modal: ModalTense @[9‥13) {
+            bai: Cmavo @[9‥13) "mu'i",
+          },
           sumti: DescriptorWithGadriSumti @[14‥40) {
             description: Cmavo @[14‥16) "le",
             tail: DescriptionTail @[17‥40) {
@@ -85,9 +87,13 @@ ParagraphStatementSequence @[0‥53) {
       i: Cmavo @[42‥43) "i",
       free_modifiers: [
         VocativeFreeModifier @[44‥53) {
-          vocative_markers: Cmavo @[44‥48) "co'o",
+          vocative_markers: CoiVocativeMarkerWords @[44‥48) {
+            first_coi: Cmavo @[44‥48) "co'o",
+          },
           sumti: QuantifiedSumti @[49‥53) {
-            quantifier: Cmavo @[49‥51) "ro",
+            quantifier: NumberWords @[49‥51) {
+              first_number: Cmavo @[49‥51) "ro",
+            },
             inner_sumti: Cmavo @[51‥53) "do",
           },
         },

@@ -41,12 +41,16 @@ BridiWithLeadingTerms @[0‥29) {
   bridi_tail: SelbriSimpleBridiTail @[3‥29) {
     selbri: TaggedSelbri @[3‥20) {
       tense_modal: ConnectedTenseModal @[3‥14) {
-        first: Cmavo @[3‥6) "baĭ",
+        first: ModalTense @[3‥6) {
+          bai: Cmavo @[3‥6) "baĭ",
+        },
         continuations: [
           ConnectedTenseModalContinuation @[7‥14) {
             connective: Cmavo @[7‥9) "je",
             tense_modal: [
-              Cmavo @[10‥14) "co'u",
+              ZahoIntervalPropertyTense @[10‥14) {
+                zaho: Cmavo @[10‥14) "co'u",
+              },
             ],
           },
         ],

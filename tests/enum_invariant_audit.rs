@@ -1274,6 +1274,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "CLL inline variants are generated from normalized DocBook inline nodes",
     ),
     (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::ForeignPhrase",
+        "The optional role is already a typed CLL phrase role.",
+    ),
+    (
+        "crates/jbotci-cll/src/model.rs:CllLanguageSpanKind::Phrase",
+        "The required field already enforces the presence of a typed CLL phrase role.",
+    ),
+    (
         "crates/jbotci-cll/src/model.rs:CllRenderTarget::Html",
         "the HTML target carries one link mode, and every value of that mode is valid",
     ),
@@ -2830,12 +2838,32 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "experimental cmavo context carries validated Selmaho values",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Missing",
+        "The test compares the location, error index, and byte with the expected tree order.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Token",
+        "The test compares the token index with the expected prepared stream position.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ContinuationError::InvalidPreparedTokenOrder",
+        "The variant carries the order error from prepared token validation.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxError::InvalidPreparedTokenOrder",
+        "The variant carries the order error from prepared token validation.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:SyntaxError::Interrupted",
         "unit signal that the cancellation flag stopped the parser; it carries no syntax error",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxError::Parse",
         "diagnostic enum records parser error location and message",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::InvalidPreparedTokenOrder",
+        "The variant carries the order error before recovery constructs a tree.",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::Interrupted",
@@ -2944,6 +2972,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/tests.rs:CompositionFindRoute::CompositionFindPage",
         "the composition page-find test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/reference_tooltip.rs:ShellLayerRoute::ShellLayerPage",
+        "the reference-card DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:CardLinkRoute::CardLinkPage",
+        "the card-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:CopyBlockRoute::CopyBlockPage",
+        "the dictionary copy DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:NoteLinkRoute::NoteLinkPage",
+        "the note-link DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:TooltipCardsRoute::TooltipCardsPage",
+        "the tooltip DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
         "crates/jbotci-ui/src/diagnostics.rs:ActiveDiagnosticTarget::Context",

@@ -40,7 +40,9 @@ BridiWithLeadingTerms @[0‥27) {
   bridi_tail: SelbriSimpleBridiTail @[3‥27) {
     selbri: TaggedSelbri @[3‥20) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: TanruSelbri @[6‥20) {
         first_selbri: Gismu @[6‥11) "mútce",

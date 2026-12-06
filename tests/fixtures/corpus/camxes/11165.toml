@@ -47,7 +47,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥62) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   PrenexStatement @[3‥62) {
     prenex_terms: [
@@ -71,7 +73,9 @@ Text @[1‥62) {
       },
       connective: StandardBoStatementConnective @[33‥40) {
         i: Cmavo @[33‥34) "i",
-        stag: Cmavo @[34‥38) "ni'i",
+        stag: BareModalTense @[34‥38) {
+          bai: Cmavo @[34‥38) "ni'i",
+        },
         bo: Cmavo @[38‥40) "bo",
       },
       trailing_statement: BridiWithLeadingTerms @[41‥62) {

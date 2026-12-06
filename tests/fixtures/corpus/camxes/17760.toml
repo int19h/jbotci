@@ -43,7 +43,9 @@ DirectForethoughtBridiConnection @[0‥44) {
   gek: ModalGiForethoughtConnective @[0‥10) {
     tense_modal: [
       NumberedIntervalPropertyTense @[0‥7) {
-        number: Cmavo @[0‥2) "ro",
+        number: NumberWords @[0‥2) {
+          first_number: Cmavo @[0‥2) "ro",
+        },
         roi: Cmavo @[2‥7) "mu'eĭ",
       },
     ],
@@ -62,7 +64,9 @@ DirectForethoughtBridiConnection @[0‥44) {
       bridi_tail: SelbriSimpleBridiTail @[24‥44) {
         selbri: TaggedSelbri @[24‥32) {
           tense_modal: [
-            Cmavo @[24‥26) "ba",
+            PuTimeOffsetTense @[24‥26) {
+              pu: Cmavo @[24‥26) "ba",
+            },
           ],
           inner_selbri: Gismu @[27‥32) "júnri",
         },

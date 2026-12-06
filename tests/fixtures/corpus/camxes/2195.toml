@@ -90,7 +90,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥243) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥243) {
     lu: Cmavo @[3‥5) "lu",
@@ -148,7 +150,9 @@ Text @[1‥243) {
               },
               terms: [
                 DescriptorWithoutGadriSumti @[82‥98) {
-                  quantifier: Cmavo @[82‥86) "so'i",
+                  quantifier: NumberWords @[82‥86) {
+                    first_number: Cmavo @[82‥86) "so'i",
+                  },
                   TanruSelbri @[87‥98) {
                     first_selbri: Gismu @[87‥92) "cmálu",
                     additional_selbri: [
@@ -168,7 +172,9 @@ Text @[1‥243) {
           BridiWithLeadingTerms @[105‥133) {
             leading_terms: [
               QuantifiedSumti @[105‥109) {
-                quantifier: Cmavo @[105‥107) "no",
+                quantifier: NumberWords @[105‥107) {
+                  first_number: Cmavo @[105‥107) "no",
+                },
                 inner_sumti: Cmavo @[107‥109) "ri",
               },
             ],
@@ -197,13 +203,15 @@ Text @[1‥243) {
             },
           },
         },
-        WithIndicator @[134‥144) {
-          WithIndicator @[134‥141) {
-            Cmavo @[134‥135) "i",
-            indicator: Cmavo @[136‥138) "ĭe",
-            nai: Cmavo @[138‥141) "naĭ",
+        ParagraphStatement @[134‥144) {
+          i: WithIndicator @[134‥144) {
+            WithIndicator @[134‥141) {
+              Cmavo @[134‥135) "i",
+              indicator: Cmavo @[136‥138) "ĭe",
+              nai: Cmavo @[138‥141) "naĭ",
+            },
+            indicator: Cmavo @[141‥144) "caĭ",
           },
-          indicator: Cmavo @[141‥144) "caĭ",
         },
         ParagraphStatement @[145‥177) {
           i: Cmavo @[145‥146) "i",

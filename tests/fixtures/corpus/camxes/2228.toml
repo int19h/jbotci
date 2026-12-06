@@ -70,7 +70,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥166) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥166) {
     lu: WithIndicator @[3‥9) {
@@ -107,7 +109,9 @@ Text @[1‥166) {
                       },
                       terms: [
                         TaggedSumtiTerm @[51‥111) {
-                          tense_modal: Cmavo @[51‥55) "ri'a",
+                          tense_modal: ModalTense @[51‥55) {
+                            bai: Cmavo @[51‥55) "ri'a",
+                          },
                           sumti: DescriptorWithGadriSumti @[56‥111) {
                             description: Cmavo @[56‥58) "le",
                             tail: DescriptionTail @[59‥111) {
@@ -142,7 +146,9 @@ Text @[1‥166) {
                                                     nu: Cmavo @[88‥90) "nu",
                                                     subbridi: TanruSelbri @[91‥102) {
                                                       first_selbri: OrdinalTanruUnit @[91‥96) {
-                                                        number: Cmavo @[91‥93) "pa",
+                                                        number: NumberWords @[91‥93) {
+                                                          first_number: Cmavo @[91‥93) "pa",
+                                                        },
                                                         moi: Cmavo @[93‥96) "moĭ",
                                                       },
                                                       additional_selbri: [
@@ -194,12 +200,16 @@ Text @[1‥166) {
                   ],
                   bridi_tail: SelbriSimpleBridiTail @[141‥161) {
                     selbri: TaggedSelbri @[141‥150) {
-                      tense_modal: Cmavo @[141‥144) "taĭ",
+                      tense_modal: ModalTense @[141‥144) {
+                        bai: Cmavo @[141‥144) "taĭ",
+                      },
                       inner_selbri: Gismu @[145‥150) "císma",
                     },
                     terms: [
                       TaggedSumtiTerm @[151‥161) {
-                        tense_modal: Cmavo @[151‥155) "mu'i",
+                        tense_modal: ModalTense @[151‥155) {
+                          bai: Cmavo @[151‥155) "mu'i",
+                        },
                         sumti: WithIndicator @[156‥161) {
                           Cmavo @[156‥158) "ma",
                           indicator: Cmavo @[158‥161) "kaŭ",

@@ -38,7 +38,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"Gi
 tree = """
 Text @[1‥37) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥37) {
     Gismu @[3‥8) "tátpi",
@@ -55,7 +57,9 @@ Text @[1‥37) {
         },
         Gismu @[29‥34) "pínca",
       },
-      Cmavo @[36‥37) "i",
+      ParagraphStatement @[36‥37) {
+        i: Cmavo @[36‥37) "i",
+      },
     ],
   },
 }"""

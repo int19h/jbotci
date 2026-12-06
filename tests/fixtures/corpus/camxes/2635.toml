@@ -64,7 +64,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥146) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥146) {
     lu: Cmavo @[3‥5) "lu",
@@ -88,7 +90,9 @@ Text @[1‥146) {
                       selbri: Lujvo @[24‥30) "sítsku",
                       terms: [
                         QuantifiedSumti @[31‥70) {
-                          quantifier: Cmavo @[31‥33) "ro",
+                          quantifier: NumberWords @[31‥33) {
+                            first_number: Cmavo @[31‥33) "ro",
+                          },
                           inner_sumti: ProSumti @[34‥70) {
                             Cmavo @[34‥38) "di'u",
                             free_modifiers: [
@@ -115,7 +119,9 @@ Text @[1‥146) {
                           },
                         },
                         TaggedSumtiTerm @[71‥98) {
-                          tense_modal: Cmavo @[71‥75) "va'o",
+                          tense_modal: ModalTense @[71‥75) {
+                            bai: Cmavo @[71‥75) "va'o",
+                          },
                           sumti: DescriptorWithGadriSumti @[76‥98) {
                             description: Cmavo @[76‥78) "le",
                             tail: DescriptionTail @[79‥98) {
@@ -130,7 +136,9 @@ Text @[1‥146) {
                                     na: Cmavo @[85‥87) "na",
                                     inner_selbri: TaggedSelbri @[88‥98) {
                                       tense_modal: [
-                                        Cmavo @[88‥92) "ca'o",
+                                        ZahoIntervalPropertyTense @[88‥92) {
+                                          zaho: Cmavo @[88‥92) "ca'o",
+                                        },
                                       ],
                                       inner_selbri: Gismu @[93‥98) "cíksi",
                                     },

@@ -44,7 +44,9 @@ BridiWithLeadingTerms @[0‥45) {
   bridi_tail: SelbriSimpleBridiTail @[3‥45) {
     selbri: TaggedSelbri @[3‥11) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       inner_selbri: Gismu @[6‥11) "fánva",
     },
@@ -66,7 +68,9 @@ BridiWithLeadingTerms @[0‥45) {
           SumtiAfterthoughtTail @[29‥45) {
             connective: Cmavo @[29‥30) "e",
             sumti: DescriptorWithOuterQuantifierSumti @[31‥45) {
-              outer_quantifier: Cmavo @[31‥35) "so'o",
+              outer_quantifier: NumberWords @[31‥35) {
+                first_number: Cmavo @[31‥35) "so'o",
+              },
               description: Cmavo @[36‥39) "leĭ",
               tail: DescriptionTail @[40‥45) {
                 leading_tail_elements: LeadingDescriptionTailElements {},

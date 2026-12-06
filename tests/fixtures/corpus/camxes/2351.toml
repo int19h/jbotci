@@ -56,7 +56,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥115) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥115) {
     lu: Cmavo @[3‥5) "lu",
@@ -65,7 +67,9 @@ Text @[1‥115) {
         leading_terms: [
           TaggedSumtiTerm @[6‥53) {
             tense_modal: [
-              Cmavo @[6‥10) "co'a",
+              ZahoIntervalPropertyTense @[6‥10) {
+                zaho: Cmavo @[6‥10) "co'a",
+              },
             ],
             sumti: LaheSumti @[11‥53) {
               lahe: Cmavo @[11‥15) "la'e",
@@ -85,7 +89,9 @@ Text @[1‥115) {
                     ],
                     selbri: TaggedSelbri @[36‥53) {
                       tense_modal: [
-                        Cmavo @[36‥40) "di'a",
+                        ZahoIntervalPropertyTense @[36‥40) {
+                          zaho: Cmavo @[36‥40) "di'a",
+                        },
                       ],
                       inner_selbri: TanruSelbri @[41‥53) {
                         first_selbri: Lujvo @[41‥47) "tólgeĭ",
@@ -105,7 +111,9 @@ Text @[1‥115) {
           selbri: Gismu @[57‥62) "zúkte",
           terms: [
             DescriptorWithoutGadriSumti @[63‥80) {
-              quantifier: Cmavo @[63‥65) "no",
+              quantifier: NumberWords @[63‥65) {
+                first_number: Cmavo @[63‥65) "no",
+              },
               LinkedTanruUnit @[66‥80) {
                 base: TanruUnitAtom @[66‥74) {
                   conversions: [
@@ -129,11 +137,17 @@ Text @[1‥115) {
             selbri: TaggedSelbri @[83‥101) {
               tense_modal: TimeTenseWithOffset @[83‥95) {
                 offsets: [
-                  Cmavo @[83‥85) "ca",
+                  PuTimeOffsetTense @[83‥85) {
+                    pu: Cmavo @[83‥85) "ca",
+                  },
                 ],
-                zeha: Cmavo @[86‥90) "ze'e",
+                zeha: ZehaTimeIntervalTense @[86‥90) {
+                  zeha: Cmavo @[86‥90) "ze'e",
+                },
                 properties: [
-                  Cmavo @[91‥95) "ru'i",
+                  TaheIntervalPropertyTense @[91‥95) {
+                    tahe: Cmavo @[91‥95) "ru'i",
+                  },
                 ],
               },
               inner_selbri: Gismu @[96‥101) "tcíka",
@@ -143,7 +157,9 @@ Text @[1‥115) {
                 fa: Cmavo @[102‥104) "fa",
                 sumti: NumberSumti @[105‥110) {
                   li: Cmavo @[105‥107) "li",
-                  Cmavo @[108‥110) "xa",
+                  NumberWords @[108‥110) {
+                    first_number: Cmavo @[108‥110) "xa",
+                  },
                 },
               },
             ],

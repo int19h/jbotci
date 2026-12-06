@@ -44,14 +44,18 @@ Text @[1‥29) {
       },
       free_modifiers: [
         VocativeFreeModifier @[7‥14) {
-          vocative_markers: Cmavo @[7‥11) "ki'e",
+          vocative_markers: CoiVocativeMarkerWords @[7‥11) {
+            first_coi: Cmavo @[7‥11) "ki'e",
+          },
           sumti: Cmavo @[12‥14) "do",
         },
       ],
     },
-    WithIndicator @[16‥20) {
-      Cmavo @[16‥17) "i",
-      indicator: Cmavo @[18‥20) "xu",
+    LeadingIStatement @[16‥20) {
+      i: WithIndicator @[16‥20) {
+        Cmavo @[16‥17) "i",
+        indicator: Cmavo @[18‥20) "xu",
+      },
     },
   ],
   BridiWithLeadingTerms @[21‥29) {

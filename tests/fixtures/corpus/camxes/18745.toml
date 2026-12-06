@@ -92,7 +92,9 @@ SelbriSimpleBridiTail @[0‥137) {
                     ParenthesizedMeksoOperand @[33‥132) {
                       vei: Cmavo @[33‥36) "veĭ",
                       inner_expression: InfixMekso @[37‥132) {
-                        first_expression: Cmavo @[37‥39) "re",
+                        first_expression: NumberWords @[37‥39) {
+                          first_number: Cmavo @[37‥39) "re",
+                        },
                         continuations: [
                           InfixMeksoContinuation @[40‥62) {
                             operator: Cmavo @[40‥44) "pi'i",
@@ -128,11 +130,15 @@ SelbriSimpleBridiTail @[0‥137) {
                                     continuations: [
                                       InfixMeksoContinuation @[90‥97) {
                                         operator: Cmavo @[90‥94) "te'a",
-                                        right_expression: Cmavo @[95‥97) "re",
+                                        right_expression: NumberWords @[95‥97) {
+                                          first_number: Cmavo @[95‥97) "re",
+                                        },
                                       },
                                       InfixMeksoContinuation @[98‥105) {
                                         operator: Cmavo @[98‥102) "vu'u",
-                                        right_expression: Cmavo @[103‥105) "vo",
+                                        right_expression: NumberWords @[103‥105) {
+                                          first_number: Cmavo @[103‥105) "vo",
+                                        },
                                       },
                                       InfixMeksoContinuation @[106‥114) {
                                         operator: Cmavo @[106‥110) "pi'i",
@@ -149,7 +155,9 @@ SelbriSimpleBridiTail @[0‥137) {
                                   },
                                   veho: Cmavo @[125‥129) "ve'o",
                                 },
-                                Cmavo @[130‥132) "re",
+                                NumberWords @[130‥132) {
+                                  first_number: Cmavo @[130‥132) "re",
+                                },
                               ],
                             },
                           },

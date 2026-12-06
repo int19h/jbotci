@@ -54,7 +54,9 @@ BridiWithLeadingTerms @[0‥39) {
     },
     terms: [
       TaggedSumtiTerm @[14‥39) {
-        tense_modal: Cmavo @[14‥18) "mu'i",
+        tense_modal: ModalTense @[14‥18) {
+          bai: Cmavo @[14‥18) "mu'i",
+        },
         sumti: DescriptorWithGadriSumti @[19‥39) {
           description: Cmavo @[19‥21) "le",
           tail: DescriptionTail @[21‥39) {
@@ -68,9 +70,13 @@ BridiWithLeadingTerms @[0‥39) {
                 bridi_tail: TaggedSelbri @[27‥39) {
                   tense_modal: TimeTenseWithOffset @[27‥33) {
                     offsets: [
-                      Cmavo @[27‥29) "pu",
+                      PuTimeOffsetTense @[27‥29) {
+                        pu: Cmavo @[27‥29) "pu",
+                      },
                     ],
-                    zeha: Cmavo @[29‥33) "ze'u",
+                    zeha: ZehaTimeIntervalTense @[29‥33) {
+                      zeha: Cmavo @[29‥33) "ze'u",
+                    },
                   },
                   inner_selbri: Gismu @[34‥39) "dénpa",
                 },

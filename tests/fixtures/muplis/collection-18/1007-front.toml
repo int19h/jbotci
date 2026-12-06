@@ -45,7 +45,9 @@ brackets = "(.i [{le bólci} {(pu jánli) (pa [kánla {be ([le bi'u naĭ] fétsi
 tree = """
 Text @[1‥50) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥50) {
     leading_terms: [
@@ -60,13 +62,17 @@ Text @[1‥50) {
     bridi_tail: SelbriSimpleBridiTail @[12‥50) {
       selbri: TaggedSelbri @[12‥20) {
         tense_modal: [
-          Cmavo @[12‥14) "pu",
+          PuTimeOffsetTense @[12‥14) {
+            pu: Cmavo @[12‥14) "pu",
+          },
         ],
         inner_selbri: Gismu @[15‥20) "jánli",
       },
       terms: [
         DescriptorWithoutGadriSumti @[21‥50) {
-          quantifier: Cmavo @[21‥23) "pa",
+          quantifier: NumberWords @[21‥23) {
+            first_number: Cmavo @[21‥23) "pa",
+          },
           LinkedTanruUnit @[24‥50) {
             base: Gismu @[24‥29) "kánla",
             linkargs: Linkargs @[30‥50) {

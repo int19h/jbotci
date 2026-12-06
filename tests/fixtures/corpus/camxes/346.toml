@@ -40,12 +40,16 @@ tree = """
 NumberSumti @[0‥28) {
   li: Cmavo @[0‥2) "li",
   InfixMekso @[3‥28) {
-    first_expression: Cmavo @[3‥5) "pa",
+    first_expression: NumberWords @[3‥5) {
+      first_number: Cmavo @[3‥5) "pa",
+    },
     continuations: [
       InfixMeksoContinuation @[6‥28) {
         operator: Cmavo @[6‥10) "fe'i",
         right_expression: MeksoPrecedence @[11‥28) {
-          left_expression: Cmavo @[11‥13) "re",
+          left_expression: NumberWords @[11‥13) {
+            first_number: Cmavo @[11‥13) "re",
+          },
           tail: MeksoPrecedenceTail @[14‥28) {
             bihe: Cmavo @[14‥18) "bi'e",
             operator: Cmavo @[19‥23) "pi'i",

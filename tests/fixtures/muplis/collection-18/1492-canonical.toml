@@ -121,7 +121,9 @@ ParagraphStatementSequence @[0‥254) {
         prenex_terms: [
           TaggedSumtiTerm @[9‥16) {
             tense_modal: [
-              Cmavo @[9‥13) "co'a",
+              ZahoIntervalPropertyTense @[9‥13) {
+                zaho: Cmavo @[9‥13) "co'a",
+              },
             ],
             sumti: Cmavo @[14‥16) "ku",
           },
@@ -160,7 +162,9 @@ ParagraphStatementSequence @[0‥254) {
               NumberSumti @[56‥72) {
                 li: Cmavo @[56‥58) "li",
                 PaRunQuantifier @[59‥67) {
-                  number: Cmavo @[59‥63) "za'u",
+                  number: NumberWords @[59‥63) {
+                    first_number: Cmavo @[59‥63) "za'u",
+                  },
                   boi: Cmavo @[64‥67) "boĭ",
                 },
                 loho: Cmavo @[68‥72) "lo'o",
@@ -245,13 +249,17 @@ ParagraphStatementSequence @[0‥254) {
         prenex_terms: [
           TaggedSumtiTerm @[173‥178) {
             tense_modal: [
-              Cmavo @[173‥175) "pu",
+              PuTimeOffsetTense @[173‥175) {
+                pu: Cmavo @[173‥175) "pu",
+              },
             ],
             sumti: Cmavo @[176‥178) "ku",
           },
           TaggedSumtiTerm @[179‥187) {
             tense_modal: [
-              Cmavo @[179‥181) "ca",
+              PuTimeOffsetTense @[179‥181) {
+                pu: Cmavo @[179‥181) "ca",
+              },
             ],
             sumti: LetterString @[182‥187) {
               first_letter: Cmavo @[182‥184) "cy",

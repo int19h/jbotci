@@ -47,9 +47,11 @@ Text @[0‥63) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥7) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥7) "rlp",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥7) {
+        names: [
+          Cmevla @[4‥7) "rlp",
+        ],
+      },
     },
   ],
   ParagraphStatementSequence @[8‥63) {
@@ -76,7 +78,9 @@ Text @[0‥63) {
           bridi_tail: SelbriSimpleBridiTail @[31‥63) {
             selbri: TaggedSelbri @[31‥39) {
               tense_modal: [
-                Cmavo @[31‥33) "ba",
+                PuTimeOffsetTense @[31‥33) {
+                  pu: Cmavo @[31‥33) "ba",
+                },
               ],
               inner_selbri: Gismu @[34‥39) "bévri",
             },
@@ -91,7 +95,9 @@ Text @[0‥63) {
               },
               TaggedSumtiTerm @[52‥63) {
                 tense_modal: [
-                  Cmavo @[52‥54) "ca",
+                  PuTimeOffsetTense @[52‥54) {
+                    pu: Cmavo @[52‥54) "ca",
+                  },
                 ],
                 sumti: DescriptorWithGadriSumti @[55‥63) {
                   description: Cmavo @[55‥57) "le",

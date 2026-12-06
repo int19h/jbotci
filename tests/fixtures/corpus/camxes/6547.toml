@@ -34,7 +34,9 @@ json = '[{"PlainWord":{"Cmavo":{"phonemes":"xu","span":[0,2]}}},{"PlainWord":{"G
 tree = """
 Text @[0‥21) {
   leading_indicators: [
-    Cmavo @[0‥2) "xu",
+    LeadingIndicator @[0‥2) {
+      indicator: Cmavo @[0‥2) "xu",
+    },
   ],
   ParagraphStatementSequence @[3‥21) {
     TanruSelbri @[3‥14) {
@@ -44,9 +46,11 @@ Text @[0‥21) {
       ],
     },
     following: [
-      WithIndicator @[16‥21) {
-        Cmavo @[16‥17) "i",
-        indicator: Cmavo @[19‥21) "ĭe",
+      ParagraphStatement @[16‥21) {
+        i: WithIndicator @[16‥21) {
+          Cmavo @[16‥17) "i",
+          indicator: Cmavo @[19‥21) "ĭe",
+        },
       },
     ],
   },

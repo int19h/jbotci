@@ -50,7 +50,9 @@ BridiWithLeadingTerms @[3‥69) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: TanruSelbri @[6‥26) {
           first_selbri: OrdinalTanruUnit @[6‥11) {
-            number: Cmavo @[6‥8) "ci",
+            number: NumberWords @[6‥8) {
+              first_number: Cmavo @[6‥8) "ci",
+            },
             moi: Cmavo @[8‥11) "moĭ",
           },
           additional_selbri: [
@@ -66,7 +68,9 @@ BridiWithLeadingTerms @[3‥69) {
     selbri: TaggedSelbri @[30‥46) {
       tense_modal: TimeThenSpaceCahaTense @[30‥37) {
         time: [
-          Cmavo @[30‥32) "ba",
+          PuTimeOffsetTense @[30‥32) {
+            pu: Cmavo @[30‥32) "ba",
+          },
         ],
         caha: Cmavo @[33‥37) "ka'e",
       },

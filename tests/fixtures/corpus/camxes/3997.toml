@@ -24,12 +24,14 @@ Text @[4‥33) {
       free_modifiers: [
         VocativeFreeModifier @[6‥21) {
           vocative_markers: Cmavo @[6‥9) "doĭ",
-          sumti: [
-            WithIndicator @[10‥21) {
-              Cmevla @[10‥18) "talĭesin",
-              indicator: Cmavo @[19‥21) "xu",
-            },
-          ],
+          sumti: CmevlaVocativeSumti @[10‥21) {
+            names: [
+              WithIndicator @[10‥21) {
+                Cmevla @[10‥18) "talĭesin",
+                indicator: Cmavo @[19‥21) "xu",
+              },
+            ],
+          },
         },
       ],
     },
@@ -40,7 +42,9 @@ Text @[4‥33) {
     ],
     bridi_tail: TaggedSelbri @[25‥33) {
       tense_modal: [
-        Cmavo @[25‥27) "ba",
+        PuTimeOffsetTense @[25‥27) {
+          pu: Cmavo @[25‥27) "ba",
+        },
       ],
       inner_selbri: Gismu @[28‥33) "gúnka",
     },

@@ -298,7 +298,9 @@ Text @[0‥586) {
         PrenexStatement @[101‥124) {
           prenex_terms: [
             TaggedSumtiTerm @[101‥107) {
-              tense_modal: Cmavo @[101‥104) "taĭ",
+              tense_modal: ModalTense @[101‥104) {
+                bai: Cmavo @[101‥104) "taĭ",
+              },
               sumti: Cmavo @[105‥107) "ku",
             },
           ],
@@ -398,7 +400,9 @@ Text @[0‥586) {
             NumberSumti @[203‥219) {
               li: Cmavo @[203‥205) "li",
               PaRunQuantifier @[206‥214) {
-                number: Cmavo @[206‥210) "so'u",
+                number: NumberWords @[206‥210) {
+                  first_number: Cmavo @[206‥210) "so'u",
+                },
                 boi: Cmavo @[211‥214) "boĭ",
               },
               loho: Cmavo @[215‥219) "lo'o",
@@ -529,14 +533,18 @@ Text @[0‥586) {
               prenex_terms: [
                 QuantifiedSumti @[351‥362) {
                   quantifier: PaRunQuantifier @[351‥359) {
-                    number: Cmavo @[351‥355) "so'i",
+                    number: NumberWords @[351‥355) {
+                      first_number: Cmavo @[351‥355) "so'i",
+                    },
                     boi: Cmavo @[356‥359) "boĭ",
                   },
                   inner_sumti: Cmavo @[360‥362) "da",
                 },
                 TaggedSumtiTerm @[363‥372) {
                   tense_modal: [
-                    Cmavo @[363‥367) "bu'u",
+                    FahaSpaceOffsetTense @[363‥367) {
+                      faha: Cmavo @[363‥367) "bu'u",
+                    },
                   ],
                   sumti: Cmavo @[368‥372) "ce'u",
                 },
@@ -558,7 +566,9 @@ Text @[0‥586) {
         PrenexStatement @[394‥413) {
           prenex_terms: [
             QuantifiedSumti @[394‥399) {
-              quantifier: Cmavo @[394‥396) "ro",
+              quantifier: NumberWords @[394‥396) {
+                first_number: Cmavo @[394‥396) "ro",
+              },
               inner_sumti: Cmavo @[397‥399) "da",
             },
           ],
@@ -594,7 +604,9 @@ Text @[0‥586) {
         PrenexStatement @[441‥586) {
           prenex_terms: [
             QuantifiedSumti @[441‥448) {
-              quantifier: Cmavo @[441‥445) "su'o",
+              quantifier: NumberWords @[441‥445) {
+                first_number: Cmavo @[441‥445) "su'o",
+              },
               inner_sumti: Cmavo @[446‥448) "da",
             },
           ],
@@ -604,13 +616,17 @@ Text @[0‥586) {
             first: PrenexSubbridi @[457‥492) {
               prenex_terms: [
                 TaggedSumtiTerm @[457‥463) {
-                  tense_modal: Cmavo @[457‥460) "taĭ",
+                  tense_modal: ModalTense @[457‥460) {
+                    bai: Cmavo @[457‥460) "taĭ",
+                  },
                   sumti: Cmavo @[461‥463) "da",
                 },
                 TaggedSumtiTerm @[464‥475) {
                   tense_modal: TimeSpaceCahaKiTense @[464‥469) {
                     tense: [
-                      Cmavo @[464‥466) "pu",
+                      PuTimeOffsetTense @[464‥466) {
+                        pu: Cmavo @[464‥466) "pu",
+                      },
                     ],
                     ki: Cmavo @[467‥469) "ki",
                   },
@@ -647,7 +663,9 @@ Text @[0‥586) {
                     sumti: Cmavo @[504‥506) "da",
                   },
                   TaggedSumtiTerm @[507‥516) {
-                    tense_modal: Cmavo @[507‥510) "faŭ",
+                    tense_modal: ModalTense @[507‥510) {
+                      bai: Cmavo @[507‥510) "faŭ",
+                    },
                     sumti: LetterString @[511‥516) {
                       first_letter: Cmavo @[511‥513) "cy",
                       continuations: [
@@ -677,7 +695,9 @@ Text @[0‥586) {
                       },
                       TaggedSumtiTerm @[547‥554) {
                         tense_modal: [
-                          Cmavo @[547‥551) "co'a",
+                          ZahoIntervalPropertyTense @[547‥551) {
+                            zaho: Cmavo @[547‥551) "co'a",
+                          },
                         ],
                         sumti: Cmavo @[552‥554) "ku",
                       },

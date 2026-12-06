@@ -65,14 +65,18 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥159) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥159) {
     lu: Cmavo @[3‥5) "lu",
     text: BridiWithLeadingTerms @[6‥159) {
       leading_terms: [
         Cmavo @[6‥8) "do",
-        Cmavo @[9‥13) "du'i",
+        ModalTense @[9‥13) {
+          bai: Cmavo @[9‥13) "du'i",
+        },
       ],
       bridi_tail: SelbriSimpleBridiTail @[14‥159) {
         selbri: TaggedSelbri @[14‥77) {
@@ -141,7 +145,9 @@ Text @[1‥159) {
                           selbri: Gismu @[92‥97) "vásxu",
                           terms: [
                             TaggedSumtiTerm @[98‥114) {
-                              tense_modal: Cmavo @[98‥102) "ze'a",
+                              tense_modal: ZehaTimeIntervalTense @[98‥102) {
+                                zeha: Cmavo @[98‥102) "ze'a",
+                              },
                               sumti: DescriptorWithGadriSumti @[103‥114) {
                                 description: Cmavo @[103‥105) "le",
                                 tail: DescriptionTail @[106‥114) {
@@ -172,7 +178,9 @@ Text @[1‥159) {
                             selbri: Gismu @[132‥137) "sípna",
                             terms: [
                               TaggedSumtiTerm @[138‥154) {
-                                tense_modal: Cmavo @[138‥142) "ze'a",
+                                tense_modal: ZehaTimeIntervalTense @[138‥142) {
+                                  zeha: Cmavo @[138‥142) "ze'a",
+                                },
                                 sumti: DescriptorWithGadriSumti @[143‥154) {
                                   description: Cmavo @[143‥145) "le",
                                   tail: DescriptionTail @[146‥154) {

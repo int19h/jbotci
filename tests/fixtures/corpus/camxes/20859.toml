@@ -30,7 +30,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"du'e","span":[0,4]}}},{"PlainWord"
 [expectations.output.gentufa]
 tree = """
 DescriptorWithoutGadriSumti @[0‥10) {
-  quantifier: Cmavo @[0‥4) "du'e",
+  quantifier: NumberWords @[0‥4) {
+    first_number: Cmavo @[0‥4) "du'e",
+  },
   Gismu @[5‥10) "fágri",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"TermsFragment\":{\"terms\":[{\"SumtiTerm\":{\"base_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"leading_sumti\":{\"SimpleSumti\":{\"base_sumti\":{\"SumtiBase\":{\"DescriptorWithoutGadriSumti\":{\"quantifier\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"du'e\",\"span\":[0,4]}}}}}}},\"selbri\":{\"UntaggedSelbri\":{\"CoSelbri\":{\"leading_selbri\":{\"first_selbri\":{\"leading_selbri\":{\"leading_selbri\":{\"PlainBoTanruUnit\":{\"leading_unit\":{\"base\":{\"base\":{\"base\":{\"WordTanruUnit\":{\"Plain\":{\"PlainWord\":{\"Gismu\":{\"phonemes\":\"fágri\",\"span\":[5,10]}}}}}}}}}}}}}}}}}}}}}}}}}}]}}}}}}}"

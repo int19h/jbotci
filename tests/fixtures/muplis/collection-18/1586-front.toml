@@ -38,12 +38,16 @@ brackets = "(.i [{(no prénu) mi} nítcu])"
 tree = """
 Text @[1‥20) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥20) {
     leading_terms: [
       DescriptorWithoutGadriSumti @[3‥11) {
-        quantifier: Cmavo @[3‥5) "no",
+        quantifier: NumberWords @[3‥5) {
+          first_number: Cmavo @[3‥5) "no",
+        },
         Gismu @[6‥11) "prénu",
       },
       Cmavo @[12‥14) "mi",

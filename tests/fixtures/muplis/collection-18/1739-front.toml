@@ -44,7 +44,9 @@ brackets = "(.i [{le (za'u da)} {zénba (le [ka {zúkte ([xo kaŭ] fénki)}])}])
 tree = """
 Text @[1‥44) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥44) {
     leading_terms: [
@@ -53,7 +55,9 @@ Text @[1‥44) {
         tail: DescriptionTail @[6‥13) {
           leading_tail_elements: LeadingDescriptionTailElements {},
           tail: QuantifierSumtiDescriptionTail @[6‥13) {
-            quantifier: Cmavo @[6‥10) "za'u",
+            quantifier: NumberWords @[6‥10) {
+              first_number: Cmavo @[6‥10) "za'u",
+            },
             sumti: Cmavo @[11‥13) "da",
           },
         },
@@ -72,9 +76,11 @@ Text @[1‥44) {
                 selbri: Gismu @[26‥31) "zúkte",
                 terms: [
                   DescriptorWithoutGadriSumti @[32‥44) {
-                    quantifier: WithIndicator @[32‥38) {
-                      Cmavo @[32‥34) "xo",
-                      indicator: Cmavo @[35‥38) "kaŭ",
+                    quantifier: NumberWords @[32‥38) {
+                      first_number: WithIndicator @[32‥38) {
+                        Cmavo @[32‥34) "xo",
+                        indicator: Cmavo @[35‥38) "kaŭ",
+                      },
                     },
                     Gismu @[39‥44) "fénki",
                   },

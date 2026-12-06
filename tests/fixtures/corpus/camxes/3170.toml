@@ -35,14 +35,18 @@ tree = """
 BridiWithLeadingTerms @[0‥20) {
   leading_terms: [
     DescriptorWithoutGadriSumti @[0‥8) {
-      quantifier: Cmavo @[0‥2) "re",
+      quantifier: NumberWords @[0‥2) {
+        first_number: Cmavo @[0‥2) "re",
+      },
       Gismu @[3‥8) "púlji",
     },
   ],
   bridi_tail: TaggedSelbri @[9‥20) {
     tense_modal: TimeThenSpaceCahaTense @[9‥14) {
       time: [
-        Cmavo @[9‥11) "ca",
+        PuTimeOffsetTense @[9‥11) {
+          pu: Cmavo @[9‥11) "ca",
+        },
       ],
       space: Cmavo @[12‥14) "vi",
     },

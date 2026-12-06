@@ -18,11 +18,15 @@ BridiWithLeadingTerms @[0‥16) {
   leading_terms: [
     Cmavo @[0‥2) "mi",
     [
-      Cmavo @[3‥5) "pu",
+      PuTimeOffsetTense @[3‥5) {
+        pu: Cmavo @[3‥5) "pu",
+      },
     ],
   ],
   bridi_tail: TaggedSelbri @[6‥16) {
-    tense_modal: Cmavo @[6‥10) "ri'a",
+    tense_modal: ModalTense @[6‥10) {
+      bai: Cmavo @[6‥10) "ri'a",
+    },
     inner_selbri: Gismu @[11‥16) "bróda",
   },
 }"""

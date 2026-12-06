@@ -47,9 +47,11 @@ Text @[0‥66) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥9) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥9) "kreĭg",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥9) {
+        names: [
+          Cmevla @[4‥9) "kreĭg",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[11‥66) {
@@ -81,7 +83,9 @@ Text @[0‥66) {
                           leading_tail_elements: LeadingDescriptionTailElements {},
                           tail: TanruSelbri @[44‥61) {
                             first_selbri: OrdinalTanruUnit @[44‥49) {
-                              number: Cmavo @[44‥46) "ci",
+                              number: NumberWords @[44‥46) {
+                                first_number: Cmavo @[44‥46) "ci",
+                              },
                               moi: Cmavo @[46‥49) "moĭ",
                             },
                             additional_selbri: [

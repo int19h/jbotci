@@ -45,14 +45,18 @@ PrenexStatement @[0‥34) {
     TaggedSumtiTerm @[0‥9) {
       tense_modal: [
         NumberedIntervalPropertyTense @[0‥6) {
-          number: Cmavo @[0‥2) "no",
+          number: NumberWords @[0‥2) {
+            first_number: Cmavo @[0‥2) "no",
+          },
           roi: Cmavo @[3‥6) "roĭ",
         },
       ],
       sumti: Cmavo @[7‥9) "ku",
     },
     QuantifiedSumti @[10‥17) {
-      quantifier: Cmavo @[10‥14) "su'o",
+      quantifier: NumberWords @[10‥14) {
+        first_number: Cmavo @[10‥14) "su'o",
+      },
       inner_sumti: Cmavo @[15‥17) "da",
     },
   ],

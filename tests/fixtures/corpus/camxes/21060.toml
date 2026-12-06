@@ -58,7 +58,9 @@ Paragraph @[0‥96) {
     leading_terms: [
       TaggedSumtiTerm @[5‥32) {
         tense_modal: [
-          Cmavo @[5‥7) "ca",
+          PuTimeOffsetTense @[5‥7) {
+            pu: Cmavo @[5‥7) "ca",
+          },
         ],
         sumti: DescriptorWithGadriSumti @[8‥32) {
           description: Cmavo @[8‥10) "le",
@@ -94,7 +96,9 @@ Paragraph @[0‥96) {
               selbri: Gismu @[39‥44) "cásnu",
               terms: [
                 TaggedSumtiTerm @[45‥58) {
-                  tense_modal: Cmavo @[45‥48) "baŭ",
+                  tense_modal: ModalTense @[45‥48) {
+                    bai: Cmavo @[45‥48) "baŭ",
+                  },
                   sumti: NameSumti @[49‥58) {
                     la: Cmavo @[49‥51) "la",
                     names: [
@@ -113,7 +117,9 @@ Paragraph @[0‥96) {
       selbri: TaggedSelbri @[62‥78) {
         tense_modal: [
           NumberedIntervalPropertyTense @[62‥69) {
-            number: Cmavo @[62‥66) "so'a",
+            number: NumberWords @[62‥66) {
+              first_number: Cmavo @[62‥66) "so'a",
+            },
             roi: Cmavo @[66‥69) "roĭ",
           },
         ],

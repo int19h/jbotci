@@ -43,7 +43,9 @@ BridiWithLeadingTerms @[0‥23) {
     Cmavo @[0‥2) "mi",
     TaggedSumtiTerm @[3‥5) {
       tense_modal: [
-        Cmavo @[3‥5) "pu",
+        PuTimeOffsetTense @[3‥5) {
+          pu: Cmavo @[3‥5) "pu",
+        },
       ],
       sumti: TaggedElidedSumti {},
     },
@@ -56,7 +58,9 @@ BridiWithLeadingTerms @[0‥23) {
     selbri: Gismu @[12‥17) "kánsa",
     terms: [
       QuantifiedSumti @[18‥23) {
-        quantifier: Cmavo @[18‥20) "no",
+        quantifier: NumberWords @[18‥20) {
+          first_number: Cmavo @[18‥20) "no",
+        },
         inner_sumti: Cmavo @[21‥23) "da",
       },
     ],

@@ -40,7 +40,9 @@ brackets = "(.i [sárcu {fa (le [nu {mi súrla}])}])"
 tree = """
 Text @[1‥26) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   SelbriSimpleBridiTail @[3‥26) {
     selbri: Gismu @[3‥8) "sárcu",

@@ -43,13 +43,15 @@ Text @[0‥55) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥15) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥15) {
-          Cmevla @[4‥8) "djan",
-          indicator: Cmavo @[10‥12) "ŭi",
-          nai: Cmavo @[12‥15) "naĭ",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥15) {
+        names: [
+          WithIndicator @[4‥15) {
+            Cmevla @[4‥8) "djan",
+            indicator: Cmavo @[10‥12) "ŭi",
+            nai: Cmavo @[12‥15) "naĭ",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[16‥55) {

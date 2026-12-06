@@ -44,7 +44,9 @@ brackets = "(.i [{laĭ .djo'uns.} {prámi (le [pa {tíxnu (be [ro {me vo'a}])}])
 tree = """
 Text @[1‥47) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥47) {
     leading_terms: [
@@ -63,13 +65,17 @@ Text @[1‥47) {
           tail: DescriptionTail @[25‥47) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierRelationDescriptionTail @[25‥47) {
-              quantifier: Cmavo @[25‥27) "pa",
+              quantifier: NumberWords @[25‥27) {
+                first_number: Cmavo @[25‥27) "pa",
+              },
               selbri: LinkedTanruUnit @[28‥47) {
                 base: Gismu @[28‥33) "tíxnu",
                 linkargs: Linkargs @[34‥47) {
                   be: Cmavo @[34‥36) "be",
                   first_link: DescriptorWithoutGadriSumti @[37‥47) {
-                    quantifier: Cmavo @[37‥39) "ro",
+                    quantifier: NumberWords @[37‥39) {
+                      first_number: Cmavo @[37‥39) "ro",
+                    },
                     SumtiSelbriTanruUnit @[40‥47) {
                       me: Cmavo @[40‥42) "me",
                       sumti: Cmavo @[43‥47) "vo'a",

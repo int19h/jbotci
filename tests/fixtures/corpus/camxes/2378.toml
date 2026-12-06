@@ -64,7 +64,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥141) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥141) {
     lu: Cmavo @[3‥5) "lu",
@@ -87,7 +89,9 @@ Text @[1‥141) {
               na: Cmavo @[23‥27) "ja'a",
               inner_selbri: TaggedSelbri @[28‥67) {
                 tense_modal: [
-                  Cmavo @[28‥32) "di'a",
+                  ZahoIntervalPropertyTense @[28‥32) {
+                    zaho: Cmavo @[28‥32) "di'a",
+                  },
                 ],
                 inner_selbri: ProBridiTanruUnit @[33‥67) {
                   goha: Cmavo @[33‥37) "go'i",
@@ -127,11 +131,15 @@ Text @[1‥141) {
               inner_selbri: TaggedSelbri @[76‥93) {
                 tense_modal: TimeTenseWithOffset @[76‥87) {
                   offsets: [
-                    Cmavo @[76‥78) "ba",
+                    PuTimeOffsetTense @[76‥78) {
+                      pu: Cmavo @[76‥78) "ba",
+                    },
                   ],
                   properties: [
                     NumberedIntervalPropertyTense @[79‥87) {
-                      number: Cmavo @[79‥83) "za'u",
+                      number: NumberWords @[79‥83) {
+                        first_number: Cmavo @[79‥83) "za'u",
+                      },
                       roi: Cmavo @[83‥87) "re'u",
                     },
                   ],
@@ -160,9 +168,11 @@ Text @[1‥141) {
                       subbridi: BridiWithLeadingTerms @[115‥136) {
                         leading_terms: [
                           DescriptorWithoutGadriSumti @[115‥127) {
-                            quantifier: Emphasized @[115‥122) {
-                              bahe: Cmavo @[115‥119) "ba'e",
-                              Cmavo @[120‥122) "pa",
+                            quantifier: NumberWords @[115‥122) {
+                              first_number: Emphasized @[115‥122) {
+                                bahe: Cmavo @[115‥119) "ba'e",
+                                Cmavo @[120‥122) "pa",
+                              },
                             },
                             Cmavo @[123‥127) "go'a",
                           },

@@ -54,7 +54,9 @@ BridiWithLeadingTerms @[0‥80) {
       tail: DescriptionTail @[3‥11) {
         leading_tail_elements: LeadingDescriptionTailElements {},
         tail: QuantifierRelationDescriptionTail @[3‥11) {
-          quantifier: Cmavo @[3‥5) "no",
+          quantifier: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "no",
+          },
           selbri: Gismu @[6‥11) "fánta",
         },
       },
@@ -107,7 +109,9 @@ BridiWithLeadingTerms @[0‥80) {
                         bridi_tail: TaggedSelbri @[68‥80) {
                           tense_modal: [
                             NumberedIntervalPropertyTense @[68‥74) {
-                              number: Cmavo @[68‥70) "pa",
+                              number: NumberWords @[68‥70) {
+                                first_number: Cmavo @[68‥70) "pa",
+                              },
                               roi: Cmavo @[70‥74) "re'u",
                             },
                           ],

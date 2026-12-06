@@ -25,7 +25,9 @@ BridiWithLeadingTerms @[0‥18) {
   bridi_tail: ExpMeksoMoiTanruUnit @[3‥18) {
     ParenthesizedMeksoOperand @[3‥14) {
       vei: Cmavo @[3‥6) "veĭ",
-      inner_expression: Cmavo @[7‥9) "pa",
+      inner_expression: NumberWords @[7‥9) {
+        first_number: Cmavo @[7‥9) "pa",
+      },
       veho: Cmavo @[10‥14) "ve'o",
     },
     moi: Cmavo @[15‥18) "moĭ",

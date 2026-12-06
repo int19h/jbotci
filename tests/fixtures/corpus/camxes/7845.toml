@@ -21,9 +21,11 @@ Text @[0‥52) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥10) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥10) "bĭomas",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥10) {
+        names: [
+          Cmevla @[4‥10) "bĭomas",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[12‥52) {
@@ -37,7 +39,9 @@ Text @[0‥52) {
             relative_clauses: SumtiAssociationRelativeClause @[23‥37) {
               association_marker: Cmavo @[23‥25) "pe",
               sumti: DescriptorWithoutGadriSumti @[26‥37) {
-                quantifier: Cmavo @[26‥28) "xo",
+                quantifier: NumberWords @[26‥28) {
+                  first_number: Cmavo @[26‥28) "xo",
+                },
                 Lujvo @[29‥37) "pevjámfu",
               },
             },

@@ -16,13 +16,17 @@ diagnostics = []
 [expectations.output.gentufa]
 tree = """
 VocativeFreeModifier @[0‥12) {
-  vocative_markers: Cmavo @[0‥3) "coĭ",
+  vocative_markers: CoiVocativeMarkerWords @[0‥3) {
+    first_coi: Cmavo @[0‥3) "coĭ",
+  },
   sumti: ProSumti @[4‥12) {
     Cmavo @[4‥6) "do",
     free_modifiers: [
       XiNumberFreeModifier @[7‥12) {
         xi: Cmavo @[7‥9) "xi",
-        expression: Cmavo @[10‥12) "pa",
+        expression: NumberWords @[10‥12) {
+          first_number: Cmavo @[10‥12) "pa",
+        },
       },
     ],
   },

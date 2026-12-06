@@ -69,7 +69,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥166) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥166) {
     lu: Cmavo @[3‥5) "lu",
@@ -146,7 +148,9 @@ Text @[1‥166) {
             leading_terms: [
               Cmavo @[89‥91) "do",
               TaggedSumtiTerm @[92‥123) {
-                tense_modal: Cmavo @[92‥96) "va'o",
+                tense_modal: ModalTense @[92‥96) {
+                  bai: Cmavo @[92‥96) "va'o",
+                },
                 sumti: DescriptorWithGadriSumti @[97‥123) {
                   description: Cmavo @[97‥99) "le",
                   tail: DescriptionTail @[100‥123) {
@@ -155,13 +159,17 @@ Text @[1‥166) {
                       nu: Cmavo @[100‥102) "nu",
                       subbridi: BridiWithLeadingTerms @[103‥123) {
                         leading_terms: [
-                          Cmavo @[103‥106) "taĭ",
+                          ModalTense @[103‥106) {
+                            bai: Cmavo @[103‥106) "taĭ",
+                          },
                         ],
                         bridi_tail: SelbriSimpleBridiTail @[107‥123) {
                           selbri: TaggedSelbri @[107‥120) {
                             tense_modal: [
                               NumberedIntervalPropertyTense @[107‥114) {
-                                number: Cmavo @[107‥111) "so'i",
+                                number: NumberWords @[107‥111) {
+                                  first_number: Cmavo @[107‥111) "so'i",
+                                },
                                 roi: Cmavo @[111‥114) "roĭ",
                               },
                             ],

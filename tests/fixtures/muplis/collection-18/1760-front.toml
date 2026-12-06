@@ -44,14 +44,18 @@ brackets = "(.i [{(fe [pa snúji]) (fa [leĭ {za'u da}])} {(ca ca'o) cítka}])"
 tree = """
 Text @[1‥43) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥43) {
     leading_terms: [
       PlaceTaggedSumtiTerm @[3‥14) {
         fa: Cmavo @[3‥5) "fe",
         sumti: DescriptorWithoutGadriSumti @[6‥14) {
-          quantifier: Cmavo @[6‥8) "pa",
+          quantifier: NumberWords @[6‥8) {
+            first_number: Cmavo @[6‥8) "pa",
+          },
           Gismu @[9‥14) "snúji",
         },
       },
@@ -62,7 +66,9 @@ Text @[1‥43) {
           tail: DescriptionTail @[22‥29) {
             leading_tail_elements: LeadingDescriptionTailElements {},
             tail: QuantifierSumtiDescriptionTail @[22‥29) {
-              quantifier: Cmavo @[22‥26) "za'u",
+              quantifier: NumberWords @[22‥26) {
+                first_number: Cmavo @[22‥26) "za'u",
+              },
               sumti: Cmavo @[27‥29) "da",
             },
           },
@@ -72,10 +78,14 @@ Text @[1‥43) {
     bridi_tail: TaggedSelbri @[30‥43) {
       tense_modal: TimeTenseWithOffset @[30‥37) {
         offsets: [
-          Cmavo @[30‥32) "ca",
+          PuTimeOffsetTense @[30‥32) {
+            pu: Cmavo @[30‥32) "ca",
+          },
         ],
         properties: [
-          Cmavo @[33‥37) "ca'o",
+          ZahoIntervalPropertyTense @[33‥37) {
+            zaho: Cmavo @[33‥37) "ca'o",
+          },
         ],
       },
       inner_selbri: Gismu @[38‥43) "cítka",

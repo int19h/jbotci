@@ -50,23 +50,31 @@ BridiWithLeadingTerms @[0‥51) {
         fuha: Cmavo @[3‥7) "fu'a",
         parts: ReversePolishParts @[8‥40) {
           first_operand: PaRunQuantifier @[8‥13) {
-            number: Cmavo @[8‥10) "re",
+            number: NumberWords @[8‥10) {
+              first_number: Cmavo @[8‥10) "re",
+            },
             boi: Cmavo @[10‥13) "boĭ",
           },
           tails: [
             ReversePolishPartsTail @[14‥21) {
-              right_parts: Cmavo @[14‥16) "ci",
+              right_parts: NumberWords @[14‥16) {
+                first_number: Cmavo @[14‥16) "ci",
+              },
               operator: Cmavo @[17‥21) "pi'i",
             },
             ReversePolishPartsTail @[22‥40) {
               right_parts: ReversePolishParts @[22‥35) {
                 first_operand: PaRunQuantifier @[22‥27) {
-                  number: Cmavo @[22‥24) "vo",
+                  number: NumberWords @[22‥24) {
+                    first_number: Cmavo @[22‥24) "vo",
+                  },
                   boi: Cmavo @[24‥27) "boĭ",
                 },
                 tails: [
                   ReversePolishPartsTail @[28‥35) {
-                    right_parts: Cmavo @[28‥30) "mu",
+                    right_parts: NumberWords @[28‥30) {
+                      first_number: Cmavo @[28‥30) "mu",
+                    },
                     operator: Cmavo @[31‥35) "pi'i",
                   },
                 ],

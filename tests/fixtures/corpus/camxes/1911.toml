@@ -39,11 +39,17 @@ BridiWithLeadingTerms @[0‥27) {
   ],
   bridi_tail: TaggedSelbri @[3‥27) {
     tense_modal: SpaceIntervalWithExtentTense @[3‥21) {
-      extent: Cmavo @[3‥7) "ve'a",
-      direction: Cmavo @[7‥11) "be'a",
+      extent: VehaSpaceIntervalTense @[3‥7) {
+        veha: Cmavo @[3‥7) "ve'a",
+      },
+      direction: FahaIntervalDirectionTense @[7‥11) {
+        faha: Cmavo @[7‥11) "be'a",
+      },
       properties: FeheIntervalPropertyTense @[12‥21) {
         fehe: Cmavo @[12‥16) "fe'e",
-        property: Cmavo @[17‥21) "co'a",
+        property: ZahoIntervalPropertyTense @[17‥21) {
+          zaho: Cmavo @[17‥21) "co'a",
+        },
       },
     },
     inner_selbri: Gismu @[22‥27) "rókci",

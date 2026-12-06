@@ -45,10 +45,14 @@ BridiWithLeadingTerms @[0‥39) {
     selbri: TaggedSelbri @[3‥16) {
       tense_modal: TimeTenseWithOffset @[3‥10) {
         offsets: [
-          Cmavo @[3‥5) "ca",
+          PuTimeOffsetTense @[3‥5) {
+            pu: Cmavo @[3‥5) "ca",
+          },
         ],
         properties: [
-          Cmavo @[6‥10) "ba'o",
+          ZahoIntervalPropertyTense @[6‥10) {
+            zaho: Cmavo @[6‥10) "ba'o",
+          },
         ],
       },
       inner_selbri: Gismu @[11‥16) "prámi",
@@ -56,7 +60,9 @@ BridiWithLeadingTerms @[0‥39) {
     terms: [
       Cmavo @[17‥19) "do",
       TaggedSumtiTerm @[20‥39) {
-        tense_modal: Cmavo @[20‥24) "ja'e",
+        tense_modal: ModalTense @[20‥24) {
+          bai: Cmavo @[20‥24) "ja'e",
+        },
         sumti: DescriptorWithGadriSumti @[25‥39) {
           description: Cmavo @[25‥27) "le",
           tail: DescriptionTail @[28‥39) {

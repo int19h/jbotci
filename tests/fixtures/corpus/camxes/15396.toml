@@ -42,9 +42,11 @@ Text @[0‥56) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥11) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        Cmevla @[4‥11) "bydecam",
-      ],
+      sumti: CmevlaVocativeSumti @[4‥11) {
+        names: [
+          Cmevla @[4‥11) "bydecam",
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[13‥56) {
@@ -65,7 +67,9 @@ Text @[0‥56) {
         selbri: Gismu @[42‥47) "glétu",
         terms: [
           DescriptorWithoutGadriSumti @[48‥56) {
-            quantifier: Cmavo @[48‥50) "ro",
+            quantifier: NumberWords @[48‥50) {
+              first_number: Cmavo @[48‥50) "ro",
+            },
             Gismu @[51‥56) "mábru",
           },
         ],

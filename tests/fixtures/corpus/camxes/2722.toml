@@ -102,7 +102,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥280) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥280) {
     TextQuote @[3‥63) {
@@ -112,12 +114,14 @@ Text @[1‥280) {
       },
       text: Text @[10‥58) {
         leading_i_statements: [
-          WithIndicator @[10‥18) {
-            WithIndicator @[10‥15) {
-              Cmavo @[10‥11) "i",
-              indicator: Cmavo @[12‥15) "e'o",
+          LeadingIStatement @[10‥18) {
+            i: WithIndicator @[10‥18) {
+              WithIndicator @[10‥15) {
+                Cmavo @[10‥11) "i",
+                indicator: Cmavo @[12‥15) "e'o",
+              },
+              indicator: Cmavo @[15‥18) "saĭ",
             },
-            indicator: Cmavo @[15‥18) "saĭ",
           },
         ],
         BridiWithLeadingTerms @[19‥58) {
@@ -163,7 +167,9 @@ Text @[1‥280) {
           bridi_tail: SelbriSimpleBridiTail @[70‥178) {
             selbri: TaggedSelbri @[70‥80) {
               tense_modal: [
-                Cmavo @[70‥74) "co'a",
+                ZahoIntervalPropertyTense @[70‥74) {
+                  zaho: Cmavo @[70‥74) "co'a",
+                },
               ],
               inner_selbri: Gismu @[75‥80) "crépu",
             },
@@ -183,7 +189,9 @@ Text @[1‥280) {
                 },
               },
               TaggedSumtiTerm @[107‥126) {
-                tense_modal: Cmavo @[107‥110) "raĭ",
+                tense_modal: ModalTense @[107‥110) {
+                  bai: Cmavo @[107‥110) "raĭ",
+                },
                 sumti: DescriptorWithGadriSumti @[111‥126) {
                   description: Cmavo @[111‥113) "le",
                   tail: DescriptionTail @[114‥126) {
@@ -197,7 +205,9 @@ Text @[1‥280) {
                 },
               },
               TaggedSumtiTerm @[127‥178) {
-                tense_modal: Cmavo @[127‥131) "ki'u",
+                tense_modal: ModalTense @[127‥131) {
+                  bai: Cmavo @[127‥131) "ki'u",
+                },
                 sumti: DescriptorWithGadriSumti @[132‥178) {
                   description: Cmavo @[132‥134) "le",
                   tail: DescriptionTail @[135‥178) {
@@ -222,7 +232,9 @@ Text @[1‥280) {
                         bridi_tail: SelbriSimpleBridiTail @[155‥178) {
                           selbri: TaggedSelbri @[155‥165) {
                             tense_modal: [
-                              Cmavo @[155‥159) "za'o",
+                              ZahoIntervalPropertyTense @[155‥159) {
+                                zaho: Cmavo @[155‥159) "za'o",
+                              },
                             ],
                             inner_selbri: Gismu @[160‥165) "stáli",
                           },
@@ -282,9 +294,11 @@ Text @[1‥280) {
                         gek: Cmavo @[214‥216) "ga",
                         first: AfterthoughtBridiTail @[217‥263) {
                           TaggedSelbri @[217‥230) {
-                            tense_modal: WithIndicator @[217‥224) {
-                              Cmavo @[217‥221) "ze'i",
-                              indicator: Cmavo @[222‥224) "eĭ",
+                            tense_modal: ZehaTimeIntervalTense @[217‥224) {
+                              zeha: WithIndicator @[217‥224) {
+                                Cmavo @[217‥221) "ze'i",
+                                indicator: Cmavo @[222‥224) "eĭ",
+                              },
                             },
                             inner_selbri: Gismu @[225‥230) "crépu",
                           },
@@ -316,7 +330,9 @@ Text @[1‥280) {
                             ],
                             bridi_tail: TaggedSelbri @[270‥280) {
                               tense_modal: [
-                                Cmavo @[270‥272) "ba",
+                                PuTimeOffsetTense @[270‥272) {
+                                  pu: Cmavo @[270‥272) "ba",
+                                },
                               ],
                               inner_selbri: Lujvo @[273‥280) "mrobí'o",
                             },

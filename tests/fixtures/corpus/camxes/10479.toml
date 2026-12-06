@@ -62,7 +62,9 @@ Text @[0‥86) {
     bridi_tail: SelbriSimpleBridiTail @[20‥86) {
       selbri: TaggedSelbri @[20‥28) {
         tense_modal: [
-          Cmavo @[20‥22) "pu",
+          PuTimeOffsetTense @[20‥22) {
+            pu: Cmavo @[20‥22) "pu",
+          },
         ],
         inner_selbri: Gismu @[23‥28) "cítka",
       },
@@ -76,7 +78,9 @@ Text @[0‥86) {
         },
         TaggedSumtiTerm @[44‥61) {
           tense_modal: [
-            Cmavo @[44‥46) "ca",
+            PuTimeOffsetTense @[44‥46) {
+              pu: Cmavo @[44‥46) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[47‥61) {
             description: Cmavo @[47‥49) "le",
@@ -92,7 +96,9 @@ Text @[0‥86) {
           },
         },
         TaggedSumtiTerm @[62‥86) {
-          tense_modal: Cmavo @[62‥66) "ja'e",
+          tense_modal: ModalTense @[62‥66) {
+            bai: Cmavo @[62‥66) "ja'e",
+          },
           sumti: DescriptorWithGadriSumti @[67‥86) {
             description: Cmavo @[67‥69) "le",
             tail: DescriptionTail @[70‥86) {

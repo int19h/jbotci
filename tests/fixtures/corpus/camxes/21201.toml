@@ -49,13 +49,17 @@ ParentheticalText @[0‥50) {
     bridi_tail: SelbriSimpleBridiTail @[6‥46) {
       selbri: TaggedSelbri @[6‥14) {
         tense_modal: [
-          Cmavo @[6‥8) "ba",
+          PuTimeOffsetTense @[6‥8) {
+            pu: Cmavo @[6‥8) "ba",
+          },
         ],
         inner_selbri: Gismu @[9‥14) "távla",
       },
       terms: [
         TaggedSumtiTerm @[15‥28) {
-          tense_modal: Cmavo @[15‥18) "baŭ",
+          tense_modal: ModalTense @[15‥18) {
+            bai: Cmavo @[15‥18) "baŭ",
+          },
           sumti: DescriptorWithGadriSumti @[19‥28) {
             description: Cmavo @[19‥21) "le",
             tail: DescriptionTail @[22‥28) {
@@ -66,7 +70,9 @@ ParentheticalText @[0‥50) {
         },
         TaggedSumtiTerm @[29‥46) {
           tense_modal: [
-            Cmavo @[29‥31) "ca",
+            PuTimeOffsetTense @[29‥31) {
+              pu: Cmavo @[29‥31) "ca",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[32‥46) {
             description: Cmavo @[32‥34) "le",

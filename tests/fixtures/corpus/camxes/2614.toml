@@ -68,7 +68,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥168) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥168) {
     lu: Cmavo @[3‥5) "lu",
@@ -94,7 +96,9 @@ Text @[1‥168) {
                     association_marker: Cmavo @[36‥38) "pe",
                     sumti: NonabsTaggedSumtiTerm @[39‥88) {
                       tense_modal: [
-                        Cmavo @[39‥43) "co'a",
+                        ZahoIntervalPropertyTense @[39‥43) {
+                          zaho: Cmavo @[39‥43) "co'a",
+                        },
                       ],
                       sumti: DescriptorWithGadriSumti @[44‥88) {
                         description: Cmavo @[44‥46) "le",
@@ -177,7 +181,9 @@ Text @[1‥168) {
             },
             connective: StandardBoStatementConnective @[134‥142) {
               i: Cmavo @[134‥135) "i",
-              stag: Cmavo @[136‥140) "ki'u",
+              stag: BareModalTense @[136‥140) {
+                bai: Cmavo @[136‥140) "ki'u",
+              },
               bo: Cmavo @[140‥142) "bo",
             },
             trailing_statement: BridiWithLeadingTerms @[143‥163) {
@@ -194,7 +200,9 @@ Text @[1‥168) {
                 terms: [
                   TaggedSumtiTerm @[158‥163) {
                     tense_modal: [
-                      Cmavo @[158‥160) "ca",
+                      PuTimeOffsetTense @[158‥160) {
+                        pu: Cmavo @[158‥160) "ca",
+                      },
                     ],
                     sumti: Cmavo @[161‥163) "py",
                   },

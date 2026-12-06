@@ -45,7 +45,9 @@ brackets = "(.i [{le .arxokúna} {(ca'o mo) (ne'i [le {kúmfa (pe [le {nu júkpa
 tree = """
 Text @[1‥51) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   BridiWithLeadingTerms @[3‥51) {
     leading_terms: [
@@ -60,14 +62,18 @@ Text @[1‥51) {
     bridi_tail: SelbriSimpleBridiTail @[15‥51) {
       selbri: TaggedSelbri @[15‥22) {
         tense_modal: [
-          Cmavo @[15‥19) "ca'o",
+          ZahoIntervalPropertyTense @[15‥19) {
+            zaho: Cmavo @[15‥19) "ca'o",
+          },
         ],
         inner_selbri: Cmavo @[20‥22) "mo",
       },
       terms: [
         TaggedSumtiTerm @[23‥51) {
           tense_modal: [
-            Cmavo @[23‥27) "ne'i",
+            FahaSpaceOffsetTense @[23‥27) {
+              faha: Cmavo @[23‥27) "ne'i",
+            },
           ],
           sumti: DescriptorWithGadriSumti @[28‥51) {
             description: Cmavo @[28‥30) "le",

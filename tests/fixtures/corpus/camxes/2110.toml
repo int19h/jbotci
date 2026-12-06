@@ -103,7 +103,9 @@ Text @[1‥294) {
       i: Cmavo @[1‥2) "i",
       free_modifiers: [
         MaiFreeModifier @[3‥8) {
-          number: Cmavo @[3‥5) "ro",
+          number: NumberWords @[3‥5) {
+            first_number: Cmavo @[3‥5) "ro",
+          },
           mai: Cmavo @[5‥8) "maĭ",
         },
       ],
@@ -198,7 +200,9 @@ Text @[1‥294) {
                       WordTanruUnit @[120‥130) {
                         Gismu @[120‥125) "bánzu",
                         free_modifiers: [
-                          Cmavo @[126‥130) "ki'e",
+                          CoiVocativeMarkerWords @[126‥130) {
+                            first_coi: Cmavo @[126‥130) "ki'e",
+                          },
                         ],
                       },
                     },
@@ -210,7 +214,9 @@ Text @[1‥294) {
                         ],
                         bridi_tail: TaggedSelbri @[136‥144) {
                           tense_modal: [
-                            Cmavo @[136‥138) "ca",
+                            PuTimeOffsetTense @[136‥138) {
+                              pu: Cmavo @[136‥138) "ca",
+                            },
                           ],
                           inner_selbri: Gismu @[139‥144) "kúfra",
                         },
@@ -280,7 +286,9 @@ Text @[1‥294) {
                                       selbri: Gismu @[219‥224) "cátke",
                                       terms: [
                                         TaggedSumtiTerm @[225‥250) {
-                                          tense_modal: Cmavo @[225‥228) "taĭ",
+                                          tense_modal: ModalTense @[225‥228) {
+                                            bai: Cmavo @[225‥228) "taĭ",
+                                          },
                                           sumti: DescriptorWithGadriSumti @[229‥250) {
                                             description: Cmavo @[229‥231) "lo",
                                             tail: DescriptionTail @[232‥250) {
@@ -315,7 +323,9 @@ Text @[1‥294) {
                           selbri: Lujvo @[256‥263) "tolfá'u",
                           terms: [
                             TaggedSumtiTerm @[264‥289) {
-                              tense_modal: Cmavo @[264‥267) "taĭ",
+                              tense_modal: ModalTense @[264‥267) {
+                                bai: Cmavo @[264‥267) "taĭ",
+                              },
                               sumti: LaheSumti @[268‥289) {
                                 lahe: Cmavo @[268‥272) "tu'a",
                                 DescriptorWithGadriSumti @[273‥289) {

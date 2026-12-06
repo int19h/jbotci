@@ -33,6 +33,8 @@ Text @[0‥7) {
   leading_cmevla: [
     Cmevla @[0‥2) "er",
   ],
-  Cmavo @[5‥7) "no",
+  NumberWords @[5‥7) {
+    first_number: Cmavo @[5‥7) "no",
+  },
 }"""
 json = "{\"leading_cmevla\":[{\"Plain\":{\"PlainWord\":{\"Cmevla\":{\"phonemes\":\"er\",\"span\":[0,2]}}}}],\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"MeksoFragment\":{\"PaRunQuantifier\":{\"number\":{\"first_number\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"no\",\"span\":[5,7]}}}}}}}}}}}}}"

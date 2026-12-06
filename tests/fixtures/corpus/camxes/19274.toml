@@ -36,12 +36,14 @@ Text @[0‥25) {
   leading_free_modifiers: [
     VocativeFreeModifier @[0‥16) {
       vocative_markers: Cmavo @[0‥3) "doĭ",
-      sumti: [
-        WithIndicator @[4‥16) {
-          Cmevla @[4‥10) "elrond",
-          indicator: Cmavo @[12‥16) "la'a",
-        },
-      ],
+      sumti: CmevlaVocativeSumti @[4‥16) {
+        names: [
+          WithIndicator @[4‥16) {
+            Cmevla @[4‥10) "elrond",
+            indicator: Cmavo @[12‥16) "la'a",
+          },
+        ],
+      },
     },
   ],
   BridiWithLeadingTerms @[17‥25) {

@@ -66,7 +66,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥184) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   ParagraphStatementSequence @[3‥184) {
     TextQuote @[3‥67) {
@@ -121,7 +123,9 @@ Text @[1‥184) {
               tail: DescriptionTail @[73‥86) {
                 leading_tail_elements: LeadingDescriptionTailElements {},
                 tail: QuantifierRelationDescriptionTail @[73‥86) {
-                  quantifier: Cmavo @[73‥75) "ci",
+                  quantifier: NumberWords @[73‥75) {
+                    first_number: Cmavo @[73‥75) "ci",
+                  },
                   selbri: Lujvo @[76‥86) "purdykúrji",
                 },
               },
@@ -129,14 +133,18 @@ Text @[1‥184) {
           ],
           bridi_tail: AfterthoughtBridiTail @[87‥184) {
             TaggedSelbri @[87‥101) {
-              tense_modal: Cmavo @[87‥91) "ze'i",
+              tense_modal: ZehaTimeIntervalTense @[87‥91) {
+                zeha: Cmavo @[87‥91) "ze'i",
+              },
               inner_selbri: Lujvo @[92‥101) "sa'irbí'o",
             },
             Cmavo @[102‥106) "gi'e",
             SelbriSimpleBridiTail @[107‥184) {
               selbri: TaggedSelbri @[107‥123) {
                 tense_modal: [
-                  Cmavo @[107‥111) "co'a",
+                  ZahoIntervalPropertyTense @[107‥111) {
+                    zaho: Cmavo @[107‥111) "co'a",
+                  },
                 ],
                 inner_selbri: TanruSelbri @[112‥123) {
                   first_selbri: Gismu @[112‥117) "kórcu",
@@ -183,7 +191,9 @@ Text @[1‥184) {
                     SumtiAfterthoughtTail @[171‥184) {
                       connective: Cmavo @[171‥172) "e",
                       sumti: DescriptorWithOuterQuantifierSumti @[173‥184) {
-                        outer_quantifier: Cmavo @[173‥175) "ro",
+                        outer_quantifier: NumberWords @[173‥175) {
+                          first_number: Cmavo @[173‥175) "ro",
+                        },
                         description: Cmavo @[176‥178) "le",
                         tail: DescriptionTail @[179‥184) {
                           leading_tail_elements: LeadingDescriptionTailElements {},

@@ -63,7 +63,9 @@ json = """[{"PlainWord":{"Cmavo":{"phonemes":"i","span":[1,2]}}},{"PlainWord":{"
 tree = """
 Text @[1‥120) {
   leading_i_statements: [
-    Cmavo @[1‥2) "i",
+    LeadingIStatement @[1‥2) {
+      i: Cmavo @[1‥2) "i",
+    },
   ],
   TextQuote @[3‥120) {
     lu: Cmavo @[3‥5) "lu",
@@ -71,7 +73,9 @@ Text @[1‥120) {
       BridiWithLeadingTerms @[6‥74) {
         leading_terms: [
           QuantifiedSumti @[6‥10) {
-            quantifier: Cmavo @[6‥8) "ro",
+            quantifier: NumberWords @[6‥8) {
+              first_number: Cmavo @[6‥8) "ro",
+            },
             inner_sumti: Cmavo @[8‥10) "da",
           },
         ],
@@ -84,7 +88,9 @@ Text @[1‥120) {
             },
             TaggedSumtiTerm @[23‥74) {
               tense_modal: [
-                Cmavo @[23‥27) "bu'u",
+                FahaSpaceOffsetTense @[23‥27) {
+                  faha: Cmavo @[23‥27) "bu'u",
+                },
               ],
               sumti: TaggedElidedSumti @[27‥74) {
                 Cmavo @[27‥29) "ku",
@@ -100,7 +106,9 @@ Text @[1‥120) {
                       },
                       TaggedSumtiTerm @[42‥65) {
                         tense_modal: [
-                          Cmavo @[42‥44) "ca",
+                          PuTimeOffsetTense @[42‥44) {
+                            pu: Cmavo @[42‥44) "ca",
+                          },
                         ],
                         sumti: DescriptorWithGadriSumti @[45‥65) {
                           description: Cmavo @[45‥47) "le",
@@ -140,12 +148,16 @@ Text @[1‥120) {
             leading_terms: [
               Cmavo @[77‥79) "mi",
               [
-                Cmavo @[80‥82) "pu",
+                PuTimeOffsetTense @[80‥82) {
+                  pu: Cmavo @[80‥82) "pu",
+                },
               ],
             ],
             bridi_tail: SelbriSimpleBridiTail @[83‥115) {
               selbri: TaggedSelbri @[83‥95) {
-                tense_modal: Cmavo @[83‥86) "taĭ",
+                tense_modal: ModalTense @[83‥86) {
+                  bai: Cmavo @[83‥86) "taĭ",
+                },
                 inner_selbri: TanruUnitAtom @[87‥95) {
                   conversions: [
                     Cmavo @[87‥89) "se",
@@ -157,7 +169,9 @@ Text @[1‥120) {
                 TaggedSumtiTerm @[96‥115) {
                   tense_modal: [
                     NumberedIntervalPropertyTense @[96‥101) {
-                      number: Cmavo @[96‥98) "no",
+                      number: NumberWords @[96‥98) {
+                        first_number: Cmavo @[96‥98) "no",
+                      },
                       roi: Cmavo @[98‥101) "roĭ",
                     },
                   ],
