@@ -2160,9 +2160,12 @@ fn tree_node_span(node: &TreeNode) -> Option<(usize, usize)> {
         _ => true,
     }
 }))]
-#[expensive_ensures(items.iter().map(|item| value_span(value(item)).is_none()).collect::<Vec<_>>()
-    == old(items.iter().map(|item| value_span(value(item)).is_none()).collect::<Vec<_>>()))]
-fn sort_spanned_tree_items_by_source<T>(items: &mut [T], value: impl Fn(&T) -> &TreeValue) {
+#[expensive_ensures(items.iter().map(|item| value_span(value(item)).is_none().then(|| item.clone())).collect::<Vec<_>>()
+    == old(items.iter().map(|item| value_span(value(item)).is_none().then(|| item.clone())).collect::<Vec<_>>()))]
+fn sort_spanned_tree_items_by_source<T: Clone + PartialEq>(
+    items: &mut [T],
+    value: impl Fn(&T) -> &TreeValue,
+) {
     if items.len() < 2 {
         return;
     }
@@ -2211,14 +2214,14 @@ fn tree_value_equal_except_elided_word_spans(before: &TreeValue, after: &TreeVal
             TreeValue::Word {
                 constructor: before_constructor,
                 phonemes: before_phonemes,
+                span: _,
                 elided: true,
-                ..
             },
             TreeValue::Word {
                 constructor: after_constructor,
                 phonemes: after_phonemes,
+                span: _,
                 elided: true,
-                ..
             },
         ) => before_constructor == after_constructor && before_phonemes == after_phonemes,
         _ => before == after,
@@ -2238,7 +2241,10 @@ fn elided_word_spans_are_zero_width_or_absent(value: &TreeValue) -> bool {
         }
         TreeValue::Syntax { value, .. } => elided_word_spans_are_zero_width_or_absent(value),
         TreeValue::Word {
-            span, elided: true, ..
+            constructor: _,
+            phonemes: _,
+            span,
+            elided: true,
         } => span.is_none_or(|(start, end)| start == end),
         _ => true,
     }
@@ -2251,7 +2257,7 @@ fn elided_word_spans_are_zero_width_or_absent(value: &TreeValue) -> bool {
 // An elided word gets a zero-width span at that position, if there is one.
 // Changing spans after sorting keeps the field order fixed.
 #[requires(true)]
-#[expensive_ensures(tree_value_equal_except_elided_word_spans(&old((*root).clone()), &(*root).clone()))]
+#[expensive_ensures(tree_value_equal_except_elided_word_spans(&old((*root).clone()), root))]
 #[expensive_ensures(elided_word_spans_are_zero_width_or_absent(root))]
 fn assign_recovered_elided_spans(root: &mut TreeValue) {
     let mut last_end = None;
