@@ -14,8 +14,8 @@ raw = '{"frames":[],"assignments":[],"selbri-places":[],"references":[]}'
 
 [expectations.output.gentufa]
 tree = """
-Other @[0‥5) {
-  Cmavo @[0‥2) "na",
-  Cmavo @[3‥5) "na",
+MultipleNaFragment @[0‥5) {
+  first_na: Cmavo @[0‥2) "na",
+  second_na: Cmavo @[3‥5) "na",
 }"""
 json = "{\"paragraphs\":{\"TextParagraphWithAdditionalNiho\":{\"first\":{\"initial\":{\"FragmentStatement\":{\"MultipleNaFragment\":{\"first_na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[0,2]}}}},\"second_na\":{\"Plain\":{\"PlainWord\":{\"Cmavo\":{\"phonemes\":\"na\",\"span\":[3,5]}}}}}}}}}}}"
