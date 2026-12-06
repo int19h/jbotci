@@ -194,11 +194,56 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
 #[requires(true)]
 #[ensures(true)]
 fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    // A compound leaf stands where its last member stands, while its
-    // members keep their own grammar positions in the tree, with elided
-    // or error leaves possibly between them. Move each compound's
-    // members in the expected sequence into one block at the last
-    // member's position, then compare leaf by leaf.
+    let Some(want) = relocate_compound_members(expected, actual) else {
+        return false;
+    };
+    if leaf_sequences_match_relocated(&want, actual, true) {
+        return true;
+    }
+    if !actual.iter().any(|leaf| leaf.compound) {
+        return false;
+    }
+    // A compound is one atomic leaf, so an elided terminator inside its
+    // span can stand on either side of it in the layout, while the tree
+    // keeps it between the members. When the strict order fails only on
+    // such leaves, keep every non-elided leaf strict and compare the
+    // elided leaves as a text multiset. Bare mode never takes this path,
+    // so a swapped or dropped elided terminator still fails there.
+    let want_non_elided: Vec<LeafKey> = want
+        .iter()
+        .filter(|leaf| leaf.kind != LeafKind::Elided)
+        .cloned()
+        .collect();
+    let mut got_elided: Vec<&str> = actual
+        .iter()
+        .filter(|leaf| leaf.kind == LeafKind::Elided)
+        .map(|leaf| leaf.text.as_str())
+        .collect();
+    let mut want_elided: Vec<&str> = expected
+        .iter()
+        .filter(|leaf| leaf.kind == LeafKind::Elided)
+        .map(|leaf| leaf.text.as_str())
+        .collect();
+    got_elided.sort_unstable();
+    want_elided.sort_unstable();
+    if got_elided != want_elided {
+        return false;
+    }
+    let actual_non_elided: Vec<LeafKey> = actual
+        .iter()
+        .filter(|leaf| leaf.kind != LeafKind::Elided)
+        .cloned()
+        .collect();
+    leaf_sequences_match_relocated(&want_non_elided, &actual_non_elided, false)
+}
+
+/// Move each compound's members in the expected sequence into one block
+/// at the last member's position, checking the compound span against the
+/// first and last members. Returns None when a member is missing, which
+/// is exactly the dropped-word failure this check exists to catch.
+#[requires(true)]
+#[ensures(true)]
+fn relocate_compound_members(expected: &[LeafKey], actual: &[LeafKey]) -> Option<Vec<LeafKey>> {
     let mut want: Vec<LeafKey> = expected.to_vec();
     for got in actual.iter().filter(|leaf| leaf.compound) {
         let members: Vec<&str> = got.text.split(' ').collect();
@@ -207,7 +252,7 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
         for (member_index, member) in members.iter().enumerate() {
             // The compound span starts at its first member, which pins
             // that member when the same word also occurs earlier.
-            let Some(found) = want[search_from..]
+            let found = want[search_from..]
                 .iter()
                 .position(|leaf| {
                     leaf.kind == LeafKind::Normal
@@ -215,18 +260,13 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
                         && leaf.text == *member
                         && (member_index > 0 || leaf.char_start == got.char_start)
                 })
-                .map(|offset| search_from + offset)
-            else {
-                return false;
-            };
+                .map(|offset| search_from + offset)?;
             indices.push(found);
             search_from = found + 1;
         }
-        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
-            return false;
-        };
+        let (&first, &last) = (indices.first()?, indices.last()?);
         if got.char_start != want[first].char_start || got.char_end != want[last].char_end {
-            return false;
+            return None;
         }
         let mut block: Vec<LeafKey> = Vec::new();
         for &index in indices.iter().rev() {
@@ -238,6 +278,16 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
             want.insert(insert_at + offset, leaf);
         }
     }
+    Some(want)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn leaf_sequences_match_relocated(
+    want: &[LeafKey],
+    actual: &[LeafKey],
+    compare_elided_spans: bool,
+) -> bool {
     let mut want_iter = want.iter();
     for got in actual {
         if got.compound {
@@ -258,10 +308,9 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
         // its display range from the atomic compound leaf, not from the
         // member the tree places before it, so only its kind, text, and
         // order are comparable there. Bare mode keeps the span check.
-        let compounds_applied = actual.iter().any(|leaf| leaf.compound);
         let spans_match = match want.kind {
             LeafKind::Elided => {
-                compounds_applied
+                !compare_elided_spans
                     || want.char_start.is_none()
                     || (want.char_start == got.char_start && want.char_end == got.char_end)
             }
