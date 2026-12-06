@@ -1,4 +1,6 @@
 use bityzba::expensive_requires;
+use dioxus::core::{ElementId, Mutation};
+use dioxus::html::PlatformEventData;
 
 use super::*;
 
@@ -323,8 +325,7 @@ fn CardLinkPage() -> Element {
     else {
         panic!("mi klama parses");
     };
-    let hover = use_signal(ReferenceHoverState::default);
-    let tooltip_open = use_signal(|| None);
+    let hover = use_signal(ReferenceInteractionState::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     let page_find = PageFindContext::new(
@@ -350,7 +351,7 @@ fn CardLinkPage() -> Element {
             { render_reference_tooltip(&missing_reference, "", GentufaScript::Latin) }
         }
         div { id: "block-title",
-            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, tooltip_open, activity, export_task, &page_find) }
+            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, activity, export_task, &page_find) }
         }
         div { id: "rafsi-zma",
             { render_cll_link_with_child("zma", CllLinkKind::Rafsi, pending_cukta_scroll, "", GentufaScript::Latin, rsx! { "zma" }) }
@@ -749,6 +750,415 @@ fn gentufa_bracket_keeps_a_plain_headword_for_its_word_page() {
         "the bracket headword is not plain: {slice}"
     );
     assert_no_nested_activators(slice);
+}
+
+#[invariant(::LabelCardsPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum LabelCardsRoute {
+    #[route("/")]
+    LabelCardsPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn LabelCardsDomApp() -> Element {
+    rsx! { Router::<LabelCardsRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn LabelCardsPage() -> Element {
+    let state = consume_context::<Signal<ReferenceInteractionState>>();
+    let activity = use_signal(AsyncActivityState::default);
+    let export_task = use_signal(|| None);
+    let page_find = PageFindContext::new(
+        &build_page_find_index("", &[]),
+        &PageFindRouteState::default(),
+    );
+    let request = GentufaWebRequest {
+        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("the label card fixture parses");
+    };
+    let hover_state = state.read().clone();
+    rsx! {
+        // Stands in for the shell effect: a route, view, or parse
+        // change resets the interaction because labels can unmount.
+        button {
+            id: "unmount-labels",
+            r#type: "button",
+            onclick: move |_| reset_reference_interaction(state),
+            "change text"
+        }
+        div { id: "label-blocks",
+            { gentufa::render_reference_overlay(&hover_state) }
+            { gentufa::render_blocks(&success, false, GentufaScript::Latin, state, activity, export_task, &page_find) }
+        }
+        div { id: "label-tree",
+            { gentufa::render_tree(&success, state, &page_find) }
+        }
+        ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn label_cards_dom() -> (
+    VirtualDom,
+    Signal<ReferenceInteractionState>,
+    Vec<ElementId>,
+) {
+    static CONVERTER: std::sync::Once = std::sync::Once::new();
+    CONVERTER.call_once(|| {
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    });
+    let mut dom = VirtualDom::new(LabelCardsDomApp);
+    let active =
+        dom.in_runtime(|| Signal::new_in_scope(None::<ActiveReferenceTooltip>, ScopeId::ROOT));
+    let state = dom
+        .in_runtime(|| Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT));
+    dom.insert_any_root_context(Box::new(active));
+    dom.insert_any_root_context(Box::new(state));
+    let mutations = dom.rebuild_to_vec();
+    // Every label host carries a pointerenter listener, in render order.
+    let hosts = mutations
+        .edits
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::NewEventListener { name, id } if name == "pointerenter" => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!hosts.is_empty());
+    (dom, state, hosts)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn pointer_event(pointer_type: &str) -> Rc<dyn std::any::Any> {
+    let data: dioxus::html::SerializedPointerData = serde_json::from_value(serde_json::json!({
+        "alt_key": false, "button": 0, "buttons": 0,
+        "client_x": 0.0, "client_y": 0.0, "ctrl_key": false, "meta_key": false,
+        "offset_x": 0.0, "offset_y": 0.0, "page_x": 0.0, "page_y": 0.0,
+        "screen_x": 0.0, "screen_y": 0.0, "shift_key": false,
+        "pointer_id": 1, "width": 1.0, "height": 1.0, "pressure": 0.0,
+        "tangential_pressure": 0.0, "tilt_x": 0, "tilt_y": 0, "twist": 0,
+        "pointer_type": pointer_type, "is_primary": true
+    }))
+    .expect("pointer event data");
+    Rc::new(PlatformEventData::new(Box::new(data)))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn mouse_click_event() -> Rc<dyn std::any::Any> {
+    Rc::new(PlatformEventData::new(Box::<
+        dioxus::html::SerializedMouseData,
+    >::default()))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn escape_key_event() -> Rc<dyn std::any::Any> {
+    let data = dioxus::html::SerializedKeyboardData::new(
+        Key::Escape,
+        Code::Escape,
+        Location::Standard,
+        false,
+        Modifiers::empty(),
+        false,
+    );
+    Rc::new(PlatformEventData::new(Box::new(data)))
+}
+
+#[allow(deprecated)]
+#[requires(true)]
+#[ensures(true)]
+fn fire_label_event(
+    dom: &mut VirtualDom,
+    name: &str,
+    event: Rc<dyn std::any::Any>,
+    element: ElementId,
+) {
+    dom.handle_event(name, event, element, true);
+    dom.render_immediate_to_vec();
+}
+
+/// Ask each label host in render order which marker it is, by
+/// firing its real pointerenter and reading the pointer state.
+/// The pointer is left clear at the end.
+#[requires(true)]
+#[ensures(true)]
+fn identify_label_hosts(
+    dom: &mut VirtualDom,
+    state: Signal<ReferenceInteractionState>,
+    hosts: &[ElementId],
+) -> Vec<(ElementId, HoveredReference)> {
+    let mut found = Vec::new();
+    for host in hosts {
+        fire_label_event(dom, "pointerenter", pointer_event("mouse"), *host);
+        if let Some(marker) = state.peek().pointer_hovered.clone()
+            && !found.iter().any(|(_, known)| *known == marker)
+        {
+            found.push((*host, marker));
+        }
+    }
+    for host in hosts {
+        fire_label_event(dom, "pointerleave", pointer_event("mouse"), *host);
+    }
+    assert!(state.peek().pointer_hovered.is_none());
+    found
+}
+
+/// Click one label through its rendered button. The button and
+/// the span inside it are the elements just after the host, and a
+/// click on either reaches the button handler, so try them in
+/// order until the cards move for this marker.
+#[requires(true)]
+#[ensures(true)]
+fn click_label(
+    dom: &mut VirtualDom,
+    state: Signal<ReferenceInteractionState>,
+    host: ElementId,
+    want: &HoveredReference,
+) -> ElementId {
+    let was_open = state.peek().cards_open.is_label_click_for(want);
+    for raw in host.0..host.0 + 4 {
+        let element = ElementId(raw);
+        fire_label_event(dom, "click", mouse_click_event(), element);
+        if state.peek().cards_open.is_label_click_for(want) != was_open {
+            return element;
+        }
+    }
+    panic!("no click near {host:?} toggled the cards for {want:?}");
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn label_fixture_markers() -> (HoveredReference, HoveredReference) {
+    let request = GentufaWebRequest {
+        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("the label card fixture parses");
+    };
+    let with_cards = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter())
+        .filter(|marker| marker.tooltip.is_some())
+        .map(|marker| HoveredReference {
+            role: marker.role,
+            label: marker.label.clone(),
+        })
+        .collect::<Vec<_>>();
+    let first = with_cards.first().expect("a label with a card").clone();
+    let second = with_cards
+        .iter()
+        .find(|marker| **marker != first)
+        .expect("a second label with a card")
+        .clone();
+    (first, second)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn label_events_hover_shows_arrows_without_cards_and_click_shows_cards() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // Start: no cards, and the label is a focusable button.
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(
+        html.contains("class=\"reference-tooltip-trigger\""),
+        "{html}"
+    );
+    // A word still carries its dictionary card for word hover.
+    assert!(html.contains("dictionary-tooltip-host"), "{html}");
+    assert!(html.contains("rich-dictionary-tooltip"), "{html}");
+
+    // Real pointerenter (mouse) on the label: arrows, no cards.
+    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), host);
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&first));
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+    assert!(!html.contains("reference-tooltip-host is-open"), "{html}");
+
+    // Real click on the rendered button: cards open, arrows stay.
+    let button = click_label(&mut dom, state, host, &first);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(
+        html.contains("data-reference-tooltip-mode=\"label-click\""),
+        "{html}"
+    );
+    assert!(html.contains("reference-tooltip-host is-open"), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // Real pointerleave: the click-open cards keep their arrows.
+    fire_label_event(&mut dom, "pointerleave", pointer_event("mouse"), host);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+
+    // A second real click on the button closes the cards. The
+    // pointer is off the label now, so no arrows are left either.
+    fire_label_event(&mut dom, "click", mouse_click_event(), button);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
+
+    // Escape on the button closes reopened cards through the real
+    // keydown handler, and releases the arrows with them.
+    fire_label_event(&mut dom, "click", mouse_click_event(), button);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    fire_label_event(&mut dom, "keydown", escape_key_event(), button);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn hovering_another_label_keeps_the_open_labels_arrows() {
+    let (first, second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host_of = |want: &HoveredReference| {
+        identified
+            .iter()
+            .find(|(_, marker)| marker == want)
+            .map(|(host, _)| *host)
+            .expect("label host")
+    };
+
+    // Open the first label's cards by a real click on its button.
+    let first_host = host_of(&first);
+    click_label(&mut dom, state, first_host, &first);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // Hover the second label, then leave it. The open label keeps
+    // its arrows the whole time, by derivation.
+    let second_host = host_of(&second);
+    fire_label_event(
+        &mut dom,
+        "pointerenter",
+        pointer_event("mouse"),
+        second_host,
+    );
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&second));
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    fire_label_event(
+        &mut dom,
+        "pointerleave",
+        pointer_event("mouse"),
+        second_host,
+    );
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reset_after_mouse_hover_and_mouse_click_clears_everything() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // Mouse hover, then the labels go away (the test page's
+    // change button runs the same reset as the shell effect).
+    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), host);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    for raw in 0..800 {
+        fire_label_event(&mut dom, "click", mouse_click_event(), ElementId(raw));
+        if state.peek().pointer_hovered.is_none() {
+            break;
+        }
+    }
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().overlay.is_none());
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("ref-highlight"), "{html}");
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+
+    // Mouse click opens the cards, then the labels go away.
+    let button = click_label(&mut dom, state, host, &first);
+    let _ = button;
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    dom.in_scope(ScopeId::ROOT, || reset_reference_interaction(state));
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().overlay.is_none());
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn second_click_without_pointer_and_touch_leave_no_arrows() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // A touch pointerenter writes no hover at all.
+    fire_label_event(&mut dom, "pointerenter", pointer_event("touch"), host);
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().arrow_target(), None);
+
+    // Two clicks with no pointer hover, as from Enter or Space on
+    // a focused label, or from two taps. The second one closes
+    // the cards and leaves no arrows behind.
+    let button = click_label(&mut dom, state, host, &first);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    fire_label_event(&mut dom, "click", mouse_click_event(), button);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().pointer_hovered.is_none());
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
 }
 
 #[requires(true)]

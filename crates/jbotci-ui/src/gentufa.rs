@@ -312,8 +312,7 @@ pub(super) fn GentufaPage(
     display: Signal<GentufaDisplayState>,
     display_value: GentufaDisplayState,
     settings: UserSettings,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
     toolbar_layout: Signal<GentufaToolbarLayout>,
@@ -397,7 +396,6 @@ pub(super) fn GentufaPage(
                         display_value,
                         settings,
                         reference_hover,
-                        reference_tooltip_open,
                         activity,
                         export_task,
                         &page_find,
@@ -490,8 +488,7 @@ pub(super) fn render_result(
     display: Signal<GentufaDisplayState>,
     display_value: GentufaDisplayState,
     settings_value: UserSettings,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
     page_find: &PageFindContext,
@@ -526,7 +523,6 @@ pub(super) fn render_result(
             display_value,
             settings_value,
             reference_hover,
-            reference_tooltip_open,
             activity,
             export_task,
             page_find,
@@ -584,8 +580,7 @@ pub(super) fn render_success(
     display: Signal<GentufaDisplayState>,
     display_value: GentufaDisplayState,
     settings_value: UserSettings,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
     page_find: &PageFindContext,
@@ -635,10 +630,10 @@ pub(super) fn render_success(
             ) }
             match view_mode_value {
                 GentufaWebViewMode::Blocks => rsx! {
-                    { render_blocks(success, display_value.show_glosses, settings_value.script, reference_hover, reference_tooltip_open, activity, export_task, page_find) }
+                    { render_blocks(success, display_value.show_glosses, settings_value.script, reference_hover, activity, export_task, page_find) }
                 },
                 GentufaWebViewMode::Tree => rsx! {
-                    { render_tree(success, reference_hover, reference_tooltip_open, page_find) }
+                    { render_tree(success, reference_hover, page_find) }
                 },
             }
         }
@@ -1032,8 +1027,7 @@ pub(super) fn render_blocks(
     success: &GentufaSuccess,
     show_glosses: bool,
     script: GentufaScript,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     activity: Signal<AsyncActivityState>,
     export_task: Signal<Option<LatestAsyncTask>>,
     page_find: &PageFindContext,
@@ -1072,7 +1066,7 @@ pub(super) fn render_blocks(
                             }
                             for block in success.blocks_layout.blocks.iter() {
                                 { render_block_reference_height_sizer(block) }
-                                { render_block(block, &success.diagnostics, reference_hover, reference_tooltip_open, script, page_find) }
+                                { render_block(block, &success.diagnostics, reference_hover, script, page_find) }
                             }
                             if show_glosses {
                                 for block in success.blocks_layout.blocks.iter().filter(|block| block.is_leaf) {
@@ -1220,8 +1214,7 @@ pub(super) fn render_block_reference_height_sizer(block: &GentufaBlock) -> Eleme
 pub(super) fn render_block(
     block: &GentufaBlock,
     diagnostics: &[Diagnostic],
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     export_script: GentufaScript,
     page_find: &PageFindContext,
 ) -> Element {
@@ -1229,7 +1222,6 @@ pub(super) fn render_block(
     let col = block.col + 1;
     let classes = block_class(block);
     let hover_state = reference_hover.read().clone();
-    let tooltip_open_state = reference_tooltip_open.read().clone();
     let incoming_count = block
         .ref_markers
         .iter()
@@ -1269,7 +1261,7 @@ pub(super) fn render_block(
                 span { class: "{incoming_class}",
                     for marker in block.ref_markers.iter().filter(|marker| marker.role == ReferenceMarkerRole::Referent) {
                         span { class: "ref-math ref-line",
-                            { render_ref_marker(marker, reference_hover, reference_tooltip_open, &hover_state, &tooltip_open_state) }
+                            { render_ref_marker(marker, reference_hover, &hover_state) }
                         }
                     }
                 }
@@ -1311,7 +1303,7 @@ pub(super) fn render_block(
                     span { class: "ref-math",
                         for marker in block.ref_markers.iter().filter(|marker| marker.role == ReferenceMarkerRole::Reference) {
                             span { class: "ref-arrow", "→" }
-                            { render_ref_marker(marker, reference_hover, reference_tooltip_open, &hover_state, &tooltip_open_state) }
+                            { render_ref_marker(marker, reference_hover, &hover_state) }
                         }
                     }
                 }
@@ -1391,10 +1383,8 @@ pub(super) fn block_native_title<'a>(
 #[ensures(true)]
 pub(super) fn render_ref_marker(
     marker: &ReferenceMarker,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
-    hover_state: &ReferenceHoverState,
-    tooltip_open_state: &Option<HoveredReference>,
+    reference_hover: Signal<ReferenceInteractionState>,
+    hover_state: &ReferenceInteractionState,
 ) -> Element {
     let view = reference_marker_view_model(marker, hover_state).into_data();
     let class = view.class;
@@ -1403,49 +1393,51 @@ pub(super) fn render_ref_marker(
     let label = view.full_key;
     let kind = view.kind;
     if let Some(tooltip) = &marker.tooltip {
-        let host_class = reference_tooltip_host_class(marker, tooltip_open_state);
+        let host_class = reference_tooltip_host_class(marker, &hover_state.cards_open);
         let base_path = router_base_path();
         let enter_hover = reference_hover;
         let leave_hover = reference_hover;
-        let leave_tooltip_open = reference_tooltip_open;
-        let click_tooltip_open = reference_tooltip_open;
-        let enter_role = marker.role;
-        let enter_label = marker.label.clone();
-        let enter_tooltip_open = reference_tooltip_open;
+        let click_state = reference_hover;
+        let key_state = reference_hover;
         let enter_marker = HoveredReference {
             role: marker.role,
             label: marker.label.clone(),
         };
-        let enter_base_path = base_path.clone();
+        let leave_marker = enter_marker.clone();
         let key_marker = enter_marker.clone();
         let click_marker = enter_marker.clone();
         let click_tooltip = Rc::new(tooltip.clone());
-        let enter_tooltip = Rc::clone(&click_tooltip);
         rsx! {
             span {
                 class: "{host_class}",
-                onmouseenter: move |event| {
-                    set_reference_hover(enter_hover, enter_role, enter_label.clone());
-                    show_reference_tooltip(&event, enter_tooltip_open, &enter_marker, Rc::clone(&enter_tooltip), &enter_base_path, ReferenceTooltipMode::Hover);
+                // Pointer hover shows only the arrows. It never opens the cards.
+                onpointerenter: move |event| {
+                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
                 },
-                onmouseleave: move |_| {
-                    clear_reference_hover(leave_hover);
-                    leave_reference_tooltip(leave_tooltip_open);
+                onpointerleave: move |event| {
+                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
                 },
                 button {
                     r#type: "button",
                     class: "reference-tooltip-trigger",
-                    aria_expanded: reference_tooltip_matches_marker(marker, tooltip_open_state),
+                    aria_expanded: reference_tooltip_matches_marker(marker, &hover_state.cards_open),
                     aria_controls: "reference-tooltip-overlay",
                     aria_haspopup: "dialog",
+                    // The button is focusable. Enter and Space fire a
+                    // button click, so they toggle the cards through
+                    // `onclick` with no extra key handler.
                     onkeydown: move |event| {
-                        if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&key_marker) {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            close_reference_cards(key_state, true);
+                        } else if event.key() == Key::ArrowDown && focus_reference_tooltip_card(&key_marker) {
                             event.prevent_default();
                         }
                     },
                     onclick: move |event| {
                         event.stop_propagation();
-                        show_reference_tooltip(&event, click_tooltip_open, &click_marker, Rc::clone(&click_tooltip), &base_path, ReferenceTooltipMode::Pinned);
+                        toggle_reference_cards(&event, click_state, &click_marker, Rc::clone(&click_tooltip), &base_path);
                     },
                     span {
                         class: "{class}",
@@ -1461,9 +1453,11 @@ pub(super) fn render_ref_marker(
     } else {
         let enter_hover = reference_hover;
         let leave_hover = reference_hover;
-        let leave_tooltip_open = reference_tooltip_open;
-        let enter_role = marker.role;
-        let enter_label = marker.label.clone();
+        let enter_marker = HoveredReference {
+            role: marker.role,
+            label: marker.label.clone(),
+        };
+        let leave_marker = enter_marker.clone();
         rsx! {
             span {
                 class: "{class}",
@@ -1471,10 +1465,11 @@ pub(super) fn render_ref_marker(
                 "data-ref-kind": "{kind}",
                 "data-ref-label": "{label}",
                 "data-ref-base": "{base}",
-                onmouseenter: move |_| set_reference_hover(enter_hover, enter_role, enter_label.clone()),
-                onmouseleave: move |_| {
-                    clear_reference_hover(leave_hover);
-                    leave_reference_tooltip(leave_tooltip_open);
+                onpointerenter: move |event| {
+                    reference_label_pointer_enter(enter_hover, &enter_marker, &event.pointer_type());
+                },
+                onpointerleave: move |event| {
+                    reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
                 },
                 { render_reference_label(&marker.label) }
             }
@@ -1503,7 +1498,7 @@ pub(super) struct ReferenceMarkerViewModel {
 #[ensures(ret.native_title.is_none())]
 pub(super) fn reference_marker_view_model(
     marker: &ReferenceMarker,
-    hover_state: &ReferenceHoverState,
+    hover_state: &ReferenceInteractionState,
 ) -> ReferenceMarkerViewModel {
     new!(ReferenceMarkerViewModel {
         class: reference_marker_class(marker, hover_state),
@@ -1520,7 +1515,7 @@ pub(super) fn reference_marker_view_model(
 #[ensures(ret.contains("reference-tooltip-host"))]
 pub(super) fn reference_tooltip_host_class(
     marker: &ReferenceMarker,
-    tooltip_open_state: &Option<HoveredReference>,
+    tooltip_open_state: &ReferenceCardsOpen,
 ) -> String {
     class_names(
         "reference-tooltip-host",
@@ -1760,8 +1755,7 @@ pub(super) fn render_gloss_block(
 #[ensures(true)]
 pub(super) fn render_tree(
     success: &GentufaSuccess,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     page_find: &PageFindContext,
 ) -> Element {
     rsx! {
@@ -1771,7 +1765,7 @@ pub(super) fn render_tree(
                 table { class: "parse-table spa-gentufa-table",
                         tbody {
                             for row in success.tree_rows.iter() {
-                            { render_tree_row(row, reference_hover, reference_tooltip_open, page_find) }
+                            { render_tree_row(row, reference_hover, page_find) }
                             }
                         }
                 }
@@ -1784,8 +1778,7 @@ pub(super) fn render_tree(
 #[ensures(true)]
 pub(super) fn render_tree_row(
     row: &GentufaTreeRow,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
+    reference_hover: Signal<ReferenceInteractionState>,
     page_find: &PageFindContext,
 ) -> Element {
     let row_class = class_names(
@@ -1805,7 +1798,6 @@ pub(super) fn render_tree_row(
         row.color, row.color, indent_count
     );
     let hover_state = reference_hover.read().clone();
-    let tooltip_open_state = reference_tooltip_open.read().clone();
     let incoming_markers = row
         .ref_markers
         .iter()
@@ -1846,13 +1838,13 @@ pub(super) fn render_tree_row(
                     }
                 }
             }
-            { render_tree_edge_cell(incoming_markers, reference_hover, reference_tooltip_open, &hover_state, &tooltip_open_state) }
+            { render_tree_edge_cell(incoming_markers, reference_hover, &hover_state) }
             td { class: "col-text",
                 div { class: "cell-pad tree-text-cell",
                     for cell in row.cells.iter() {
                         { render_tree_cell(cell, page_find) }
                     }
-                    { render_tree_outgoing_edges(outgoing_markers, reference_hover, reference_tooltip_open, &hover_state, &tooltip_open_state) }
+                    { render_tree_outgoing_edges(outgoing_markers, reference_hover, &hover_state) }
                 }
             }
         }
@@ -1878,17 +1870,15 @@ pub(super) fn render_tree_guide(guide: &GentufaTreeGuide) -> Element {
 #[ensures(true)]
 pub(super) fn render_tree_edge_cell(
     markers: Vec<&ReferenceMarker>,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
-    hover_state: &ReferenceHoverState,
-    tooltip_open_state: &Option<HoveredReference>,
+    reference_hover: Signal<ReferenceInteractionState>,
+    hover_state: &ReferenceInteractionState,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
         td { class: "col-edge col-edge-in",
             div { class: "cell-pad edge-cell",
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, reference_tooltip_open, hover_state, tooltip_open_state) }
+                    { render_ref_marker(marker, reference_hover, hover_state) }
                 }
                 if has_markers {
                     span { class: "ref-arrow edge-arrow", "→" }
@@ -1902,10 +1892,8 @@ pub(super) fn render_tree_edge_cell(
 #[ensures(true)]
 pub(super) fn render_tree_outgoing_edges(
     markers: Vec<&ReferenceMarker>,
-    reference_hover: Signal<ReferenceHoverState>,
-    reference_tooltip_open: Signal<Option<HoveredReference>>,
-    hover_state: &ReferenceHoverState,
-    tooltip_open_state: &Option<HoveredReference>,
+    reference_hover: Signal<ReferenceInteractionState>,
+    hover_state: &ReferenceInteractionState,
 ) -> Element {
     let has_markers = !markers.is_empty();
     rsx! {
@@ -1913,7 +1901,7 @@ pub(super) fn render_tree_outgoing_edges(
             span { class: "tree-outgoing-edge edge-cell",
                 span { class: "ref-arrow edge-arrow", "→" }
                 for marker in markers {
-                    { render_ref_marker(marker, reference_hover, reference_tooltip_open, hover_state, tooltip_open_state) }
+                    { render_ref_marker(marker, reference_hover, hover_state) }
                 }
             }
         }
@@ -2052,7 +2040,7 @@ pub(super) fn math_alphanumeric_ascii_char(ch: char) -> Option<char> {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn render_reference_overlay(state: &ReferenceHoverState) -> Element {
+pub(super) fn render_reference_overlay(state: &ReferenceInteractionState) -> Element {
     let Some(overlay) = state.overlay.as_ref() else {
         return rsx! {};
     };
@@ -2089,93 +2077,127 @@ pub(super) fn render_reference_overlay(state: &ReferenceHoverState) -> Element {
     }
 }
 
+/// The pointer-enter handler for a reference label. Only a mouse
+/// writes pointer hover; touch and pen leave it alone, so a tap
+/// cannot leave a stuck hover or stuck arrows behind.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn set_reference_hover(
-    mut reference_hover: Signal<ReferenceHoverState>,
-    role: ReferenceMarkerRole,
-    label: ReferenceLabel,
+#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() == Some(marker))]
+pub(super) fn reference_label_pointer_enter(
+    state: Signal<ReferenceInteractionState>,
+    marker: &HoveredReference,
+    pointer_type: &str,
 ) {
-    let hovered = HoveredReference { role, label };
-    let current = reference_hover.read().clone();
-    let measured_overlay = measure_reference_overlay(&hovered);
-    let overlay = reference_overlay_for_measurement_request(
-        &current,
-        &hovered,
-        &measured_overlay,
-        reference_overlay_measurement_is_async(),
-    );
+    if pointer_type == "mouse" {
+        set_reference_pointer_hover(state, marker.role, marker.label.clone());
+    }
+}
+
+/// The pointer-leave handler for a reference label. It only clears
+/// pointer hover. The shown arrows are derived, so leaving a label
+/// while its cards are open keeps that label's arrows.
+#[requires(true)]
+#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() != Some(marker))]
+pub(super) fn reference_label_pointer_leave(
+    state: Signal<ReferenceInteractionState>,
+    marker: &HoveredReference,
+    pointer_type: &str,
+) {
+    if pointer_type == "mouse" {
+        clear_reference_pointer_hover(state, marker);
+    }
+}
+
+/// The one write path for the interaction state. It measures
+/// the overlay for the new derived target first, then writes all
+/// four fields in one validated `new!`, so no transition can
+/// leave an overlay with no target behind.
+#[requires(true)]
+#[ensures(state.peek().overlay.is_none() || state.peek().arrow_target().is_some())]
+pub(super) fn commit_reference_interaction(
+    mut state: Signal<ReferenceInteractionState>,
+    pointer_hovered: Option<HoveredReference>,
+    cards_open: ReferenceCardsOpen,
+) {
+    let current = state.read().clone();
+    let target = cards_open.marker().or(pointer_hovered.as_ref()).cloned();
     let measurement_id = next_reference_hover_measurement_id(&current);
-    reference_hover.set(ReferenceHoverState {
-        hovered: Some(hovered.clone()),
-        overlay,
-        measurement_id,
-    });
-    schedule_reference_overlay_measure(reference_hover, hovered, measurement_id);
+    let overlay = match &target {
+        Some(target) => {
+            let measured_overlay = measure_reference_overlay(target);
+            reference_overlay_for_measurement_request(
+                &current,
+                target,
+                &measured_overlay,
+                reference_overlay_measurement_is_async(),
+            )
+        }
+        None => None,
+    };
+    state.set(new!(ReferenceInteractionState {
+        pointer_hovered: pointer_hovered,
+        cards_open: cards_open,
+        overlay: overlay,
+        measurement_id: measurement_id,
+    }));
+    if let Some(target) = target {
+        schedule_reference_overlay_measure(state, target, measurement_id);
+    }
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn clear_reference_hover(mut reference_hover: Signal<ReferenceHoverState>) {
-    let measurement_id = next_reference_hover_measurement_id(&reference_hover.read());
-    reference_hover.set(ReferenceHoverState {
-        hovered: None,
-        overlay: None,
-        measurement_id,
-    });
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn set_reference_tooltip_open(
-    mut reference_tooltip_open: Signal<Option<HoveredReference>>,
+#[ensures(state.peek().pointer_hovered.as_ref().is_some_and(|hovered| hovered.role == role && hovered.label == label))]
+pub(super) fn set_reference_pointer_hover(
+    state: Signal<ReferenceInteractionState>,
     role: ReferenceMarkerRole,
     label: ReferenceLabel,
 ) {
-    reference_tooltip_open.set(Some(HoveredReference { role, label }));
+    let hovered = HoveredReference {
+        role,
+        label: label.clone(),
+    };
+    let cards_open = state.read().cards_open.clone();
+    commit_reference_interaction(state, Some(hovered), cards_open);
 }
 
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn clear_reference_tooltip_open(
-    mut reference_tooltip_open: Signal<Option<HoveredReference>>,
+#[ensures(state.peek().pointer_hovered.as_ref() != Some(marker))]
+pub(super) fn clear_reference_pointer_hover(
+    state: Signal<ReferenceInteractionState>,
+    marker: &HoveredReference,
 ) {
-    reference_tooltip_open.set(None);
+    if state.peek().pointer_hovered.as_ref() != Some(marker) {
+        return;
+    }
+    let cards_open = state.read().cards_open.clone();
+    commit_reference_interaction(state, None, cards_open);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn refresh_reference_hover(
-    mut reference_hover: Signal<ReferenceHoverState>,
+    state: Signal<ReferenceInteractionState>,
     reason: ReferenceHoverRefreshReason,
 ) {
-    let async_measurement = reference_overlay_measurement_is_async();
-    if !reference_hover_refresh_requires_measurement(reason, async_measurement) {
+    if !reference_hover_refresh_requires_measurement(
+        reason,
+        reference_overlay_measurement_is_async(),
+    ) {
         return;
     }
-    let current = reference_hover.read().clone();
-    let Some(hovered) = current.hovered.clone() else {
+    let current = state.read().clone();
+    if current.arrow_target().is_none() {
         return;
-    };
-    let measured_overlay = measure_reference_overlay(&hovered);
-    let overlay = reference_overlay_for_measurement_request(
-        &current,
-        &hovered,
-        &measured_overlay,
-        async_measurement,
+    }
+    commit_reference_interaction(
+        state,
+        current.pointer_hovered.clone(),
+        current.cards_open.clone(),
     );
-    let measurement_id = next_reference_hover_measurement_id(&current);
-    reference_hover.set(ReferenceHoverState {
-        hovered: Some(hovered.clone()),
-        overlay,
-        measurement_id,
-    });
-    schedule_reference_overlay_measure(reference_hover, hovered, measurement_id);
 }
 
 #[requires(true)]
 #[ensures(ret >= state.measurement_id)]
-pub(super) fn next_reference_hover_measurement_id(state: &ReferenceHoverState) -> u64 {
+pub(super) fn next_reference_hover_measurement_id(state: &ReferenceInteractionState) -> u64 {
     state.measurement_id.saturating_add(1)
 }
 
@@ -2192,7 +2214,7 @@ pub(super) fn reference_hover_refresh_requires_measurement(
 #[ensures(measured_overlay.is_some() -> ret.as_ref() == measured_overlay.as_ref())]
 #[ensures(!async_measurement && measured_overlay.is_none() -> ret.is_none())]
 pub(super) fn reference_overlay_for_measurement_request(
-    current: &ReferenceHoverState,
+    current: &ReferenceInteractionState,
     hovered: &HoveredReference,
     measured_overlay: &Option<ArrowOverlay>,
     async_measurement: bool,
@@ -2200,7 +2222,7 @@ pub(super) fn reference_overlay_for_measurement_request(
     if let Some(overlay) = measured_overlay {
         return Some(overlay.clone());
     }
-    if async_measurement && current.hovered.as_ref() == Some(hovered) {
+    if async_measurement && current.arrow_target() == Some(hovered) {
         current.overlay.clone()
     } else {
         None
@@ -2228,17 +2250,22 @@ pub(super) fn reference_overlay_measurement_is_async() -> bool {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_reference_overlay_measure(
-    mut reference_hover: Signal<ReferenceHoverState>,
+    mut reference_hover: Signal<ReferenceInteractionState>,
     hovered: HoveredReference,
     measurement_id: u64,
 ) {
     spawn(async move {
         let overlay = measure_reference_overlay_desktop(&hovered).await;
-        reference_hover.with_mut(|state| {
-            if state.measurement_id == measurement_id && state.hovered.as_ref() == Some(&hovered) {
-                state.overlay = overlay;
-            }
-        });
+        let current = reference_hover.read().clone();
+        if current.measurement_id == measurement_id && current.arrow_target() == Some(&hovered) {
+            let measurement_id = current.measurement_id;
+            reference_hover.set(new!(ReferenceInteractionState {
+                pointer_hovered: current.pointer_hovered.clone(),
+                cards_open: current.cards_open.clone(),
+                overlay: overlay,
+                measurement_id: measurement_id,
+            }));
+        }
     });
 }
 
@@ -2249,7 +2276,7 @@ pub(super) fn schedule_reference_overlay_measure(
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_reference_overlay_measure(
-    _reference_hover: Signal<ReferenceHoverState>,
+    _reference_hover: Signal<ReferenceInteractionState>,
     _hovered: HoveredReference,
     _measurement_id: u64,
 ) {
@@ -2259,7 +2286,7 @@ pub(super) fn schedule_reference_overlay_measure(
 #[ensures(!ret.is_empty())]
 pub(super) fn reference_marker_class(
     marker: &ReferenceMarker,
-    state: &ReferenceHoverState,
+    state: &ReferenceInteractionState,
 ) -> String {
     let mut class = match marker.role {
         ReferenceMarkerRole::Reference => "ref-var ref-source".to_owned(),
@@ -2290,9 +2317,9 @@ pub(super) fn reference_role_attr(role: ReferenceMarkerRole) -> &'static str {
 #[ensures(true)]
 pub(super) fn reference_matches_hover(
     marker: &ReferenceMarker,
-    state: &ReferenceHoverState,
+    state: &ReferenceInteractionState,
 ) -> bool {
-    let Some(hovered) = state.hovered.as_ref() else {
+    let Some(hovered) = state.arrow_target() else {
         return false;
     };
     if !marker.label.same_base(&hovered.label) {
@@ -2311,10 +2338,10 @@ pub(super) fn reference_matches_hover(
 #[ensures(true)]
 pub(super) fn reference_tooltip_matches_marker(
     marker: &ReferenceMarker,
-    opened: &Option<HoveredReference>,
+    opened: &ReferenceCardsOpen,
 ) -> bool {
     opened
-        .as_ref()
+        .marker()
         .is_some_and(|opened| marker.role == opened.role && marker.label == opened.label)
 }
 

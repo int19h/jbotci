@@ -2380,11 +2380,21 @@ fn embedding_progress_display_formats_byte_progress() {
 #[requires(true)]
 #[ensures(true)]
 fn reference_hover_measurement_id_is_monotonic_and_saturating() {
-    let mut state = ReferenceHoverState::default();
+    let state = ReferenceInteractionState::default();
     assert_eq!(next_reference_hover_measurement_id(&state), 1);
-    state.measurement_id = 41;
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: None,
+        cards_open: ReferenceCardsOpen::Closed,
+        overlay: None,
+        measurement_id: 41,
+    });
     assert_eq!(next_reference_hover_measurement_id(&state), 42);
-    state.measurement_id = u64::MAX;
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: None,
+        cards_open: ReferenceCardsOpen::Closed,
+        overlay: None,
+        measurement_id: u64::MAX,
+    });
     assert_eq!(next_reference_hover_measurement_id(&state), u64::MAX);
 }
 
@@ -2419,11 +2429,12 @@ fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
         height: 80.0,
         paths: vec!["M 1.00 2.00 L 3.00 4.00".to_owned()],
     });
-    let state = ReferenceHoverState {
-        hovered: Some(hovered.clone()),
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: Some(hovered.clone()),
+        cards_open: ReferenceCardsOpen::Closed,
         overlay: Some(overlay.clone()),
         measurement_id: 7,
-    };
+    });
     assert_eq!(
         reference_overlay_for_measurement_request(&state, &hovered, &None, true),
         Some(overlay.clone())
@@ -4064,7 +4075,7 @@ fn reference_height_sizer_requires_incoming_reference() {
 #[requires(true)]
 #[ensures(true)]
 fn reference_marker_view_model_omits_native_title() {
-    let hover_state = ReferenceHoverState::default();
+    let hover_state = ReferenceInteractionState::default();
     let plain = test_reference_marker(ReferenceMarkerRole::Reference, 0);
     let plain_view = reference_marker_view_model(&plain, &hover_state);
     assert_eq!(plain_view.native_title, None);
@@ -4083,23 +4094,27 @@ fn reference_marker_view_model_omits_native_title() {
 fn reference_tooltip_host_class_opens_only_for_clicked_marker() {
     let marker = test_reference_marker(ReferenceMarkerRole::Reference, 0);
     assert_eq!(
-        reference_tooltip_host_class(&marker, &None),
+        reference_tooltip_host_class(&marker, &ReferenceCardsOpen::Closed),
         "reference-tooltip-host"
     );
 
-    let opened = Some(HoveredReference {
-        role: marker.role,
-        label: marker.label.clone(),
-    });
+    let opened = ReferenceCardsOpen::LabelClick {
+        marker: HoveredReference {
+            role: marker.role,
+            label: marker.label.clone(),
+        },
+    };
     assert_eq!(
         reference_tooltip_host_class(&marker, &opened),
         "reference-tooltip-host is-open"
     );
 
-    let other_role = Some(HoveredReference {
-        role: ReferenceMarkerRole::Referent,
-        label: marker.label.clone(),
-    });
+    let other_role = ReferenceCardsOpen::LabelClick {
+        marker: HoveredReference {
+            role: ReferenceMarkerRole::Referent,
+            label: marker.label.clone(),
+        },
+    };
     assert_eq!(
         reference_tooltip_host_class(&marker, &other_role),
         "reference-tooltip-host"

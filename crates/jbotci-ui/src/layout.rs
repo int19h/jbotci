@@ -6009,7 +6009,7 @@ pub(super) fn hide_dictionary_tooltip_immediately(host: &web_sys::Element) {
         return;
     };
     if tooltip
-        .closest("[data-reference-tooltip-mode='pinned']")
+        .closest("[data-reference-tooltip-mode='label-click']")
         .ok()
         .flatten()
         .is_some()
@@ -6262,7 +6262,7 @@ pub(super) fn install_desktop_tooltip_bridge() {
                 if (!tooltip) {
                     return;
                 }
-                if (tooltip.closest("[data-reference-tooltip-mode='pinned']")) {
+                if (tooltip.closest("[data-reference-tooltip-mode='label-click']")) {
                     return;
                 }
                 tooltip.removeAttribute("data-jbotci-position-ready");
@@ -6339,8 +6339,7 @@ pub(super) fn install_desktop_tooltip_bridge() {
             const scheduleMeasure = (event) => {
                 const target = event.target;
                 const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
-                if (host && (event.type === "click" || (event.type === "mouseover"
-                    && !document.querySelector("[data-reference-tooltip-mode='pinned']")))) {
+                if (host && event.type === "click") {
                     for (const anchor of document.querySelectorAll("[data-reference-tooltip-anchor]")) {
                         anchor.removeAttribute("data-reference-tooltip-anchor");
                     }

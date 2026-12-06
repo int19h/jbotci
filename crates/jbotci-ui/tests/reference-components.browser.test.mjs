@@ -39,7 +39,14 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
           const label = page.locator(`.blocks-grid .reference-tooltip-trigger:has([data-ref-role="${role}"])`).first();
           await label.waitFor({ timeout: 120000 });
           await page.evaluate(() => document.fonts.ready);
-          if (touch) await label.tap(); else await label.hover();
+          if (!touch) {
+            // Hover shows only the arrows. It never opens the cards.
+            await label.hover();
+            await page.waitForTimeout(750);
+            assert.equal(await page.locator("#reference-tooltip-overlay").count(), 0, "hover opened the cards");
+            assert.ok(await page.locator(".arrow-overlay .arrow-path").count() >= 1, "hover showed no arrows");
+          }
+          if (touch) await label.tap(); else await label.click();
           const root = page.locator("#reference-tooltip-overlay");
           await page.waitForFunction(() => document.getElementById("reference-tooltip-overlay")?.hasAttribute("data-jbotci-position-ready"));
           const geometry = await root.evaluate((el) => ({
@@ -55,7 +62,6 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
           assert.deepEqual(await root.locator(".tooltip-word").allTextContents(), fixture.cards);
           assert.deepEqual(await root.locator(".reference-row-target").allTextContents(), role === "reference" ? ["mi"] : []);
           if (screenshots) await page.screenshot({ path: join(screenshots, `${name}-top.png`) });
-          if (!touch) await label.click();
           const before = await root.evaluate((el) => ({ height: el.clientHeight, content: el.scrollHeight }));
           if (before.content > before.height) {
             const rect = await root.boundingBox();
