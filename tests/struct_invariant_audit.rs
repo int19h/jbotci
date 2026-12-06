@@ -1396,14 +1396,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private TreeVisitor adapter whose state validity is delegated to TreeContextCollector traversal contracts",
     ),
     (
-        "crates/jbotci-ide/src/snapshot/incremental_diagnostics.rs:RecoveredTokenCollector",
-        "private TreeVisitor token accumulator whose per-visit growth and final source ordering are enforced by traversal and confirmed_tree_tokens contracts",
-    ),
-    (
-        "crates/jbotci-ide/src/snapshot/incremental_diagnostics.rs:ValidTokenCollector",
-        "private TreeVisitor token accumulator whose per-visit growth and final source ordering are enforced by traversal and confirmed_tree_tokens contracts",
-    ),
-    (
         "crates/jbotci-ide/src/snapshot/inlays.rs:InlayOptions",
         "the three kind toggles and independently validated structure profile accept every typed combination",
     ),
@@ -1698,10 +1690,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-output/src/tree.rs:RecoveredSyntaxRenderModel",
         "recovered syntax render model is a zero-sized marker type with no state to validate",
-    ),
-    (
-        "crates/jbotci-output/src/tree.rs:RenderedPosition",
-        "rendered syntax token end positions are copied directly from validated source spans",
     ),
     (
         "crates/jbotci-output/src/tree.rs:SyntaxTreeBuilder",
@@ -2296,6 +2284,46 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "heterogeneous node arena accepts every parser node admitted by its erased trait bound",
     ),
     (
+        "crates/jbotci-morphology/src/tree.rs:WordSource",
+        "The current span can move when the caller remaps offsets. The original dialect span stays fixed.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:Case",
+        "The regression tests compare the expected spans and locations for each case with the parser output.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:ParserOutcome",
+        "The comparison records the tree, diagnostics, and selected directives from each test parse.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryOrder",
+        "The visitor updates the field stack as it walks the tree. The test compares the collected events in order.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:SelectedRecovery",
+        "The recorder requires one effective failure location for each directive.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/location.rs:ProbeSuccess",
+        "The probe captures its token endpoint before rewind. The endpoint tracks progress independently of the span and parsed value.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/location.rs:TokenLocation",
+        "The constructors bound the index by the token count of its stream.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoverySyntaxMemoInProgressKey",
+        "The rule instance and directive index identify the in-progress memo entry. The parser supplies them at lookup.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RecoverySyntaxMemoKey",
+        "The trial ID and directive index select a partition for the typed rule instance.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxRuleFrame",
+        "The rule instance owns the rule name and start. The recovery flag is independent.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/parser_core.rs:RecursiveNode",
         "both declared and defined OnceCell states are valid phases of recursive grammar construction",
     ),
@@ -2374,6 +2402,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParseAttempt",
         "recovery parse attempt combines a validated strict-or-recovered outcome with an independent optional trace report",
+    ),
+    (
+        "crates/jbotci-syntax/src/tree.rs:TokenSourceAttributionOrder",
+        "The visitor adds syntax tokens to the validated source attribution state.",
     ),
     (
         "crates/jbotci-syntax/src/tree.rs:TokenIdentity",

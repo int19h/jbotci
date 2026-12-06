@@ -2932,12 +2932,32 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "experimental cmavo context carries validated Selmaho values",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Missing",
+        "The test compares the location, error index, and byte with the expected tree order.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/dialect_recovery_tests.rs:RecoveryEvent::Token",
+        "The test compares the token index with the expected prepared stream position.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ContinuationError::InvalidPreparedTokenOrder",
+        "The variant carries the order error from prepared token validation.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxError::InvalidPreparedTokenOrder",
+        "The variant carries the order error from prepared token validation.",
+    ),
+    (
         "crates/jbotci-syntax/src/lib.rs:SyntaxError::Interrupted",
         "unit signal that the cancellation flag stopped the parser; it carries no syntax error",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxError::Parse",
         "diagnostic enum records parser error location and message",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::InvalidPreparedTokenOrder",
+        "The variant carries the order error before recovery constructs a tree.",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:SyntaxRecoveryParse::Interrupted",

@@ -689,6 +689,11 @@ fn assemble_gentufa_diagnostics_for_parse(
             );
             diagnostics
         }
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+            morphology_diagnostics
+                .push(jbotci_syntax::SyntaxError::from(*error).to_diagnostic(source_id, source));
+            morphology_diagnostics
+        }
         // An interrupt has no syntax diagnostic. Callers match it before rendering.
         data!(SyntaxRecoveryParse::Interrupted) => morphology_diagnostics,
     }
@@ -824,6 +829,13 @@ fn parse_gentufa_for_web_in_limits(
     let words = morphology.into_data().words;
     let generated_model = match parse.into_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => parse.into_data().parse_tree,
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+            return Ok(GentufaWebResult::Error(GentufaError {
+                phase: Some(DiagnosticPhase::Syntax),
+                message: error.to_string(),
+                diagnostics,
+            }));
+        }
         data!(SyntaxRecoveryParse::Interrupted) => {
             return Err(WebComputeError::interrupted());
         }
@@ -4145,6 +4157,9 @@ pub fn render_gentufa_state_web_export_with_limits(
             &options,
             cancellation,
         ),
+        data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => {
+            Err(jbotci_output::OutputError::Recovery(error.to_string()))
+        }
         data!(SyntaxRecoveryParse::Interrupted) => Err(jbotci_output::OutputError::Interrupted),
         data!(SyntaxRecoveryParse::Recovered { parse }) => Ok(recovered_gentufa_blocks_projection(
             parse,
@@ -8330,6 +8345,7 @@ mod tests {
                     parse.errors
                 )
             }
+            data!(SyntaxRecoveryParse::InvalidPreparedTokenOrder { error }) => panic!("{error}"),
             data!(SyntaxRecoveryParse::Interrupted) => {
                 panic!("warning-bearing source must not be interrupted")
             }

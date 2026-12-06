@@ -4,7 +4,7 @@ use bityzba::{new, requires};
 use jbotci_diagnostics::{TraceEntryPoint, TraceEventKind, TraceFilterRegistration};
 
 use super::generated::generated_model::{SYNTAX_GRAMMAR_RULES, SyntaxGrammarRecoveryExpr};
-use super::tokens::{TANRU_UNIT_RELATION_WORD_CATEGORIES, cmavo_trace_label, selmaho_trace_label};
+use super::tokens::{cmavo_trace_label, selmaho_trace_label, tanru_unit_relation_word_categories};
 
 #[requires(true)]
 #[ensures(!ret.is_empty())]
@@ -53,9 +53,9 @@ fn collect_terminal_labels(expr: &SyntaxGrammarRecoveryExpr, names: &mut BTreeSe
             names.insert(category.trace_label());
         }
         RelationWord => {
-            for category in TANRU_UNIT_RELATION_WORD_CATEGORIES {
-                names.insert(category.trace_label());
-            }
+            let categories = tanru_unit_relation_word_categories();
+            names.insert(categories.selbri_word.trace_label());
+            names.insert(categories.cmevla.trace_label());
         }
         Opt(inner)
         | Many(inner)

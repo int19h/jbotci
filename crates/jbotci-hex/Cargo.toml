@@ -1,0 +1,22 @@
+[package]
+name = "jbotci-hex"
+description = "Strict hexadecimal decoding for digests and signatures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+expensive_contracts = []
+
+[dependencies]
+base16ct.workspace = true
+bityzba.workspace = true
+
+[build-dependencies]
+bityzba = { workspace = true, features = ["contract_scanner"] }
+
+[lints]
+workspace = true

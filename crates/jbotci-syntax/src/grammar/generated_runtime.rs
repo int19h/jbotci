@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
 };
 
+use super::location::{FailureSite, RuleInstance, TokenLocation};
 pub(crate) use super::parser_core::SharedSyntaxOutput;
 use super::{
     BoxedParser, ParserInput, RecoveryCheckpointKind, SyntaxFound, SyntaxFoundData,
@@ -18,9 +19,9 @@ use super::{
         empty as parser_empty,
     },
     tokens::{
-        ExperimentalCmavoContext, TANRU_UNIT_RELATION_WORD_CATEGORIES, cmavo_trace_label,
-        is_brivla_relation_word, is_cmevla_word, is_koha_argument, is_letter_word,
-        is_relation_word, token_matching, token_matching_with_experimental_context,
+        ExperimentalCmavoContext, cmavo_trace_label, is_brivla_relation_word, is_cmevla_word,
+        is_koha_argument, is_letter_word, is_relation_word, tanru_unit_relation_word_categories,
+        token_matching, token_matching_with_experimental_context,
     },
 };
 use crate::{
@@ -169,17 +170,14 @@ fn mark_recovered_rule_path_cold() {}
 // static dispatch into the selected parser body.
 #[inline(never)]
 fn recovery_rule_evaluation_enabled(input: &mut InputRef<'_, '_>, rule: &'static str) -> bool {
-    if let Some(frame) = input
-        .state()
-        .active_syntax_rules()
-        .last()
-        .filter(|frame| frame.rule() == rule)
+    let location = ParserInput::cursor_location(input.cursor().inner());
+    let instance = RuleInstance::new(rule, location);
+    if let Some(frame) = input.state().active_syntax_rules().last()
+        && frame.instance == instance
     {
         return frame.recovery_enabled();
     }
-    let location = ParserInput::cursor_location(input.cursor().inner());
-    let byte_start = input.state().byte_offset_for_location(location);
-    input.state().recovery_rule_parser_enabled(rule, byte_start)
+    input.state().recovery_rule_parser_enabled(instance)
 }
 
 /// Bookkeeping a rule keeps while its body runs.
@@ -194,7 +192,7 @@ fn recovery_rule_evaluation_enabled(input: &mut InputRef<'_, '_>, rule: &'static
 )]
 struct RuleRun<'tokens, 'parse> {
     checkpoint: Checkpoint<'tokens, 'parse>,
-    start_location: usize,
+    start_location: TokenLocation,
     memo_context: SyntaxMemoContext,
     warning_start: usize,
     start_byte: usize,
@@ -226,8 +224,8 @@ fn trace_rule_enter_replay<'tokens>(
     name: &'static str,
     context: Option<&'static str>,
     outcome: TraceReplayOutcome,
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
 ) {
     // An untraced parse must not pay for the event: no label selection, no
     // span conversion, no recorder call (#1168).
@@ -263,8 +261,8 @@ fn record_rule_enter_branch<'tokens>(
     name: &'static str,
     context: Option<&'static str>,
     outcome: TraceReplayOutcome,
-    start_location: usize,
-    end_location: usize,
+    start_location: TokenLocation,
+    end_location: TokenLocation,
 ) {
     if !input.state().trace_enabled() {
         return;
@@ -412,10 +410,14 @@ fn rule_enter<'tokens, 'parse>(
     // A full-token byte start (see `ParserState::byte_offset_for_location`),
     // the same kind as error and trace spans (#1174).
     let start_byte = input.state().byte_offset_for_location(start_location);
-    input.state().observe_syntax_rule(name, start_byte);
+    input
+        .state()
+        .observe_syntax_rule(RuleInstance::new(name, start_location));
     let track_recovery_branches = input.state().recovery_branch_tracking_enabled();
     if track_recovery_branches {
-        input.state().push_syntax_rule(name, start_byte);
+        input
+            .state()
+            .push_syntax_rule(RuleInstance::new(name, start_location));
     }
     if let Some(construct) = context {
         if input
@@ -426,7 +428,9 @@ fn rule_enter<'tokens, 'parse>(
                 .state()
                 .trace_enter_construct(TraceLevel::Top, construct, 0, 0);
         }
-        input.state().push_syntax_context(construct, start_byte);
+        input
+            .state()
+            .push_syntax_context(construct, start_location, start_byte);
     }
     RuleEntry::Run(new!(RuleRun {
         checkpoint,
@@ -587,7 +591,7 @@ fn trace_rule_exit<'tokens>(
 
 #[requires(true)]
 #[ensures(true)]
-fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location: usize) {
+fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location: TokenLocation) {
     while ParserInput::cursor_location(input.cursor().inner()) < end_location {
         if input.next().is_none() {
             break;
@@ -602,7 +606,7 @@ fn advance_to_location<'tokens>(input: &mut InputRef<'tokens, '_>, end_location:
 #[ensures(true)]
 fn skip_through<'tokens>(
     input: &mut InputRef<'tokens, '_>,
-    resume_token_index: usize,
+    resume_token_index: TokenLocation,
 ) -> crate::tree::SyntaxRecoveryItem {
     let start = ParserInput::cursor_location(input.cursor().inner());
     advance_to_location(input, resume_token_index);
@@ -879,12 +883,9 @@ where
         #[inline(always)]
         move |input| {
             let start_location = ParserInput::cursor_location(input.cursor().inner());
-            let instance_byte_start = input
-                .state()
-                .recovery_rule_instance_byte_start(rule, start_location);
+            let instance = input.state().recovery_rule_instance(rule, start_location);
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 start_location,
                 field_index,
                 RecoveryCheckpointKind::FieldStart,
@@ -892,8 +893,7 @@ where
             let value = input.parse(&parser)?;
             let end_location = ParserInput::cursor_location(input.cursor().inner());
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 end_location,
                 field_index,
                 RecoveryCheckpointKind::Trailing,
@@ -923,12 +923,9 @@ where
             loop {
                 let checkpoint = input.save();
                 let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-                let instance_byte_start = input
-                    .state()
-                    .recovery_rule_instance_byte_start(rule, start_location);
+                let instance = input.state().recovery_rule_instance(rule, start_location);
                 input.state().record_recovery_checkpoint(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     start_location,
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
@@ -985,12 +982,9 @@ where
             loop {
                 let checkpoint = input.save();
                 let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-                let instance_byte_start = input
-                    .state()
-                    .recovery_rule_instance_byte_start(rule, start_location);
+                let instance = input.state().recovery_rule_instance(rule, start_location);
                 input.state().record_recovery_checkpoint(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     start_location,
                     field_index,
                     RecoveryCheckpointKind::FieldStart,
@@ -1828,20 +1822,16 @@ where
     custom::<_, _>(move |input| {
         let checkpoint = input.save();
         let location = ParserInput::cursor_location(checkpoint.cursor().inner());
-        let instance_byte_start = input
-            .state()
-            .recovery_rule_instance_byte_start(rule, location);
+        let instance = input.state().recovery_rule_instance(rule, location);
         let empty_slot = O::empty_recovery_slot();
         input.state().record_recovery_checkpoint(
-            rule,
-            instance_byte_start,
+            instance,
             location,
             field_index,
             RecoveryCheckpointKind::FieldStart,
         );
         let action = input.state().recovery_field_action(
-            rule,
-            instance_byte_start,
+            instance,
             field_index,
             location,
             empty_slot.is_some(),
@@ -1884,8 +1874,7 @@ where
             Ok(value) => value,
             Err(error) => {
                 if !input.state().boundary_resync_catches_field_failure(
-                    rule,
-                    instance_byte_start,
+                    instance,
                     field_index,
                     parse_start_location,
                 ) {
@@ -1895,8 +1884,7 @@ where
                 let action = input
                     .state()
                     .boundary_resync_field_action_after_failure(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         parse_start_location,
                     )
@@ -1943,18 +1931,16 @@ where
         }
         let location = ParserInput::cursor_location(input.cursor().inner());
         input.state().record_recovery_checkpoint(
-            rule,
-            instance_byte_start,
+            instance,
             location,
             field_index,
             RecoveryCheckpointKind::Trailing,
         );
-        if let Some((item, resume_token_index)) = input.state().trailing_recovery_field_action(
-            rule,
-            instance_byte_start,
-            field_index,
-            location,
-        ) {
+        if let Some((item, resume_token_index)) =
+            input
+                .state()
+                .trailing_recovery_field_action(instance, field_index, location)
+        {
             advance_to_location(input, resume_token_index);
             value = value.prepend_recovery_item(item);
         }
@@ -1982,19 +1968,17 @@ where
         loop {
             let checkpoint = input.save();
             let start_location = ParserInput::cursor_location(checkpoint.cursor().inner());
-            let instance_byte_start = input
+            let instance = input
                 .state()
-                .recovery_rule_instance_byte_start(rule, start_location);
+                .recovery_rule_instance(rule, start_location);
             input.state().record_recovery_checkpoint(
-                rule,
-                instance_byte_start,
+                instance,
                 start_location,
                 field_index,
                 RecoveryCheckpointKind::FieldStart,
             );
             let action = input.state().recovery_field_action(
-                rule,
-                instance_byte_start,
+                instance,
                 field_index,
                 start_location,
                 values.len() >= min_count,
@@ -2067,16 +2051,14 @@ where
                 Err(error) => {
                     input.rewind(checkpoint);
                     if input.state().boundary_resync_catches_field_failure(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         start_location,
                     ) {
                         let action = input
                             .state()
                             .boundary_resync_field_action_after_failure(
-                                rule,
-                                instance_byte_start,
+                                instance,
                                 field_index,
                                 start_location,
                             )
@@ -2131,8 +2113,7 @@ where
                         }
                     }
                     let action = input.state().recovery_field_action_at_natural_stop(
-                        rule,
-                        instance_byte_start,
+                        instance,
                         field_index,
                         start_location,
                         values.len() >= min_count,
@@ -2382,10 +2363,6 @@ where
     custom::<_, _>(move |input| {
         let before = input.save();
         let start_location = ParserInput::cursor_location(before.cursor().inner());
-        // Compared against error spans, which are built from full token
-        // spans, so the boundary byte is the token's full span start, not
-        // its core-word start (#1168).
-        let start_byte = input.byte_start_for_location(start_location);
         let diagnostic_snapshot = input.state().diagnostic_checkpoint();
         match input.parse(&inner) {
             Ok(value) => {
@@ -2405,8 +2382,8 @@ where
                 input.rewind(before);
                 input
                     .state()
-                    .restore_diagnostics_preserving_start(diagnostic_snapshot, start_byte);
-                if error.span().start == start_byte {
+                    .restore_diagnostics_preserving_location(diagnostic_snapshot, start_location);
+                if error.failure_location() == start_location {
                     Err(error)
                 } else {
                     Err(expected_found_at_current(input, expected))
@@ -2449,8 +2426,9 @@ fn expected_found_tokens_at_current<'tokens>(
         .map(|token| new!(SyntaxFound::Token(token)))
         .unwrap_or_else(|| new!(SyntaxFound::EndOfInput));
     let span = input.span_since(&cursor);
+    let site = FailureSite::new(position, input.position());
     input.rewind(checkpoint);
-    SyntaxParseError::expected_found(span, expected, found).at_position(position)
+    SyntaxParseError::expected_found(span, expected, found).at_site(site)
 }
 
 /// Succeeds where `parser` matches, without consuming input. Nothing that `parser` collects on
@@ -2471,7 +2449,7 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| match input.probe(&parser) {
-        Ok((value, _)) => Ok(value),
+        Ok(success) => Ok(success.value),
         Err(failure) => Err(failed_probe_error(input, failure, construct)),
     })
     .boxed()
@@ -2700,10 +2678,11 @@ where
     P: Parser<'tokens, O> + Clone + 'tokens,
 {
     custom::<_, _>(move |input| match input.probe(&parser) {
-        Ok((_, span)) => Err(
-            SyntaxParseError::unexpected_found(span, found_at_current(input))
-                .at_position(input.position()),
-        ),
+        Ok(success) => Err(SyntaxParseError::unexpected_found(
+            success.span,
+            found_at_current(input),
+        )
+        .at_site(FailureSite::new(input.position(), success.end_location))),
         Err(_) => Ok(()),
     })
     .boxed()
@@ -2762,26 +2741,25 @@ pub(crate) fn quote_marker<'tokens>(marker: Cmavo) -> BoxedParser<'tokens, Token
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn tanru_unit_relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
-    let [selbri_word, cmevla] = TANRU_UNIT_RELATION_WORD_CATEGORIES;
+    let categories = tanru_unit_relation_word_categories();
     let brivla = token_matching(
-        selbri_word.display_name(),
-        selbri_word.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(selbri_word))],
+        categories.selbri_word.display_name(),
+        categories.selbri_word.trace_label(),
+        vec![new!(SyntaxExpectedToken::WordCategory(
+            categories.selbri_word,
+        ))],
         move |token, _state| is_brivla_relation_word(token),
     );
-    let cbm_cmevla = token_matching(
-        cmevla.display_name(),
-        cmevla.trace_label(),
-        vec![new!(SyntaxExpectedToken::WordCategory(cmevla))],
-        move |token, _state| is_cmevla_word(token),
-    )
-    .map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
-        extra.state().warn(
-            ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord,
-            &word,
-        );
-        word
-    });
+    // `word_category` supplies the cmevla label and the cmevla predicate.
+    // The warning stays here because only this alternative is experimental.
+    let cbm_cmevla =
+        word_category(categories.cmevla).map_with(|word, extra: &mut MapExtra<'tokens, '_>| {
+            extra.state().warn(
+                ExperimentalConstruct::ExperimentalCbmCmevlaSelbriWord,
+                &word,
+            );
+            word
+        });
     let with_cbm = brivla.clone().or(cbm_cmevla);
     // Without the CBM feature, a cmevla is not a selbri word, so its alternative is not tried
     // at all: a failed feature gate would add a "CBM feature" expectation that a reader cannot
@@ -2882,9 +2860,9 @@ mod tests {
             reset_rule_enter_returns, syntax_tokens, take_rule_enter_returns,
             tokens::spanned_tokens,
         },
-        RuleEntry, rule_enter, rule_wrapper,
+        RuleEntry, rule_enter, rule_wrapper, tanru_unit_relation_word,
     };
-    use crate::ParseOptions;
+    use crate::{ParseOptions, SyntaxWordCategory};
 
     #[test]
     #[requires(true)]
@@ -2919,7 +2897,7 @@ mod tests {
             let first = input.next();
             assert!(first.is_some());
             let location = ParserInput::cursor_location(input.cursor().inner());
-            assert_eq!(location, 1);
+            assert_eq!(location, super::TokenLocation::at_index(1, tokens.len()));
 
             input.state().begin_syntax_memo_rule_frame();
             let memo_context = input.state().syntax_memo_context();
@@ -3023,5 +3001,74 @@ mod tests {
             "no construct or replay events for a construct-less rule: {:?}",
             trace.events
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn tanru_unit_relation_word_records_its_own_category_label() {
+        // A swap of the two category fields makes the brivla parser record
+        // the cmevla label, or the cmevla parser record the selbri-word label.
+        // The registry stores the labels as a set, so this parse is the check.
+        let selbri_label = SyntaxWordCategory::SelbriWord.trace_label();
+        let cmevla_label = SyntaxWordCategory::Cmevla.trace_label();
+        assert_ne!(selbri_label, cmevla_label);
+
+        let brivla_options = ParseOptions::default().with_trace_options(TraceOptions::enabled(
+            TraceLevel::Primitives,
+            None,
+            TracePhase::Syntax,
+            100,
+        ));
+        let brivla_label = relation_word_success_label("klama", &brivla_options);
+        assert_eq!(brivla_label, selbri_label);
+        assert_ne!(brivla_label, cmevla_label);
+
+        let dialect = jbotci_dialect::parse_dialect_definition("(+CBM)").expect("CBM dialect");
+        let cmevla_options = ParseOptions::default()
+            .with_dialect_definition(&dialect)
+            .with_trace_options(TraceOptions::enabled(
+                TraceLevel::Primitives,
+                None,
+                TracePhase::Syntax,
+                100,
+            ));
+        let recorded = relation_word_success_label(".alis.", &cmevla_options);
+        assert_eq!(recorded, cmevla_label);
+        assert_ne!(recorded, selbri_label);
+    }
+
+    #[requires(!source.is_empty())]
+    #[ensures(!ret.is_empty())]
+    fn relation_word_success_label(source: &str, options: &ParseOptions) -> String {
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let tokens = syntax_tokens(&words);
+        let spanned = spanned_tokens(&tokens);
+        assert_eq!(spanned.len(), 1, "{source} is one token");
+        let end = spanned[0].span.end;
+        let eoi = SimpleSpan::from(end..end);
+        let mut state = ParserState::new(&tokens, options);
+        let parsed = tanru_unit_relation_word()
+            .parse_with_state(spanned.as_slice().split_spanned(eoi), &mut state)
+            .into_result();
+        assert!(parsed.is_ok(), "{source} matches a relation word");
+        let trace = state
+            .finish()
+            .trace
+            .expect("the traced parse reports events");
+        let mut labels = trace
+            .events
+            .iter()
+            .filter(|event| event.kind == TraceEventKind::TerminalSuccess)
+            .map(|event| event.label.as_str());
+        let label = labels
+            .next()
+            .expect("the matching alternative records one success")
+            .to_owned();
+        assert!(
+            labels.next().is_none(),
+            "{source} records one terminal success"
+        );
+        label
     }
 }

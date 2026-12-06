@@ -3,13 +3,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::{ExperimentalConstruct, Token, WithIndicators, WithIndicatorsData};
-use bityzba::{data, invariant, new, requires};
+use bityzba::{data, ensures, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordKind, WordLike, WordLikeData};
 
 use super::{
     BoxedParser, ParserState, SpannedToken, SyntaxFound, SyntaxFoundData, SyntaxParseCustomKind,
     SyntaxParseError,
+    location::FailureSite,
     parser_core::{InputRef, Parser, RichReason, SimpleSpan, Spanned, custom},
 };
 use crate::{
@@ -32,12 +33,30 @@ pub(super) fn selmaho_trace_label(selmaho: Selmaho) -> &'static str {
     selmaho.name()
 }
 
-/// Categories that `tanru_unit_relation_word` records, in alternative order.
+/// Categories that `tanru_unit_relation_word` records.
 ///
-/// The brivla alternative is first. The cmevla alternative is second.
-/// The trace registry inserts these same labels for a relation-word terminal.
-pub(super) const TANRU_UNIT_RELATION_WORD_CATEGORIES: [SyntaxWordCategory; 2] =
-    [SyntaxWordCategory::SelbriWord, SyntaxWordCategory::Cmevla];
+/// The brivla alternative reads `selbri_word` for its label and its expected
+/// token. Its predicate stays `is_brivla_relation_word`, because a goha is a
+/// selbri word and not a brivla. The cmevla alternative passes `cmevla` to
+/// `word_category`, so that label and that predicate come from one field.
+/// The trace registry inserts both labels for a relation-word terminal.
+#[invariant(*selbri_word == SyntaxWordCategory::SelbriWord)]
+#[invariant(*cmevla == SyntaxWordCategory::Cmevla)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TanruUnitRelationWordCategories {
+    pub(super) selbri_word: SyntaxWordCategory,
+    pub(super) cmevla: SyntaxWordCategory,
+}
+
+#[requires(true)]
+#[ensures(ret.selbri_word == SyntaxWordCategory::SelbriWord)]
+#[ensures(ret.cmevla == SyntaxWordCategory::Cmevla)]
+pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCategories {
+    new!(TanruUnitRelationWordCategories {
+        selbri_word: SyntaxWordCategory::SelbriWord,
+        cmevla: SyntaxWordCategory::Cmevla,
+    })
+}
 
 #[requires(true)]
 #[ensures(true)]
@@ -156,6 +175,7 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
             }
             Some(word) => {
                 let span = input.token_span_since(&cursor);
+                let site = FailureSite::new(position, input.position());
                 input.rewind(checkpoint);
                 let byte_start = span.start;
                 let byte_end = span.end;
@@ -172,10 +192,11 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     Arc::clone(&expected),
                     new!(SyntaxFound::Token(word)),
                 )
-                .at_position(position))
+                .at_site(site))
             }
             None => {
                 let span = input.token_span_since(&cursor);
+                let site = FailureSite::new(position, input.position());
                 input.rewind(checkpoint);
                 let byte_start = span.start;
                 let byte_end = span.end;
@@ -192,7 +213,7 @@ pub(super) fn token_matching_with_experimental_context<'tokens>(
                     Arc::clone(&expected),
                     new!(SyntaxFound::EndOfInput),
                 )
-                .at_position(position))
+                .at_site(site))
             }
         }
     })
@@ -727,13 +748,23 @@ fn word_like_byte_range(word_like: &WordLike) -> Option<Range<usize>> {
     }
 }
 
+#[cfg(test)]
 #[requires(true)]
-#[ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
+#[ensures(true)]
 pub(super) fn syntax_error(
     errors: Vec<SyntaxParseError<'_>>,
     error_context_depth: usize,
 ) -> SyntaxError {
-    let Some(error) = merge_farthest_errors(errors) else {
+    render_located_syntax_error(merge_farthest_errors(errors), error_context_depth)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn render_located_syntax_error(
+    error: Option<SyntaxParseError<'_>>,
+    error_context_depth: usize,
+) -> SyntaxError {
+    let Some(error) = error else {
         return SyntaxError::Parse {
             kind: SyntaxErrorKind::InvalidConstruct,
             byte_start: 0,
@@ -784,23 +815,35 @@ pub(super) fn syntax_error(
 #[requires(true)]
 #[ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
 pub(super) fn syntax_error_with_diagnostic_candidate<'tokens>(
-    mut errors: Vec<SyntaxParseError<'tokens>>,
+    errors: Vec<SyntaxParseError<'tokens>>,
     diagnostic_candidate: Option<SyntaxParseError<'tokens>>,
     error_context_depth: usize,
 ) -> SyntaxError {
+    render_located_syntax_error(
+        select_located_syntax_error(errors, diagnostic_candidate),
+        error_context_depth,
+    )
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|error| error.site().is_some()))]
+pub(super) fn select_located_syntax_error<'tokens>(
+    mut errors: Vec<SyntaxParseError<'tokens>>,
+    diagnostic_candidate: Option<SyntaxParseError<'tokens>>,
+) -> Option<SyntaxParseError<'tokens>> {
     if let Some(candidate) = diagnostic_candidate {
-        let root_farthest_start = errors.iter().map(|error| error.span().start).max();
-        if root_farthest_start.is_none_or(|start| candidate.span().start > start)
+        let root_farthest_start = errors.iter().map(SyntaxParseError::failure_location).max();
+        if root_farthest_start.is_none_or(|start| candidate.failure_location() > start)
             && diagnostic_candidate_refines_root_context(&candidate, &errors)
             || root_farthest_start.is_some_and(|start| {
-                candidate.span().start == start
+                candidate.failure_location() == start
                     && diagnostic_candidate_matches_root_context(&candidate, &errors)
             })
         {
             errors.push(candidate);
         }
     }
-    syntax_error(errors, error_context_depth)
+    merge_farthest_errors(errors)
 }
 
 #[requires(true)]
@@ -809,7 +852,8 @@ fn diagnostic_candidate_refines_root_context(
     candidate: &SyntaxParseError<'_>,
     errors: &[SyntaxParseError<'_>],
 ) -> bool {
-    let Some(root_farthest_start) = errors.iter().map(|error| error.span().start).max() else {
+    let Some(root_farthest_start) = errors.iter().map(SyntaxParseError::failure_location).max()
+    else {
         return true;
     };
     let Some(candidate_context) = candidate.preferred_context() else {
@@ -817,7 +861,7 @@ fn diagnostic_candidate_refines_root_context(
     };
     errors
         .iter()
-        .filter(|error| error.span().start == root_farthest_start)
+        .filter(|error| error.failure_location() == root_farthest_start)
         .any(|error| match error.preferred_context() {
             None => true,
             Some(root) => {
@@ -836,13 +880,14 @@ fn diagnostic_candidate_matches_root_context(
     candidate: &SyntaxParseError<'_>,
     errors: &[SyntaxParseError<'_>],
 ) -> bool {
-    let Some(root_farthest_start) = errors.iter().map(|error| error.span().start).max() else {
+    let Some(root_farthest_start) = errors.iter().map(SyntaxParseError::failure_location).max()
+    else {
         return true;
     };
     let candidate_context = candidate.preferred_context();
     errors
         .iter()
-        .filter(|error| error.span().start == root_farthest_start)
+        .filter(|error| error.failure_location() == root_farthest_start)
         .any(
             |error| match (error.preferred_context(), candidate_context.as_ref()) {
                 (None, _) | (_, None) => true,
@@ -1167,9 +1212,12 @@ fn syntax_error_reason(
 #[requires(true)]
 #[ensures(true)]
 fn merge_farthest_errors(errors: Vec<SyntaxParseError<'_>>) -> Option<SyntaxParseError<'_>> {
-    let farthest_start = errors.iter().map(|error| error.span().start).max()?;
+    let farthest_start = errors
+        .iter()
+        .map(SyntaxParseError::failure_location)
+        .max()?;
     errors
         .into_iter()
-        .filter(|error| error.span().start == farthest_start)
+        .filter(|error| error.failure_location() == farthest_start)
         .reduce(SyntaxParseError::merge_for_parser)
 }
