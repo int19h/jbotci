@@ -91,8 +91,7 @@ pub(crate) use diacritics::folded_lojban_diacritics_eq;
 pub use diacritics::{fold_lojban_diacritic, fold_lojban_diacritics, strip_lojban_diacritic};
 #[cfg(test)]
 pub(crate) use diacritics::{
-    push_stripped_lojban_diacritics_to, strip_diacritics, strip_lojban_diacritics,
-    stripped_lojban_diacritics_eq,
+    strip_diacritics, strip_lojban_diacritics, stripped_lojban_diacritics_eq,
 };
 pub use dialect::{
     CompiledDialectDefinition, CompiledDialectEntry, CompiledDialectEntryData, CompiledDialectWord,
