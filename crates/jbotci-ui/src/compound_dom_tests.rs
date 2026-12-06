@@ -32,7 +32,7 @@ fn CompoundDomPage() -> Element {
         panic!("the DOM fixture is valid syntax");
     };
     let hover = use_signal(ReferenceHoverState::default);
-    let tooltip = use_signal(|| None);
+    let tooltip = use_signal(ReferenceCardsOpen::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     let page_find = PageFindContext::new(

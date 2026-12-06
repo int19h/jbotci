@@ -300,7 +300,7 @@ pub(super) fn AppShell() -> Element {
     let dialect = use_signal(move || initial_dialect.clone());
     let parsed_dialect = use_signal(move || initial_parsed_dialect.clone());
     let reference_hover = use_signal(ReferenceHoverState::default);
-    let reference_tooltip_open = use_signal(|| None::<HoveredReference>);
+    let reference_tooltip_open = use_signal(ReferenceCardsOpen::default);
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
     use_effect(move || {
         let _ = gentufa_page.read();
@@ -1074,10 +1074,10 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
-            onclick: move |_| close_reference_tooltip(reference_tooltip_open, false),
+            onclick: move |_| dismiss_reference_cards(reference_tooltip_open, reference_hover, false),
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    close_reference_tooltip(reference_tooltip_open, true);
+                    dismiss_reference_cards(reference_tooltip_open, reference_hover, true);
                 }
             },
             { render_topbar(

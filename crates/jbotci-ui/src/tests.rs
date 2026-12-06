@@ -4083,23 +4083,27 @@ fn reference_marker_view_model_omits_native_title() {
 fn reference_tooltip_host_class_opens_only_for_clicked_marker() {
     let marker = test_reference_marker(ReferenceMarkerRole::Reference, 0);
     assert_eq!(
-        reference_tooltip_host_class(&marker, &None),
+        reference_tooltip_host_class(&marker, &ReferenceCardsOpen::Closed),
         "reference-tooltip-host"
     );
 
-    let opened = Some(HoveredReference {
-        role: marker.role,
-        label: marker.label.clone(),
-    });
+    let opened = ReferenceCardsOpen::LabelClick {
+        marker: HoveredReference {
+            role: marker.role,
+            label: marker.label.clone(),
+        },
+    };
     assert_eq!(
         reference_tooltip_host_class(&marker, &opened),
         "reference-tooltip-host is-open"
     );
 
-    let other_role = Some(HoveredReference {
-        role: ReferenceMarkerRole::Referent,
-        label: marker.label.clone(),
-    });
+    let other_role = ReferenceCardsOpen::LabelClick {
+        marker: HoveredReference {
+            role: ReferenceMarkerRole::Referent,
+            label: marker.label.clone(),
+        },
+    };
     assert_eq!(
         reference_tooltip_host_class(&marker, &other_role),
         "reference-tooltip-host"

@@ -324,7 +324,7 @@ fn CardLinkPage() -> Element {
         panic!("mi klama parses");
     };
     let hover = use_signal(ReferenceHoverState::default);
-    let tooltip_open = use_signal(|| None);
+    let tooltip_open = use_signal(ReferenceCardsOpen::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     let page_find = PageFindContext::new(
@@ -749,6 +749,177 @@ fn gentufa_bracket_keeps_a_plain_headword_for_its_word_page() {
         "the bracket headword is not plain: {slice}"
     );
     assert_no_nested_activators(slice);
+}
+
+#[invariant(::LabelCardsPage => true)]
+#[derive(Clone, PartialEq, Routable)]
+enum LabelCardsRoute {
+    #[route("/")]
+    LabelCardsPage {},
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn LabelCardsDomApp() -> Element {
+    rsx! { Router::<LabelCardsRoute> {} }
+}
+
+#[allow(non_snake_case)]
+#[requires(true)]
+#[ensures(true)]
+fn LabelCardsPage() -> Element {
+    let hover = consume_context::<Signal<ReferenceHoverState>>();
+    let open = consume_context::<Signal<ReferenceCardsOpen>>();
+    let activity = use_signal(AsyncActivityState::default);
+    let export_task = use_signal(|| None);
+    let page_find = PageFindContext::new(
+        &build_page_find_index("", &[]),
+        &PageFindRouteState::default(),
+    );
+    let request = GentufaWebRequest {
+        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("the label card fixture parses");
+    };
+    let hover_state = hover.read().clone();
+    rsx! {
+        div { id: "label-blocks",
+            { gentufa::render_reference_overlay(&hover_state) }
+            { gentufa::render_blocks(&success, false, GentufaScript::Latin, hover, open, activity, export_task, &page_find) }
+        }
+        div { id: "label-tree",
+            { gentufa::render_tree(&success, hover, open, &page_find) }
+        }
+        ReferenceTooltipLayer { open, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+    }
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn label_hover_shows_arrows_without_cards_and_label_click_shows_cards() {
+    let request = GentufaWebRequest {
+        text: "lo sampli lifri cu sepi'o pindi".to_owned(),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(success) = jbotci_web_core::parse_gentufa_for_web(&request)
+    else {
+        panic!("the label card fixture parses");
+    };
+    let marker = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter())
+        .find(|marker| marker.tooltip.is_some())
+        .expect("a reference label with a card")
+        .clone();
+    let hovered = HoveredReference {
+        role: marker.role,
+        label: marker.label.clone(),
+    };
+    let tooltip = Rc::new(marker.tooltip.clone().expect("label card"));
+
+    let mut dom = VirtualDom::new(LabelCardsDomApp);
+    let active =
+        dom.in_runtime(|| Signal::new_in_scope(None::<ActiveReferenceTooltip>, ScopeId::ROOT));
+    let open = dom.in_runtime(|| Signal::new_in_scope(ReferenceCardsOpen::Closed, ScopeId::ROOT));
+    let mut hover =
+        dom.in_runtime(|| Signal::new_in_scope(ReferenceHoverState::default(), ScopeId::ROOT));
+    dom.insert_any_root_context(Box::new(active));
+    dom.insert_any_root_context(Box::new(open));
+    dom.insert_any_root_context(Box::new(hover));
+    dom.rebuild_in_place();
+
+    // Start: no cards, and the label is a focusable button.
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(
+        html.contains("class=\"reference-tooltip-trigger\""),
+        "{html}"
+    );
+    assert!(html.contains("id=\"label-blocks\""), "{html}");
+    assert!(html.contains("id=\"label-tree\""), "{html}");
+    // A word still carries its dictionary card for word hover.
+    assert!(html.contains("dictionary-tooltip-host"), "{html}");
+    assert!(html.contains("rich-dictionary-tooltip"), "{html}");
+
+    // Label hover: arrows state only. The cards stay closed.
+    dom.in_scope(ScopeId::ROOT, || {
+        gentufa::set_reference_hover(hover, hovered.role, hovered.label.clone());
+    });
+    assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+    assert!(!html.contains("reference-tooltip-host is-open"), "{html}");
+
+    // Label click: cards open, and the arrows stay for this label.
+    dom.in_scope(ScopeId::ROOT, || {
+        assert!(toggle_reference_cards_state(
+            open,
+            &hovered,
+            Rc::clone(&tooltip),
+            ""
+        ));
+        gentufa::set_reference_hover(hover, hovered.role, hovered.label.clone());
+    });
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(
+        html.contains("data-reference-tooltip-mode=\"label-click\""),
+        "{html}"
+    );
+    assert!(html.contains("reference-tooltip-host is-open"), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+
+    // Mouse leave while the cards are open by click keeps the arrows.
+    dom.in_scope(ScopeId::ROOT, || {
+        gentufa::clear_reference_hover_unless_cards_open(hover, open, &hovered);
+    });
+    assert_eq!(hover.peek().hovered.as_ref(), Some(&hovered));
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(html.contains("ref-highlight"), "{html}");
+
+    // A second click on the same label closes the cards.
+    dom.in_scope(ScopeId::ROOT, || {
+        assert!(!toggle_reference_cards_state(
+            open,
+            &hovered,
+            Rc::clone(&tooltip),
+            ""
+        ));
+    });
+    assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+
+    // Escape (dismiss) closes the cards and releases the arrows.
+    dom.in_scope(ScopeId::ROOT, || {
+        assert!(toggle_reference_cards_state(
+            open,
+            &hovered,
+            Rc::clone(&tooltip),
+            ""
+        ));
+        gentufa::set_reference_hover(hover, hovered.role, hovered.label.clone());
+        dismiss_reference_cards(open, hover, false);
+    });
+    assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
+    assert!(hover.peek().hovered.is_none());
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
 }
 
 #[requires(true)]

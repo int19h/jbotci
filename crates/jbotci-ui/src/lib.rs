@@ -484,6 +484,41 @@ struct HoveredReference {
     label: ReferenceLabel,
 }
 
+/// Why the reference cards are open.
+///
+/// A word shows its dictionary card on hover, and that path never
+/// writes this type. A reference label shows its cards only after a
+/// click, a tap, or Enter or Space on the focused label, so the only
+/// open reason here is `LabelClick`. Label hover alone can never
+/// create an open value, so the two paths cannot mix.
+#[invariant(::Closed => true)]
+#[invariant(::LabelClick => true)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum ReferenceCardsOpen {
+    #[default]
+    Closed,
+    LabelClick {
+        marker: HoveredReference,
+    },
+}
+
+impl ReferenceCardsOpen {
+    #[requires(true)]
+    #[ensures(true)]
+    fn marker(&self) -> Option<&HoveredReference> {
+        match self {
+            Self::Closed => None,
+            Self::LabelClick { marker } => Some(marker),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn is_label_click_for(&self, marker: &HoveredReference) -> bool {
+        self.marker() == Some(marker)
+    }
+}
+
 #[invariant(width.is_finite() && *width > 0.0)]
 #[invariant(height.is_finite() && *height > 0.0)]
 #[invariant(!paths.is_empty())]
