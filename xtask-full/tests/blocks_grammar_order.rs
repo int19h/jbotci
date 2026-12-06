@@ -13,7 +13,7 @@ use std::path::Path;
 
 #[allow(unused_imports)]
 use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_dialect::CmavoDialectEntry;
+use jbotci_dialect::{CmavoDialectEntry, CmavoDialectEntryData};
 use jbotci_gentufa::{
     GentufaBlockOptions, GentufaBlockRole, recovered_generated_model_blocks_layout,
 };
