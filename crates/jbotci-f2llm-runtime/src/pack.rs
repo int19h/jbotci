@@ -303,9 +303,8 @@ pub struct WebVectorPackManifestV2 {
 #[requires(digest.as_str().len() == 64)]
 #[ensures(
     ret.len() == 12
-        && ret
-            .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+        && jbotci_hex::decode_hex_array::<6>(ret.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+            .is_ok()
 )]
 pub fn short_hash(digest: &Sha256Digest) -> String {
     Sha256Digest::of_bytes(digest.as_str().as_bytes()).as_str()[..12].to_owned()
@@ -315,9 +314,8 @@ pub fn short_hash(digest: &Sha256Digest) -> String {
 #[requires(manifest_digest.as_str().len() == 64)]
 #[ensures(
     ret.len() == 12
-        && ret
-            .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+        && jbotci_hex::decode_hex_array::<6>(ret.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+            .is_ok()
 )]
 pub fn artifact_identity(manifest_digest: &ArtifactManifestDigest) -> String {
     short_hash(manifest_digest.as_sha256())
