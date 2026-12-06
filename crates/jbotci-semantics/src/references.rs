@@ -557,6 +557,9 @@ impl PlaceAnalysis {
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
+        if cancellation.is_cancelled() {
+            return Err(ReferenceAnalysisError::Interrupted);
+        }
         let mut builder = GeneratedPlaceAnalysisBuilder::new(index, cancellation);
         GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
         builder.finish()
