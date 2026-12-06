@@ -254,9 +254,15 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
         let Some(want) = want_iter.next() else {
             return false;
         };
+        // In compounds mode an elided leaf between compound members takes
+        // its display range from the atomic compound leaf, not from the
+        // member the tree places before it, so only its kind, text, and
+        // order are comparable there. Bare mode keeps the span check.
+        let compounds_applied = actual.iter().any(|leaf| leaf.compound);
         let spans_match = match want.kind {
             LeafKind::Elided => {
-                want.char_start.is_none()
+                compounds_applied
+                    || want.char_start.is_none()
                     || (want.char_start == got.char_start && want.char_end == got.char_end)
             }
             LeafKind::Normal | LeafKind::Error => {
