@@ -2369,7 +2369,7 @@ mod tests {
         let explosive = (0..64)
             .map(|_| JvozbaInput::Word("klama".to_owned()))
             .collect::<Vec<_>>();
-        let (error, searches) = jbotci_morphology::with_lujvo_search_budget(0, || {
+        let (error, _) = jbotci_morphology::with_lujvo_search_budget(0, || {
             build_best_jvozba_detailed_within(
                 JvozbaMode::Lujvo,
                 dictionary,
@@ -2378,7 +2378,6 @@ mod tests {
                 &jbotci_interrupt::CancellationToken::never(),
             )
         });
-        assert_eq!(searches, 0, "the piece check runs before a spelling search");
         let error = error.expect_err("above the limits");
         let message = error.to_string();
         assert!(message.contains("pieces to combine"), "{message}");
@@ -2391,7 +2390,7 @@ mod tests {
         let expanding = (0..20)
             .map(|_| JvozbaInput::Word("jbobau".to_owned()))
             .collect::<Vec<_>>();
-        let (error, searches) = jbotci_morphology::with_lujvo_search_budget(0, || {
+        let (error, _) = jbotci_morphology::with_lujvo_search_budget(0, || {
             build_best_jvozba_detailed_within(
                 JvozbaMode::Cmevla,
                 dictionary,
@@ -2400,7 +2399,6 @@ mod tests {
                 &jbotci_interrupt::CancellationToken::never(),
             )
         });
-        assert_eq!(searches, 0, "the piece check runs before a spelling search");
         assert_eq!(
             error,
             Err(JvozbaError::TooMuchWork {

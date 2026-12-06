@@ -1240,7 +1240,7 @@ fn is_elidable_terminator(cmavo: Cmavo) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use jbotci_syntax::{ContinuationTestClock, ParserWork};
+    use jbotci_syntax::{ContinuationTestClock, ParserWork, ParserWorkBudget, ParserWorkRun};
 
     use super::*;
 
@@ -1256,43 +1256,68 @@ mod tests {
             }
     }
 
+    /// The completion value and the work each stage recorded.
+    #[invariant(true)]
+    #[derive(Debug)]
+    struct SeparateBudgetCompletion {
+        result: CompletionResult,
+        snapshot_work: ParserWork,
+        completion_work: ParserWork,
+    }
+
     /// Parse the snapshot, then ask for completions, each under its own budget.
     ///
     /// One shared budget lets the completion step spend the snapshot's leftover
     /// room. A statement-local completion then has room to parse the whole prefix.
     #[requires(true)]
-    #[ensures(snapshot_trials.is_none_or(|cap| ret.1.trials <= cap))]
-    #[ensures(snapshot_recovery.is_none_or(|cap| ret.1.recovery_memo_stores <= cap))]
-    #[ensures(snapshot_syntax.is_none_or(|cap| ret.1.syntax_memo_stores <= cap))]
-    #[ensures(completion_trials.is_none_or(|cap| ret.2.trials <= cap))]
-    #[ensures(completion_recovery.is_none_or(|cap| ret.2.recovery_memo_stores <= cap))]
-    #[ensures(completion_syntax.is_none_or(|cap| ret.2.syntax_memo_stores <= cap))]
+    #[ensures(snapshot_budget.trials.is_none_or(|cap| ret.snapshot_work.trials <= cap))]
+    #[ensures(
+        snapshot_budget
+            .recovery_memo_stores
+            .is_none_or(|cap| ret.snapshot_work.recovery_memo_stores <= cap)
+    )]
+    #[ensures(
+        snapshot_budget
+            .syntax_memo_stores
+            .is_none_or(|cap| ret.snapshot_work.syntax_memo_stores <= cap)
+    )]
+    #[ensures(completion_budget.trials.is_none_or(|cap| ret.completion_work.trials <= cap))]
+    #[ensures(
+        completion_budget
+            .recovery_memo_stores
+            .is_none_or(|cap| ret.completion_work.recovery_memo_stores <= cap)
+    )]
+    #[ensures(
+        completion_budget
+            .syntax_memo_stores
+            .is_none_or(|cap| ret.completion_work.syntax_memo_stores <= cap)
+    )]
     fn completion_under_separate_budgets(
         text: String,
         cursor: usize,
-        snapshot_trials: Option<u64>,
-        snapshot_recovery: Option<u64>,
-        snapshot_syntax: Option<u64>,
-        completion_trials: Option<u64>,
-        completion_recovery: Option<u64>,
-        completion_syntax: Option<u64>,
-    ) -> (CompletionResult, ParserWork, ParserWork) {
-        let (snapshot, snapshot_work) = jbotci_syntax::with_parser_work_budget(
-            snapshot_trials,
-            snapshot_recovery,
-            snapshot_syntax,
-            || DocumentSnapshot::new(text, 1),
-        );
-        let (result, completion_work) = jbotci_syntax::with_parser_work_budget(
-            completion_trials,
-            completion_recovery,
-            completion_syntax,
-            || {
-                let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
-                snapshot.completions(cursor)
-            },
-        );
-        (result, snapshot_work, completion_work)
+        snapshot_budget: ParserWorkBudget,
+        completion_budget: ParserWorkBudget,
+    ) -> SeparateBudgetCompletion {
+        let snapshot_run = jbotci_syntax::with_parser_work_budget(snapshot_budget, || {
+            DocumentSnapshot::new(text, 1)
+        });
+        let ParserWorkRun {
+            result: snapshot,
+            work: snapshot_work,
+        } = snapshot_run;
+        let completion_run = jbotci_syntax::with_parser_work_budget(completion_budget, || {
+            let _clock = ContinuationTestClock::elapsed(Duration::ZERO);
+            snapshot.completions(cursor)
+        });
+        let ParserWorkRun {
+            result,
+            work: completion_work,
+        } = completion_run;
+        SeparateBudgetCompletion {
+            result,
+            snapshot_work,
+            completion_work,
+        }
     }
 
     #[invariant(!name.is_empty())]
@@ -2096,15 +2121,23 @@ mod tests {
         // The completion step records 0 trials, 0 recovery stores, and 494 syntax stores.
         // Parsing the whole preceding word list records 58,231 syntax stores.
         // The syntax cap is the midpoint, 29,362.
-        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+        let SeparateBudgetCompletion {
+            result,
+            snapshot_work,
+            completion_work,
+        } = completion_under_separate_budgets(
             text,
             cursor,
-            None,
-            None,
-            Some(174_693),
-            None,
-            None,
-            Some(29_362),
+            ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: None,
+                syntax_memo_stores: Some(174_693),
+            },
+            ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: None,
+                syntax_memo_stores: Some(29_362),
+            },
         );
         assert!(
             !grammar_timed_out(&result),
@@ -2239,23 +2272,33 @@ mod tests {
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
         // The snapshot and the completion step have separate budgets.
-        // A moved counter uses the integer midpoint of the normal count and the
-        // regression count. A counter the regression leaves unchanged stays open.
         // The snapshot records 15 trials, 9,670 recovery stores, and 30,509 syntax stores.
         // Forcing every syntax success into the sensitive table (#1191) records
         // 18,663 recovery stores and 39,502 syntax stores. The trial count stays 15.
+        // The recovery cap is the midpoint, 14,166. That is the #1191 guard.
+        // Syntax moves from 30,509 to 39,502. Recovery already separates that edit.
+        // The syntax cap is 2 times 30,509, which is 61,018. It stops a hang.
         // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
         // Parsing the whole preceding word list (Ref #467) records 14 trials,
         // 18,105 recovery stores, and 19,644 syntax stores.
-        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+        // The completion caps are the integer midpoints of those counts.
+        let SeparateBudgetCompletion {
+            result,
+            snapshot_work,
+            completion_work,
+        } = completion_under_separate_budgets(
             marked.replacen('|', "", 1),
             cursor,
-            None,
-            Some(14_166),
-            Some(35_005),
-            Some(7),
-            Some(9_052),
-            Some(10_175),
+            ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: Some(14_166),
+                syntax_memo_stores: Some(61_018),
+            },
+            ParserWorkBudget {
+                trials: Some(7),
+                recovery_memo_stores: Some(9_052),
+                syntax_memo_stores: Some(10_175),
+            },
         );
         assert!(
             !grammar_timed_out(&result),
@@ -2282,26 +2325,38 @@ mod tests {
         let marker_byte = marked.find('|').expect("marker");
         let cursor = marked[..marker_byte].chars().count();
         // The snapshot and the completion step have separate budgets.
-        // A moved counter uses the integer midpoint of the normal count and the
-        // regression count. A counter the regression leaves unchanged stays open.
         // The snapshot records 2 trials, 194,951 recovery stores, and 220,418 syntax stores.
-        // Forcing every syntax success into the sensitive table records 211,052
-        // recovery stores and 236,519 syntax stores. The trial count stays 2.
-        // That loss of cross-trial reuse is the memoized recovery from 37d17910b5 (Ref #463).
+        // #1191 moves those stores by about 8 percent on this document.
+        // The statement-local test keeps that guard.
+        // This snapshot guards a parse that does not reuse the syntax memo.
+        // That walk passes 663,372 syntax stores. Recovery stays at or under 584,853.
+        // The syntax cap is 2 times the normal count, which is 440,836.
+        // The recovery cap is 3 times the normal count, which is 584,853.
+        // It keeps this scope bounded. The syntax cap is the no-replay guard.
+        // The trial count stays 2 under #1191, so trials stay open.
         // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
         // Parsing the whole preceding word list (Ref #467) records 1 trial,
         // 388,758 recovery stores, and 435,017 syntax stores.
         // The trial counter stays open. A cap of 0 is the only integer below 1,
         // and that cap fails a correct parse that adds one trial.
-        let (result, snapshot_work, completion_work) = completion_under_separate_budgets(
+        // The store caps are the integer midpoints of 0 and those regression counts.
+        let SeparateBudgetCompletion {
+            result,
+            snapshot_work,
+            completion_work,
+        } = completion_under_separate_budgets(
             marked.replacen('|', "", 1),
             cursor,
-            None,
-            Some(203_001),
-            Some(228_468),
-            None,
-            Some(194_379),
-            Some(217_861),
+            ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: Some(584_853),
+                syntax_memo_stores: Some(440_836),
+            },
+            ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: Some(194_379),
+                syntax_memo_stores: Some(217_861),
+            },
         );
         assert!(
             !grammar_timed_out(&result),

@@ -1126,10 +1126,18 @@ mod tests {
         // The store caps are 3 times those counts, which are 48,948 and 156,165.
         // The caps are installed before this parse.
         // The charge panics inside the walk when a count passes its cap.
-        let (confirmed, snapshot_work) =
-            jbotci_syntax::with_parser_work_budget(Some(2), Some(48_948), Some(156_165), || {
-                DocumentSnapshot::new(old_source.clone(), 1)
-            });
+        let snapshot_run = jbotci_syntax::with_parser_work_budget(
+            jbotci_syntax::ParserWorkBudget {
+                trials: Some(2),
+                recovery_memo_stores: Some(48_948),
+                syntax_memo_stores: Some(156_165),
+            },
+            || DocumentSnapshot::new(old_source.clone(), 1),
+        );
+        let jbotci_syntax::ParserWorkRun {
+            result: confirmed,
+            work: snapshot_work,
+        } = snapshot_run;
         assert!(
             snapshot_work.trials > 0,
             "the confirmed snapshot recorded no trials"
@@ -1142,19 +1150,24 @@ mod tests {
             snapshot_work.syntax_memo_stores > 0,
             "the confirmed snapshot recorded no syntax stores"
         );
-        assert!(snapshot_work.trials <= 2);
-        assert!(snapshot_work.recovery_memo_stores <= 48_948);
-        assert!(snapshot_work.syntax_memo_stores <= 156_165);
         let new_source = old_source.replacen("do cadzu", "do cadzu le zarci", 1);
         // This edit recorded no recovery trials and no recovery stores.
         // A cap of 0 fails a correct parse that adds one trial.
         // Those two counters stay uncapped.
         // The syntax cap is installed before the paragraph parse.
         // The charge panics inside the walk when the store count passes it.
-        let (prepared, work) =
-            jbotci_syntax::with_parser_work_budget(None, None, Some(3_441), || {
-                PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2)
-            });
+        let prepare_run = jbotci_syntax::with_parser_work_budget(
+            jbotci_syntax::ParserWorkBudget {
+                trials: None,
+                recovery_memo_stores: None,
+                syntax_memo_stores: Some(3_441),
+            },
+            || PreparedDocumentAnalysis::prepare(Some(&confirmed), new_source, 2),
+        );
+        let jbotci_syntax::ParserWorkRun {
+            result: prepared,
+            work,
+        } = prepare_run;
         // This edit recorded 1,147 syntax memo stores.
         // Two times that paragraph count is 2,294.
         // A strict parse of the same edited document recorded 17,066 syntax stores.
@@ -1169,11 +1182,6 @@ mod tests {
             "provisional syntax stores {} are under the floor of 100",
             work.syntax_memo_stores
         );
-        assert!(
-            work.syntax_memo_stores <= 3_441,
-            "provisional syntax stores {} exceed the budget of 3441",
-            work.syntax_memo_stores
-        );
         assert_eq!(
             prepared.gate(),
             IncrementalDiagnosticGate::Passed,
@@ -1184,10 +1192,18 @@ mod tests {
         // The trial cap is 2 times that count, which is 2.
         // The store caps are 3 times those counts, which are 50,046 and 159,594.
         // The caps are installed before this parse.
-        let (_, confirm_work) =
-            jbotci_syntax::with_parser_work_budget(Some(2), Some(50_046), Some(159_594), || {
-                assert_provisional_matches_confirmation(prepared)
-            });
+        let confirm_run = jbotci_syntax::with_parser_work_budget(
+            jbotci_syntax::ParserWorkBudget {
+                trials: Some(2),
+                recovery_memo_stores: Some(50_046),
+                syntax_memo_stores: Some(159_594),
+            },
+            || assert_provisional_matches_confirmation(prepared),
+        );
+        let jbotci_syntax::ParserWorkRun {
+            result: _confirmed_match,
+            work: confirm_work,
+        } = confirm_run;
         assert!(
             confirm_work.trials > 0,
             "the confirmation parse recorded no trials"
@@ -1200,9 +1216,6 @@ mod tests {
             confirm_work.syntax_memo_stores > 0,
             "the confirmation parse recorded no syntax stores"
         );
-        assert!(confirm_work.trials <= 2);
-        assert!(confirm_work.recovery_memo_stores <= 50_046);
-        assert!(confirm_work.syntax_memo_stores <= 159_594);
     }
 
     #[test]

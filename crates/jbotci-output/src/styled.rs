@@ -21,14 +21,7 @@ thread_local! {
     let current_limit = LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get);
     next == previous.saturating_add(1)
         && current_limit == previous_limit
-        && match current_limit {
-            None => true,
-            Some(cap) => {
-                next <= cap
-                    && cap.saturating_sub(previous)
-                        == cap.saturating_sub(next).saturating_add(u64::from(next > previous))
-            }
-        }
+        && current_limit.is_none_or(|cap| next <= cap)
 })]
 fn charge_line_break_char() {
     let next = LINE_BREAK_CHAR_VISITS.with(|count| {

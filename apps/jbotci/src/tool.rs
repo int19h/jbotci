@@ -2294,6 +2294,18 @@ mod cancellation_tests {
     /// Clear continuation checks the trip allows inside the guarded loop.
     const LOOP_MARGIN: usize = 1_000;
 
+    /// Extra visits a correct change to the probe window may add.
+    ///
+    /// The normal trip still records `LOOP_MARGIN` visits.
+    /// The in-flight budget is `LOOP_MARGIN` plus this slack.
+    /// A lost token does not trip.
+    /// 700 copies of `zbasu` plus `y` are 3,501 boundary ends, past this budget.
+    /// The parser walk of 320 unspaced `lo` copies also continues past this budget.
+    const LOOP_VISIT_SLACK: usize = 1_000;
+
+    /// In-flight visit budget for the tool trip.
+    const LOOP_BUDGET: usize = LOOP_MARGIN + LOOP_VISIT_SLACK;
+
     /// Loads in a one-continuation probe besides the loads before the loop.
     ///
     /// The constructor load is one. The probe panics on the second continuation.
@@ -2390,7 +2402,7 @@ mod cancellation_tests {
                     jbotci_interrupt::CancellationToken::trip_after_checks(trip_after_prefix(
                         loads_before_parse,
                     ));
-                let (result, visits) = jbotci_syntax::with_parse_stop_budget(LOOP_MARGIN, || {
+                let (result, visits) = jbotci_syntax::with_parse_stop_budget(LOOP_BUDGET, || {
                     run_tool_gentufa_with_limits(request, &limits, &token)
                 });
                 let error = result.expect_err("the trip stops the parse");
@@ -2405,7 +2417,7 @@ mod cancellation_tests {
                     "the trip must land inside the parse, visits {visits}, loads before the parse {loads_before_parse}"
                 );
                 eprintln!(
-                    "PARSE_TRIP loads_before={loads_before_parse} visits={visits} margin={LOOP_MARGIN}"
+                    "PARSE_TRIP loads_before={loads_before_parse} visits={visits} margin={LOOP_MARGIN} slack={LOOP_VISIT_SLACK} budget={LOOP_BUDGET}"
                 );
             })
             .expect("the parse trip worker starts");
@@ -2436,7 +2448,7 @@ mod cancellation_tests {
         let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_after_prefix(
             loads_before_scan,
         ));
-        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(LOOP_MARGIN, || {
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(LOOP_BUDGET, || {
             run_tool_gentufa_with_limits(request, &limits, &token)
         });
         let error = result.expect_err("the trip stops the boundary scan");
@@ -2451,7 +2463,7 @@ mod cancellation_tests {
             "the trip must land inside the boundary scan, visits {visits}, loads before the scan {loads_before_scan}"
         );
         eprintln!(
-            "MORPHOLOGY_TRIP loads_before={loads_before_scan} visits={visits} margin={LOOP_MARGIN}"
+            "MORPHOLOGY_TRIP loads_before={loads_before_scan} visits={visits} margin={LOOP_MARGIN} slack={LOOP_VISIT_SLACK} budget={LOOP_BUDGET}"
         );
     }
 }

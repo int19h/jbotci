@@ -135,6 +135,30 @@ pub struct ParserWork {
     pub syntax_memo_stores: u64,
 }
 
+/// Limits for one parser-work scope.
+///
+/// `None` leaves that counter uncapped.
+/// A count past a set cap panics inside the walk.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParserWorkBudget {
+    pub trials: Option<u64>,
+    pub recovery_memo_stores: Option<u64>,
+    pub syntax_memo_stores: Option<u64>,
+}
+
+/// The value one budgeted run returned, and the parser work it recorded.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[doc(hidden)]
+#[invariant(true)]
+#[derive(Debug)]
+pub struct ParserWorkRun<R> {
+    pub result: R,
+    pub work: ParserWork,
+}
+
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
 pub use grammar::take_parser_work;
@@ -3667,15 +3691,19 @@ mod tests {
         ] {
             let words =
                 jbotci_morphology::segment_words_with_modifiers(source).expect("valid words");
-            let (traced, work) =
-                grammar::with_parser_work_budget(Some(54), Some(129_120), Some(149_856), || {
-                    parse_syntax_tree_recovered_with_source_and_options(
-                        &words,
-                        source,
-                        &traced_options,
-                    )
+            let connective_budget = ParserWorkBudget {
+                trials: Some(54),
+                recovery_memo_stores: Some(129_120),
+                syntax_memo_stores: Some(149_856),
+            };
+            let traced_run = grammar::with_parser_work_budget(connective_budget, || {
+                parse_syntax_tree_recovered_with_source_and_options(&words, source, &traced_options)
                     .expect("traced recovered parse")
-                });
+            });
+            let ParserWorkRun {
+                result: traced,
+                work,
+            } = traced_run;
             assert!(work.trials > 0, "{source} recorded no recovery trials");
             assert!(
                 work.recovery_memo_stores > 0,
@@ -3687,15 +3715,18 @@ mod tests {
             );
             // The comparison parse is the same recovery without a trace.
             // It uses the same caps. A regression in that parse stops inside the walk.
-            let (untraced, _) =
-                grammar::with_parser_work_budget(Some(54), Some(129_120), Some(149_856), || {
-                    parse_syntax_tree_recovered_with_source_and_options(
-                        &words,
-                        source,
-                        &ParseOptions::default(),
-                    )
-                    .expect("untraced recovered parse")
-                });
+            let untraced_run = grammar::with_parser_work_budget(connective_budget, || {
+                parse_syntax_tree_recovered_with_source_and_options(
+                    &words,
+                    source,
+                    &ParseOptions::default(),
+                )
+                .expect("untraced recovered parse")
+            });
+            let ParserWorkRun {
+                result: untraced,
+                work: _untraced_work,
+            } = untraced_run;
             assert_eq!(traced.errors.len(), untraced.errors.len(), "{source}");
             assert_eq!(
                 format!("{:?}", traced.parse_tree),

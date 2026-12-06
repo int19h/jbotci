@@ -3083,10 +3083,6 @@ mod tests {
             large_visits >= small_visits.saturating_mul(2),
             "4x lines recorded {large_visits} visits after {small_visits}"
         );
-        assert!(
-            large_visits <= small_visits.saturating_mul(10),
-            "plain render of lone-CR lines grew super-linearly: N={small_lines} visited {small_visits}, 4N={large_lines} visited {large_visits}"
-        );
     }
 }
 

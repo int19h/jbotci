@@ -5136,14 +5136,7 @@ thread_local! {
     let current_limit = limit.with(Cell::get);
     next == previous.saturating_add(1)
         && current_limit == previous_limit
-        && match current_limit {
-            None => true,
-            Some(cap) => {
-                next <= cap
-                    && cap.saturating_sub(previous)
-                        == cap.saturating_sub(next).saturating_add(u64::from(next > previous))
-            }
-        }
+        && current_limit.is_none_or(|cap| next <= cap)
 })]
 fn charge_counted_work(
     count: &'static std::thread::LocalKey<Cell<u64>>,
@@ -5244,18 +5237,17 @@ impl Drop for RestoreParserWorkBudget {
 /// Return the result and the work this run recorded.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
-#[ensures(trials.is_none_or(|cap| ret.1.trials <= cap))]
-#[ensures(recovery_memo_stores.is_none_or(|cap| ret.1.recovery_memo_stores <= cap))]
-#[ensures(syntax_memo_stores.is_none_or(|cap| ret.1.syntax_memo_stores <= cap))]
+#[ensures(budget.trials.is_none_or(|cap| ret.work.trials <= cap))]
+#[ensures(budget.recovery_memo_stores.is_none_or(|cap| ret.work.recovery_memo_stores <= cap))]
+#[ensures(budget.syntax_memo_stores.is_none_or(|cap| ret.work.syntax_memo_stores <= cap))]
 pub fn with_parser_work_budget<R>(
-    trials: Option<u64>,
-    recovery_memo_stores: Option<u64>,
-    syntax_memo_stores: Option<u64>,
+    budget: crate::ParserWorkBudget,
     run: impl FnOnce() -> R,
-) -> (R, crate::ParserWork) {
-    let trials_previous = RECOVERY_TRIAL_LIMIT.with(|limit| limit.replace(trials));
-    let recovery_previous = RECOVERY_MEMO_LIMIT.with(|limit| limit.replace(recovery_memo_stores));
-    let syntax_previous = SYNTAX_MEMO_LIMIT.with(|limit| limit.replace(syntax_memo_stores));
+) -> crate::ParserWorkRun<R> {
+    let trials_previous = RECOVERY_TRIAL_LIMIT.with(|limit| limit.replace(budget.trials));
+    let recovery_previous =
+        RECOVERY_MEMO_LIMIT.with(|limit| limit.replace(budget.recovery_memo_stores));
+    let syntax_previous = SYNTAX_MEMO_LIMIT.with(|limit| limit.replace(budget.syntax_memo_stores));
     let _restore = RestoreParserWorkBudget {
         trials: trials_previous,
         recovery_memo_stores: recovery_previous,
@@ -5264,7 +5256,7 @@ pub fn with_parser_work_budget<R>(
     let _ = take_parser_work();
     let result = run();
     let work = take_parser_work();
-    (result, work)
+    crate::ParserWorkRun { result, work }
 }
 
 #[requires(!trial_directives.is_empty())]
@@ -9265,10 +9257,17 @@ mod tests {
             // 366,875 syntax stores. The recorded owner run has the same counts.
             // The ceiling is 2 times the trials and 3 times each store count.
             // A parse that does not reuse the syntax memo passes 1,100,625 syntax stores.
-            let (diagnostics, diagnostics_work) =
-                with_parser_work_budget(Some(482), Some(1_018_761), Some(1_100_625), || {
-                    recover(tokens.clone(), None)
-                });
+            let baseline_budget = crate::ParserWorkBudget {
+                trials: Some(482),
+                recovery_memo_stores: Some(1_018_761),
+                syntax_memo_stores: Some(1_100_625),
+            };
+            let diagnostics_run =
+                with_parser_work_budget(baseline_budget, || recover(tokens.clone(), None));
+            let crate::ParserWorkRun {
+                result: diagnostics,
+                work: diagnostics_work,
+            } = diagnostics_run;
             let data!(RecoveryParseOutcome::Recovered { .. }) = diagnostics.into_data() else {
                 panic!("diagnostics recovery did not finish");
             };
@@ -9292,27 +9291,33 @@ mod tests {
             // Those counts are above 0, so the caps are above 0.
             // The completion parse installs them before it walks.
             // The charge panics inside that walk when a count passes its cap.
-            let (recovered, completion_work) = with_parser_work_budget(
-                Some(
+            let completion_budget = crate::ParserWorkBudget {
+                trials: Some(
                     diagnostics_work
                         .trials
                         .checked_mul(3)
                         .expect("the trial cap overflows"),
                 ),
-                Some(
+                recovery_memo_stores: Some(
                     diagnostics_work
                         .recovery_memo_stores
                         .checked_mul(3)
                         .expect("the recovery store cap overflows"),
                 ),
-                Some(
+                syntax_memo_stores: Some(
                     diagnostics_work
                         .syntax_memo_stores
                         .checked_mul(3)
                         .expect("the syntax store cap overflows"),
                 ),
-                || recover(completion_tokens, Some(sentinel_index)),
-            );
+            };
+            let completion_run = with_parser_work_budget(completion_budget, || {
+                recover(completion_tokens, Some(sentinel_index))
+            });
+            let crate::ParserWorkRun {
+                result: recovered,
+                work: completion_work,
+            } = completion_run;
             let data!(RecoveryParseOutcome::Recovered {
                 parse,
                 continuation_cut_reached,
@@ -9352,28 +9357,6 @@ mod tests {
             // The cap is 3 times, so the replay can grow and the test still passes.
             // A parse that clears the memo between sentinel trials repeats the search on every trial.
             // That repeat is far above 3 times.
-            let multiple = 3u64;
-            for (label, completion_count, diagnostics_count) in [
-                ("trials", completion_work.trials, diagnostics_work.trials),
-                (
-                    "recovery memo stores",
-                    completion_work.recovery_memo_stores,
-                    diagnostics_work.recovery_memo_stores,
-                ),
-                (
-                    "syntax memo stores",
-                    completion_work.syntax_memo_stores,
-                    diagnostics_work.syntax_memo_stores,
-                ),
-            ] {
-                let cap = diagnostics_count
-                    .checked_mul(multiple)
-                    .expect("the work cap overflows");
-                assert!(
-                    completion_count <= cap,
-                    "{label}: completion {completion_count} exceeds {multiple} times diagnostics {diagnostics_count}",
-                );
-            }
         });
     }
 
