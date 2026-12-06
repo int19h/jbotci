@@ -411,10 +411,21 @@ pub fn single_bare_word(
     text: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<crate::Word>, crate::MorphologyError> {
+    single_bare_word_with_cache(text, cancellation, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn single_bare_word_with_cache(
+    text: &str,
+    cancellation: &CancellationToken,
+    cache: Option<crate::segment::MorphologyRecognitionCache>,
+) -> Result<Option<crate::Word>, crate::MorphologyError> {
     let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
-        text, &options, None,
-    ) {
+    let words = match crate::segment_words_attempt_with_cache(text, &options, None, cache)
+        .into_data()
+        .result
+    {
         Ok(words) => words,
         Err(error) if error.is_interrupted() => return Err(error),
         Err(_) => return Ok(None),

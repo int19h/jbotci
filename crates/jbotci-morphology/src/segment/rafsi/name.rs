@@ -37,11 +37,12 @@ pub enum NameNonFinalKind {
 }
 
 impl NameNonFinalKind {
-    #[requires(std::ptr::eq(context.phonemes, nuclei.chars))]
+    #[requires(start < body_end && body_end <= nuclei.chars.len())]
     #[ensures(true)]
     pub(super) fn from_form_kind(
         kind: RafsiFormKind,
-        context: &RafsiContext<'_>,
+        start: usize,
+        body_end: usize,
         nuclei: NucleusLookahead<'_>,
     ) -> Option<Self> {
         Some(match kind {
@@ -59,14 +60,11 @@ impl NameNonFinalKind {
             },
             RafsiFormKind::Extended { kind } => Self::Extended { kind },
             RafsiFormKind::Long => {
-                if !long_rafsi_ends(nuclei, context.start).contains(&context.body_end) {
+                if !long_rafsi_ends(nuclei, start).contains(&body_end) {
                     return None;
                 }
                 Self::Long {
-                    shape: if initial_pair_chars(
-                        context.phonemes[context.start],
-                        context.phonemes[context.start + 1],
-                    ) {
+                    shape: if initial_pair_chars(nuclei.chars[start], nuclei.chars[start + 1]) {
                         NameLongShape::Ccvc
                     } else {
                         NameLongShape::Cvcc
@@ -158,13 +156,13 @@ pub struct NameBoundaryProof<'a> {
 
 /// The source inventory qualifies a borrowing stem separately from this proof.
 #[requires(context.usage == RafsiUse::NameNonFinal)]
-#[requires(cache.char_count == context.phonemes.len())]
+#[requires(cache.char_count() == context.phonemes.len())]
 #[ensures(true)]
 pub(super) fn recognize_name_boundary<'a>(
     context: &RafsiContext<'a>,
     form: NameNonFinalKind,
     cancellation: &CancellationToken,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Result<Option<RecognizedRafsi<'a>>, crate::MorphologyError> {
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
@@ -176,8 +174,7 @@ pub(super) fn recognize_name_boundary<'a>(
     if end == chars.len() {
         return Ok(None);
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     let hyphen = if body_end == end {
         BondingHyphen::None
     } else if let Some(hyphen) = recognize_indexed_bonding_hyphen_at(nuclei, body_end)
@@ -235,7 +232,6 @@ pub(super) fn recognize_name_boundary<'a>(
             } => {
                 joint.ending == NameEnding::ApostropheY
                     && recognize_brivla_rafsi_at(
-                        chars,
                         start,
                         body_end,
                         core_end,
@@ -249,7 +245,6 @@ pub(super) fn recognize_name_boundary<'a>(
             } => {
                 joint.ending == NameEnding::Y
                     && recognize_fuhivla_rafsi_at(
-                        chars,
                         start,
                         body_end,
                         core_end,
@@ -299,7 +294,6 @@ pub(super) fn recognize_name_boundary<'a>(
                             && match stress {
                                 RafsiStressEvidence::UnstressedRule => {
                                     y_rafsi_vowel_is_unstressed_in_context(
-                                        chars,
                                         start,
                                         core_end,
                                         chars.len(),
@@ -307,13 +301,8 @@ pub(super) fn recognize_name_boundary<'a>(
                                     )
                                 }
                                 RafsiStressEvidence::StressedRule => {
-                                    stressed_y_rafsi_ends_in_context(
-                                        chars,
-                                        start,
-                                        chars.len(),
-                                        cache,
-                                    )
-                                    .contains(&core_end)
+                                    stressed_y_rafsi_ends_in_context(start, chars.len(), cache)
+                                        .contains(&core_end)
                                 }
                             }
                     } else {
@@ -324,7 +313,6 @@ pub(super) fn recognize_name_boundary<'a>(
                             RafsiStressEvidence::UnstressedRule => {
                                 y_less_rafsi_ends(nuclei, start).contains(&core_end)
                                     && y_less_rafsi_is_unstressed_in_context(
-                                        chars,
                                         start,
                                         core_end,
                                         chars.len(),
@@ -332,13 +320,8 @@ pub(super) fn recognize_name_boundary<'a>(
                                     )
                             }
                             RafsiStressEvidence::StressedRule => {
-                                stressed_y_less_rafsi_ends_in_context(
-                                    chars,
-                                    start,
-                                    chars.len(),
-                                    cache,
-                                )
-                                .contains(&core_end)
+                                stressed_y_less_rafsi_ends_in_context(start, chars.len(), cache)
+                                    .contains(&core_end)
                             }
                         }
                     }
@@ -425,8 +408,7 @@ pub(super) fn join_name_with_convention<'a>(
         right_kind,
         left.start == 0,
         chars[left.body_end - 1],
-        &chars[right.start..],
-        || indexed_rafsi_onset(session.nucleus_index().read(chars), right.start),
+        NameRight::Indexed(session.nuclei().slice(right.start, chars.len())),
     ) else {
         return Ok(new!(JointDecision::Blocked {
             reason: JointBlockReason::ExtendedSeparation
@@ -466,17 +448,45 @@ pub(super) fn join_name_with_convention<'a>(
     }))
 }
 
+/// The spelling and its onset always come from the same view.
+#[invariant(::Indexed(_) => true)]
+#[invariant(::Raw(_) => true)]
+pub(super) enum NameRight<'a> {
+    Indexed(NucleusLookahead<'a>),
+    Raw(&'a [char]),
+}
+
+impl<'a> NameRight<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn chars(&self) -> &'a [char] {
+        match self {
+            Self::Indexed(view) => view.chars,
+            Self::Raw(chars) => chars,
+        }
+    }
+
+    #[requires(!self.chars().is_empty())]
+    #[ensures(true)]
+    fn onset(&self) -> RafsiOnset {
+        match self {
+            Self::Indexed(view) => indexed_rafsi_onset(*view, 0),
+            Self::Raw(chars) => rafsi_onset(chars, 0),
+        }
+    }
+}
+
 /// The matrix chooses a spelling. Recognition supplies its grammatical proof.
-#[requires(!right_suffix.is_empty())]
+#[requires(!right.chars().is_empty())]
 #[ensures(true)]
 pub(super) fn canonical_name_joint(
     left_kind: RafsiFormKind,
     right_kind: RafsiFormKind,
     initial: bool,
     left_last: char,
-    right_suffix: &[char],
-    right_onset: impl FnOnce() -> RafsiOnset,
+    right: NameRight<'_>,
 ) -> Option<NameJoint> {
+    let right_suffix = right.chars();
     // Use the BPFK initial-rafsi separation rule documented at join_brivla_pieces.
     let extended_right = matches!(
         right_kind,
@@ -525,7 +535,7 @@ pub(super) fn canonical_name_joint(
     Some(new!(NameJoint {
         ending,
         link: if matches!(ending, NameEnding::Y | NameEnding::ApostropheY)
-            && right_onset() == RafsiOnset::Nucleus
+            && right.onset() == RafsiOnset::Nucleus
         {
             NameLink::H
         } else {

@@ -8,6 +8,102 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Indexed",
+        "The view binds the index and the spelling.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Raw",
+        "The onset check reads this same slice.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:WordDiagnosis::Phonotactic",
+        "The validated violation carries its kind and ordered source range.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:WordDiagnosis::Lujvo",
+        "The lujvo analyzer supplies the failure detail for this variant.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:WordDiagnosis::FuhivlaContainsY",
+        "The variant names the diagnostic and carries no data.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:WordDiagnosis::Unrecognized",
+        "The variant names the diagnostic and carries no data.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:Transcription::Acute",
+        "Each named position can carry an acute vowel in a generated test case.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:Transcription::Breve",
+        "Each named position can carry a breve vowel in a generated test case.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:Transcription::Cyrillic",
+        "Each named position can carry a Cyrillic pair in a generated test case.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Entry::Complete",
+        "The completed entry stores a value of the caller's result type.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Entry::Evaluating",
+        "The entry marks an active evaluation and carries no data.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Step::Complete",
+        "The result type defines which values this evaluation can return.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Step::Read",
+        "The recognizer supplies the dependent key and its continuation.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Word",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Cmavo",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::PostWord",
+        "The query payload bounds the continuation start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Query::Candidate",
+        "The query payload orders the origin, candidate end, and lookahead end.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Continuation::Brivla",
+        "The query payload bounds the start in the selected word mode.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:Continuation::NextCandidate",
+        "The query payload bounds the next candidate end.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:NucleusPart::Single",
+        "The selected nucleus contains one emitted letter.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:NucleusPart::Diphthong",
+        "The letters come from the accepted diphthong in the cache view.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::Ys",
+        "The witness uses its bounds to recover the run of y letters.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::Digit",
+        "The spelling comes from the digit table.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Form::WithNuclei",
+        "The private recognizer supplies the onset and the first completed tail.",
+    ),
+    (
         "crates/jbotci-jvozba/src/lib.rs:FinalPartKind::NameBorrowingStem",
         "The kind selects a sourced final borrowing stem.",
     ),

@@ -9,10 +9,24 @@ use crate::{
     MorphologyErrorKind, MorphologyOptions, Phonemes, WordKind,
 };
 
+pub(crate) mod cmavo_tail;
+mod heads;
+mod lujvo_paths;
 mod nucleus;
 mod phonotactics;
 pub mod rafsi;
+mod rafsi_prefix;
 mod recognition_cache;
+mod recognition_eval;
+#[cfg(test)]
+pub(crate) mod recognition_payload;
+mod recognition_ranges;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+pub(crate) mod recognition_work;
+mod reference_checks;
+mod syllables;
+mod word_continuations;
+mod word_shape;
 
 pub(crate) use nucleus::{ExplicitStress, ExplicitStressPrefixes, NucleusIndex, NucleusLookahead};
 pub use phonotactics::ConsonantPairClass;
@@ -20,7 +34,27 @@ pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
     permissible_consonant_pair,
 };
-pub(crate) use recognition_cache::MorphologyRecognitionCache;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+pub use recognition_cache::with_recognition_cache_constructions;
+pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+pub use recognition_work::{compound_boundary_allowance, with_recognition_work};
+
+macro_rules! count_recognition_work {
+    ($recognizer:ident, $operation:ident) => {
+        $crate::segment::count_recognition_work!($recognizer, $operation, 1)
+    };
+    ($recognizer:ident, $operation:ident, $units:expr) => {{
+        #[cfg(any(test, feature = "morphology_work_test_hook"))]
+        $crate::segment::recognition_work::record(
+            $crate::segment::recognition_work::RecognizerKind::$recognizer,
+            $crate::segment::recognition_work::Operation::$operation,
+            $units,
+        );
+    }};
+}
+
+pub(crate) use count_recognition_work;
 
 #[requires(true)]
 #[ensures(true)]
@@ -510,17 +544,6 @@ pub(crate) fn walk_converter_units<E>(
     Ok(())
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn first_unnormalizable_word_char(
-    raw: &str,
-    options: &MorphologyOptions,
-) -> Option<(usize, char)> {
-    normalize_source_chars_checked(raw.chars().enumerate(), options)
-        .err()
-        .map(|error| (error.source_index, error.source_value))
-}
-
 /// One normalized letter and its source range.
 ///
 /// `ends_unit` marks the last letter of an atomic converter unit (see
@@ -660,6 +683,59 @@ fn normalize_source_chars_with_mode(
     Ok(normalized)
 }
 
+#[invariant(::Phonotactic(_) => true)]
+#[invariant(::Lujvo(_) => true)]
+#[invariant(::FuhivlaContainsY => true)]
+#[invariant(::Unrecognized => true)]
+pub(crate) enum WordDiagnosis {
+    Phonotactic(MorphologyViolation),
+    Lujvo(MorphologyErrorDetail),
+    FuhivlaContainsY,
+    Unrecognized,
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn diagnose_word(
+    normalized: &[NormalizedSourceChar],
+    owner: Option<&MorphologyRecognitionCache>,
+) -> WordDiagnosis {
+    let cache = std::cell::OnceCell::new();
+    let owner = || {
+        cache.get_or_init(|| {
+            let letters = normalized
+                .iter()
+                .map(|source| source.value)
+                .filter(|&value| value != ',')
+                .collect::<Vec<_>>();
+            count_recognition_work!(SourceCandidate, Read, normalized.len() as u64);
+            owner
+                .filter(|owner| {
+                    count_recognition_work!(SourceCandidate, Read, letters.len() as u64);
+                    owner.chars() == letters
+                })
+                // Error attribution used an uncancelled cache. Preserve that
+                // behavior when the same full spelling already has an owner.
+                .map(MorphologyRecognitionCache::for_emission)
+                .unwrap_or_else(|| MorphologyRecognitionCache::new(&letters))
+        })
+    };
+    if let Some(violation) = first_morphology_violation(normalized, || {
+        let cache = owner();
+        slinkuhi_slice_with_cache(0, cache.char_count(), cache)
+    }) {
+        return WordDiagnosis::Phonotactic(violation);
+    }
+    let cache = owner();
+    if let Some(detail) = invalid_lujvo_error_detail_with_cache(cache) {
+        return WordDiagnosis::Lujvo(detail);
+    }
+    if fuhivla_shape_slice_rejected_by_y_with_cache(0, cache.char_count(), cache) {
+        return WordDiagnosis::FuhivlaContainsY;
+    }
+    WordDiagnosis::Unrecognized
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().and_then(|violation| violation.source.as_ref().ok())
     .is_none_or(|range| range.start < range.end))]
@@ -667,12 +743,13 @@ fn normalize_source_chars_with_mode(
     .is_none_or(|insertion| chars.iter().any(|value| {
         value.source_start == insertion.position && value.source_end == insertion.position
     })))]
-pub(crate) fn first_morphology_violation(
+fn first_morphology_violation(
     chars: &[NormalizedSourceChar],
+    is_slinkuhi: impl FnOnce() -> bool,
 ) -> Option<MorphologyViolation> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    let nuclei = index.read(&values);
+    let nuclei = index.read();
     let range = invalid_apostrophe_range(nuclei)
         .map(|range| (MorphologyErrorKind::InvalidApostrophe, range))
         .or_else(|| {
@@ -707,21 +784,7 @@ pub(crate) fn first_morphology_violation(
             forbidden_consonant_pair_range(&values)
                 .map(|range| (MorphologyErrorKind::ForbiddenConsonantPair, range))
         })
-        .or_else(|| {
-            // Strip commas here. The cached recognizer reads letters only.
-            // The diagnostic still covers the whole word, commas included.
-            let matched = if values.contains(&',') {
-                let letters = values
-                    .iter()
-                    .copied()
-                    .filter(|value| *value != ',')
-                    .collect::<Vec<_>>();
-                slinkuhi_slice(&letters, 0, letters.len())
-            } else {
-                slinkuhi_slice(&values, 0, values.len())
-            };
-            matched.then_some((MorphologyErrorKind::Slinkuhi, 0..values.len()))
-        });
+        .or_else(|| is_slinkuhi().then_some((MorphologyErrorKind::Slinkuhi, 0..values.len())));
     range.map(|(kind, range)| {
         new!(MorphologyViolation {
             kind: kind,
@@ -734,7 +797,7 @@ pub(crate) fn first_morphology_violation(
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end))]
 pub(crate) fn cgv_source_range(chars: &[NormalizedSourceChar]) -> Option<SourceRange> {
     let values = normalized_values(chars);
-    cgv_range(NucleusIndex::new(&values).read(&values)).map(|range| {
+    cgv_range(NucleusIndex::new(&values).read()).map(|range| {
         source_range_from_normalized_range(chars, range)
             .expect("a CGV warning starts at a written consonant")
     })
@@ -768,7 +831,7 @@ pub(crate) fn required_breve_not_glide_source_range(
 ) -> Option<SourceRange> {
     let values = normalized_values(chars);
     let index = NucleusIndex::new(&values);
-    hard_breve_not_glide_range(chars, index.read(&values)).map(|range| {
+    hard_breve_not_glide_range(chars, index.read()).map(|range| {
         source_range_from_normalized_range(chars, range)
             .expect("a required breve warning covers a written vowel")
     })
@@ -814,39 +877,29 @@ pub(crate) fn classify_word(normalized_word: &str) -> Option<(WordKind, String)>
 
     let normalized_chars = text_chars(normalized_word);
     let stripped_chars = text_chars(&stripped);
-    let mut cache = MorphologyRecognitionCache::new(stripped_chars.len());
+    let cache = MorphologyRecognitionCache::new(&stripped_chars);
     classify_word_with_cache(
         normalized_word,
         &normalized_chars,
-        &stripped_chars,
         0,
         stripped_chars.len(),
-        &mut cache,
+        &cache,
     )
 }
 
-#[requires(stripped_start <= stripped_end && stripped_end <= stripped_chars.len())]
-#[requires(cache.char_count == stripped_chars.len())]
+#[requires(stripped_start <= stripped_end && stripped_end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
 fn classify_word_with_cache(
     normalized_word: &str,
     normalized_chars: &[char],
-    stripped_chars: &[char],
     stripped_start: usize,
     stripped_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<(WordKind, String)> {
     if cache.is_cancelled() {
         return None;
     }
-    if let Some(brivla) = classify_brivla(
-        normalized_word,
-        normalized_chars,
-        stripped_chars,
-        stripped_start,
-        stripped_end,
-        cache,
-    ) {
+    if let Some(brivla) = classify_brivla(normalized_word, stripped_start, stripped_end, cache) {
         return Some(brivla);
     }
     if is_cmevla_chars(normalized_chars) {
@@ -858,52 +911,41 @@ fn classify_word_with_cache(
     None
 }
 
-#[requires(stripped_start <= stripped_end && stripped_end <= stripped_chars.len())]
-#[requires(cache.char_count == stripped_chars.len())]
+#[requires(stripped_start <= stripped_end && stripped_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|kind| matches!(kind, WordKind::Gismu | WordKind::Lujvo | WordKind::Fuhivla)))]
 pub(crate) fn recognize_brivla(
-    normalized_chars: &[char],
-    stripped_chars: &[char],
     stripped_start: usize,
     stripped_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<WordKind> {
+    let stripped_chars = cache.chars();
     if cache.is_cancelled()
         || !ends_with_vocalic_nucleus(stripped_chars, stripped_start, stripped_end)
-        || blocks_word_shape(NucleusIndex::new(normalized_chars).read(normalized_chars))
+        || word_shape::blocks(cache, stripped_start, stripped_end)
     {
         return None;
     }
     if is_gismu_chars(&stripped_chars[stripped_start..stripped_end]) {
         return Some(WordKind::Gismu);
     }
-    if is_lujvo_slice_with_cache(stripped_chars, stripped_start, stripped_end, cache) {
+    if is_lujvo_slice_with_cache(stripped_start, stripped_end, cache) {
         return Some(WordKind::Lujvo);
     }
-    if is_fuhivla_shape_slice_with_cache(stripped_chars, stripped_start, stripped_end, cache) {
+    if is_fuhivla_shape_slice_with_cache(stripped_start, stripped_end, cache) {
         return Some(WordKind::Fuhivla);
     }
     None
 }
 
-#[requires(stripped_start <= stripped_end && stripped_end <= stripped_chars.len())]
-#[requires(cache.char_count == stripped_chars.len())]
+#[requires(stripped_start <= stripped_end && stripped_end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|(_, phonemes)| !phonemes.is_empty()))]
 pub(crate) fn classify_brivla(
     normalized_word: &str,
-    normalized_chars: &[char],
-    stripped_chars: &[char],
     stripped_start: usize,
     stripped_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<(WordKind, String)> {
-    let kind = recognize_brivla(
-        normalized_chars,
-        stripped_chars,
-        stripped_start,
-        stripped_end,
-        cache,
-    )?;
+    let kind = recognize_brivla(stripped_start, stripped_end, cache)?;
     Some((kind, canonicalize_brivla_phonemes(normalized_word)))
 }
 
@@ -912,9 +954,11 @@ pub(crate) fn classify_brivla(
 pub(crate) fn canonicalize_word_phonemes(normalized_word: &str) -> String {
     let chars: Vec<char> = normalized_word.chars().collect();
     let index = NucleusIndex::new(&chars);
-    let nuclei = index.read(&chars);
+    let nuclei = index.read();
     let mut out = String::new();
     for (index, value) in chars.iter().copied().enumerate() {
+        count_recognition_work!(Emission, Read);
+        count_recognition_work!(Emission, Emit);
         if value == ',' {
             out.push(value);
             continue;
@@ -979,7 +1023,7 @@ fn has_explicit_stress(phonemes: &str) -> bool {
 fn stressable_nucleus_byte_starts(phonemes: &str) -> Vec<usize> {
     let chars = text_chars(phonemes);
     let index = NucleusIndex::new(&chars);
-    let nuclei = index.read(&chars);
+    let nuclei = index.read();
     let byte_starts = phonemes
         .char_indices()
         .map(|(index, _)| index)
@@ -1024,17 +1068,38 @@ fn acute_vowel(ch: char) -> char {
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(!word.contains(','))]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
-pub(crate) fn parse_lujvo_parts_with_canonical_phonemes(
+pub(crate) fn parse_canonical_lujvo_parts(word: &str) -> Option<Vec1<LujvoPart>> {
+    let chars = text_chars(word);
+    if chars.is_empty() {
+        return None;
+    }
+    let cache = MorphologyRecognitionCache::new(&chars);
+    let (kind, phonemes) = classify_brivla(word, 0, chars.len(), &cache)?;
+    if kind != WordKind::Lujvo {
+        return None;
+    }
+    lujvo_parts_with_cache(word, &phonemes, Some(&cache))
+}
+
+#[requires(true)]
+#[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
+pub(crate) fn lujvo_parts_with_cache(
     shape_word: &str,
     canonical_word: &str,
+    cache: Option<&MorphologyRecognitionCache>,
 ) -> Option<Vec1<LujvoPart>> {
     let shape_chars = text_chars(shape_word);
     let canonical_chars = text_chars(canonical_word);
     if shape_chars.len() != canonical_chars.len() {
         return None;
     }
-    let ranges = analyze_lujvo_part_ranges_chars(&shape_chars).ok()?;
+    let ranges = match cache.filter(|cache| cache.chars() == shape_chars) {
+        Some(cache) => analyze_lujvo_part_ranges_chars_with_cache(&cache.for_emission()),
+        None => analyze_lujvo_part_ranges_chars(&shape_chars),
+    }
+    .ok()?;
     let parts = lujvo_ranges_to_parts(&canonical_chars, ranges.into_iter().collect())?;
     Vec1::try_from_vec(parts).ok()
 }
@@ -1042,8 +1107,17 @@ pub(crate) fn parse_lujvo_parts_with_canonical_phonemes(
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn invalid_lujvo_error_detail(word: &str) -> Option<MorphologyErrorDetail> {
-    let chars = text_chars(word);
-    let Err(failure) = analyze_lujvo_parts_chars(&chars) else {
+    let cache = MorphologyRecognitionCache::new(&text_chars(word));
+    invalid_lujvo_error_detail_with_cache(&cache)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn invalid_lujvo_error_detail_with_cache(
+    cache: &MorphologyRecognitionCache,
+) -> Option<MorphologyErrorDetail> {
+    let chars = cache.chars();
+    let Err(failure) = analyze_lujvo_parts_with_cache(cache) else {
         return None;
     };
     // A word with no y keeps its old diagnostic.
@@ -1054,15 +1128,7 @@ pub(crate) fn invalid_lujvo_error_detail(word: &str) -> Option<MorphologyErrorDe
     if !failure.incomplete && !expects_short_final && !chars.iter().any(|value| is_y(*value)) {
         return None;
     }
-    failure.to_detail(&chars)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn fuhivla_y_error_detail(word: &str) -> Option<MorphologyErrorDetail> {
-    let chars = text_chars(word);
-    fuhivla_shape_slice_rejected_by_y(&chars, 0, chars.len())
-        .then_some(new!(MorphologyErrorDetail::FuhivlaContainsY))
+    failure.to_detail(chars)
 }
 
 #[invariant(
@@ -1170,7 +1236,7 @@ impl LujvoParseFailure {
 }
 
 #[invariant(self.start < self.end, "lujvo part ranges must cover a non-empty span")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct LujvoPartRange {
     kind: LujvoPartRangeKind,
     start: usize,
@@ -1204,7 +1270,7 @@ impl LujvoPartRange {
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LujvoPartRangeKind {
     Rafsi,
     Hyphen,
@@ -1212,8 +1278,11 @@ enum LujvoPartRangeKind {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|parts| !parts.is_empty()) || ret.is_err())]
-fn analyze_lujvo_parts_chars(chars: &[char]) -> Result<Vec1<LujvoPart>, LujvoParseFailure> {
-    let ranges = analyze_lujvo_part_ranges_chars(chars)?;
+fn analyze_lujvo_parts_with_cache(
+    cache: &MorphologyRecognitionCache,
+) -> Result<Vec1<LujvoPart>, LujvoParseFailure> {
+    let chars = cache.chars();
+    let ranges = analyze_lujvo_part_ranges_chars_with_cache(cache)?;
     let parts = lujvo_ranges_to_parts(chars, ranges.into_iter().collect()).ok_or_else(|| {
         LujvoParseFailure::new(0, LujvoParseExpectation::InitialOrStandaloneFinalRafsi)
     })?;
@@ -1227,16 +1296,16 @@ fn analyze_lujvo_parts_chars(chars: &[char]) -> Result<Vec1<LujvoPart>, LujvoPar
 fn analyze_lujvo_part_ranges_chars(
     chars: &[char],
 ) -> Result<Vec1<LujvoPartRange>, LujvoParseFailure> {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    analyze_lujvo_part_ranges_chars_with_cache(chars, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    analyze_lujvo_part_ranges_chars_with_cache(&cache)
 }
 
-#[requires(cache.char_count == chars.len())]
+#[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|ranges| !ranges.is_empty()) || ret.is_err())]
 fn analyze_lujvo_part_ranges_chars_with_cache(
-    chars: &[char],
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Result<Vec1<LujvoPartRange>, LujvoParseFailure> {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return Err(LujvoParseFailure::new(
             0,
@@ -1245,14 +1314,13 @@ fn analyze_lujvo_part_ranges_chars_with_cache(
     }
 
     let mut failure = None;
-    if !chars.iter().all(|value| is_lujvo_char(*value)) {
+    if !cache.ranges().allows_lujvo(0, chars.len()) {
         record_lujvo_failure(&mut failure, 0, false);
         return Err(failure.expect("initial lujvo failure was recorded"));
     }
     // Every length uses the same analysis. A stressed initial rafsi that
     // reaches the end records an incomplete short-final failure there.
-    if let Some(ranges) =
-        lujvo_part_ranges_from_with_cache(chars, 0, chars.len(), false, &mut failure, cache)
+    if let Some(ranges) = lujvo_paths::analyze(cache, 0, chars.len(), &mut failure)
         && let Ok(ranges) = Vec1::try_from_vec(ranges)
     {
         return Ok(ranges);
@@ -1314,7 +1382,7 @@ pub(crate) fn classify_lujvo_rafsi(text: &str) -> crate::ValsiLujvoRafsiKind {
     let canonical = crate::canonicalize_text(text);
     let chars: Vec<char> = canonical.chars().filter(|value| *value != ',').collect();
     let nucleus_index = NucleusIndex::new(&chars);
-    let nuclei = nucleus_index.read(&chars);
+    let nuclei = nucleus_index.read();
     if chars.is_empty() {
         return crate::ValsiLujvoRafsiKind::Unknown;
     }
@@ -1396,7 +1464,7 @@ pub(crate) fn classify_fuhivla_stage(text: &str) -> crate::ValsiFuhivlaStage {
     if chars.is_empty() || !is_fuhivla_shape_slice(&chars, 0, chars.len()) {
         return crate::ValsiFuhivlaStage::Unknown;
     }
-    if has_stage3_classifier(NucleusIndex::new(&chars).read(&chars)) {
+    if has_stage3_classifier(NucleusIndex::new(&chars).read()) {
         crate::ValsiFuhivlaStage::Stage3
     } else {
         crate::ValsiFuhivlaStage::Stage4
@@ -1410,15 +1478,13 @@ fn has_stage3_classifier(nuclei: NucleusLookahead<'_>) -> bool {
     let end = chars.len();
     // One cache for every classifier trial. A fresh cache per trial would
     // repeat the same candidate's recognizer from scratch.
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
+    let cache = MorphologyRecognitionCache::new(chars);
     for classifier_end in y_rafsi_ends(nuclei, 0)
         .into_iter()
         .chain(hy_rafsi_ends(nuclei, 0))
         .chain(rn_hyphenated_classifier_ends(nuclei, 0))
     {
-        if classifier_end < end
-            && is_fuhivla_shape_slice_with_cache(chars, classifier_end, end, &mut cache)
-        {
+        if classifier_end < end && is_fuhivla_shape_slice_with_cache(classifier_end, end, &cache) {
             return true;
         }
     }
@@ -2214,32 +2280,8 @@ pub(crate) fn parse_cmavo_form(text: &str) -> Option<String> {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
 fn parse_cmavo_form_chars(chars: &[char]) -> Option<String> {
-    let mut normalized = String::new();
-    let mut output = Some(&mut normalized);
-    parse_cmavo_form_chars_into(chars, &mut output)?;
-    Some(normalized)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn parse_cmavo_form_chars_into(chars: &[char], output: &mut Option<&mut String>) -> Option<()> {
-    // A cmavo parsed alone ends at the input. That end is a pause.
-    let index = NucleusIndex::new(chars);
-    parse_cmavo_form_span_into(index.read(chars), 0, chars.len(), chars.len(), output)
-}
-
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
-#[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
-pub(crate) fn parse_cmavo_form_with_lookahead(
-    nuclei: NucleusLookahead<'_>,
-    start: usize,
-    end: usize,
-    lookahead_end: usize,
-) -> Option<String> {
-    let mut normalized = String::new();
-    let mut output = Some(&mut normalized);
-    parse_cmavo_form_span_into(nuclei, start, end, lookahead_end, &mut output)?;
-    Some(normalized)
+    let cache = MorphologyRecognitionCache::new(chars);
+    cmavo_tail::form(&cache, 0, chars.len(), chars.len()).map(|witness| witness.render())
 }
 
 #[requires(index <= limit && limit <= nuclei.chars.len())]
@@ -2313,7 +2355,10 @@ fn parse_cmavo_form_span_into(
     // `y+` and a single digit stay whole-span matches. The cluster rule
     // belongs to the nucleus alternative only.
     // `y+` consumes every following y. The caller already removed commas.
-    if span.iter().all(|value| is_y(*value)) {
+    if span.iter().all(|value| {
+        count_recognition_work!(CmavoTail, Read);
+        is_y(*value)
+    }) {
         if end < lookahead_end && is_y(chars[end]) {
             return None;
         }
@@ -2331,6 +2376,7 @@ fn parse_cmavo_form_span_into(
 #[ensures(true)]
 fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit, chars.len() as u64);
         text.extend(chars.iter().copied());
     }
 }
@@ -2339,6 +2385,7 @@ fn append_cmavo_chars(output: &mut Option<&mut String>, chars: &[char]) {
 #[ensures(true)]
 fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit, value.len() as u64);
         text.push_str(value);
     }
 }
@@ -2347,6 +2394,7 @@ fn append_cmavo_str(output: &mut Option<&mut String>, value: &str) {
 #[ensures(true)]
 fn append_cmavo_char(output: &mut Option<&mut String>, value: char) {
     if let Some(text) = output.as_mut() {
+        count_recognition_work!(Emission, Emit);
         text.push(value);
     }
 }
@@ -2394,6 +2442,7 @@ fn parse_cmavo_form_tail_span_into(
     lookahead_end: usize,
     output: &mut Option<&mut String>,
 ) -> Option<()> {
+    count_recognition_work!(CmavoTail, Evaluate);
     let chars = nuclei.chars;
     // The nucleus productions read through `lookahead_end`. Cutting the buffer
     // at `cmavo_end` would hide a following vowel, and `!nucleus` would succeed
@@ -2627,7 +2676,6 @@ fn has_parse_nucleus_end_at_or_before(
             .is_some_and(|end| end <= limit)
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -2637,7 +2685,7 @@ pub(crate) fn parse_diphthong_end(chars: &[char], start: usize) -> Option<(char,
     {
         return None;
     }
-    if starts_with_nucleus(chars, end) {
+    if nucleus::reference_starts(chars, end) {
         return None;
     }
     Some((semivowel, end))
@@ -2653,15 +2701,13 @@ pub(crate) fn matches_diphthong_semivowel(value: char, semivowel: char) -> bool 
     }
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|end| end == start + 1))]
 pub(crate) fn parse_single_vowel_end(chars: &[char], start: usize) -> Option<usize> {
     let end = start + 1;
-    (single_vowel(*chars.get(start)?) && !starts_with_nucleus(chars, end)).then_some(end)
+    (single_vowel(*chars.get(start)?) && !nucleus::reference_starts(chars, end)).then_some(end)
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 pub(crate) fn parse_explicit_stress_nucleus_end(
@@ -2776,7 +2822,7 @@ fn consonant_index_within(chars: &[char], index: usize, lookahead_end: usize) ->
 pub(crate) fn is_cmevla_chars(chars: &[char]) -> bool {
     chars.last().is_some_and(|last| is_consonant(*last))
         && chars.first().is_some_and(|first| *first != '\'')
-        && !blocks_word_shape(NucleusIndex::new(chars).read(chars))
+        && !blocks_word_shape(NucleusIndex::new(chars).read())
         && chars.iter().all(|value| {
             is_consonant(*value)
                 || is_vowel(*value)
@@ -2788,6 +2834,7 @@ pub(crate) fn is_cmevla_chars(chars: &[char]) -> bool {
 #[requires(true)]
 #[ensures(true)]
 fn blocks_word_shape(nuclei: NucleusLookahead<'_>) -> bool {
+    count_recognition_work!(WordShape, Evaluate);
     let chars = nuclei.chars;
     invalid_apostrophe_range(nuclei).is_some()
         || digit_followed_by_nucleus_range(nuclei).is_some()
@@ -2810,6 +2857,7 @@ fn has_voicing_mismatch(chars: &[char]) -> bool {
 fn invalid_apostrophe_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if *value != '\'' {
             return None;
         }
@@ -2838,6 +2886,7 @@ fn has_geminated_consonant(chars: &[char]) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn geminated_consonant_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2858,6 +2907,7 @@ fn forbidden_consonant_triple_range(chars: &[char]) -> Option<Range<usize>> {
     let mut first: Option<(usize, char)> = None;
     let mut second: Option<(usize, char)> = None;
     for (index, value) in chars.iter().copied().enumerate() {
+        count_recognition_work!(WordShape, Read);
         // A comma is not a consonant. It does not split a forbidden triple.
         if value == ',' {
             continue;
@@ -2891,6 +2941,7 @@ fn has_forbidden_consonant_pair(chars: &[char]) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn forbidden_consonant_pair_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2906,6 +2957,7 @@ fn forbidden_consonant_pair_range(chars: &[char]) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn mz_pair_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_consonant(*value) {
             return None;
         }
@@ -2925,6 +2977,7 @@ fn mz_pair(first: char, second: char) -> bool {
 fn digit_followed_by_nucleus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !value.is_ascii_digit() {
             return None;
         }
@@ -2940,6 +2993,7 @@ fn digit_followed_by_nucleus_range(nuclei: NucleusLookahead<'_>) -> Option<Range
 fn y_hiatus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !is_y(*value) {
             return None;
         }
@@ -3049,6 +3103,7 @@ fn previous_non_comma(chars: &[char], index: usize) -> Option<(usize, char)> {
 fn cgv_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     for index in 0..chars.len() {
+        count_recognition_work!(WordShape, Read);
         if !nuclei.glide(index) {
             continue;
         }
@@ -3065,6 +3120,7 @@ fn cgv_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn digit_apostrophe_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         if !value.is_ascii_digit() {
             return None;
         }
@@ -3078,6 +3134,7 @@ fn digit_apostrophe_range(chars: &[char]) -> Option<Range<usize>> {
 fn breve_not_glide_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     let chars = nuclei.chars;
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         let invalid = match *value {
             'ĭ' | 'ŭ' => nuclei.semivowel(index).is_none(),
             _ => false,
@@ -3090,7 +3147,7 @@ fn breve_not_glide_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn latin_breve_not_glide_range(chars: &[NormalizedSourceChar]) -> Option<Range<usize>> {
     let values = normalized_values(chars);
-    breve_not_glide_range(NucleusIndex::new(&values).read(&values)).filter(|range| {
+    breve_not_glide_range(NucleusIndex::new(&values).read()).filter(|range| {
         chars
             .get(range.start)
             .is_some_and(|source| is_latin_breve_source(source.source_value))
@@ -3120,6 +3177,7 @@ fn is_latin_breve_source(value: char) -> bool {
 #[ensures(ret.as_ref().is_none_or(|range| range.start < range.end && range.end <= chars.len()))]
 fn voicing_mismatch_range(chars: &[char]) -> Option<Range<usize>> {
     chars.iter().enumerate().find_map(|(index, value)| {
+        count_recognition_work!(WordShape, Read);
         let first_voicing = obstruent_voicing(*value)?;
         let next = next_non_comma_index(chars, index + 1)?;
         let second_voicing = obstruent_voicing(chars[next])?;
@@ -3173,21 +3231,18 @@ fn is_gismu_chars(chars: &[char]) -> bool {
     }
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn lujvo_from_until_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
     has_initial_rafsi: bool,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(result) = cache.lujvo_from(index, end, has_initial_rafsi) {
         return result;
@@ -3198,87 +3253,48 @@ fn lujvo_from_until_with_cache(
     let result = if index >= end {
         false
     } else if has_initial_rafsi
-        && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache).is_some()
+        && lujvo_core_part_ranges_until(index, end, &mut ignored_failure, cache).is_some()
     {
         true
     } else if !has_initial_rafsi
-        && lujvo_core_part_ranges_until(chars, index, end, &mut ignored_failure, cache)
+        && lujvo_core_part_ranges_until(index, end, &mut ignored_failure, cache)
             .is_some_and(|ranges| ranges.len() > 1)
     {
         true
     } else if !has_initial_rafsi && is_lujvo_final_rafsi_alone_until(nuclei, index, end) {
         true
     } else {
-        initial_rafsi_ends_until_with_cache(chars, index, end, cache)
-            .into_iter()
-            .any(|next| next > index && lujvo_from_until_with_cache(chars, next, end, true, cache))
+        initial_rafsi_ends_until_with_cache(index, end, cache)
+            .iter()
+            .copied()
+            .any(|next| next > index && lujvo_from_until_with_cache(next, end, true, cache))
     };
     cache.record_lujvo_from(index, end, has_initial_rafsi, result);
     result
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
-fn lujvo_part_ranges_from_with_cache(
-    chars: &[char],
+fn fresh_lujvo_part_ranges(
     index: usize,
     end: usize,
     has_initial_rafsi: bool,
     failure: &mut Option<LujvoParseFailure>,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<Vec<LujvoPartRange>> {
-    if cache.is_cancelled() {
-        return None;
-    }
-
-    if let Some(memo) = cache.lujvo_part_ranges(index, end, has_initial_rafsi) {
-        merge_lujvo_failure(failure, memo.failure);
-        return memo.ranges.as_ref().map(|ranges| ranges.to_vec());
-    }
-    let mut local_failure = None;
-    let result = lujvo_part_ranges_uncached(
-        chars,
-        index,
-        end,
-        has_initial_rafsi,
-        &mut local_failure,
-        cache,
-    );
-    let ranges = result
-        .as_ref()
-        .map(|ranges| Rc::<[LujvoPartRange]>::from(ranges.as_slice()));
-    cache.record_lujvo_part_ranges(index, end, has_initial_rafsi, ranges, local_failure);
-    merge_lujvo_failure(failure, local_failure);
-    result
-}
-
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-#[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
-fn lujvo_part_ranges_uncached(
-    chars: &[char],
-    index: usize,
-    end: usize,
-    has_initial_rafsi: bool,
-    failure: &mut Option<LujvoParseFailure>,
-    cache: &mut MorphologyRecognitionCache,
-) -> Option<Vec<LujvoPartRange>> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     if index >= end {
         record_lujvo_failure(failure, index, has_initial_rafsi);
         return None;
     }
     if has_initial_rafsi
-        && let Some(ranges) = lujvo_core_part_ranges_until(chars, index, end, failure, cache)
+        && let Some(ranges) = lujvo_core_part_ranges_until(index, end, failure, cache)
     {
         return Some(ranges);
     }
     if !has_initial_rafsi
-        && let Some(ranges) = lujvo_core_part_ranges_until(chars, index, end, failure, cache)
+        && let Some(ranges) = lujvo_core_part_ranges_until(index, end, failure, cache)
         && ranges.len() > 1
     {
         return Some(ranges);
@@ -3286,7 +3302,10 @@ fn lujvo_part_ranges_uncached(
     if !has_initial_rafsi && is_lujvo_final_rafsi_alone_until(nuclei, index, end) {
         return Some(vec![LujvoPartRange::rafsi(index, end)]);
     }
-    for next in initial_rafsi_ends_until_with_cache(chars, index, end, cache) {
+    for next in initial_rafsi_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         if next <= index {
             continue;
         }
@@ -3295,8 +3314,8 @@ fn lujvo_part_ranges_uncached(
         // predicate in this span. A stressed initial rafsi needs a short final
         // rafsi. An unstressed initial rafsi can take another initial rafsi or
         // a brivla core. A tail after the y stays on the invalid-lujvo path.
-        if next == end && initial_rafsi_reaches_end_on_y(chars, index, end, cache) {
-            let expected = if stressed_y_ending_rafsi_in_context(chars, index, end, cache) {
+        if next == end && initial_rafsi_reaches_end_on_y(index, end, cache) {
+            let expected = if stressed_y_ending_rafsi_in_context(index, end, cache) {
                 LujvoParseExpectation::ShortFinalRafsi
             } else {
                 LujvoParseExpectation::FinalOrInitialRafsi
@@ -3310,12 +3329,10 @@ fn lujvo_part_ranges_uncached(
             );
             continue;
         }
-        let Some(mut rest) =
-            lujvo_part_ranges_from_with_cache(chars, next, end, true, failure, cache)
-        else {
+        let Some(mut rest) = fresh_lujvo_part_ranges(next, end, true, failure, cache) else {
             continue;
         };
-        let mut ranges = initial_rafsi_ranges(nuclei, index, next)?;
+        let mut ranges = initial_rafsi_ranges(cache, index, next)?;
         ranges.append(&mut rest);
         return Some(ranges);
     }
@@ -3336,17 +3353,16 @@ fn lujvo_ranges_to_parts(chars: &[char], ranges: Vec<LujvoPartRange>) -> Option<
         .collect()
 }
 
-#[requires(start < end && end <= nuclei.chars.len())]
+#[requires(start < end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
 fn initial_rafsi_ranges(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     end: usize,
 ) -> Option<Vec<LujvoPartRange>> {
-    let chars = nuclei.chars;
-    if let Some(hyphen_start) = (start + 1..end).find(|index| is_rafsi_hyphen_start(chars, *index))
-    {
+    let nuclei = cache.nuclei();
+    if let Some(hyphen_start) = cache.ranges().first_hyphen(start + 1, end) {
         return Some(vec![
             LujvoPartRange::rafsi(start, hyphen_start),
             LujvoPartRange::hyphen(hyphen_start, end),
@@ -3391,18 +3407,16 @@ fn phonemes_part(chars: &[char], start: usize, end: usize) -> Option<Phonemes> {
 #[requires(index <= chars.len())]
 #[ensures(true)]
 fn starts_with_cvcy_lujvo_chars(chars: &[char], index: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    starts_with_cvcy_lujvo_chars_with_cache(chars, index, chars.len(), &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    starts_with_cvcy_lujvo_chars_with_cache(index, chars.len(), &cache)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 pub(crate) fn starts_with_cvcy_lujvo_chars_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -3413,21 +3427,19 @@ pub(crate) fn starts_with_cvcy_lujvo_chars_with_cache(
     // The first rafsi needs an unstressed vowel. A stressed vowel takes the
     // second alternative, and that tail is only a short final. CV'V is not one.
     // Stress uses the predicates for this span. An accent mark alone does not.
-    cvcy_lujvo_from_unstressed_cvc(chars, index, end, cache)
-        || cvcy_lujvo_from_stressed_cvc(chars, index, end, cache)
+    cvcy_lujvo_from_unstressed_cvc(index, end, cache)
+        || cvcy_lujvo_from_stressed_cvc(index, end, cache)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_lujvo_from_unstressed_cvc(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // CVC_rafsi <- consonant unstressed_vowel consonant
     let Some(base_end) = cvc_rafsi_end(nuclei, index) else {
         return false;
@@ -3435,7 +3447,7 @@ fn cvcy_lujvo_from_unstressed_cvc(
     if base_end >= end || !chars.get(base_end).is_some_and(|value| is_y(*value)) {
         return false;
     }
-    if !y_less_rafsi_is_unstressed_in_context(chars, index, base_end, end, cache) {
+    if !y_less_rafsi_is_unstressed_in_context(index, base_end, end, cache) {
         return false;
     }
     // `h?` stays inside this span. The apostrophe counts only when a nucleus follows.
@@ -3443,25 +3455,23 @@ fn cvcy_lujvo_from_unstressed_cvc(
     // The whole tail can be one lujvo. It can also be initial_rafsi* brivla_core
     // ending before this candidate. Stress and lookahead keep `end`.
     after_y < end
-        && (lujvo_from_until_with_cache(chars, after_y, end, true, cache)
-            || cvcy_initial_rafsi_star_core_before_end(chars, after_y, end, cache))
+        && (lujvo_from_until_with_cache(after_y, end, true, cache)
+            || cvcy_initial_rafsi_star_core_before_end(after_y, end, cache))
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_lujvo_from_stressed_cvc(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // stressed_CVC_rafsi y short_final_rafsi
     // This alternative has no h. The short final can end before this span.
     // `post_word` then reads the next word. `klama` is `kla` plus `ma`.
-    let Some(base_end) = stressed_cvc_rafsi_end_in_context(chars, index, end, cache) else {
+    let Some(base_end) = stressed_cvc_rafsi_end_in_context(index, end, cache) else {
         return false;
     };
     let after_y = base_end + 1;
@@ -3475,75 +3485,112 @@ fn cvcy_lujvo_from_stressed_cvc(
     let short_end = after_y + 3;
     short_end <= end
         && is_unaccented_short_final_rafsi_slice(nuclei, after_y, short_end)
-        && prefix_post_word_slice_with_cache(chars, short_end, end, cache)
+        && prefix_post_word_slice_with_cache(short_end, end, cache)
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_initial_rafsi_star_core_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     // initial_rafsi* brivla_core, with the core ending before `context_end`.
     // `context_end` stays the stress pause and the lookahead. A shorter core
     // end is not a pause.
-    if cache.is_cancelled() || index >= context_end {
-        return false;
-    }
-    if let Some(result) = cache.cvcy_core_before(index, context_end) {
-        return result;
-    }
-    let result = cvcy_brivla_core_before_end(chars, index, context_end, cache)
-        || initial_rafsi_ends_until_with_cache(chars, index, context_end, cache)
-            .into_iter()
-            .any(|next| {
-                next > index
-                    && next < context_end
-                    && cvcy_initial_rafsi_star_core_before_end(chars, next, context_end, cache)
-            });
-    cache.record_cvcy_core_before(index, context_end, result);
-    result
+    let root = recognition_cache::LookaheadPoint::new(index, context_end);
+    let result = cache.cvcy_core_before.evaluate(
+        root,
+        || cache.is_cancelled(),
+        |point| {
+            let at = point.at.0;
+            let limit = point.lookahead_end.0;
+            if at == limit {
+                recognition_eval::Step::Complete(false)
+            } else if cvcy_brivla_core_before_end(at, limit, cache) {
+                recognition_eval::Step::Complete(true)
+            } else {
+                cvcy_next_alternative(
+                    point,
+                    new!(CvcyAlternatives {
+                        ends: initial_rafsi_ends_until_with_cache(at, limit, cache),
+                        cursor: 0,
+                    }),
+                )
+            }
+        },
+        |point, remaining, accepted| {
+            if accepted {
+                recognition_eval::Step::Complete(true)
+            } else {
+                cvcy_next_alternative(point, remaining)
+            }
+        },
+    );
+    cache.sync_accounted();
+    result.unwrap_or(false)
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[invariant(*cursor <= ends.len())]
+struct CvcyAlternatives {
+    ends: Rc<[usize]>,
+    cursor: usize,
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn cvcy_next_alternative(
+    point: recognition_cache::LookaheadPoint,
+    mut remaining: CvcyAlternatives,
+) -> recognition_eval::Step<recognition_cache::LookaheadPoint, bool, CvcyAlternatives> {
+    while let Some(&next) = remaining.ends.get(remaining.cursor) {
+        let cursor = remaining.cursor + 1;
+        remaining = remaining.with_data(data! { cursor: cursor });
+        count_recognition_work!(CvcyCore, VisitCandidate);
+        if point.at.0 < next && next < point.lookahead_end.0 {
+            return recognition_eval::Step::Read {
+                child: recognition_cache::LookaheadPoint::new(next, point.lookahead_end.0),
+                continuation: remaining,
+            };
+        }
+    }
+    recognition_eval::Step::Complete(false)
+}
+
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_brivla_core_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    count_recognition_work!(CvcyCore, Evaluate);
     // brivla_core <- fuhivla / gismu / CVV_final_rafsi
     //              / stressed_initial_rafsi short_final_rafsi
-    cvcy_gismu_core_before_end(chars, index, context_end, cache)
-        || cvcy_cvv_core_before_end(chars, index, context_end, cache)
-        || cvcy_stressed_initial_short_final_before_end(chars, index, context_end, cache)
-        || cvcy_fuhivla_core_before_end(chars, index, context_end, cache)
+    cvcy_gismu_core_before_end(index, context_end, cache)
+        || cvcy_cvv_core_before_end(index, context_end, cache)
+        || cvcy_stressed_initial_short_final_before_end(index, context_end, cache)
+        || cvcy_fuhivla_core_before_end(index, context_end, cache)
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_fuhivla_core_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     // fuhivla <- fuhivla_head stressed_syllable consonantal_syllable* final_syllable
     // The shape checker reads stress to its own end. An early core therefore
     // needs an explicit mark on the penultimate nucleus. Implicit stress from
     // that shorter end does not count. `context_end` still bounds post_word.
-    let prefix_stress = ExplicitStressPrefixes::new(&chars[index..context_end]);
+    let prefix_stress = cache.explicit_stress_prefixes(index, context_end);
     if !prefix_stress.has_marks() {
         return false;
     }
-    cvcy_stressable_nucleus_ends(cache.indexed_nuclei(chars).read(chars), index, context_end)
-        .into_iter()
+    cache
+        .stressable_nucleus_ends(index, context_end)
         .skip(1)
         .any(|core_end| {
             let prefix = &chars[index..core_end];
@@ -3552,14 +3599,14 @@ fn cvcy_fuhivla_core_before_end(
                     prefix,
                     &chars[core_end..context_end],
                 )
-                && is_fuhivla_shape_slice_with_cache(chars, index, core_end, cache)
-                && prefix_post_word_slice_with_cache(chars, core_end, context_end, cache)
+                && is_fuhivla_shape_slice_with_cache(index, core_end, cache)
+                && prefix_post_word_slice_with_cache(core_end, context_end, cache)
         })
 }
 
-#[requires(start < end && end <= nuclei.chars.len())]
+#[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(ret.iter().all(|nucleus_end| *nucleus_end > start && *nucleus_end < end))]
-fn cvcy_stressable_nucleus_ends(
+fn fresh_cvcy_stressable_nucleus_ends(
     nuclei: NucleusLookahead<'_>,
     start: usize,
     end: usize,
@@ -3586,17 +3633,14 @@ fn cvcy_stressable_nucleus_ends(
     nucleus_ends
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_gismu_core_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
     // gismu <- (initial_pair stressed_vowel / consonant stressed_vowel consonant)
     //          &final_syllable consonant vowel &post_word
     // The shape is `is_gismu_slice`. Both shapes put the final syllable at
@@ -3608,22 +3652,20 @@ fn cvcy_gismu_core_before_end(
         return false;
     }
     let final_start = index + 3;
-    syllable_is_stressed_in_context(nuclei, index, final_start, context_end)
-        && final_syllable_slice(nuclei, final_start, core_end)
-        && prefix_post_word_slice_with_cache(chars, core_end, context_end, cache)
+    syllable_is_stressed_in_context(cache, index, final_start, context_end)
+        && syllables::final_syllable(cache, final_start, core_end)
+        && prefix_post_word_slice_with_cache(core_end, context_end, cache)
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_cvv_core_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // CVV_final_rafsi <- consonant stressed_vowel h &final_syllable vowel &post_word
     let core_end = index + 4;
     core_end < context_end
@@ -3631,177 +3673,80 @@ fn cvcy_cvv_core_before_end(
         && vowel_production_end(nuclei, index + 1, context_end) == Some(index + 2)
         && chars[index + 2] == '\''
         && vowel_production_end(nuclei, index + 3, context_end) == Some(index + 4)
-        && vowel_is_stressed_in_context(chars, index + 1, context_end, cache)
-        && final_syllable_slice(nuclei, index + 3, core_end)
-        && prefix_post_word_slice_with_cache(chars, core_end, context_end, cache)
+        && vowel_is_stressed_in_context(index + 1, context_end, cache)
+        && syllables::final_syllable(cache, index + 3, core_end)
+        && prefix_post_word_slice_with_cache(core_end, context_end, cache)
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvcy_stressed_initial_short_final_before_end(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     // stressed_initial_rafsi short_final_rafsi, ending before `context_end`.
     // The stressed rafsi reads stress from `context_end`, not from its own end.
     if cache.is_cancelled() {
         return false;
     }
-    let mut splits = stressed_y_rafsi_ends_in_context(chars, index, context_end, cache);
+    let mut splits = stressed_y_rafsi_ends_in_context(index, context_end, cache);
     splits.extend(stressed_y_less_rafsi_ends_in_context(
-        chars,
         index,
         context_end,
         cache,
     ));
-    splits.extend(stressed_extended_rafsi_ends_until_with_cache(
-        chars,
-        index,
-        context_end,
-        cache,
-    ));
+    splits.extend(
+        stressed_extended_rafsi_ends_until_with_cache(index, context_end, cache)
+            .iter()
+            .copied(),
+    );
     splits.into_iter().any(|split| {
         let core_end = split.saturating_add(3);
         split > index
             && core_end < context_end
             && is_unaccented_short_final_rafsi_slice(nuclei, split, core_end)
-            && prefix_post_word_slice_with_cache(chars, core_end, context_end, cache)
+            && prefix_post_word_slice_with_cache(core_end, context_end, cache)
     })
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn prefix_post_word_slice_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    // post_word <- pause / !nucleus lojban_word
-    // `pause` is a separator or the end of this slice. `end` stays the stress
-    // context and the lookahead. This result stays out of the whole-slice
-    // `post_word` table. A recursive call starts later, so one key runs once.
-    if cache.is_cancelled() {
-        return false;
-    }
-    if let Some(result) = cache.prefix_post_word(index, end) {
-        return result;
-    }
-    let result = match next_non_comma_index(chars, index) {
-        None => true,
-        Some(next) if next >= end || is_separator(chars[next]) => true,
-        Some(next) if cache.indexed_nuclei(chars).read(chars).starts(next) => false,
-        Some(next) => prefix_lojban_word_slice_with_cache(chars, next, end, cache),
-    };
-    cache.record_prefix_post_word(index, end, result);
-    result
+    word_continuations::recognize(
+        cache,
+        word_continuations::Query::post_word(index, end, word_continuations::WordMode::Prefix),
+    )
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(true)]
-fn prefix_lojban_word_slice_with_cache(
-    chars: &[char],
-    start: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
-    // lojban_word <- cmevla / cmavo / brivla
-    // The cmavo arm continues with the prefix post_word. The brivla arm accepts
-    // a brivla that ends before `end` when explicit stress makes that end valid.
-    // This result stays out of the whole-slice `lojban_word` and `cmavo_word`
-    // tables. A recursive call starts later, so one key runs once.
-    if cache.is_cancelled() {
-        return false;
-    }
-    if let Some(result) = cache.prefix_lojban_word(start, end) {
-        return result;
-    }
-    #[allow(unused_mut)]
-    let mut recognize = || {
-        start < end
-            && (is_cmevla_slice(cache.indexed_nuclei(chars).read(chars).slice(start, end))
-                || prefix_cmavo_word_before_end(chars, start, end, cache)
-                || prefix_brivla_word_before_end(chars, start, end, cache))
-    };
-    // One word calls the next word before this call returns. Grow the native
-    // stack when less than 64 KiB remains. wasm32 has no auxiliary stack, so
-    // the call stays on the host stack.
-    #[cfg(not(target_arch = "wasm32"))]
-    let result = stacker::maybe_grow(64 * 1024, 1024 * 1024, recognize);
-    #[cfg(target_arch = "wasm32")]
-    let result = recognize();
-    cache.record_prefix_lojban_word(start, end, result);
-    result
-}
-
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(true)]
-fn prefix_cmavo_word_before_end(
-    chars: &[char],
-    start: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
-    // cmavo <- !cmevla !CVCy_lujvo cmavo_form &post_word
-    // Both exclusions use this candidate. The continuation is the prefix post_word.
-    if start >= end
-        || is_cmevla_slice(cache.indexed_nuclei(chars).read(chars).slice(start, end))
-        || starts_with_cvcy_lujvo_chars_with_cache(chars, start, end, cache)
-    {
-        return false;
-    }
-    let nuclei = cache.indexed_nuclei(chars);
-    ((start + 1)..=end).any(|word_end| {
-        is_indexed_cmavo_form_span(nuclei.read(chars), start, word_end, end)
-            && prefix_cmavo_post_word_before_end(chars, word_end, end, cache)
-    })
-}
-
-#[requires(prefix_end <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(true)]
-fn prefix_cmavo_post_word_before_end(
-    chars: &[char],
-    prefix_end: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
-    // The next word uses the cached post_word predicate.
-    prefix_post_word_slice_with_cache(chars, prefix_end, end, cache)
-}
-
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn prefix_brivla_word_before_end(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     // A brivla that runs to `end` meets `post_word` at that pause.
     // A brivla that ends earlier needs the explicit-stress rule from
     // `post_word_ok_for_brivla`, then this same post_word.
     if start >= end {
         return false;
     }
-    if brivla_word_slice_with_cache(chars, start, end, cache) {
+    if brivla_word_slice_with_cache(start, end, cache) {
         return true;
     }
-    let prefix_stress = ExplicitStressPrefixes::new(&chars[start..end]);
+    let prefix_stress = cache.explicit_stress_prefixes(start, end);
     if !prefix_stress.has_marks() {
         return false;
     }
-    cvcy_stressable_nucleus_ends(cache.indexed_nuclei(chars).read(chars), start, end)
-        .into_iter()
+    cache
+        .stressable_nucleus_ends(start, end)
         .skip(1)
         .any(|brivla_end| {
             let prefix = &chars[start..brivla_end];
@@ -3810,52 +3755,46 @@ fn prefix_brivla_word_before_end(
                     prefix,
                     &chars[brivla_end..end],
                 )
-                && brivla_word_slice_with_cache(chars, start, brivla_end, cache)
-                && prefix_post_word_slice_with_cache(chars, brivla_end, end, cache)
+                && brivla_word_slice_with_cache(start, brivla_end, cache)
+                && prefix_post_word_slice_with_cache(brivla_end, end, cache)
         })
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|ranges| ranges.iter().all(|range| range.start < range.end && range.end <= end)))]
 fn lujvo_core_part_ranges_until(
-    chars: &[char],
     index: usize,
     end: usize,
     failure: &mut Option<LujvoParseFailure>,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<Vec<LujvoPartRange>> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     if is_gismu_slice(chars, index, end)
         || is_unaccented_short_final_rafsi_slice(nuclei, index, end)
         || is_cvv_final_rafsi_slice(nuclei, index, end)
-        || is_fuhivla_shape_slice_with_cache(chars, index, end, cache)
+        || is_fuhivla_shape_slice_with_cache(index, end, cache)
     {
         return Some(vec![LujvoPartRange::rafsi(index, end)]);
     }
     // brivla_core <- ... / stressed_initial_rafsi short_final_rafsi
-    if let Some(split) =
-        stressed_initial_rafsi_short_final_split_with_cache(chars, index, end, cache)
-    {
-        let mut ranges = initial_rafsi_ranges(nuclei, index, split)?;
+    if let Some(split) = stressed_initial_rafsi_short_final_split_with_cache(index, end, cache) {
+        let mut ranges = initial_rafsi_ranges(cache, index, split)?;
         ranges.push(LujvoPartRange::rafsi(split, end));
         return Some(ranges);
     }
-    record_stressed_extended_short_final_failure(chars, index, end, failure, cache);
+    record_stressed_extended_short_final_failure(index, end, failure, cache);
     None
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn record_stressed_extended_short_final_failure(
-    chars: &[char],
     index: usize,
     end: usize,
     failure: &mut Option<LujvoParseFailure>,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) {
     // brivla_core <- ... / stressed_initial_rafsi short_final_rafsi.
     // stressed_initial_rafsi is a stressed extended rafsi, a stressed y-rafsi,
@@ -3864,8 +3803,7 @@ fn record_stressed_extended_short_final_failure(
     // stressed initial rafsi. Input after it is a bad tail. No input after it
     // means the short final is missing. Stress uses the parser predicate in
     // this span. A rafsi shape alone does not decide stress.
-    let Some((split, ends_on_y)) = stressed_initial_rafsi_failure_split(chars, index, end, cache)
-    else {
+    let Some((split, ends_on_y)) = stressed_initial_rafsi_failure_split(index, end, cache) else {
         return;
     };
     // `index` is the start of this stressed rafsi. `split` is its end.
@@ -3882,20 +3820,17 @@ fn record_stressed_extended_short_final_failure(
     merge_lujvo_failure(failure, Some(candidate));
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.is_none_or(|(split, _ends_on_y)| split > index && split <= end))]
 fn stressed_initial_rafsi_failure_split(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<(usize, bool)> {
     if cache.is_cancelled() {
         return None;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     // The bool is true when that production ends on y.
     // A later candidate replaces an earlier one only when its end is greater.
     // A tie keeps the earlier production.
@@ -3909,28 +3844,29 @@ fn stressed_initial_rafsi_failure_split(
             best = Some((split, ends_on_y));
         }
     };
-    for split in stressed_extended_rafsi_ends_until_with_cache(chars, index, end, cache) {
+    for split in stressed_extended_rafsi_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         consider(split, true);
     }
-    for split in stressed_y_rafsi_ends_in_context(chars, index, end, cache) {
+    for split in stressed_y_rafsi_ends_in_context(index, end, cache) {
         consider(split, true);
     }
     // stressed_y_less_rafsi has no y. A tail after it, as in `klá'y`, is
     // invalid. No tail means the short final is missing.
-    for split in stressed_y_less_rafsi_ends_in_context(chars, index, end, cache) {
+    for split in stressed_y_less_rafsi_ends_in_context(index, end, cache) {
         consider(split, false);
     }
     best
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn stressed_y_ending_rafsi_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() || index >= end {
         return false;
@@ -3938,30 +3874,29 @@ fn stressed_y_ending_rafsi_in_context(
     // stressed_extended_rafsi and stressed_y_rafsi end on y.
     // The vowel stress predicate runs in this span. The rafsi shape is not
     // evidence that the rafsi is unstressed.
-    stressed_extended_rafsi_slice_with_cache(chars, index, end, end, cache)
-        || stressed_y_rafsi_ends_in_context(chars, index, end, cache).contains(&end)
+    stressed_extended_rafsi_slice_with_cache(index, end, end, cache)
+        || stressed_y_rafsi_ends_in_context(index, end, cache).contains(&end)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn stressed_y_rafsi_ends_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Vec<usize> {
+    let chars = cache.chars();
     // stressed_y_rafsi <- (stressed_long_rafsi / stressed_CVC_rafsi) y
     if cache.is_cancelled() {
         return Vec::new();
     }
     let mut ends = Vec::new();
-    for base_end in stressed_long_rafsi_ends_in_context(chars, index, end, cache) {
+    for base_end in stressed_long_rafsi_ends_in_context(index, end, cache) {
         if chars.get(base_end).is_some_and(|value| is_y(*value)) && base_end + 1 <= end {
             ends.push(base_end + 1);
         }
     }
-    if let Some(base_end) = stressed_cvc_rafsi_end_in_context(chars, index, end, cache)
+    if let Some(base_end) = stressed_cvc_rafsi_end_in_context(index, end, cache)
         && chars.get(base_end).is_some_and(|value| is_y(*value))
         && base_end + 1 <= end
     {
@@ -3970,23 +3905,21 @@ fn stressed_y_rafsi_ends_in_context(
     ends
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn stressed_y_less_rafsi_ends_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Vec<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // stressed_y_less_rafsi <- stressed_CVC_rafsi !y / stressed_CCV_rafsi / stressed_CVV_rafsi
     if cache.is_cancelled() {
         return Vec::new();
     }
     let mut ends = Vec::new();
-    if let Some(cvc_end) = stressed_cvc_rafsi_end_in_context(chars, index, end, cache)
+    if let Some(cvc_end) = stressed_cvc_rafsi_end_in_context(index, end, cache)
         && !chars.get(cvc_end).is_some_and(|value| is_y(*value))
     {
         ends.push(cvc_end);
@@ -3997,25 +3930,23 @@ fn stressed_y_less_rafsi_ends_in_context(
     if index + 3 <= end
         && initial_pair_chars(chars[index], chars[index + 1])
         && vowel_production_end(nuclei, index + 2, end) == Some(index + 3)
-        && vowel_is_stressed_in_context(chars, index + 2, end, cache)
+        && vowel_is_stressed_in_context(index + 2, end, cache)
     {
         ends.push(index + 3);
     }
-    ends.extend(stressed_cvv_rafsi_ends_in_context(chars, index, end, cache));
+    ends.extend(stressed_cvv_rafsi_ends_in_context(index, end, cache));
     ends
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn stressed_long_rafsi_ends_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Vec<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // stressed_long_rafsi <- initial_pair stressed_vowel consonant
     //                      / consonant stressed_vowel consonant consonant
     if cache.is_cancelled() {
@@ -4026,7 +3957,7 @@ fn stressed_long_rafsi_ends_in_context(
         && initial_pair_chars(chars[index], chars[index + 1])
         && vowel_production_end(nuclei, index + 2, end) == Some(index + 3)
         && is_consonant(chars[index + 3])
-        && vowel_is_stressed_in_context(chars, index + 2, end, cache)
+        && vowel_is_stressed_in_context(index + 2, end, cache)
     {
         ends.push(index + 4);
     }
@@ -4035,24 +3966,22 @@ fn stressed_long_rafsi_ends_in_context(
         && vowel_production_end(nuclei, index + 1, end) == Some(index + 2)
         && is_consonant(chars[index + 2])
         && is_consonant(chars[index + 3])
-        && vowel_is_stressed_in_context(chars, index + 1, end, cache)
+        && vowel_is_stressed_in_context(index + 1, end, cache)
     {
         ends.push(index + 4);
     }
     ends
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
 fn stressed_cvc_rafsi_end_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // stressed_CVC_rafsi <- consonant stressed_vowel consonant
     // The consonant after the vowel is not a nucleus. The vowel production
     // still applies, with this candidate as the lookahead bound.
@@ -4060,21 +3989,19 @@ fn stressed_cvc_rafsi_end_in_context(
         && is_consonant(chars[index])
         && vowel_production_end(nuclei, index + 1, end) == Some(index + 2)
         && is_consonant(chars[index + 2])
-        && vowel_is_stressed_in_context(chars, index + 1, end, cache))
+        && vowel_is_stressed_in_context(index + 1, end, cache))
     .then_some(index + 3)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn stressed_cvv_rafsi_ends_in_context(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Vec<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // stressed_CVV_rafsi <- consonant (unstressed_vowel h stressed_vowel / stressed_diphthong) r_hyphen?
     if cache.is_cancelled() || index >= end || !is_consonant(chars[index]) {
         return Vec::new();
@@ -4084,13 +4011,13 @@ fn stressed_cvv_rafsi_ends_in_context(
         && vowel_production_end(nuclei, index + 1, end) == Some(index + 2)
         && chars[index + 2] == '\''
         && vowel_production_end(nuclei, index + 3, end) == Some(index + 4)
-        && !vowel_is_stressed_in_context(chars, index + 1, end, cache)
-        && vowel_is_stressed_in_context(chars, index + 3, end, cache)
+        && !vowel_is_stressed_in_context(index + 1, end, cache)
+        && vowel_is_stressed_in_context(index + 3, end, cache)
     {
         push_rafsi_with_optional_r_hyphen(&mut ends, chars, index + 4, end);
     }
     if diphthong_production_end(nuclei, index + 1, end) == Some(index + 3)
-        && nucleus_is_stressed_in_context(chars, index + 1, index + 3, end, cache)
+        && nucleus_is_stressed_in_context(index + 1, index + 3, end, cache)
     {
         push_rafsi_with_optional_r_hyphen(&mut ends, chars, index + 3, end);
     }
@@ -4114,36 +4041,31 @@ fn push_rafsi_with_optional_r_hyphen(
     }
 }
 
-#[requires(vowel_index < context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(vowel_index < context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn vowel_is_stressed_in_context(
-    chars: &[char],
     vowel_index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     // stressed_vowel <- &stressed vowel / vowel &stress
-    nucleus_is_stressed_in_context(chars, vowel_index, vowel_index + 1, context_end, cache)
+    nucleus_is_stressed_in_context(vowel_index, vowel_index + 1, context_end, cache)
 }
 
-#[requires(index < end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index < end && end <= cache.char_count())]
 #[ensures(true)]
 fn initial_rafsi_reaches_end_on_y(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     // The end came from a rafsi recognizer. y-rafsi, hy-rafsi, brivla rafsi,
     // and fu'ivla rafsi all end on y. A y-less rafsi does not.
     y_rafsi_slice(nuclei, index, end)
         || hy_rafsi_slice(nuclei, index, end)
-        || extended_rafsi_ends_until_with_cache(chars, index, end, cache).contains(&end)
-        || stressed_extended_rafsi_ends_until_with_cache(chars, index, end, cache).contains(&end)
+        || extended_rafsi_ends_until_with_cache(index, end, cache).contains(&end)
+        || stressed_extended_rafsi_ends_until_with_cache(index, end, cache).contains(&end)
 }
 
 #[requires(index <= end && end <= nuclei.chars.len())]
@@ -4156,66 +4078,58 @@ fn is_lujvo_final_rafsi_alone_until(
     is_cvv_final_rafsi_slice(nuclei, index, end)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn initial_rafsi_ends_until_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> Vec<usize> {
+    cache: &MorphologyRecognitionCache,
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.initial_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
-    let extended = extended_rafsi_ends_until_with_cache(chars, index, end, cache);
+    let extended = extended_rafsi_ends_until_with_cache(index, end, cache);
     ends.extend(extended.iter().copied());
     // y_rafsi <- (long_rafsi / CVC_rafsi) y h?
     // Both rafsi forms require an unstressed vowel. A stressed y-rafsi is
     // only stressed_initial_rafsi before short_final_rafsi. The predicate
     // reads this span. An accent mark alone does not decide stress.
     for next in y_rafsi_ends(nuclei, index) {
-        if next <= end && y_rafsi_vowel_is_unstressed_in_context(chars, index, next, end, cache) {
+        if next <= end && y_rafsi_vowel_is_unstressed_in_context(index, next, end, cache) {
             ends.push(next);
         }
     }
-    if !any_extended_rafsi_starts_until_with_cache(chars, index, end, cache) {
+    if !any_extended_rafsi_starts_until_with_cache(index, end, cache) {
         // y_less_rafsi <- CVC_rafsi !y / CCV_rafsi / CVV_rafsi
         // Each form requires an unstressed vowel. A stressed y-less rafsi is
         // only stressed_initial_rafsi before short_final_rafsi. The predicate
         // reads this span, so implicit stress counts.
         ends.extend(y_less_rafsi_ends(nuclei, index).into_iter().filter(|next| {
             *next <= end
-                && y_less_rafsi_is_unstressed_in_context(chars, index, *next, end, cache)
-                && !any_extended_rafsi_starts_until_with_cache(chars, *next, end, cache)
+                && y_less_rafsi_is_unstressed_in_context(index, *next, end, cache)
+                && !any_extended_rafsi_starts_until_with_cache(*next, end, cache)
         }));
     }
 
-    let mut preferred_ends = Vec::new();
-    for end in ends {
-        if !preferred_ends.contains(&end) {
-            preferred_ends.push(end);
-        }
-    }
-    cache.record_initial_rafsi_ends(index, end, &preferred_ends);
-    preferred_ends
+    let mut seen = std::collections::HashSet::new();
+    ends.retain(|end| seen.insert(*end));
+    let ends = Rc::from(ends);
+    cache.record_initial_rafsi_ends(index, end, &ends);
+    ends
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn any_extended_rafsi_starts_until_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -4225,60 +4139,63 @@ fn any_extended_rafsi_starts_until_with_cache(
         return result;
     }
     let result = index < end
-        && (is_fuhivla_shape_slice_with_cache(chars, index, end, cache)
-            || !extended_rafsi_ends_until_with_cache(chars, index, end, cache).is_empty()
-            || !stressed_extended_rafsi_ends_until_with_cache(chars, index, end, cache).is_empty());
+        && (is_fuhivla_shape_slice_with_cache(index, end, cache)
+            || !extended_rafsi_ends_until_with_cache(index, end, cache).is_empty()
+            || !stressed_extended_rafsi_ends_until_with_cache(index, end, cache).is_empty());
     cache.record_any_extended_rafsi_starts(index, end, result);
     result
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn stressed_extended_rafsi_ends_until_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> Vec<usize> {
+    cache: &MorphologyRecognitionCache,
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
 
     if let Some(ends) = cache.stressed_extended_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
-    let ends = ((index + 1)..=end)
-        .filter(|next| stressed_extended_rafsi_slice_with_cache(chars, index, *next, end, cache))
+    let ends = cache
+        .ranges()
+        .hyphens(index, end)
+        .filter(|&at| is_y(cache.chars()[at]))
+        .map(|at| at + 1)
+        .filter(|next| stressed_extended_rafsi_slice_with_cache(index, *next, end, cache))
         .collect::<Vec<_>>();
+    let ends = Rc::from(ends);
     cache.record_stressed_extended_rafsi_ends(index, end, &ends);
     ends
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 fn extended_rafsi_ends_until_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> Vec<usize> {
+    cache: &MorphologyRecognitionCache,
+) -> Rc<[usize]> {
+    count_recognition_work!(ExtendedRafsi, Evaluate);
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.extended_rafsi_ends(index, end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
-    for base_end in fuhivla_rafsi_base_ends_until_with_cache(chars, index, end, cache) {
+    for base_end in fuhivla_rafsi_base_ends_until_with_cache(index, end, cache)
+        .iter()
+        .copied()
+    {
         if let Some(next) = rafsi_hyphen_end(nuclei, base_end)
             && next <= end
             && rafsi::recognize_fuhivla_rafsi_at(
-                chars,
                 index,
                 base_end,
                 next,
@@ -4292,16 +4209,13 @@ fn extended_rafsi_ends_until_with_cache(
     }
     // brivla_rafsi <- &(syllable consonantal_syllable* syllable) brivla_head h y h?
     // The `&` is at the rafsi start and reads to the classified end.
-    if brivla_rafsi_two_syllable_lookahead(nuclei, index, end) {
-        for base_end in brivla_head_ends_until_with_cache(chars, index, end, end, cache)
-            .iter()
-            .copied()
-        {
+    if heads::two_syllables(cache, index, end) {
+        for base_end in cache.ranges().hyphens(index, end) {
+            count_recognition_work!(ExtendedRafsi, VisitCandidate);
             if let Some(next) = hy_rafsi_hyphen_end(nuclei, base_end)
                 && next <= end
                 && base_end > index
                 && rafsi::recognize_brivla_rafsi_at(
-                    chars,
                     index,
                     base_end,
                     next,
@@ -4314,26 +4228,9 @@ fn extended_rafsi_ends_until_with_cache(
             }
         }
     }
+    let ends = Rc::from(ends);
     cache.record_extended_rafsi_ends(index, end, &ends);
     ends
-}
-
-#[requires(index <= lookahead_end && lookahead_end <= nuclei.chars.len())]
-#[ensures(true)]
-fn brivla_rafsi_two_syllable_lookahead(
-    nuclei: NucleusLookahead<'_>,
-    index: usize,
-    lookahead_end: usize,
-) -> bool {
-    // &(syllable consonantal_syllable* syllable)
-    // `syllable` excludes a `y` nucleus. Try the second vowel syllable before
-    // a consonantal syllable, so the consonantal syllable cannot consume it.
-    if index >= lookahead_end {
-        return false;
-    }
-    syllable_ends(nuclei, index, lookahead_end, lookahead_end)
-        .into_iter()
-        .any(|first_end| syllable_after_consonantal_chain(nuclei, first_end, lookahead_end))
 }
 
 #[requires(index <= lookahead_end && lookahead_end <= nuclei.chars.len())]
@@ -4343,6 +4240,7 @@ fn syllable_after_consonantal_chain(
     index: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     if syllable_ends(nuclei, index, lookahead_end, lookahead_end)
         .iter()
         .any(|syllable_end| *syllable_end > index)
@@ -4354,64 +4252,64 @@ fn syllable_after_consonantal_chain(
         .any(|next| next > index && syllable_after_consonantal_chain(nuclei, next, lookahead_end))
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(ret.is_none_or(|split| split > start && split < end))]
 fn stressed_initial_rafsi_short_final_split_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<usize> {
+    count_recognition_work!(StressedInitialRafsi, Evaluate);
     if cache.is_cancelled() {
         return None;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
-    (start + 1..end).rev().find(|split| {
-        is_unaccented_short_final_rafsi_slice(nuclei, *split, end)
-            && stressed_initial_rafsi_slice_with_cache(chars, start, *split, end, cache)
-    })
+    let split = end.checked_sub(3)?;
+    (split > start
+        && is_unaccented_short_final_rafsi_slice(nuclei, split, end)
+        && stressed_initial_rafsi_slice_with_cache(start, split, end, cache))
+    .then_some(split)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn stressed_initial_rafsi_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
-    stressed_extended_rafsi_slice_with_cache(chars, start, end, lookahead_end, cache)
+    stressed_extended_rafsi_slice_with_cache(start, end, lookahead_end, cache)
         || stressed_y_rafsi_slice(nuclei, start, end)
         || stressed_y_less_rafsi_slice(nuclei, start, end)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn stressed_extended_rafsi_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
 
-    stressed_brivla_rafsi_slice_with_cache(chars, start, end, lookahead_end, cache)
-        || stressed_fuhivla_rafsi_slice_with_cache(chars, start, end, lookahead_end, cache)
+    if let Some(value) = cache.stressed_extended_rafsi(start, end, lookahead_end) {
+        return value;
+    }
+    count_recognition_work!(StressedInitialRafsi, Evaluate);
+    let value = stressed_brivla_rafsi_slice_with_cache(start, end, lookahead_end, cache)
+        || stressed_fuhivla_rafsi_slice_with_cache(start, end, lookahead_end, cache);
+    cache.record_stressed_extended_rafsi(start, end, lookahead_end, value);
+    value
 }
 
 #[requires(start <= end && end <= nuclei.chars.len())]
@@ -4428,21 +4326,18 @@ fn stressed_y_less_rafsi_slice(nuclei: NucleusLookahead<'_>, start: usize, end: 
         .any(|rafsi_end| rafsi_end == end)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn stressed_brivla_rafsi_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
 
     // stressed_brivla_rafsi <- &unstressed_syllable brivla_head stressed_syllable h y
     // The two-syllable lookahead is only on unstressed `brivla_rafsi`.
@@ -4450,38 +4345,40 @@ fn stressed_brivla_rafsi_slice_with_cache(
     if end < start + 3
         || chars.get(end - 2) != Some(&'\'')
         || !chars.get(end - 1).is_some_and(|value| is_y(*value))
-        || unstressed_syllable_ends_for_fuhivla(nuclei, start, lookahead_end, lookahead_end)
-            .is_empty()
+        || syllables::ends(
+            cache,
+            start,
+            lookahead_end,
+            lookahead_end,
+            syllables::SyllableKind::Unstressed,
+        )
+        .is_empty()
     {
         return false;
     }
     let stress_end = end - 2;
-    brivla_head_ends_until_with_cache(chars, start, stress_end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end < stress_end)
-        .any(|head_end| {
-            stressed_syllable_ends_for_fuhivla(nuclei, head_end, stress_end, lookahead_end)
-                .into_iter()
-                .any(|syllable_end| syllable_end == stress_end)
-        })
+    heads::accepts(
+        cache,
+        start,
+        stress_end,
+        lookahead_end,
+        heads::HeadKind::Brivla,
+        heads::HeadTailKind::StressedBrivlaRafsi,
+    )
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn stressed_fuhivla_rafsi_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
 
     // stressed_fuhivla_rafsi <- fuhivla_head stressed_syllable consonantal_syllable* !h onset y
     // `end` is the `y`. Lookaheads read to `lookahead_end`, where pause applies.
@@ -4490,17 +4387,14 @@ fn stressed_fuhivla_rafsi_slice_with_cache(
         return false;
     }
     let base_end = end - 1;
-    fuhivla_head_ends_until_with_cache(chars, start, base_end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end < base_end)
-        .any(|head_end| {
-            stressed_syllable_ends_for_fuhivla(nuclei, head_end, base_end, lookahead_end)
-                .into_iter()
-                .any(|stressed_end| {
-                    consonantal_chain_then_onset(nuclei, stressed_end, base_end, lookahead_end)
-                })
-        })
+    heads::accepts(
+        cache,
+        start,
+        base_end,
+        lookahead_end,
+        heads::HeadKind::Fuhivla,
+        heads::HeadTailKind::StressedFuhivlaRafsi,
+    )
 }
 
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
@@ -4511,6 +4405,7 @@ fn consonantal_chain_then_onset(
     span_end: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     let chars = nuclei.chars;
     if chars.get(index) != Some(&'\'') && has_parse_onset_end(nuclei, index, span_end) {
         return true;
@@ -4522,32 +4417,34 @@ fn consonantal_chain_then_onset(
         })
 }
 
-#[requires(index <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|end| *end > index && *end < lookahead_end))]
 fn fuhivla_rafsi_base_ends_until_with_cache(
-    chars: &[char],
     index: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> Vec<usize> {
+    cache: &MorphologyRecognitionCache,
+) -> Rc<[usize]> {
     if cache.is_cancelled() {
-        return Vec::new();
+        return Rc::from([]);
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(ends) = cache.fuhivla_rafsi_base_ends(index, lookahead_end) {
-        return ends.to_vec();
+        return ends;
     }
     let mut ends = Vec::new();
-    for base_end in (index + 1)..lookahead_end {
+    for base_end in cache
+        .ranges()
+        .hyphens((index + 1).min(lookahead_end), lookahead_end)
+    {
+        count_recognition_work!(ExtendedRafsi, VisitCandidate);
         if rafsi_hyphen_end(nuclei, base_end).is_some()
-            && fuhivla_rafsi_base_slice_with_cache(chars, index, base_end, lookahead_end, cache)
+            && fuhivla_rafsi_base_slice_with_cache(index, base_end, lookahead_end, cache)
         {
             ends.push(base_end);
         }
     }
+    let ends = Rc::from(ends);
     cache.record_fuhivla_rafsi_base_ends(index, lookahead_end, &ends);
     ends
 }
@@ -4561,15 +4458,14 @@ pub(crate) fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
         return false;
     }
     let chars = stem.chars().chain(std::iter::once('y')).collect::<Vec<_>>();
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
+    let cache = MorphologyRecognitionCache::new(&chars);
     rafsi::recognize_fuhivla_rafsi_at(
-        &chars,
         0,
         chars.len() - 1,
         chars.len(),
         chars.len(),
         rafsi::RafsiStressEvidence::UnstressedRule,
-        &mut cache,
+        &cache,
     )
 }
 
@@ -4606,131 +4502,134 @@ pub(crate) fn is_fuhivla_rafsi_head_before_apostrophe_y(head: &str) -> bool {
     }
     let chars = head.chars().chain(['\'', 'y']).collect::<Vec<_>>();
     let head_end = chars.len() - 2;
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
+    let cache = MorphologyRecognitionCache::new(&chars);
     rafsi::recognize_brivla_rafsi_at(
-        &chars,
         0,
         head_end,
         chars.len(),
         chars.len(),
         rafsi::RafsiStressEvidence::UnstressedRule,
-        &mut cache,
+        &cache,
     )
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn fuhivla_rafsi_base_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
 
     // fuhivla_rafsi <- &unstressed_syllable fuhivla_head !h onset y h?
     // `&unstressed_syllable` and `!rafsi_string` read to `lookahead_end`.
     // The head stops before the onset. The onset stays inside this base.
     if start >= end
-        || chars[start..end].iter().any(|value| is_y(*value))
-        || unstressed_syllable_ends_for_fuhivla(nuclei, start, lookahead_end, lookahead_end)
-            .is_empty()
+        || cache.ranges().y_count(start, end) > 0
+        || syllables::ends(
+            cache,
+            start,
+            lookahead_end,
+            lookahead_end,
+            syllables::SyllableKind::Unstressed,
+        )
+        .is_empty()
     {
         return false;
     }
-    fuhivla_head_ends_until_with_cache(chars, start, end, lookahead_end, cache)
-        .iter()
-        .copied()
-        .filter(|head_end| *head_end > start && *head_end < end)
-        .any(|head_end| {
-            chars.get(head_end) != Some(&'\'') && has_parse_onset_end(nuclei, head_end, end)
-        })
+    heads::accepts(
+        cache,
+        start,
+        end,
+        lookahead_end,
+        heads::HeadKind::Fuhivla,
+        heads::HeadTailKind::FuhivlaBaseOnset,
+    )
 }
 
-#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn brivla_head_ends_until_with_cache(
-    chars: &[char],
+fn fresh_brivla_head_ends(
     index: usize,
     span_end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Rc<[usize]> {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return Rc::from([]);
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
-    if let Some(ends) = cache.brivla_head_ends(index, span_end, lookahead_end) {
-        return ends;
-    }
     // brivla_head <- !cmavo !slinkuhi !h &onset unstressed_syllable*
     // The three predicates are lookaheads. They read to `lookahead_end`.
     // The syllables themselves stop at `span_end`.
     let ends = if index > span_end
         || chars.get(index) == Some(&'\'')
         || !starts_with_onset(nuclei, index)
-        || cmavo_word_slice_with_cache(chars, index, lookahead_end, cache)
-        || slinkuhi_slice_with_cache(chars, index, lookahead_end, cache)
+        || cmavo_word_slice_with_cache(index, lookahead_end, cache)
+        || slinkuhi_slice_with_cache(index, lookahead_end, cache)
     {
         Vec::new()
     } else {
-        brivla_head_ends_without_lookahead(nuclei, index, span_end, lookahead_end)
+        fresh_brivla_head_ends_without_lookahead(cache, index, span_end, lookahead_end)
     };
-    cache.record_brivla_head_ends(index, span_end, lookahead_end, &ends)
+    Rc::from(ends)
 }
 
-#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn fuhivla_head_ends_until_with_cache(
-    chars: &[char],
+fn fresh_fuhivla_head_ends(
     index: usize,
     span_end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Rc<[usize]> {
     if cache.is_cancelled() {
         return Rc::from([]);
     }
 
-    if let Some(ends) = cache.fuhivla_head_ends(index, span_end, lookahead_end) {
-        return ends;
-    }
     // fuhivla_head <- !rafsi_string brivla_head
     // `!rafsi_string` reads past the head, through a following `y`.
-    if rafsi_string_starts_slice_with_cache(chars, index, lookahead_end, cache) {
-        cache.record_fuhivla_head_ends(index, span_end, lookahead_end, &[])
+    if rafsi_string_starts_slice_with_cache(index, lookahead_end, cache) {
+        Rc::from([])
     } else {
-        let shared =
-            brivla_head_ends_until_with_cache(chars, index, span_end, lookahead_end, cache);
-        cache.record_fuhivla_head_ends_shared(index, span_end, lookahead_end, shared)
+        fresh_brivla_head_ends(index, span_end, lookahead_end, cache)
     }
 }
 
-#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
+#[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.iter().all(|head_end| *head_end >= index && *head_end <= span_end))]
-fn brivla_head_ends_without_lookahead(
-    nuclei: NucleusLookahead<'_>,
+fn fresh_brivla_head_ends_without_lookahead(
+    cache: &MorphologyRecognitionCache,
     index: usize,
     span_end: usize,
     lookahead_end: usize,
 ) -> Vec<usize> {
+    let nuclei = cache.nuclei();
     let mut ends = vec![index];
     let mut stack = vec![index];
     while let Some(start) = stack.pop() {
+        #[cfg(test)]
+        count_recognition_work!(HeadEndpoints, Evaluate);
         for syllable_end in
             unstressed_syllable_ends_for_fuhivla(nuclei, start, span_end, lookahead_end)
         {
-            if syllable_end > start && !ends.contains(&syllable_end) {
+            #[cfg(test)]
+            count_recognition_work!(HeadEndpoints, Follow);
+            if syllable_end > start
+                && !ends.iter().any(|&end| {
+                    #[cfg(test)]
+                    count_recognition_work!(HeadEndpoints, CompareEndpoint);
+                    end == syllable_end
+                })
+            {
+                #[cfg(test)]
+                count_recognition_work!(HeadEndpoints, RetainEndpoint);
                 ends.push(syllable_end);
                 stack.push(syllable_end);
             }
@@ -4740,22 +4639,18 @@ fn brivla_head_ends_without_lookahead(
     ends
 }
 
+#[cfg(test)]
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn slinkuhi_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    slinkuhi_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    slinkuhi_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-fn slinkuhi_slice_with_cache(
-    chars: &[char],
-    start: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
+fn slinkuhi_slice_with_cache(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
@@ -4766,9 +4661,9 @@ fn slinkuhi_slice_with_cache(
     // slinkuhi <- !rafsi_string consonant rafsi_string
     // The caller strips commas. This recognizer reads letters only.
     let result = start < end
-        && !rafsi_string_starts_slice_with_cache(chars, start, end, cache)
+        && !rafsi_string_starts_slice_with_cache(start, end, cache)
         && is_consonant(chars[start])
-        && rafsi_string_starts_slice_with_cache(chars, start + 1, end, cache);
+        && rafsi_string_starts_slice_with_cache(start + 1, end, cache);
     cache.record_slinkuhi(start, end, result);
     result
 }
@@ -4777,50 +4672,34 @@ fn slinkuhi_slice_with_cache(
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn rafsi_string_starts_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    rafsi_string_starts_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    rafsi_string_starts_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn rafsi_string_starts_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    if let Some(result) = cache.rafsi_string_starts(start, end) {
-        return result;
-    }
-    let result = start < end
-        && ((start + 1)..=end).any(|word_end| {
-            rafsi_string_slice_for_lookahead_with_cache(chars, start, word_end, end, cache)
-        });
-    cache.record_rafsi_string_starts(start, end, result);
-    result
+    rafsi_prefix::starts(cache, start, end)
 }
 
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn rafsi_string_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    rafsi_string_slice_for_lookahead_with_cache(chars, start, end, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    rafsi_string_slice_for_lookahead_with_cache(start, end, end, &cache)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn rafsi_string_slice_for_lookahead_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -4828,18 +4707,16 @@ fn rafsi_string_slice_for_lookahead_with_cache(
 
     // The lookahead span is already the third key of `rafsi_string_from`.
     // A second table stored the same bool again.
-    rafsi_string_from_with_cache(chars, start, end, lookahead_end, cache)
+    rafsi_string_from_with_cache(start, end, lookahead_end, cache)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn rafsi_string_from_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -4851,8 +4728,8 @@ fn rafsi_string_from_with_cache(
     let result = if start >= end {
         false
     } else {
-        let cursor = greedy_landing_cursor(chars, start, end, lookahead_end, cache);
-        rafsi_string_ending_with_cache(chars, cursor, end, lookahead_end, cache)
+        let cursor = rafsi_prefix::landing(cache, start, end, lookahead_end);
+        rafsi_string_ending_with_cache(cursor, end, lookahead_end, cache)
     };
     cache.record_rafsi_string_from(start, end, lookahead_end, result);
     result
@@ -4864,73 +4741,63 @@ fn rafsi_string_from_with_cache(
 /// the cap grows. The walk capped at the lookahead is therefore a chain. A
 /// shorter cap follows that chain until the next jump would pass the cap. The
 /// only departure is a lower-priority end that still fits under the shorter cap.
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
-fn greedy_landing_cursor(
-    chars: &[char],
+fn fresh_greedy_landing_cursor(
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> usize {
-    let chain = greedy_max_chain(chars, start, lookahead_end, cache);
+    let chain = fresh_greedy_max_chain(start, lookahead_end, cache);
     let index = chain
         .partition_point(|cursor| *cursor <= end)
         .saturating_sub(1);
     let cursor = chain[index];
     if let Some(&jump) = chain.get(index + 1)
         && jump > end
-        && let Some(shorter) = greedy_shorter_rafsi_end(chars, cursor, end, lookahead_end, cache)
+        && let Some(shorter) = fresh_greedy_shorter_rafsi_end(cursor, end, lookahead_end, cache)
     {
-        return greedy_landing_cursor(chars, shorter, end, lookahead_end, cache);
+        return fresh_greedy_landing_cursor(shorter, end, lookahead_end, cache);
     }
     cursor
 }
 
-#[requires(start <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.first().copied() == Some(start))]
 #[ensures(ret.windows(2).all(|pair| pair[0] < pair[1] && pair[1] <= lookahead_end))]
-fn greedy_max_chain(
-    chars: &[char],
+fn fresh_greedy_max_chain(
     start: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> Rc<[usize]> {
-    if let Some(chain) = cache.greedy_rafsi_chain(start, lookahead_end) {
-        return chain;
-    }
+    cache: &MorphologyRecognitionCache,
+) -> Vec<usize> {
     let mut cursors = vec![start];
     let mut cursor = start;
     while cursor < lookahead_end {
-        let Some(next) =
-            greedy_y_less_rafsi_end(chars, cursor, lookahead_end, lookahead_end, cache)
+        count_recognition_work!(GreedyRafsi, Follow);
+        let Some(next) = greedy_y_less_rafsi_end(cursor, lookahead_end, lookahead_end, cache)
         else {
             break;
         };
         cursor = next;
         cursors.push(cursor);
     }
-    cache.record_greedy_rafsi_chain(start, lookahead_end, &cursors)
+    cursors
 }
 
-#[requires(index <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
-fn greedy_shorter_rafsi_end(
-    chars: &[char],
+fn fresh_greedy_shorter_rafsi_end(
     index: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     let mut passed_primary = false;
     for next in y_less_rafsi_ends(nuclei, index) {
         if next > lookahead_end
-            || !y_less_rafsi_is_unstressed_in_context(chars, index, next, lookahead_end, cache)
+            || !y_less_rafsi_is_unstressed_in_context(index, next, lookahead_end, cache)
         {
             continue;
         }
@@ -4945,80 +4812,92 @@ fn greedy_shorter_rafsi_end(
     None
 }
 
-#[requires(index <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_rafsi_string_from(
+    start: usize,
+    end: usize,
+    lookahead_end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    start < end
+        && rafsi_string_ending_with_cache(
+            fresh_greedy_landing_cursor(start, end, lookahead_end, cache),
+            end,
+            lookahead_end,
+            cache,
+        )
+}
+
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_rafsi_string_starts(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
+    ((start + 1)..=end).any(|word_end| fresh_rafsi_string_from(start, word_end, end, cache))
+}
+
+#[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
 fn greedy_y_less_rafsi_end(
-    chars: &[char],
     index: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> Option<usize> {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     y_less_rafsi_ends(nuclei, index).into_iter().find(|next| {
-        *next <= end
-            && y_less_rafsi_is_unstressed_in_context(chars, index, *next, lookahead_end, cache)
+        *next <= end && y_less_rafsi_is_unstressed_in_context(index, *next, lookahead_end, cache)
     })
 }
 
-#[requires(start <= end && end <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn y_less_rafsi_is_unstressed_in_context(
-    chars: &[char],
     start: usize,
     end: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     if let Some(result) = cache.y_less_rafsi_unstressed(start, end, context_end) {
         return result;
     }
     let result = if cvc_rafsi_end(nuclei, start) == Some(end) {
-        !nucleus_is_stressed_in_context(chars, start + 1, start + 2, context_end, cache)
+        !nucleus_is_stressed_in_context(start + 1, start + 2, context_end, cache)
     } else if ccv_rafsi_end(nuclei, start) == Some(end) {
-        !nucleus_is_stressed_in_context(chars, start + 2, start + 3, context_end, cache)
+        !nucleus_is_stressed_in_context(start + 2, start + 3, context_end, cache)
     } else {
-        cvv_rafsi_is_unstressed_in_context(chars, start, end, context_end, cache)
+        cvv_rafsi_is_unstressed_in_context(start, end, context_end, cache)
     };
     cache.record_y_less_rafsi_unstressed(start, end, context_end, result);
     result
 }
 
-#[requires(start <= end && end <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvv_rafsi_is_unstressed_in_context(
-    chars: &[char],
     start: usize,
     end: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if let Some(result) = cache.cvv_rafsi_unstressed(start, end, context_end) {
         return result;
     }
-    let result = cvv_rafsi_is_unstressed_uncached(chars, start, end, context_end, cache);
+    let result = cvv_rafsi_is_unstressed_uncached(start, end, context_end, cache);
     cache.record_cvv_rafsi_unstressed(start, end, context_end, result);
     result
 }
 
-#[requires(start <= end && end <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn cvv_rafsi_is_unstressed_uncached(
-    chars: &[char],
     start: usize,
     end: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     if start >= end || !is_consonant(chars[start]) {
         return false;
     }
@@ -5036,80 +4915,57 @@ fn cvv_rafsi_is_unstressed_uncached(
             continue;
         }
         if chars.get(start + 2) == Some(&'\'') && vowel_end == start + 4 {
-            return !nucleus_is_stressed_in_context(
-                chars,
-                start + 1,
-                start + 2,
-                context_end,
-                cache,
-            ) && !nucleus_is_stressed_in_context(
-                chars,
-                start + 3,
-                start + 4,
-                context_end,
-                cache,
-            );
+            return !nucleus_is_stressed_in_context(start + 1, start + 2, context_end, cache)
+                && !nucleus_is_stressed_in_context(start + 3, start + 4, context_end, cache);
         }
         if vowel_end == start + 3 {
-            return !nucleus_is_stressed_in_context(
-                chars,
-                start + 1,
-                vowel_end,
-                context_end,
-                cache,
-            );
+            return !nucleus_is_stressed_in_context(start + 1, vowel_end, context_end, cache);
         }
     }
     false
 }
 
-#[requires(start < end && end <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start < end && end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn nucleus_is_stressed_in_context(
-    chars: &[char],
     start: usize,
     end: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if let Some(result) = cache.nucleus_is_stressed(start, end, context_end) {
         return result;
     }
-    let result = syllable_has_explicit_stress(chars, start, end)
-        || nucleus_has_implicit_stress(chars, end, context_end, cache);
+    let result = cache.ranges().has_stress(start, end)
+        || nucleus_has_implicit_stress(end, context_end, cache);
     cache.record_nucleus_is_stressed(start, end, context_end, result);
     result
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn nucleus_has_implicit_stress(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if let Some(result) = cache.nucleus_has_implicit_stress(index, context_end) {
-        return result;
-    }
-    let result = nucleus_has_implicit_stress_uncached(chars, index, context_end, cache);
-    cache.record_nucleus_has_implicit_stress(index, context_end, result);
-    result
+    syllables::stress_tail(
+        cache,
+        index,
+        context_end,
+        syllables::StressTerminal::WordBoundary,
+    )
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn nucleus_has_implicit_stress_uncached(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     let mut stack = vec![index];
     let mut after_consonants_or_glides = Vec::new();
     while let Some(cursor) = stack.pop() {
@@ -5129,36 +4985,32 @@ fn nucleus_has_implicit_stress_uncached(
 
     after_consonants_or_glides
         .into_iter()
-        .any(|cursor| stress_tail_reaches_boundary(chars, cursor, context_end, cache))
+        .any(|cursor| fresh_stress_tail_reaches_boundary(nuclei, cursor, context_end))
 }
 
-#[requires(index <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn stress_tail_reaches_boundary(
-    chars: &[char],
     index: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
     if let Some(result) = cache.stress_tail_reaches_boundary(index, context_end) {
         return result;
     }
-    let result = stress_tail_reaches_boundary_uncached(nuclei, index, context_end);
+    let result = stress_tail_reaches_boundary_uncached(cache, index, context_end);
     cache.record_stress_tail_reaches_boundary(index, context_end, result);
     result
 }
 
-#[requires(index <= context_end && context_end <= nuclei.chars.len())]
+#[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn stress_tail_reaches_boundary_uncached(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     index: usize,
     context_end: usize,
 ) -> bool {
-    let chars = nuclei.chars;
+    let chars = cache.chars();
     let mut after_h = vec![index];
     if index < context_end && chars.get(index) == Some(&'\'') {
         after_h.push(index + 1);
@@ -5169,25 +5021,29 @@ fn stress_tail_reaches_boundary_uncached(
             after_y.push(cursor + 1);
         }
         after_y.into_iter().any(|syllable_start| {
-            syllable_ends(nuclei, syllable_start, context_end, context_end)
-                .into_iter()
-                .any(|syllable_end| syllable_end == context_end)
+            syllables::ends(
+                cache,
+                syllable_start,
+                context_end,
+                context_end,
+                syllables::SyllableKind::Vowel,
+            )
+            .iter()
+            .any(|syllable_end| syllable_end == context_end)
         })
     })
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn initial_pair_y_ending_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let chars = cache.chars();
+    let nuclei = cache.nuclei();
     // rafsi_string end: stressed_y_less_rafsi? initial_pair y
     // The pair is the two consonants immediately before `y`.
     // A stressed CCV rafsi ends in a vowel, so it cannot eat that pair.
@@ -5203,172 +5059,153 @@ fn initial_pair_y_ending_with_cache(
     }
     y_less_rafsi_ends(nuclei, start).into_iter().any(|mid| {
         mid == pair_start
-            && !y_less_rafsi_is_unstressed_in_context(chars, start, mid, lookahead_end, cache)
+            && !y_less_rafsi_is_unstressed_in_context(start, mid, lookahead_end, cache)
     })
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn rafsi_string_ending_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     lookahead_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(result) = cache.rafsi_string_ending(start, end, lookahead_end) {
         return result;
     }
-    let result = (is_gismu_slice_for_rafsi_string(nuclei, start, end, lookahead_end)
-        && post_word_slice_with_cache(chars, end, lookahead_end, cache))
-        || (is_cvv_final_rafsi_slice_for_rafsi_string(nuclei, start, end, lookahead_end)
-            && post_word_slice_with_cache(chars, end, lookahead_end, cache))
+    let result = (is_gismu_slice_for_rafsi_string(cache, start, end, lookahead_end)
+        && post_word_slice_with_cache(end, lookahead_end, cache))
+        || (is_cvv_final_rafsi_slice_for_rafsi_string(cache, start, end, lookahead_end)
+            && post_word_slice_with_cache(end, lookahead_end, cache))
         || y_less_rafsi_ends(nuclei, start).into_iter().any(|mid| {
             mid > start
                 && mid < end
-                && is_short_final_rafsi_slice_for_rafsi_string(nuclei, mid, end, lookahead_end)
-                && post_word_slice_with_cache(chars, end, lookahead_end, cache)
+                && is_short_final_rafsi_slice_for_rafsi_string(cache, mid, end, lookahead_end)
+                && post_word_slice_with_cache(end, lookahead_end, cache)
         })
         || y_rafsi_slice(nuclei, start, end)
         || hy_rafsi_slice(nuclei, start, end)
-        || initial_pair_y_ending_with_cache(chars, start, end, lookahead_end, cache);
+        || initial_pair_y_ending_with_cache(start, end, lookahead_end, cache);
     cache.record_rafsi_string_ending(start, end, lookahead_end, result);
     result
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn is_gismu_slice_for_rafsi_string(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     end: usize,
     lookahead_end: usize,
 ) -> bool {
+    let nuclei = cache.nuclei();
     let chars = nuclei.chars;
     // `is_gismu_slice` owns the two gismu shapes. The final syllable starts at start + 3.
     if !is_gismu_slice(chars, start, end) {
         return false;
     }
     let final_start = start + 3;
-    syllable_is_stressed_in_context(nuclei, start, final_start, lookahead_end)
-        && final_syllable_slice_in_context(nuclei, final_start, end, lookahead_end)
+    syllable_is_stressed_in_context(cache, start, final_start, lookahead_end)
+        && final_syllable_slice_in_context(cache, final_start, end, lookahead_end)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn is_cvv_final_rafsi_slice_for_rafsi_string(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     end: usize,
     lookahead_end: usize,
 ) -> bool {
+    let nuclei = cache.nuclei();
     let chars = nuclei.chars;
     end == start + 4
         && is_consonant(chars[start])
         && vowel_production_end(nuclei, start + 1, lookahead_end) == Some(start + 2)
         && chars[start + 2] == '\''
         && vowel_production_end(nuclei, start + 3, lookahead_end) == Some(start + 4)
-        && syllable_is_stressed_in_context(nuclei, start, start + 2, lookahead_end)
-        && final_syllable_slice_in_context(nuclei, start + 3, end, lookahead_end)
+        && syllable_is_stressed_in_context(cache, start, start + 2, lookahead_end)
+        && final_syllable_slice_in_context(cache, start + 3, end, lookahead_end)
 }
 
-#[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
+#[requires(start <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
 fn is_short_final_rafsi_slice_for_rafsi_string(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     end: usize,
     lookahead_end: usize,
 ) -> bool {
+    let nuclei = cache.nuclei();
     is_short_final_rafsi_slice(nuclei, start, end)
-        && final_syllable_slice_in_context(nuclei, start, end, lookahead_end)
+        && final_syllable_slice_in_context(cache, start, end, lookahead_end)
 }
 
-#[requires(start <= syllable_end && syllable_end <= context_end && context_end <= nuclei.chars.len())]
+#[requires(start <= syllable_end && syllable_end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn syllable_is_stressed_in_context(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     syllable_end: usize,
     context_end: usize,
 ) -> bool {
-    let chars = nuclei.chars;
-    syllable_has_explicit_stress(chars, start, syllable_end)
-        || stressed_syllable_has_implicit_stress(nuclei, syllable_end, context_end)
+    cache.ranges().has_stress(start, syllable_end)
+        || syllables::implicit_stress(cache, syllable_end, context_end)
 }
 
-#[requires(start <= end && end <= context_end && context_end <= nuclei.chars.len())]
+#[requires(start <= end && end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn final_syllable_slice_in_context(
-    nuclei: NucleusLookahead<'_>,
+    cache: &MorphologyRecognitionCache,
     start: usize,
     end: usize,
     context_end: usize,
 ) -> bool {
-    final_syllable_slice(nuclei, start, end)
-        && !stressed_syllable_has_implicit_stress(nuclei, end, context_end)
+    syllables::final_syllable(cache, start, end)
+        && !syllables::implicit_stress(cache, end, context_end)
 }
 
 #[cfg(test)]
 #[requires(index <= end && end <= chars.len())]
 #[ensures(true)]
 fn post_word_slice(chars: &[char], index: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    post_word_slice_with_cache(chars, index, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    post_word_slice_with_cache(index, end, &cache)
 }
 
-#[requires(index <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn post_word_slice_with_cache(
-    chars: &[char],
     index: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    if let Some(result) = cache.post_word(index, end) {
-        return result;
-    }
-    let result = match next_non_comma_index(chars, index) {
-        None => true,
-        Some(next) => {
-            next >= end
-                || (!cache.indexed_nuclei(chars).read(chars).starts(next)
-                    && lojban_word_slice_with_cache(chars, next, end, cache))
-        }
-    };
-    cache.record_post_word(index, end, result);
-    result
+    word_continuations::recognize(
+        cache,
+        word_continuations::Query::post_word(index, end, word_continuations::WordMode::Whole),
+    )
 }
 
-#[requires(index <= rafsi_end && rafsi_end <= context_end && context_end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(index <= rafsi_end && rafsi_end <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 fn y_rafsi_vowel_is_unstressed_in_context(
-    chars: &[char],
     index: usize,
     rafsi_end: usize,
     context_end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
     let Some((vowel_start, vowel_end)) = y_rafsi_vowel_span(nuclei, index, rafsi_end, context_end)
     else {
         return false;
     };
-    !nucleus_is_stressed_in_context(chars, vowel_start, vowel_end, context_end, cache)
+    !nucleus_is_stressed_in_context(vowel_start, vowel_end, context_end, cache)
 }
 
 #[requires(index <= rafsi_end && rafsi_end <= context_end && context_end <= nuclei.chars.len())]
@@ -5759,66 +5596,53 @@ fn is_cvv_final_rafsi_slice(nuclei: NucleusLookahead<'_>, start: usize, end: usi
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn is_fuhivla_shape_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    is_fuhivla_shape_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    is_fuhivla_shape_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn is_fuhivla_shape_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
 
-    is_fuhivla_shape_slice_with_y_policy_with_cache(chars, start, end, false, cache)
+    is_fuhivla_shape_slice_with_y_policy_with_cache(start, end, false, cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[ensures(true)]
-fn fuhivla_shape_slice_rejected_by_y(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    fuhivla_shape_slice_rejected_by_y_with_cache(chars, start, end, &mut cache)
-}
-
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn fuhivla_shape_slice_rejected_by_y_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
 
     start < end
-        && chars[start..end].iter().any(|value| is_y(*value))
-        && is_fuhivla_shape_slice_with_y_policy_with_cache(chars, start, end, true, cache)
+        && cache.ranges().y_count(start, end) > 0
+        && is_fuhivla_shape_slice_with_y_policy_with_cache(start, end, true, cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn is_fuhivla_shape_slice_with_y_policy_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     allows_y: bool,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
+    let nuclei = cache.nuclei();
 
     if let Some(result) = cache.fuhivla_shape_y(start, end, allows_y) {
         return result;
@@ -5828,36 +5652,34 @@ fn is_fuhivla_shape_slice_with_y_policy_with_cache(
     let result = if end <= start
         || end - start < 4
         || !ends_with_vocalic_nucleus(chars, start, end)
-        || !has_two_vocalic_nuclei(nuclei, start, end)
-        || (!allows_y && chars[start..end].iter().any(|value| is_y(*value)))
-        || vowel_hiatus_range(nuclei.slice(start, end)).is_some()
-        || !parse_fuhivla_shape_with_cache(chars, start, end, cache)
-        || rafsi_string_slice_for_lookahead_with_cache(chars, start, end, end, cache)
-        || slinkuhi_slice_with_cache(chars, start, end, cache)
-        || has_blocking_cmavo_prefix_slice_with_cache(chars, start, end, cache)
+        || !cache.has_two_vocalic_nuclei(start, end)
+        || (!allows_y && cache.ranges().y_count(start, end) > 0)
+        || word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::VowelHiatus)
+            .is_some()
+        || !parse_fuhivla_shape_with_cache(start, end, cache)
+        || rafsi_string_slice_for_lookahead_with_cache(start, end, end, cache)
+        || slinkuhi_slice_with_cache(start, end, cache)
+        || has_blocking_cmavo_prefix_slice_with_cache(start, end, cache)
         || invalid_initial_rafsi_continuation(nuclei, start, end)
-        || invalid_vowel_initial_fuhivla_shape_with_cache(chars, start, end, cache)
+        || invalid_vowel_initial_fuhivla_shape_with_cache(start, end, cache)
         || !starts_with_valid_word_onset(chars, start)
     {
         false
     } else {
-        let slice = &chars[start..end];
-        slice.iter().any(|value| is_consonant(*value))
-            && has_consonant_cluster(slice)
-            && !is_indexed_cmavo_form_span(nuclei, start, end, end)
+        cache.ranges().has_consonant(start, end)
+            && cache.ranges().has_consonant_pair(start, end)
+            && !cmavo_tail::form(cache, start, end, end).is_some()
     };
     cache.record_fuhivla_shape_y(start, end, allows_y, result);
     result
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn has_blocking_cmavo_prefix_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -5866,176 +5688,68 @@ fn has_blocking_cmavo_prefix_slice_with_cache(
     if start >= end {
         return false;
     }
-    cmavo_word_slice_with_cache(chars, start, end, cache)
-}
-
-#[requires(prefix_start <= prefix_end && prefix_end <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(true)]
-fn cmavo_post_word_slice_with_cache(
-    chars: &[char],
-    prefix_start: usize,
-    prefix_end: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    // `mut` is used on wasm32, where the closure is called in place. Native
-    // code moves the closure into `stacker::maybe_grow`.
-    #[allow(unused_mut)]
-    let mut recognize = || {
-        if let Some(result) = cache.cmavo_post_word(prefix_start, prefix_end, end) {
-            return result;
-        }
-        let result = match next_non_comma_index(chars, prefix_end) {
-            None => true,
-            Some(index) if index >= end => true,
-            Some(index) if cache.indexed_nuclei(chars).read(chars).starts(index) => false,
-            Some(index) => lojban_word_slice_with_cache(chars, index, end, cache),
-        };
-        cache.record_cmavo_post_word(prefix_start, prefix_end, end, result);
-        result
-    };
-    // The post-word check calls `lojban_word` on the next word and stays on
-    // the stack until that word returns. Grow the native stack when less than
-    // 64 KiB remains. wasm32 has no auxiliary stack, so the call stays on the
-    // host stack.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        return stacker::maybe_grow(64 * 1024, 1024 * 1024, recognize);
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        recognize()
-    }
+    cmavo_word_slice_with_cache(start, end, cache)
 }
 
 #[cfg(test)]
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn lojban_word_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    lojban_word_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    lojban_word_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[cfg(test)]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn lojban_word_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    // `mut` is used on wasm32, where the closure is called in place. Native
-    // code moves the closure into `stacker::maybe_grow`.
-    #[allow(unused_mut)]
-    let mut recognize = || {
-        if let Some(result) = cache.lojban_word(start, end) {
-            return result;
-        }
-        let result = start < end
-            && (is_cmevla_slice(cache.indexed_nuclei(chars).read(chars).slice(start, end))
-                || cmavo_word_slice_with_cache(chars, start, end, cache)
-                || brivla_word_slice_with_cache(chars, start, end, cache));
-        cache.record_lojban_word(start, end, result);
-        result
-    };
-    // Classifying one word calls back into `cmavo_word` for the same span and
-    // for each later word. Grow the native stack when less than 64 KiB remains.
-    // wasm32 has no auxiliary stack, so the call stays on the host stack.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        return stacker::maybe_grow(64 * 1024, 1024 * 1024, recognize);
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        recognize()
-    }
+    word_continuations::recognize(
+        cache,
+        word_continuations::Query::word(start, end, word_continuations::WordMode::Whole),
+    )
 }
 
 #[cfg(test)]
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn cmavo_word_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    cmavo_word_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    cmavo_word_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn cmavo_word_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
-    if cache.is_cancelled() {
-        return false;
-    }
-
-    // `mut` is used on wasm32, where the closure is called in place. Native
-    // code moves the closure into `stacker::maybe_grow`.
-    #[allow(unused_mut)]
-    let mut recognize = || {
-        if let Some(result) = cache.cmavo_word(start, end) {
-            return result;
-        }
-        let nucleus_index = cache.indexed_nuclei(chars);
-        let nuclei = nucleus_index.read(chars);
-        let result = if start >= end
-            || is_cmevla_slice(nuclei.slice(start, end))
-            || starts_with_cvcy_lujvo_chars_with_cache(chars, start, end, cache)
-        {
-            false
-        } else {
-            ((start + 1)..=end).any(|word_end| {
-                is_indexed_cmavo_form_span(nuclei, start, word_end, end)
-                    && cmavo_post_word_slice_with_cache(chars, start, word_end, end, cache)
-            })
-        };
-        cache.record_cmavo_word(start, end, result);
-        result
-    };
-    // Each accepted cmavo calls `cmavo_post_word`, which recognizes the next
-    // word before this call returns. Grow the native stack when less than 64
-    // KiB remains. wasm32 has no auxiliary stack, so the call stays on the
-    // host stack.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        return stacker::maybe_grow(64 * 1024, 1024 * 1024, recognize);
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        recognize()
-    }
+    word_continuations::recognize(
+        cache,
+        word_continuations::Query::cmavo(start, end, word_continuations::WordMode::Whole),
+    )
 }
 
 #[cfg(test)]
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn brivla_word_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    brivla_word_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    brivla_word_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn brivla_word_slice_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
@@ -6043,10 +5757,10 @@ fn brivla_word_slice_with_cache(
     if let Some(result) = cache.brivla_word(start, end) {
         return result;
     }
-    let result = !cmavo_word_slice_with_cache(chars, start, end, cache)
+    let result = !cmavo_word_slice_with_cache(start, end, cache)
         && (is_gismu_slice(chars, start, end)
-            || is_lujvo_slice_with_cache(chars, start, end, cache)
-            || is_fuhivla_shape_slice_with_cache(chars, start, end, cache));
+            || is_lujvo_slice_with_cache(start, end, cache)
+            || is_fuhivla_shape_slice_with_cache(start, end, cache));
     cache.record_brivla_word(start, end, result);
     result
 }
@@ -6055,19 +5769,13 @@ fn brivla_word_slice_with_cache(
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 fn is_lujvo_slice(chars: &[char], start: usize, end: usize) -> bool {
-    let mut cache = MorphologyRecognitionCache::new(chars.len());
-    is_lujvo_slice_with_cache(chars, start, end, &mut cache)
+    let cache = MorphologyRecognitionCache::new(chars);
+    is_lujvo_slice_with_cache(start, end, &cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-fn is_lujvo_slice_with_cache(
-    chars: &[char],
-    start: usize,
-    end: usize,
-    cache: &mut MorphologyRecognitionCache,
-) -> bool {
+fn is_lujvo_slice_with_cache(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
     if cache.is_cancelled() {
         return false;
     }
@@ -6075,18 +5783,36 @@ fn is_lujvo_slice_with_cache(
     if let Some(result) = cache.lujvo_slice(start, end) {
         return result;
     }
-    let result = chars[start..end].iter().all(|value| is_lujvo_char(*value))
-        && !cmavo_word_slice_with_cache(chars, start, end, cache)
-        && !is_fuhivla_shape_slice_with_cache(chars, start, end, cache)
-        && lujvo_from_until_with_cache(chars, start, end, false, cache);
+    let result = cache.ranges().allows_lujvo(start, end)
+        && !cmavo_word_slice_with_cache(start, end, cache)
+        && !is_fuhivla_shape_slice_with_cache(start, end, cache)
+        && lujvo_from_until_with_cache(start, end, false, cache);
     cache.record_lujvo_slice(start, end, result);
     result
 }
 
-#[requires(true)]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-fn is_cmevla_slice(nuclei: NucleusLookahead<'_>) -> bool {
-    nuclei.chars.last().is_some_and(|&last| is_consonant(last)) && !blocks_word_shape(nuclei)
+fn is_cmevla_slice(start: usize, end: usize, cache: &MorphologyRecognitionCache) -> bool {
+    cache.chars()[start..end]
+        .last()
+        .is_some_and(|&last| is_consonant(last))
+        && !word_shape::blocks(cache, start, end)
+}
+
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+pub(crate) fn is_normalized_cmevla_view(
+    raw: &[char],
+    start: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    // The converter admits only normalized word letters. Keep the raw end
+    // check because a trailing comma is not a consonant.
+    raw.last().is_some_and(|&last| is_consonant(last))
+        && raw.first().is_some_and(|&first| first != '\'')
+        && !word_shape::blocks(cache, start, end)
 }
 
 /// Test the last letter of a span without commas.
@@ -6104,7 +5830,7 @@ pub(crate) fn ends_with_vocalic_nucleus(chars: &[char], start: usize, end: usize
 
 #[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
-fn has_two_vocalic_nuclei(nuclei: NucleusLookahead<'_>, start: usize, end: usize) -> bool {
+fn fresh_has_two_vocalic_nuclei(nuclei: NucleusLookahead<'_>, start: usize, end: usize) -> bool {
     let mut found_one = false;
     let mut index = start;
     while index < end {
@@ -6169,15 +5895,14 @@ fn starts_cgv_sequence(nuclei: NucleusLookahead<'_>, index: usize, end: usize) -
     index < end && is_consonant(nuclei.chars[index]) && nuclei.glide(index + 1)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn invalid_vowel_initial_fuhivla_shape_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
+    let chars = cache.chars();
     if cache.is_cancelled() {
         return false;
     }
@@ -6185,17 +5910,15 @@ fn invalid_vowel_initial_fuhivla_shape_with_cache(
     chars
         .get(start)
         .is_some_and(|value| is_vowel(*value) || matches!(value, 'ĭ' | 'ŭ'))
-        && !parse_fuhivla_shape_with_cache(chars, start, end, cache)
+        && !parse_fuhivla_shape_with_cache(start, end, cache)
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn parse_fuhivla_shape_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -6205,24 +5928,21 @@ fn parse_fuhivla_shape_with_cache(
         return result;
     }
     let result = parse_fuhivla_shape_with_head_policy_with_cache(
-        chars,
         start,
         end,
         FuhivlaHeadPolicy::Standard,
         cache,
-    ) || parse_experimental_cgv_fuhivla_shape_with_cache(chars, start, end, cache);
+    ) || parse_experimental_cgv_fuhivla_shape_with_cache(start, end, cache);
     cache.record_fuhivla_shape(start, end, result);
     result
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn parse_experimental_cgv_fuhivla_shape_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
@@ -6231,10 +5951,8 @@ fn parse_experimental_cgv_fuhivla_shape_with_cache(
     if let Some(result) = cache.experimental_cgv(start, end) {
         return result;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let result = cgv_range(nucleus_index.read(chars).slice(start, end)).is_some()
+    let result = cgv_range(cache.nuclei().slice(start, end)).is_some()
         && parse_fuhivla_shape_with_head_policy_with_cache(
-            chars,
             start,
             end,
             FuhivlaHeadPolicy::ExperimentalCgv,
@@ -6244,33 +5962,33 @@ fn parse_experimental_cgv_fuhivla_shape_with_cache(
     result
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
+#[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn parse_fuhivla_shape_with_head_policy_with_cache(
-    chars: &[char],
     start: usize,
     end: usize,
     head_policy: FuhivlaHeadPolicy,
-    cache: &mut MorphologyRecognitionCache,
+    cache: &MorphologyRecognitionCache,
 ) -> bool {
     if cache.is_cancelled() {
         return false;
     }
-    let nucleus_index = cache.indexed_nuclei(chars);
-    let nuclei = nucleus_index.read(chars);
 
     if let Some(result) = cache.fuhivla_head_policy(start, end, head_policy) {
         return result;
     }
-    let result = fuhivla_head_ends_for_fuhivla_with_cache(chars, start, end, head_policy, cache)
-        .iter()
-        .copied()
-        .any(|head_end| {
-            stressed_syllable_ends_for_fuhivla(nuclei, head_end, end, end)
-                .into_iter()
-                .any(|stressed_end| consonantal_chain_then_final(nuclei, stressed_end, end))
-        });
+    let head = match head_policy {
+        FuhivlaHeadPolicy::Standard => heads::HeadKind::Fuhivla,
+        FuhivlaHeadPolicy::ExperimentalCgv => heads::HeadKind::Brivla,
+    };
+    let result = heads::accepts(
+        cache,
+        start,
+        end,
+        end,
+        head,
+        heads::HeadTailKind::FuhivlaCore,
+    );
     cache.record_fuhivla_head_policy(start, end, head_policy, result);
     result
 }
@@ -6282,28 +6000,29 @@ pub(crate) enum FuhivlaHeadPolicy {
     ExperimentalCgv,
 }
 
-#[requires(start <= end && end <= chars.len())]
-#[requires(cache.char_count == chars.len())]
-#[ensures(ret.iter().all(|head_end| *head_end >= start && *head_end <= end))]
-fn fuhivla_head_ends_for_fuhivla_with_cache(
-    chars: &[char],
-    start: usize,
-    end: usize,
-    head_policy: FuhivlaHeadPolicy,
-    cache: &mut MorphologyRecognitionCache,
-) -> Rc<[usize]> {
-    if cache.is_cancelled() {
-        return Rc::from([]);
+#[requires(index <= context_end && context_end <= nuclei.chars.len())]
+#[ensures(true)]
+fn fresh_stress_tail_reaches_boundary(
+    nuclei: NucleusLookahead<'_>,
+    index: usize,
+    context_end: usize,
+) -> bool {
+    let chars = nuclei.chars;
+    let mut after_h = vec![index];
+    if index < context_end && chars.get(index) == Some(&'\'') {
+        after_h.push(index + 1);
     }
-
-    match head_policy {
-        FuhivlaHeadPolicy::Standard => {
-            fuhivla_head_ends_until_with_cache(chars, start, end, end, cache)
+    after_h.into_iter().any(|cursor| {
+        let mut after_y = vec![cursor];
+        if cursor < context_end && chars.get(cursor).is_some_and(|value| is_y(*value)) {
+            after_y.push(cursor + 1);
         }
-        FuhivlaHeadPolicy::ExperimentalCgv => {
-            brivla_head_ends_until_with_cache(chars, start, end, end, cache)
-        }
-    }
+        after_y.into_iter().any(|syllable_start| {
+            syllable_ends(nuclei, syllable_start, context_end, context_end)
+                .into_iter()
+                .any(|syllable_end| syllable_end == context_end)
+        })
+    })
 }
 
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
@@ -6358,6 +6077,7 @@ fn stressed_syllable_has_implicit_stress(
     syllable_end: usize,
     lookahead_end: usize,
 ) -> bool {
+    count_recognition_work!(ImplicitStress, Evaluate);
     // Camxes: stressed_syllable <- &stressed syllable / syllable &stress.
     // stress <- (consonant / glide)* h? y? syllable pause.
     // `lookahead_end` is that pause. The coda stays in this syllable.
@@ -6390,6 +6110,7 @@ fn stress_tail_through_hyphen(
     let mut seen = vec![syllable_end];
     let mut read = 0;
     while read < cursors.len() {
+        count_recognition_work!(HyphenStressTail, Evaluate);
         let cursor = cursors[read];
         read += 1;
         if cursor < lookahead_end && is_consonant(chars[cursor]) {
@@ -6443,6 +6164,7 @@ fn hyphen_then_final_syllable(
 #[requires(index <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn consonantal_chain_then_final(nuclei: NucleusLookahead<'_>, index: usize, end: usize) -> bool {
+    count_recognition_work!(ConsonantalChain, Evaluate);
     if final_syllable_slice(nuclei, index, end) {
         return true;
     }
@@ -6467,6 +6189,7 @@ fn syllable_ends(
     span_end: usize,
     lookahead_end: usize,
 ) -> Vec<usize> {
+    count_recognition_work!(SyllableEnds, Evaluate);
     let chars = nuclei.chars;
     let mut ends = Vec::new();
     let mut onset_ends = Vec::with_capacity(6);
@@ -6494,12 +6217,12 @@ fn syllable_ends(
 
 /// Syllable and coda flags at one index.
 ///
-/// The sentinel at `end` is `(false, false)`. A consonant whose next character
+/// All flags are false at `end`. A consonant whose next character
 /// is inside the span and whose onset check fails depends on the next index.
 /// Every other index is closed: the onset check is bounded, and the flags do
 /// not read further. The walk therefore stops at the end of that run.
 #[invariant(true)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SyllableFlags {
     starts_any: bool,
     coda_before_syllable: bool,
@@ -6533,6 +6256,7 @@ fn syllable_flags_at(
             };
         }
         recognition_cache::note_syllable_step();
+        count_recognition_work!(SyllableFlags, Evaluate);
         let onset = brivla_onset_has_nucleus_end_at_or_before(nuclei, cursor, end);
         let consonant = is_consonant(chars[cursor]);
         let next_inside = cursor + 1 < end;
@@ -6548,6 +6272,7 @@ fn syllable_flags_at(
     };
     let mut next_flags = terminal;
     for source in pending.into_iter().rev() {
+        count_recognition_work!(SyllableFlags, Follow);
         let next_is_syllabic = is_syllabic(chars[source + 1]);
         let consonantal = next_is_syllabic && next_flags.has_nonempty_coda;
         let starts_any = consonantal;
@@ -6737,12 +6462,19 @@ fn experimental_cgv_brivla_onset_end(nuclei: NucleusLookahead<'_>, index: usize)
 #[requires(start <= end && end <= chars.len())]
 #[ensures(true)]
 pub(crate) fn syllable_has_explicit_stress(chars: &[char], start: usize, end: usize) -> bool {
-    chars[start..end].iter().any(|value| {
-        matches!(
-            value,
-            'á' | 'é' | 'í' | 'ó' | 'ú' | 'Á' | 'É' | 'Í' | 'Ó' | 'Ú'
-        )
-    })
+    chars[start..end]
+        .iter()
+        .copied()
+        .any(is_explicit_stress_mark)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_explicit_stress_mark(value: char) -> bool {
+    matches!(
+        value,
+        'á' | 'é' | 'í' | 'ó' | 'ú' | 'Á' | 'É' | 'Í' | 'Ó' | 'Ú'
+    )
 }
 
 #[requires(true)]
@@ -6751,6 +6483,7 @@ fn is_syllabic(value: char) -> bool {
     matches!(value, 'l' | 'm' | 'n' | 'r')
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 fn has_consonant_cluster(chars: &[char]) -> bool {
@@ -6792,7 +6525,6 @@ fn vowel_hiatus_range(nuclei: NucleusLookahead<'_>) -> Option<Range<usize>> {
     None
 }
 
-#[cfg(test)]
 #[requires(start <= chars.len())]
 #[ensures(ret.is_none_or(|(_, end)| end > start && end <= chars.len()))]
 fn raw_diphthong_end(chars: &[char], start: usize) -> Option<(char, usize)> {
@@ -6866,18 +6598,21 @@ pub(crate) fn next_non_comma_index(chars: &[char], mut index: usize) -> Option<u
 #[ensures(true)]
 fn is_cmavo_form_span(chars: &[char], start: usize, end: usize, lookahead_end: usize) -> bool {
     let index = NucleusIndex::new(chars);
-    is_indexed_cmavo_form_span(index.read(chars), start, end, lookahead_end)
+    parse_cmavo_form_span_into(index.read(), start, end, lookahead_end, &mut None).is_some()
 }
 
 #[requires(start <= end && end <= lookahead_end && lookahead_end <= nuclei.chars.len())]
-#[ensures(true)]
-fn is_indexed_cmavo_form_span(
+#[ensures(ret.as_ref().is_none_or(|value| !value.is_empty()))]
+fn fresh_cmavo_form(
     nuclei: NucleusLookahead<'_>,
     start: usize,
     end: usize,
     lookahead_end: usize,
-) -> bool {
-    parse_cmavo_form_span_into(nuclei, start, end, lookahead_end, &mut None).is_some()
+) -> Option<String> {
+    let mut normalized = String::new();
+    let mut output = Some(&mut normalized);
+    parse_cmavo_form_span_into(nuclei, start, end, lookahead_end, &mut output)?;
+    Some(normalized)
 }
 
 #[requires(index <= nuclei.chars.len())]
@@ -7007,7 +6742,7 @@ mod tests {
             assert_eq!(letter.is_ok(), inserted);
             assert_eq!(normalized.is_ok(), inserted);
             if let Ok(normalized) = normalized {
-                let violation = first_morphology_violation(&[normalized]).unwrap();
+                let violation = first_morphology_violation(&[normalized], || false).unwrap();
                 assert_eq!(violation.kind, MorphologyErrorKind::InvalidApostrophe);
                 assert_eq!(violation.source, Err(SourceInsertion { position: 1 }));
             }
@@ -9027,15 +8762,34 @@ mod tests {
     #[ensures(true)]
     fn morphology_recognition_cache_starts_with_no_slots() {
         for char_count in [0, 1, 5, 32, 4_000] {
-            let cache = MorphologyRecognitionCache::new(char_count);
+            let cache = MorphologyRecognitionCache::new(&vec!['a'; char_count]);
 
-            assert_eq!(cache.char_count, char_count);
+            assert_eq!(cache.char_count(), char_count);
             assert_eq!(
                 cache.allocated_slots(),
                 0,
                 "char_count={char_count} allocated a table before any key was stored"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recognition_cache_owns_its_text_and_nucleus_answers() {
+        let mut chars = ['m', 'i'];
+        let cmavo = MorphologyRecognitionCache::new(&chars);
+        assert!(cmavo.nuclei().starts(1));
+        assert!(cmavo_word_slice_with_cache(0, 2, &cmavo));
+
+        chars = ['b', 't'];
+        let consonants = MorphologyRecognitionCache::new(&chars);
+        assert!(!consonants.nuclei().starts(1));
+        assert!(!cmavo_word_slice_with_cache(0, 2, &consonants));
+
+        assert_eq!(cmavo.chars(), &['m', 'i']);
+        assert!(cmavo.nuclei().starts(1));
+        assert!(cmavo_word_slice_with_cache(0, 2, &cmavo));
     }
 
     #[test]
@@ -9057,8 +8811,8 @@ mod tests {
         for source in cases {
             let chars = text_chars(source);
             let expected = analyze_lujvo_part_ranges_chars(&chars);
-            let mut cache = MorphologyRecognitionCache::new(chars.len());
-            let actual = analyze_lujvo_part_ranges_chars_with_cache(&chars, &mut cache);
+            let cache = MorphologyRecognitionCache::new(&chars);
+            let actual = analyze_lujvo_part_ranges_chars_with_cache(&cache);
 
             assert_eq!(actual, expected, "{source}");
         }
@@ -9096,49 +8850,49 @@ mod tests {
         start: usize,
         end: usize,
     ) {
-        let mut cache = MorphologyRecognitionCache::new(chars.len());
+        let cache = MorphologyRecognitionCache::new(chars);
         assert_eq!(
-            cmavo_word_slice_with_cache(chars, start, end, &mut cache),
+            cmavo_word_slice_with_cache(start, end, &cache),
             cmavo_word_slice(chars, start, end),
             "{source} {start}..{end} cmavo"
         );
         assert_eq!(
-            brivla_word_slice_with_cache(chars, start, end, &mut cache),
+            brivla_word_slice_with_cache(start, end, &cache),
             brivla_word_slice(chars, start, end),
             "{source} {start}..{end} brivla"
         );
         assert_eq!(
-            is_lujvo_slice_with_cache(chars, start, end, &mut cache),
+            is_lujvo_slice_with_cache(start, end, &cache),
             is_lujvo_slice(chars, start, end),
             "{source} {start}..{end} lujvo"
         );
         assert_eq!(
-            is_fuhivla_shape_slice_with_cache(chars, start, end, &mut cache),
+            is_fuhivla_shape_slice_with_cache(start, end, &cache),
             is_fuhivla_shape_slice(chars, start, end),
             "{source} {start}..{end} fuhivla"
         );
         assert_eq!(
-            lojban_word_slice_with_cache(chars, start, end, &mut cache),
+            lojban_word_slice_with_cache(start, end, &cache),
             lojban_word_slice(chars, start, end),
             "{source} {start}..{end} word"
         );
         assert_eq!(
-            slinkuhi_slice_with_cache(chars, start, end, &mut cache),
+            slinkuhi_slice_with_cache(start, end, &cache),
             slinkuhi_slice(chars, start, end),
             "{source} {start}..{end} slinkuhi"
         );
         assert_eq!(
-            rafsi_string_starts_slice_with_cache(chars, start, end, &mut cache),
+            rafsi_string_starts_slice_with_cache(start, end, &cache),
             rafsi_string_starts_slice(chars, start, end),
             "{source} {start}..{end} rafsi string"
         );
         assert_eq!(
-            post_word_slice_with_cache(chars, start, end, &mut cache),
+            post_word_slice_with_cache(start, end, &cache),
             post_word_slice(chars, start, end),
             "{source} {start}..{end} post-word"
         );
         assert_eq!(
-            starts_with_cvcy_lujvo_chars_with_cache(chars, start, end, &mut cache),
+            starts_with_cvcy_lujvo_chars_with_cache(start, end, &cache),
             starts_with_cvcy_lujvo_chars(&chars[..end], start),
             "{source} {start}..{end} CVC-y lujvo"
         );
@@ -9427,7 +9181,7 @@ mod tests {
             let (old_ends, old_calls, old_starts) = legacy_coda_ends(&chars, 0, chars.len());
             let start_steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             assert_eq!(
-                starts_any_syllable(NucleusIndex::new(&chars).read(&chars), 0, chars.len()),
+                starts_any_syllable(NucleusIndex::new(&chars).read(), 0, chars.len()),
                 old_starts,
                 "length {length}"
             );
@@ -9439,7 +9193,7 @@ mod tests {
             drop(start_steps);
             let steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
             let new_ends = coda_ends(
-                NucleusIndex::new(&chars).read(&chars),
+                NucleusIndex::new(&chars).read(),
                 0,
                 chars.len(),
                 chars.len(),
@@ -9464,7 +9218,7 @@ mod tests {
         let chars = vec!['l'; 64];
         let steps = super::recognition_cache::SyllableStepCount::begin(chars.len() as u64);
         let ends = coda_ends(
-            NucleusIndex::new(&chars).read(&chars),
+            NucleusIndex::new(&chars).read(),
             0,
             chars.len(),
             chars.len(),
@@ -9484,14 +9238,14 @@ mod tests {
             let chars = text.chars().collect::<Vec<_>>();
             let index = NucleusIndex::new(&chars);
             assert_eq!(
-                coda_ends(index.read(&chars), 0, chars.len(), chars.len()),
+                coda_ends(index.read(), 0, chars.len(), chars.len()),
                 expected,
                 "{text}"
             );
         }
         let chars = "rmklama".chars().collect::<Vec<_>>();
         let index = NucleusIndex::new(&chars);
-        assert!(!coda_ends(index.read(&chars), 0, 2, chars.len()).contains(&2));
+        assert!(!coda_ends(index.read(), 0, 2, chars.len()).contains(&2));
     }
 
     #[test]
@@ -9710,24 +9464,6 @@ mod tests {
             .unwrap_or_else(|_| panic!("small-stack thread panicked"))
     }
 
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn fuhivla_head_miss_shares_the_brivla_allocation() {
-        let chars = ['z'];
-        let mut cache = MorphologyRecognitionCache::new(chars.len());
-        let shared =
-            fuhivla_head_ends_until_with_cache(&chars, 0, chars.len(), chars.len(), &mut cache);
-        let brivla = cache
-            .brivla_head_ends(0, chars.len(), chars.len())
-            .unwrap_or_else(|| panic!("brivla head list is missing"));
-        let fuhivla = cache
-            .fuhivla_head_ends(0, chars.len(), chars.len())
-            .unwrap_or_else(|| panic!("fuhivla head list is missing"));
-        assert!(Rc::ptr_eq(&shared, &brivla));
-        assert!(Rc::ptr_eq(&fuhivla, &brivla));
-    }
-
     /// The pre-scan recurrence, counted at each entry to `coda_ends`.
     ///
     /// The numbers at lengths 10, 13, 16, and 19 are the ones measured on the
@@ -9759,11 +9495,7 @@ mod tests {
             if !consonantal(chars, index, end, calls).is_empty() {
                 return true;
             }
-            brivla_onset_has_nucleus_end_at_or_before(
-                NucleusIndex::new(chars).read(chars),
-                index,
-                end,
-            )
+            brivla_onset_has_nucleus_end_at_or_before(NucleusIndex::new(chars).read(), index, end)
         }
         #[requires(end <= chars.len())]
         #[ensures(true)]

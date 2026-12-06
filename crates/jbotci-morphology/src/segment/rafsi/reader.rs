@@ -45,6 +45,16 @@ pub fn brivla_rafsi_plan_from_word(
     word: &crate::Word,
     cancellation: &CancellationToken,
 ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
+    brivla_plan_from_word(word, cancellation, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn brivla_plan_from_word(
+    word: &crate::Word,
+    cancellation: &CancellationToken,
+    spelling: Option<&RafsiSpellingSession<'_>>,
+) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
     let Some(parts) = word.lujvo_parts() else {
         return Ok(None);
     };
@@ -121,7 +131,10 @@ pub fn brivla_rafsi_plan_from_word(
     // The word parser already proved these joint boundaries. Its input
     // relaxations, such as experimental mz, do not change construction rules.
     let view = plan.as_plan();
-    let session = RafsiRecognitionSession::new(view.phonemes, cancellation);
+    let session = spelling.map_or_else(
+        || RafsiRecognitionSession::new(view.phonemes, cancellation),
+        |spelling| spelling.for_plan(view.phonemes),
+    );
     for (index, piece) in plan.pieces.iter().enumerate() {
         if session
             .recognize(&view.context(index), piece.kind)?
@@ -167,10 +180,46 @@ pub(crate) fn parse_name_rafsi_plans(
 pub fn find_name_rafsi_plan<T>(
     text: &str,
     cancellation: &CancellationToken,
+    accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+) -> Result<Option<T>, crate::MorphologyError> {
+    find_name_plan(text, cancellation, None, accept)
+}
+
+impl RafsiSpellingSession<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn brivla_plan_from_word(
+        &self,
+        word: &crate::Word,
+    ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
+        brivla_plan_from_word(word, self.cancellation, Some(self))
+    }
+
+    #[requires(!text.is_empty())]
+    #[bityzba::expensive_requires(crate::canonicalize_text(text) == text)]
+    #[ensures(true)]
+    pub fn find_name_plan<T>(
+        &self,
+        text: &str,
+        accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+    ) -> Result<Option<T>, crate::MorphologyError> {
+        find_name_plan(text, self.cancellation, Some(self), accept)
+    }
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn find_name_plan<T>(
+    text: &str,
+    cancellation: &CancellationToken,
+    spelling: Option<&RafsiSpellingSession<'_>>,
     mut accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
 ) -> Result<Option<T>, crate::MorphologyError> {
     let chars = text_chars(text);
-    let session = RafsiRecognitionSession::new(&chars, cancellation);
+    let session = spelling.map_or_else(
+        || RafsiRecognitionSession::new(&chars, cancellation),
+        |spelling| spelling.for_plan(&chars),
+    );
     let mut proposals = vec![None; chars.len()];
     let mut next_y = vec![None; chars.len()];
     let mut following_y = None;
@@ -324,11 +373,13 @@ fn collect_name_plans<'a, T>(
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
-    let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
-        let nuclei = session.nucleus_index();
-        name_proposals(nuclei.read(chars), start, next_y[start])
-    }));
+    count_recognition_work!(NameDecomposition, Evaluate);
+    let at_start = Rc::clone(
+        proposals[start]
+            .get_or_insert_with(|| name_proposals(session.nuclei(), start, next_y[start])),
+    );
     for proposal in &*at_start {
+        count_recognition_work!(NameDecomposition, VisitCandidate);
         #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
@@ -351,6 +402,7 @@ fn collect_name_plans<'a, T>(
                 hyphen_end: previous.hyphen_end,
                 usage: RafsiUse::NameNonFinal
             });
+            count_recognition_work!(NameDecomposition, Bond);
             let decision = session.join_rafsi_in_context(
                 &left,
                 previous.kind,
@@ -372,6 +424,7 @@ fn collect_name_plans<'a, T>(
         let next = proposal.hyphen_end;
         pieces.push(proposal.clone());
         let result = if final_piece {
+            count_recognition_work!(NameDecomposition, Emit, pieces.len() as u64);
             let plan = new!(RafsiPlan {
                 phonemes: chars,
                 pieces: pieces.as_slice(),
@@ -379,6 +432,7 @@ fn collect_name_plans<'a, T>(
             });
             accept(&plan, &right_evidence)
         } else {
+            count_recognition_work!(NameDecomposition, Follow);
             collect_name_plans(
                 chars,
                 next,

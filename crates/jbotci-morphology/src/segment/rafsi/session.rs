@@ -40,12 +40,65 @@ type JointKey = (
     NameJointConvention,
 );
 
-#[invariant(cache.borrow().char_count == phonemes.len())]
+/// Recognition shared by the readers and builder for one compound request.
+#[invariant(true)]
+#[derive(Debug)]
+pub struct RafsiSpellingSession<'token> {
+    pub(super) cancellation: &'token CancellationToken,
+    inputs: RefCell<HashMap<Vec<char>, MorphologyRecognitionCache>>,
+}
+
+impl<'token> RafsiSpellingSession<'token> {
+    #[requires(true)]
+    #[ensures(ret.inputs.borrow().is_empty())]
+    pub fn new(cancellation: &'token CancellationToken) -> Self {
+        Self {
+            cancellation,
+            inputs: RefCell::new(HashMap::new()),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn single_bare_word(
+        &self,
+        text: &str,
+    ) -> Result<Option<crate::Word>, crate::MorphologyError> {
+        let mut inputs = self.inputs.borrow_mut();
+        let phonemes = text_chars(text);
+        let cache = inputs
+            .entry(phonemes)
+            .or_insert_with_key(|phonemes| {
+                MorphologyRecognitionCache::with_cancellation(phonemes, self.cancellation.clone())
+            })
+            .clone();
+        drop(inputs);
+        crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.phonemes.len() == phonemes.len())]
+    pub fn for_plan<'a>(&self, phonemes: &'a [char]) -> RafsiRecognitionSession<'a, 'token> {
+        // The builder can propose many distinct spellings. Keep the owners
+        // of the supplied words and borrow them again when a plan matches.
+        let cache = self
+            .inputs
+            .borrow()
+            .get(phonemes)
+            .cloned()
+            .unwrap_or_else(|| {
+                MorphologyRecognitionCache::with_cancellation(phonemes, self.cancellation.clone())
+            });
+        RafsiRecognitionSession::with_cache(phonemes, self.cancellation, cache)
+    }
+}
+
+#[invariant(cache.char_count() == phonemes.len())]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
     phonemes: &'a [char],
     cancellation: &'token CancellationToken,
-    cache: RefCell<MorphologyRecognitionCache>,
+    cache: MorphologyRecognitionCache,
     pieces: RefCell<HashMap<PieceKey, Result<RecognizedRafsi<'a>, RafsiFailure>>>,
     joints: RefCell<HashMap<JointKey, JointDecision<'a>>>,
 }
@@ -54,22 +107,37 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
     #[requires(true)]
     #[ensures(std::ptr::eq(ret.phonemes, phonemes))]
     pub fn new(phonemes: &'a [char], cancellation: &'token CancellationToken) -> Self {
+        let cache = MorphologyRecognitionCache::with_cancellation(phonemes, cancellation.clone());
+        Self::with_cache(phonemes, cancellation, cache)
+    }
+
+    #[requires(cache.char_count() == phonemes.len())]
+    #[bityzba::expensive_requires(cache.chars() == phonemes)]
+    #[ensures(std::ptr::eq(ret.phonemes, phonemes))]
+    fn with_cache(
+        phonemes: &'a [char],
+        cancellation: &'token CancellationToken,
+        cache: MorphologyRecognitionCache,
+    ) -> Self {
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,
-            cache: RefCell::new(MorphologyRecognitionCache::with_cancellation(
-                phonemes.len(),
-                cancellation.clone()
-            )),
+            cache,
             pieces: RefCell::new(HashMap::new()),
             joints: RefCell::new(HashMap::new()),
         })
     }
 
     #[requires(true)]
-    #[ensures(ret.len() == self.phonemes.len())]
-    pub(super) fn nucleus_index(&self) -> Rc<NucleusIndex> {
-        self.cache.borrow().indexed_nuclei(self.phonemes)
+    #[ensures(ret.char_count() == self.phonemes.len())]
+    pub(super) fn shared_cache(&self) -> MorphologyRecognitionCache {
+        self.cache.clone()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.chars.len() == self.phonemes.len())]
+    pub(super) fn nuclei(&self) -> NucleusLookahead<'_> {
+        self.cache.nuclei()
     }
 
     #[requires(std::ptr::eq(self.phonemes, context.phonemes))]
@@ -88,12 +156,7 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         }
         #[cfg(test)]
         RAFSI_RECOGNITION_WORK.with(|work| work.set(work.get() + 1));
-        let result = recognize_piece(
-            context,
-            kind,
-            self.cancellation,
-            &mut self.cache.borrow_mut(),
-        )?;
+        let result = recognize_piece(context, kind, self.cancellation, &self.cache)?;
         self.pieces.borrow_mut().insert(key, result.clone());
         Ok(result)
     }
