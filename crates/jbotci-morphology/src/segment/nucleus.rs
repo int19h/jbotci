@@ -3,6 +3,8 @@ use std::cell::OnceCell;
 
 use super::{accepted_diphthong_pair, is_y, single_vowel};
 
+mod reference;
+
 #[cfg(all(test, feature = "morphology_work_test_hook"))]
 thread_local! {
     pub(super) static FORWARD_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -94,12 +96,12 @@ struct NucleusTable {
     ranks: smallvec::SmallVec<[usize; 8]>,
     letters: smallvec::SmallVec<[usize; 8]>,
     anchors: smallvec::SmallVec<[usize; 16]>,
+    reference: reference::Reference,
 }
 
 impl NucleusTable {
     #[requires(true)]
     #[ensures(ret.len() == chars.len())]
-    #[bityzba::expensive_ensures(super::reference_checks::compare(|| ret.matches_reference(chars)))]
     fn new(chars: &[char]) -> Self {
         let mut ranks = smallvec::SmallVec::new();
         let mut letters = smallvec::SmallVec::new();
@@ -140,86 +142,9 @@ impl NucleusTable {
         new!(NucleusTable {
             ranks,
             letters,
-            anchors
+            anchors,
+            reference: reference::build(chars),
         })
-    }
-
-    #[requires(chars.len() == self.len())]
-    #[ensures(true)]
-    fn matches_reference(&self, chars: &[char]) -> bool {
-        let view = new!(NucleusLookahead {
-            chars,
-            index: self,
-            offset: 0
-        });
-        let end = chars.len();
-        let mut previous = None;
-        for at in 0..=end {
-            if view.previous(at) != previous {
-                return false;
-            }
-            if chars.get(at).is_some_and(|&value| value != ',') {
-                previous = Some(at);
-            }
-        }
-        if view.next(end).is_some() || view.starts(end) {
-            return false;
-        }
-        // The direct recurrence needs only the next two letter positions and
-        // their answers. It reads neither ranks nor anchors.
-        let mut next: Option<usize> = None;
-        let mut after_next: Option<usize> = None;
-        let mut next_starts = false;
-        let mut after_next_starts = false;
-        for (at, &value) in chars.iter().enumerate().rev() {
-            if value == ',' {
-                if view.next(at) != next || view.starts(at) != next_starts {
-                    return false;
-                }
-                continue;
-            }
-            let second = next.map(|next| chars[next]);
-            let third = after_next.map(|next| chars[next]);
-            let single = single_vowel(value) && !next_starts;
-            let pair = !after_next_starts && accepted_diphthong_pair(value, second, third);
-            let diphthong = if pair {
-                next.and_then(|index| {
-                    super::diphthong_semivowel(value, chars[index]).map(|glide| (glide, index + 1))
-                })
-            } else {
-                None
-            };
-            if view.next(at) != Some(at)
-                || view.starts(at) != (single || pair)
-                || view.single_end(at, end) != single.then_some(at + 1)
-                || view.diphthong_end(at, end) != diphthong
-            {
-                return false;
-            }
-            // Closing a view can change which diphthong fits at its edge.
-            // These checks span at most three letters, so each comma run is
-            // read only a constant number of times in the constructor.
-            for cap in [
-                Some(at + 1),
-                next.map(|index| index + 1),
-                after_next.map(|index| index + 1),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if view.starts_within(at, cap) != reference_starts(&chars[..cap], at)
-                    || view.single_end(at, cap) != super::parse_single_vowel_end(&chars[..cap], at)
-                    || view.diphthong_end(at, cap) != super::parse_diphthong_end(&chars[..cap], at)
-                {
-                    return false;
-                }
-            }
-            after_next = next;
-            next = Some(at);
-            after_next_starts = next_starts;
-            next_starts = single || pair;
-        }
-        true
     }
 
     #[requires(true)]
@@ -298,6 +223,7 @@ impl<Text: AsRef<[char]>> IndexedNuclei<Text> {
 
     #[requires(true)]
     #[ensures(std::ptr::eq(ret.chars, self.chars()))]
+    #[ensures(ret.offset == 0)]
     pub(crate) fn read(&self) -> NucleusLookahead<'_> {
         let chars = self.chars();
         new!(NucleusLookahead {
@@ -388,7 +314,7 @@ impl SelectedNuclei {
         &self,
         start: usize,
         end: usize,
-    ) -> impl Iterator<Item = usize> + '_ {
+    ) -> impl Iterator<Item = usize> + Clone + '_ {
         std::iter::successors(self.first[start], |nucleus| self.first[nucleus.end])
             .take_while(move |nucleus| nucleus.end < end)
             .inspect(|_| {
@@ -431,7 +357,8 @@ impl<'a> NucleusLookahead<'a> {
     }
 
     #[requires(start <= end && end <= self.chars.len())]
-    #[ensures(ret.chars.len() == end - start)]
+    #[ensures(std::ptr::eq(ret.chars, &self.chars[start..end]))]
+    #[ensures(ret.offset == self.offset + start && std::ptr::eq(ret.index, self.index))]
     pub(super) fn slice(self, start: usize, end: usize) -> Self {
         new!(NucleusLookahead {
             chars: &self.chars[start..end],
@@ -442,6 +369,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(reference::check(&self.index.reference, |reference| reference.starts(self, start, end) == ret))]
     pub(super) fn starts_within(self, start: usize, end: usize) -> bool {
         count_work!();
         let start = self.index.rank(self.offset + start);
@@ -468,6 +396,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= self.chars.len())]
     #[ensures(ret.is_none_or(|index| index >= start && index < self.chars.len()))]
+    #[bityzba::expensive_ensures(reference::check(&self.index.reference, |reference| reference.next(self, start) == ret))]
     pub(super) fn next(self, start: usize) -> Option<usize> {
         let rank = self.index.rank(self.offset + start);
         (rank < self.index.rank(self.offset + self.chars.len()))
@@ -476,6 +405,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(end <= self.chars.len())]
     #[ensures(ret.is_none_or(|index| index < end))]
+    #[bityzba::expensive_ensures(reference::check(&self.index.reference, |reference| reference.previous(self, end) == ret))]
     pub(super) fn previous(self, end: usize) -> Option<usize> {
         self.index
             .rank(self.offset + end)
@@ -495,6 +425,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.is_none_or(|(_, after)| after > start && after <= end))]
+    #[bityzba::expensive_ensures(reference::check(&self.index.reference, |reference| reference.diphthong(self, start, end) == ret))]
     pub(super) fn diphthong_end(self, start: usize, end: usize) -> Option<(char, usize)> {
         let (semivowel, after) = self.diphthong_pair(start, end)?;
         if self
@@ -510,6 +441,7 @@ impl<'a> NucleusLookahead<'a> {
 
     #[requires(start <= end && end <= self.chars.len())]
     #[ensures(ret.is_none_or(|after| after == start + 1 && after <= end))]
+    #[bityzba::expensive_ensures(reference::check(&self.index.reference, |reference| reference.single(self, start, end) == ret))]
     pub(super) fn single_end(self, start: usize, end: usize) -> Option<usize> {
         (start < end && single_vowel(self.chars[start]) && !self.starts_within(start + 1, end))
             .then_some(start + 1)
@@ -840,6 +772,48 @@ mod tests {
             return Nucleus::Single;
         }
         Nucleus::None
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bounded_nucleus_views_match_the_direct_rules() {
+        for input in ["aaaaii", "b,aaaaii", ",aa,aaii,,oa,u,"] {
+            let chars = input.chars().collect::<Vec<_>>();
+            let index = NucleusIndex::new(&chars);
+            let full = index.read();
+            for offset in 0..=chars.len() {
+                for limit in offset..=chars.len() {
+                    let view = full.slice(offset, limit);
+                    let text = &chars[offset..limit];
+                    for position in 0..=text.len() {
+                        assert_eq!(
+                            view.next(position),
+                            super::super::next_non_comma_index(text, position)
+                        );
+                        assert_eq!(
+                            view.previous(position),
+                            text[..position].iter().rposition(|&letter| letter != ',')
+                        );
+                        for end in position..=text.len() {
+                            let bounded = &text[..end];
+                            assert_eq!(
+                                view.starts_within(position, end),
+                                reference_starts(bounded, position)
+                            );
+                            assert_eq!(
+                                view.single_end(position, end),
+                                super::super::parse_single_vowel_end(bounded, position)
+                            );
+                            assert_eq!(
+                                view.diphthong_end(position, end),
+                                super::super::parse_diphthong_end(bounded, position)
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

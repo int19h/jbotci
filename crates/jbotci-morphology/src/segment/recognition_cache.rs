@@ -569,14 +569,14 @@ impl MorphologyRecognitionCache {
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
     #[bityzba::expensive_ensures(super::reference_checks::once(self, &self.checked_nucleus_ends, RecognitionSpan::new(start, end), ||
-        self.selected_nuclei().stressable_ends(start, end)
+        ret.clone()
             .eq(super::fresh_cvcy_stressable_nucleus_ends(self.nuclei(), start, end))
     ))]
     pub(super) fn stressable_nucleus_ends(
         &self,
         start: usize,
         end: usize,
-    ) -> impl Iterator<Item = usize> + '_ {
+    ) -> impl Iterator<Item = usize> + Clone + '_ {
         self.selected_nuclei().stressable_ends(start, end)
     }
 

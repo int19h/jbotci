@@ -248,7 +248,8 @@ pub(super) fn consonantal_successor(
 }
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
-#[ensures(true)]
+#[ensures(ret.cap == end)]
+#[bityzba::expensive_ensures(ret.iter().eq(ret.all.iter().copied().filter(|&candidate| candidate <= end)))]
 #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_ends, SyllableQuery { point: LookaheadPoint::new(at, lookahead_end), kind }, || {
     let nuclei = cache.nuclei();
     let reference = if kind == SyllableKind::Vowel {
@@ -368,26 +369,9 @@ fn vowel_ends(cache: &MorphologyRecognitionCache, at: usize, lookahead_end: usiz
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(cache.syllables.chain.check_once(cache, bityzba::new!(ChainQuery { point: LookaheadPoint::new(at, lookahead_end), end: RecognitionPos(end), terminal }), || {
-    // This walk reads the separately checked edges and never reads the chain memo.
-    let mut cursor = at;
-    let expected = loop {
-        let accepts = match terminal {
-            ChainTerminal::FinalSyllable => final_syllable(cache, cursor, end),
-            ChainTerminal::OnsetAtEnd => cache.chars().get(cursor) != Some(&'\'')
-                && has_parse_onset_end(cache.nuclei(), cursor, end),
-            ChainTerminal::VowelSyllable => !ends(cache, cursor, end, lookahead_end, SyllableKind::Vowel).is_empty(),
-        };
-        if accepts {
-            break true;
-        }
-        let Some(next) = consonantal_successor(cache, cursor, end, lookahead_end) else {
-            break false;
-        };
-        cursor = next;
-    };
-    ret == expected
-}))]
+#[bityzba::expensive_ensures(cache.syllables.chain.check_once(cache, bityzba::new!(ChainQuery { point: LookaheadPoint::new(at, lookahead_end), end: RecognitionPos(end), terminal }), ||
+    ret == reference_chain(cache, at, end, lookahead_end, terminal)
+))]
 pub(super) fn chain(
     cache: &MorphologyRecognitionCache,
     at: usize,
@@ -440,8 +424,43 @@ pub(super) fn chain(
     value.unwrap_or(false)
 }
 
+/// Walk the separately checked edges and evaluate the terminal directly.
+#[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
+#[ensures(true)]
+fn reference_chain(
+    cache: &MorphologyRecognitionCache,
+    mut at: usize,
+    end: usize,
+    lookahead_end: usize,
+    terminal: ChainTerminal,
+) -> bool {
+    let nuclei = cache.nuclei();
+    loop {
+        let accepts = match terminal {
+            ChainTerminal::FinalSyllable => super::final_syllable_slice(nuclei, at, end),
+            ChainTerminal::OnsetAtEnd => {
+                cache.chars().get(at) != Some(&'\'') && has_parse_onset_end(nuclei, at, end)
+            }
+            ChainTerminal::VowelSyllable => {
+                ends(cache, at, end, lookahead_end, SyllableKind::Vowel)
+                    .iter()
+                    .next()
+                    .is_some()
+            }
+        };
+        if accepts {
+            return true;
+        }
+        let Some(next) = consonantal_successor(cache, at, end, lookahead_end) else {
+            return false;
+        };
+        at = next;
+    }
+}
+
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret == super::final_syllable_slice(cache.nuclei(), start, end))]
 pub(super) fn final_syllable(cache: &MorphologyRecognitionCache, start: usize, end: usize) -> bool {
     !cache.ranges().has_stress(start, end)
         && brivla_onset_has_nucleus_end(cache.nuclei(), start, end, true)
@@ -450,10 +469,8 @@ pub(super) fn final_syllable(cache: &MorphologyRecognitionCache, start: usize, e
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(true)]
 #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_implicit_stress, LookaheadPoint::new(at, limit), ||
-    ret == (final_syllable(cache, at, limit)
-        || consonantal_successor(cache, at, limit, limit)
-            .is_some_and(|next| chain(cache, next, limit, limit, ChainTerminal::FinalSyllable))
-        || stress_tail(cache, at, limit, StressTerminal::Hyphen))
+    ret == (reference_chain(cache, at, limit, limit, ChainTerminal::FinalSyllable)
+        || super::stress_tail_through_hyphen(cache.nuclei(), at, limit))
 ))]
 pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> bool {
     let key = LookaheadPoint::new(at, limit);

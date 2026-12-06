@@ -2355,7 +2355,7 @@ fn parse_cmavo_form_span_into(
     // `y+` and a single digit stay whole-span matches. The cluster rule
     // belongs to the nucleus alternative only.
     // `y+` consumes every following y. The caller already removed commas.
-    if cache.ranges().y_count(start, end) == span.len() {
+    if nuclei.reference_all_y(start, end) {
         if end < lookahead_end && is_y(chars[end]) {
             return None;
         }
@@ -4879,6 +4879,16 @@ fn fresh_rafsi_string_starts(start: usize, end: usize, cache: &MorphologyRecogni
 
 #[requires(index <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| next > index && next <= end))]
+#[bityzba::expensive_ensures({
+    let candidates = y_less_rafsi_ends(cache.nuclei(), index);
+    let fits = |next| next <= end && y_less_rafsi_is_unstressed_in_context(index, next, lookahead_end, cache);
+    if let Some(chosen) = ret {
+        candidates.contains(&chosen) && fits(chosen)
+            && candidates.into_iter().take_while(|&next| next != chosen).all(|next| !fits(next))
+    } else {
+        candidates.into_iter().all(|next| !fits(next))
+    }
+})]
 fn greedy_y_less_rafsi_end(
     index: usize,
     end: usize,
@@ -6206,13 +6216,16 @@ fn consonantal_chain_then_final(nuclei: NucleusLookahead<'_>, index: usize, end:
         .any(|next| next > index && consonantal_chain_then_final(nuclei, next, end))
 }
 
-#[cfg(test)]
 #[requires(start <= end && end <= nuclei.chars.len())]
 #[ensures(true)]
 fn final_syllable_slice(nuclei: NucleusLookahead<'_>, start: usize, end: usize) -> bool {
-    let chars = nuclei.chars;
-    !syllable_has_explicit_stress(chars, start, end)
-        && brivla_onset_has_nucleus_end(nuclei, start, end, true)
+    let mut onsets = Vec::new();
+    append_brivla_onset_ends_unsorted(nuclei, start, &mut onsets);
+    // Only inspect stress if an onset and one nucleus fill the span.
+    onsets.into_iter().any(|at| {
+        !nuclei.chars.get(at).is_some_and(|&value| is_y(value))
+            && has_parse_nucleus_end(nuclei, at, end)
+    }) && !syllable_has_explicit_stress(nuclei.chars, start, end)
 }
 
 #[requires(index <= span_end && span_end <= lookahead_end && lookahead_end <= nuclei.chars.len())]

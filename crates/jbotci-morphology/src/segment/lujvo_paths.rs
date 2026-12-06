@@ -117,7 +117,12 @@ type ParseStep = Step<LujvoQuery, ParseMemo, Continuation>;
 #[bityzba::expensive_ensures({
     let query = LujvoQuery { span: RecognitionSpan::new(start, end), initial_state: InitialRafsiState::Absent };
     let parse = &cache.lujvo_paths.parse;
-    parse.check_once(cache, query, || {
+    let before = old(*failure);
+    let expected_failure = parse.completed(query)
+        .and_then(|entry| entry.failure)
+        .filter(|candidate| before.is_none_or(|earlier| earlier.index < candidate.index))
+        .or(before);
+    (cache.is_cancelled() || *failure == expected_failure) && parse.check_once(cache, query, || {
         let mut reference_failure = None;
         let reference = super::fresh_lujvo_part_ranges(start, end, false, &mut reference_failure, cache);
         ret.as_deref() == reference.as_deref()
