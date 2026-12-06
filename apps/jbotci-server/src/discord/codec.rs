@@ -21,7 +21,6 @@ use std::fmt;
 use base64::Engine;
 #[allow(unused_imports)]
 use bityzba::{ensures, invariant, new, requires, try_new};
-use jbotci_cll::escape_discord_markdown_line;
 use sha2::{Digest, Sha256};
 
 use super::request::{
@@ -1444,5 +1443,5 @@ pub(crate) fn encode_input_block(
 #[ensures(!ret.starts_with(HEADER_PREFIX))]
 #[ensures(unescape_value_line(&ret).as_deref() == Ok(line))]
 pub(crate) fn escape_value_line(line: &str) -> String {
-    escape_discord_markdown_line(line)
+    jbotci_cll::escape_discord_markdown_line(line)
 }

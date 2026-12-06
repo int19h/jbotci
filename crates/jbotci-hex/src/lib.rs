@@ -65,7 +65,7 @@ pub fn decode_hex(input: &[u8], alphabet: HexAlphabet) -> Result<Vec<u8>, HexDec
 
 /// Decode `input` into exactly `N` bytes.
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() == N && input.len() == N * 2))]
+#[ensures(ret.is_err() || input.len() == N * 2)]
 #[expensive_ensures(ret.is_err() || match alphabet {
     HexAlphabet::Lower => input
         .iter()
@@ -82,10 +82,7 @@ pub fn decode_hex_array<const N: usize>(
         return Err(HexDecodeError::Length);
     }
     let mut bytes = [0_u8; N];
-    let decoded = decode_into(input, &mut bytes, alphabet)?;
-    if decoded.len() != N {
-        return Err(HexDecodeError::Length);
-    }
+    decode_into(input, &mut bytes, alphabet)?;
     Ok(bytes)
 }
 

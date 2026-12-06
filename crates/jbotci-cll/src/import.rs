@@ -4781,6 +4781,24 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn chapter_import_reports_unknown_roles_after_several_entities_on_one_line() {
+        let xml = "<para>&ndash;&hellip;x&ndash; <phrase role=\"unknown\">x</phrase></para>";
+        let sanitized = sanitize_xml_entities(xml);
+        let error = parse_chapter_document(xml, &sanitized, "probe.xml")
+            .expect_err("unknown role must fail the import");
+        let CllError::Parse(message) = error else {
+            panic!("expected an import error, got {error:?}");
+        };
+        let column = xml[..xml.find("<phrase").unwrap()].chars().count() as u32 + 1;
+        assert_eq!(
+            message,
+            format!("probe.xml:1:{column}: unknown role \"unknown\" on <phrase>")
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn chapter_import_reports_xml_errors_in_the_original_source() {
         let xml = "<para>é&ndash;&hellip;&InvisibleTimes; &bogus;</para>";
         let sanitized = sanitize_xml_entities(xml);

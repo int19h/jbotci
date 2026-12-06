@@ -400,7 +400,8 @@ impl TestCase {
     ::Corpus => !corpus.is_empty()
         && entry_id.as_ref().is_none_or(|id| !id.is_empty())
         && md5.as_ref().is_none_or(|md5| {
-            md5.len() == 32 && md5.chars().all(|digit| digit.is_ascii_hexdigit())
+            jbotci_hex::decode_hex_array::<16>(md5.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+                .is_ok()
         })
 )]
 #[invariant(::Adhoc => description.as_ref().is_none_or(|description| !description.is_empty()))]
@@ -977,10 +978,11 @@ impl<'de> Deserialize<'de> for TextExpectation {
             },
         };
         if let Some(sha256) = &expectation.sha256
-            && (sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            && jbotci_hex::decode_hex_array::<32>(sha256.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+                .is_err()
         {
             return Err(serde::de::Error::custom(
-                "`sha256` text expectations must be 64 hex digits",
+                "`sha256` text expectations must be 64 lowercase hex digits",
             ));
         }
         Ok(expectation)
