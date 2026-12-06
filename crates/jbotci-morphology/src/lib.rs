@@ -51,8 +51,8 @@ pub use segment::rafsi::{
     JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
     NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
     OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
-    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiStressEvidence,
-    RafsiUse, RecognizedRafsi,
+    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession,
+    RafsiStressEvidence, RafsiUse, RecognizedRafsi,
 };
 pub use segment::rafsi::{
     RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
@@ -66,6 +66,12 @@ pub mod tree;
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[doc(hidden)]
 pub use grammar::with_cmevla_boundary_budget;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[doc(hidden)]
+pub use segment::with_recognition_cache_constructions;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[doc(hidden)]
+pub use segment::{compound_boundary_allowance, with_recognition_work};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]
@@ -2978,7 +2984,18 @@ pub fn segment_words_with_modifiers_with_options_and_source_id_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
-    let attempt = grammar::segment_words_with_modifiers_attempt(input, options, source_id);
+    segment_words_attempt_with_cache(input, options, source_id, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn segment_words_attempt_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+    cache: Option<segment::MorphologyRecognitionCache>,
+) -> MorphologySegmentAttempt {
+    let attempt = grammar::segment_words_with_modifiers_attempt(input, options, source_id, cache);
     let data = attempt.into_data();
     let result = data
         .result
@@ -3525,13 +3542,7 @@ pub fn is_fuhivla_rafsi_form(part: &str) -> bool {
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
 pub(crate) fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
-    let normalized = canonicalize_text(word);
-    let shape = normalized.replace(',', "");
-    let (kind, phonemes) = segment::classify_word(&normalized)?;
-    if kind != WordKind::Lujvo {
-        return None;
-    }
-    segment::parse_lujvo_parts_with_canonical_phonemes(&shape, &phonemes).map(Vec1::into_vec)
+    segment::parse_canonical_lujvo_parts(&canonicalize_text(word)).map(Vec1::into_vec)
 }
 
 #[requires(true)]

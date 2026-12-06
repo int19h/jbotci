@@ -2,8 +2,7 @@
 
 use super::*;
 use jbotci_morphology::{
-    JointDecisionData, RafsiRecognitionSession, recognize_rafsi_plan, score_rafsi_plan,
-    select_better_candidate, visit_rafsi_realizations,
+    JointDecisionData, score_rafsi_plan, select_better_candidate, visit_rafsi_realizations,
 };
 
 #[invariant(used <= limit)]
@@ -66,6 +65,7 @@ fn find_blocked_kept_joints(
     changed: &std::collections::BTreeSet<usize>,
     cancellation: &CancellationToken,
     budget: &mut WorkBudget,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
@@ -87,7 +87,7 @@ fn find_blocked_kept_joints(
             // A source failure cannot authorize a change at any joint.
             return Ok(());
         }
-        let session = RafsiRecognitionSession::new(plan.phonemes, cancellation);
+        let session = recognition.for_plan(plan.phonemes);
         for (index, input) in inputs
             .iter()
             .enumerate()
@@ -142,6 +142,7 @@ fn evaluate_candidates(
     choices: &[Vec<LujvoBuildPart>],
     cancellation: &CancellationToken,
     budget: &mut WorkBudget,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
     let mut best = None;
     visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, _| {
@@ -150,8 +151,9 @@ fn evaluate_candidates(
             inputs.len(),
             plan.phonemes.len().saturating_add(usize::from(added_s)),
         )?;
-        let Some(recognized) =
-            recognize_rafsi_plan(plan, cancellation).map_err(|_| JvozbaError::Interrupted)?
+        let Some(recognized) = recognition
+            .recognize_plan(plan)
+            .map_err(|_| JvozbaError::Interrupted)?
         else {
             return Ok(());
         };
@@ -185,6 +187,7 @@ pub(super) fn search_with_local_switches(
     choices: &[Vec<LujvoBuildPart>],
     limits: JvozbaBuildLimits,
     cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
     let mut budget = new!(WorkBudget {
         used: 0,
@@ -201,6 +204,7 @@ pub(super) fn search_with_local_switches(
         cancellation,
         &mut budget,
         &mut std::collections::HashSet::new(),
+        recognition,
     )
 }
 
@@ -216,6 +220,7 @@ fn search_context(
     cancellation: &CancellationToken,
     budget: &mut WorkBudget,
     visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
+    recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
     // A switch replaces a kept form with a different offered form. The
     // vector therefore also determines which positions have switched.
@@ -223,9 +228,15 @@ fn search_context(
         return Ok(None);
     }
     check_spelling_limit(choices, limits)?;
-    if let Some(candidate) =
-        evaluate_candidates(mode, dictionary, inputs, choices, cancellation, budget)?
-    {
+    if let Some(candidate) = evaluate_candidates(
+        mode,
+        dictionary,
+        inputs,
+        choices,
+        cancellation,
+        budget,
+        recognition,
+    )? {
         return Ok(Some(candidate));
     }
     let blocked = find_blocked_kept_joints(
@@ -236,6 +247,7 @@ fn search_context(
         changed,
         cancellation,
         budget,
+        recognition,
     )?;
     let mut best = None;
     for evidence in blocked {
@@ -270,6 +282,7 @@ fn search_context(
                 cancellation,
                 budget,
                 visited,
+                recognition,
             )? {
                 best = Some(select_better_candidate(mode.into(), best.take(), candidate));
             }
@@ -283,6 +296,103 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "complete compound request work-count gate"]
+    #[requires(true)]
+    #[ensures(true)]
+    fn compounds_keep_quadratic_request_work() {
+        use jbotci_morphology::{with_recognition_cache_constructions, with_recognition_work};
+
+        let dictionary = jbotci_dictionary_data::english();
+        let cancellation = CancellationToken::never();
+        for (body, ending, build_mode) in [
+            ("ku'arky", "klama", JvozbaMode::Cmevla),
+            ("ku'arky", "klam", JvozbaMode::Cmevla),
+            ("bacy", "klam", JvozbaMode::Cmevla),
+            ("klamy", "klama", JvozbaMode::Lujvo),
+        ] {
+            let lead = match build_mode {
+                JvozbaMode::Cmevla => vec![JvozbaInput::Word("se".to_owned())],
+                JvozbaMode::Lujvo => Vec::new(),
+            };
+            let fixed = ending.len() + 3 * lead.len();
+            let stride = body.len();
+            let largest = (3999 - fixed) / (2 * stride);
+            let observe = |k: usize, build: bool| {
+                let supplied = format!("{}{ending}", body.repeat(k));
+                let mut inputs = lead.clone();
+                inputs.push(JvozbaInput::Word(supplied.clone()));
+                let n = supplied.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
+                let description =
+                    format!("body={body} suffix={ending} k={k} utf16={n} build={build}");
+                let (owners, work) = with_recognition_work(&description, n, body == "bacy", || {
+                    let (_, owners) = with_recognition_cache_constructions(|| {
+                        if build {
+                            let result = build_best_jvozba_detailed(
+                                build_mode,
+                                dictionary,
+                                &inputs,
+                                &cancellation,
+                            );
+                            if build_mode == JvozbaMode::Lujvo {
+                                assert_eq!(result.unwrap().word, supplied);
+                            }
+                        } else {
+                            let _ = decompose_lujvo_like(dictionary, &supplied, &cancellation);
+                        }
+                    });
+                    owners
+                });
+                let spelling = supplied.chars().collect::<Vec<_>>();
+                assert_eq!(owners.iter().filter(|owner| *owner == &spelling).count(), 1);
+                eprintln!(
+                    "{description} owners={:?}",
+                    owners.iter().map(Vec::len).collect::<Vec<_>>()
+                );
+                work
+            };
+            for build in [false, true] {
+                // Charge fixed leading words and suffixes against each new
+                // position of the repeated body.
+                let boundary = jbotci_morphology::compound_boundary_allowance(stride, fixed + 1);
+                for k in [8, 16, 32, 64, 128, largest] {
+                    let lower = observe(k, build);
+                    let upper = observe(2 * k, build);
+                    assert!(upper <= 4 * lower + boundary * (2 * k as u64 + 1));
+                }
+                if body == "ku'arky" {
+                    let _ = observe(570, build);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn rebuild_reuses_the_supplied_compound_owner() {
+        let dictionary = jbotci_dictionary_data::english();
+        let cancellation = CancellationToken::never();
+        for k in [8, 32, 128] {
+            let spelling = format!("{}klama", "klamy".repeat(k));
+            let (result, owners) = jbotci_morphology::with_recognition_cache_constructions(|| {
+                build_best_jvozba_detailed(
+                    JvozbaMode::Lujvo,
+                    dictionary,
+                    &[JvozbaInput::Word(spelling.clone())],
+                    &cancellation,
+                )
+                .unwrap()
+            });
+            assert_eq!(result.word, spelling);
+            let compound = spelling.chars().collect::<Vec<_>>();
+            // The brivla reader proves the final gismu and the kept y joints.
+            // Neither needs a separate spelling cache during the rebuild.
+            assert_eq!(owners, [compound]);
+            eprintln!("k={k} owners={} compound_owners=1", owners.len());
+        }
+    }
+
+    #[test]
     #[requires(true)]
     #[ensures(true)]
     fn klama_chains_charge_only_realized_spellings() {
@@ -293,8 +403,14 @@ mod tests {
         let token = CancellationToken::never();
         for (length, preflight, realized) in [(8, 3072, 2048), (9, 6912, 4608)] {
             let inputs = vec![ExpandedInput::DictionaryWord(source); length];
-            let choices =
-                build_candidate_lists(JvozbaMode::Lujvo, dictionary, &inputs, &token).unwrap();
+            let choices = build_candidate_lists(
+                JvozbaMode::Lujvo,
+                dictionary,
+                &inputs,
+                &token,
+                &RafsiSpellingSession::new(&token),
+            )
+            .unwrap();
             assert!(!placements_exceed_limit(&choices, preflight));
             assert!(placements_exceed_limit(&choices, preflight - 1));
             let mut budget = new!(WorkBudget {
@@ -310,6 +426,7 @@ mod tests {
                     &choices,
                     &token,
                     &mut budget,
+                    &RafsiSpellingSession::new(&token),
                 )
                 .unwrap()
                 .is_some()
@@ -354,6 +471,7 @@ mod tests {
                 &std::collections::BTreeSet::new(),
                 &CancellationToken::never(),
                 &mut budget,
+                &RafsiSpellingSession::new(&CancellationToken::never()),
             )
             .unwrap();
             assert_eq!(blocked.len(), expected_count, "{right_source}");
@@ -386,6 +504,7 @@ mod tests {
                 &choices,
                 &CancellationToken::never(),
                 &mut budget,
+                &RafsiSpellingSession::new(&CancellationToken::never()),
             );
             assert_eq!(
                 result,

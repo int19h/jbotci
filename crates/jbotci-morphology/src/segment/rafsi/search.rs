@@ -1,6 +1,6 @@
 //! Enumerate complete proposed spellings before recognizing any joint.
 
-use super::name::canonical_name_joint;
+use super::name::{NameRight, canonical_name_joint};
 use super::*;
 use std::collections::VecDeque;
 
@@ -180,8 +180,7 @@ fn generated_hyphens<S>(
         right.kind,
         index == 0,
         left.candidate.as_text().chars().next_back().unwrap(),
-        right_suffix,
-        || rafsi_onset(right_suffix, 0),
+        NameRight::Raw(right_suffix),
     ) else {
         // No ordinary ending can separate this short form from an extended form.
         // Keep its actual unhyphenated spelling for the blocked-joint diagnosis.

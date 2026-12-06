@@ -63,7 +63,7 @@ impl<'a> RafsiPlan<'a> {
                 if index + 2 == self.pieces.len()
                     && let [_, _, _] = final_suffix
                     && is_unaccented_short_final_rafsi_slice(
-                        NucleusIndex::new(final_suffix).read(final_suffix),
+                        NucleusIndex::new(final_suffix).read(),
                         0,
                         final_suffix.len(),
                     )
@@ -153,7 +153,23 @@ pub fn recognize_rafsi_plan<'a>(
     plan: &RafsiPlan<'a>,
     cancellation: &CancellationToken,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, cancellation)
+    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, cancellation, None)
+}
+
+impl RafsiSpellingSession<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn recognize_plan<'a>(
+        &self,
+        plan: &RafsiPlan<'a>,
+    ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
+        recognize_plan_with_name_convention(
+            plan,
+            NameJointConvention::Construction,
+            self.cancellation,
+            Some(self),
+        )
+    }
 }
 
 #[requires(true)]
@@ -162,6 +178,7 @@ fn recognize_plan_with_name_convention<'a>(
     plan: &RafsiPlan<'a>,
     convention: NameJointConvention,
     cancellation: &CancellationToken,
+    spelling: Option<&RafsiSpellingSession<'_>>,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
     if !matches!(
         plan.pieces.last().unwrap().constraint,
@@ -169,7 +186,10 @@ fn recognize_plan_with_name_convention<'a>(
     ) {
         return Ok(None);
     }
-    let session = RafsiRecognitionSession::new(plan.phonemes, cancellation);
+    let session = spelling.map_or_else(
+        || RafsiRecognitionSession::new(plan.phonemes, cancellation),
+        |spelling| spelling.for_plan(plan.phonemes),
+    );
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
         let decision = plan.diagnose_joint_with_name_convention(index, convention, &session)?;
@@ -183,7 +203,12 @@ fn recognize_plan_with_name_convention<'a>(
         }
     }
     let spelling = plan.phonemes.iter().collect::<String>();
-    let Some(word) = crate::lujvo::single_bare_word(&spelling, cancellation)? else {
+    let Some(word) = crate::lujvo::single_bare_word_with_cache(
+        &spelling,
+        cancellation,
+        Some(session.shared_cache()),
+    )?
+    else {
         return Ok(None);
     };
     match plan.domain {
@@ -360,6 +385,7 @@ mod tests {
                     &plan,
                     NameJointConvention::Reading,
                     &CancellationToken::never(),
+                    None,
                 )
                 .unwrap()
                 .is_some(),
