@@ -221,7 +221,7 @@ pub const PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS: &[char] = &[
 #[requires(true)]
 #[ensures(ret -> !PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS.contains(&value))]
 #[ensures(ret -> !LATIN_APOSTROPHE_CHARACTERS.contains(&value))]
-pub fn is_permissive_ignorable_character(value: char) -> bool {
+pub(crate) fn is_permissive_ignorable_character(value: char) -> bool {
     !LATIN_APOSTROPHE_CHARACTERS.contains(&value)
         && !PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS.contains(&value)
         && (matches!(
@@ -1701,7 +1701,7 @@ where
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
+pub(crate) fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
@@ -1731,7 +1731,7 @@ where
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-pub fn map_verbatim_span<F>(verbatim: Verbatim, map_span: &F) -> Result<Verbatim, String>
+pub(crate) fn map_verbatim_span<F>(verbatim: Verbatim, map_span: &F) -> Result<Verbatim, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
@@ -2712,7 +2712,7 @@ pub struct LexicalSegmentationAttempt {
             && input.is_char_boundary(span.byte_end)
     })
 }) || ret.result.is_err())]
-pub fn lex_words(
+pub(crate) fn lex_words(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
@@ -3307,7 +3307,7 @@ fn single_constructor(
 /// with its stress and glide marks, an apostrophe, a comma, or a digit.
 #[requires(true)]
 #[ensures(true)]
-pub fn is_valid_phoneme(value: char) -> bool {
+pub(crate) fn is_valid_phoneme(value: char) -> bool {
     matches!(
         value,
         'a' | 'á'
@@ -3401,7 +3401,7 @@ fn canonical_text_chars(text: &str) -> impl Iterator<Item = char> + '_ {
 /// spelling. The rule reads its canonical letters.
 #[requires(true)]
 #[ensures(ret -> !stem.is_empty())]
-pub fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
+pub(crate) fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
     segment::is_fuhivla_rafsi_stem(stem)
 }
 
@@ -3424,7 +3424,7 @@ pub fn is_fuhivla_rafsi_form(part: &str) -> bool {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
-pub fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
+pub(crate) fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
     let normalized = canonicalize_text(word);
     let shape = normalized.replace(',', "");
     let (kind, phonemes) = segment::classify_word(&normalized)?;
