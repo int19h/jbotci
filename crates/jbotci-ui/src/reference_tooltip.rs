@@ -13,17 +13,18 @@ pub(super) struct ActiveReferenceTooltip {
 /// Toggle the cards for one label. This is the only way to open
 /// them: a click, a tap, or Enter or Space on the focused label all
 /// arrive here as a button click. It returns true when the cards
-/// are open after the call.
+/// are open after the call. Closing goes through
+/// `close_reference_cards`, the one close function.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == state.peek().cards_open.is_label_click_for(marker))]
 pub(super) fn toggle_reference_cards(
     event: &MouseEvent,
-    open: Signal<ReferenceCardsOpen>,
+    state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: &str,
 ) -> bool {
-    if toggle_reference_cards_state(open, marker, tooltip, base_path) {
+    if toggle_reference_cards_state(state, marker, tooltip, base_path) {
         mark_reference_tooltip_anchor(event);
         focus_reference_tooltip_anchor();
         true
@@ -33,9 +34,9 @@ pub(super) fn toggle_reference_cards(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret == state.peek().cards_open.is_label_click_for(marker))]
 pub(super) fn toggle_reference_cards_state(
-    open: Signal<ReferenceCardsOpen>,
+    mut state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: &str,
@@ -43,8 +44,8 @@ pub(super) fn toggle_reference_cards_state(
     let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
         return false;
     };
-    if open.peek().is_label_click_for(marker) {
-        close_reference_tooltip(open, true);
+    if state.peek().cards_open.is_label_click_for(marker) {
+        close_reference_cards(state, true);
         return false;
     }
     active.set(Some(ActiveReferenceTooltip {
@@ -52,42 +53,47 @@ pub(super) fn toggle_reference_cards_state(
         tooltip,
         base_path: base_path.to_owned(),
     }));
-    set_reference_tooltip_open(open, marker.role, marker.label.clone());
+    let current = state.read().clone();
+    state.set(ReferenceInteractionState {
+        cards_open: ReferenceCardsOpen::LabelClick {
+            marker: marker.clone(),
+        },
+        ..current
+    });
+    sync_reference_overlay(state);
     true
 }
 
+/// The one close function for the reference cards. Every close
+/// path uses it: a second click, Enter, Space, or tap, a click
+/// elsewhere, Escape, a link in the card, a view switch, a text or
+/// parse change, and route or history changes. It closes the
+/// cards and re-derives the arrows from pointer hover, so no
+/// close path can leave arrows that only the cards were keeping.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn close_reference_tooltip(open: Signal<ReferenceCardsOpen>, restore_focus: bool) {
-    let was_open = open.peek().marker().is_some();
+#[ensures(state.peek().cards_open == ReferenceCardsOpen::Closed)]
+pub(super) fn close_reference_cards(
+    mut state: Signal<ReferenceInteractionState>,
+    restore_focus: bool,
+) {
+    let was_open = state.peek().cards_open.marker().is_some();
     if restore_focus && was_open {
         focus_reference_tooltip_anchor();
     }
     if was_open {
-        clear_reference_tooltip_open(open);
+        let current = state.read().clone();
+        state.set(ReferenceInteractionState {
+            cards_open: ReferenceCardsOpen::Closed,
+            ..current
+        });
     }
     if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
         && active.peek().is_some()
     {
         active.set(None);
     }
-}
-
-/// Close the cards from a click elsewhere or Escape, and release
-/// the arrows that a label click kept visible for that label.
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn dismiss_reference_cards(
-    open: Signal<ReferenceCardsOpen>,
-    reference_hover: Signal<ReferenceHoverState>,
-    restore_focus: bool,
-) {
-    let closed_marker = open.peek().marker().cloned();
-    close_reference_tooltip(open, restore_focus);
-    if let Some(marker) = closed_marker
-        && reference_hover.peek().hovered.as_ref() == Some(&marker)
-    {
-        clear_reference_hover(reference_hover);
+    if was_open {
+        sync_reference_overlay(state);
     }
 }
 
@@ -170,23 +176,23 @@ fn mark_reference_tooltip_anchor(_event: &MouseEvent) {}
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn ReferenceTooltipLayer(
-    open: Signal<ReferenceCardsOpen>,
+    state: Signal<ReferenceInteractionState>,
     route: AppRoute,
     script: GentufaScript,
 ) -> Element {
     let active = use_context::<Signal<Option<ActiveReferenceTooltip>>>();
     use_effect(move || {
         let _ = active.read();
-        let _ = open.read();
+        let _ = state.read();
         schedule_reference_tooltip_position();
     });
     let active = active.read();
-    let open = open.read();
+    let state = state.read();
     if route != AppRoute::Gentufa {
         return rsx! {};
     }
     match active.as_ref() {
-        Some(active) if open.is_label_click_for(&active.marker) => rsx! {
+        Some(active) if state.cards_open.is_label_click_for(&active.marker) => rsx! {
             div { class: "reference-tooltip-interaction", "data-reference-tooltip-mode": "label-click",
                 { render_reference_tooltip(&active.tooltip, &active.base_path, script) }
             }
@@ -241,13 +247,11 @@ mod tests {
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active =
             dom.in_runtime(|| Signal::new_in_scope(None::<ActiveReferenceTooltip>, ScopeId::ROOT));
-        let open =
-            dom.in_runtime(|| Signal::new_in_scope(ReferenceCardsOpen::Closed, ScopeId::ROOT));
-        let mut hover =
-            dom.in_runtime(|| Signal::new_in_scope(ReferenceHoverState::default(), ScopeId::ROOT));
+        let mut state = dom.in_runtime(|| {
+            Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
+        });
         dom.insert_any_root_context(Box::new(active));
-        dom.insert_any_root_context(Box::new(open));
-        dom.insert_any_root_context(Box::new(hover));
+        dom.insert_any_root_context(Box::new(state));
         let tooltip = Rc::new(new!(ReferenceTooltip {
             card: None,
             missing_word: Some("klama".to_owned()),
@@ -265,49 +269,54 @@ mod tests {
             ..marker.clone()
         };
         dom.in_scope(ScopeId::ROOT, || {
-            // Closed is the start: label hover never writes this state.
-            assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
+            // Closed is the start: pointer hover never writes cards.
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
             assert!(toggle_reference_cards_state(
-                open,
+                state,
                 &marker,
                 Rc::clone(&tooltip),
                 ""
             ));
-            assert!(open.peek().is_label_click_for(&marker));
+            assert!(state.peek().cards_open.is_label_click_for(&marker));
+            // The arrows follow the open cards, with no pointer hover.
+            assert_eq!(state.peek().arrow_target(), Some(&marker));
             assert!(!focus_reference_tooltip_card(&other));
             assert!(focus_reference_tooltip_card(&marker));
             // A click on another label moves the cards to that label.
             assert!(toggle_reference_cards_state(
-                open,
+                state,
                 &other,
                 Rc::clone(&tooltip),
                 ""
             ));
-            assert!(open.peek().is_label_click_for(&other));
-            // A second click on the same label closes the cards.
+            assert!(state.peek().cards_open.is_label_click_for(&other));
+            // A second click on the same label closes the cards, and
+            // with no pointer hover there are no arrows left.
             assert!(!toggle_reference_cards_state(
-                open,
+                state,
                 &other,
                 Rc::clone(&tooltip),
                 ""
             ));
-            assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+            assert_eq!(state.peek().arrow_target(), None);
             assert!(active.peek().is_none());
-            // Dismiss closes the cards and releases the kept arrows.
+            // The one close function closes the cards and re-derives
+            // the arrows from pointer hover alone.
             assert!(toggle_reference_cards_state(
-                open,
+                state,
                 &marker,
                 Rc::clone(&tooltip),
                 ""
             ));
-            hover.set(ReferenceHoverState {
-                hovered: Some(marker.clone()),
-                overlay: None,
-                measurement_id: 1,
+            let current = state.read().clone();
+            state.set(ReferenceInteractionState {
+                pointer_hovered: Some(other.clone()),
+                ..current
             });
-            dismiss_reference_cards(open, hover, false);
-            assert_eq!(*open.peek(), ReferenceCardsOpen::Closed);
-            assert!(hover.peek().hovered.is_none());
+            close_reference_cards(state, false);
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+            assert_eq!(state.peek().arrow_target(), Some(&other));
             assert!(active.peek().is_none());
         });
     }
@@ -330,11 +339,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn ShellLayerPage() -> Element {
-        let open = consume_context::<Signal<ReferenceCardsOpen>>();
+        let state = consume_context::<Signal<ReferenceInteractionState>>();
         rsx! {
             div { id: "shell",
                 div { id: "panel", "reference label" }
-                ReferenceTooltipLayer { open, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+                ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
             }
         }
     }
@@ -361,12 +370,13 @@ mod tests {
         };
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active = dom.in_runtime(|| Signal::new_in_scope(Some(presentation), ScopeId::ROOT));
-        let mut open =
-            dom.in_runtime(|| Signal::new_in_scope(ReferenceCardsOpen::Closed, ScopeId::ROOT));
+        let mut state = dom.in_runtime(|| {
+            Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
+        });
         dom.insert_any_root_context(Box::new(active));
-        dom.insert_any_root_context(Box::new(open));
+        dom.insert_any_root_context(Box::new(state));
         dom.rebuild_in_place();
-        for state in [
+        for cards_open in [
             ReferenceCardsOpen::LabelClick {
                 marker: marker.clone(),
             },
@@ -381,8 +391,14 @@ mod tests {
             },
             ReferenceCardsOpen::Closed,
         ] {
-            let visible = state.marker() == Some(&marker);
-            dom.in_runtime(|| open.set(state));
+            let visible = cards_open.marker() == Some(&marker);
+            dom.in_runtime(|| {
+                let current = state.read().clone();
+                state.set(ReferenceInteractionState {
+                    cards_open,
+                    ..current
+                })
+            });
             dom.render_immediate_to_vec();
             let html = dioxus::ssr::render(&dom);
             assert_eq!(

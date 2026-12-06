@@ -6339,8 +6339,7 @@ pub(super) fn install_desktop_tooltip_bridge() {
             const scheduleMeasure = (event) => {
                 const target = event.target;
                 const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
-                if (host && (event.type === "click" || (event.type === "mouseover"
-                    && !document.querySelector("[data-reference-tooltip-mode='label-click']")))) {
+                if (host && event.type === "click") {
                     for (const anchor of document.querySelectorAll("[data-reference-tooltip-anchor]")) {
                         anchor.removeAttribute("data-reference-tooltip-anchor");
                     }

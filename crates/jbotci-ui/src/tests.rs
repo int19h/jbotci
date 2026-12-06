@@ -2380,7 +2380,7 @@ fn embedding_progress_display_formats_byte_progress() {
 #[requires(true)]
 #[ensures(true)]
 fn reference_hover_measurement_id_is_monotonic_and_saturating() {
-    let mut state = ReferenceHoverState::default();
+    let mut state = ReferenceInteractionState::default();
     assert_eq!(next_reference_hover_measurement_id(&state), 1);
     state.measurement_id = 41;
     assert_eq!(next_reference_hover_measurement_id(&state), 42);
@@ -2419,8 +2419,9 @@ fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
         height: 80.0,
         paths: vec!["M 1.00 2.00 L 3.00 4.00".to_owned()],
     });
-    let state = ReferenceHoverState {
-        hovered: Some(hovered.clone()),
+    let state = ReferenceInteractionState {
+        pointer_hovered: Some(hovered.clone()),
+        cards_open: ReferenceCardsOpen::Closed,
         overlay: Some(overlay.clone()),
         measurement_id: 7,
     };
@@ -4064,7 +4065,7 @@ fn reference_height_sizer_requires_incoming_reference() {
 #[requires(true)]
 #[ensures(true)]
 fn reference_marker_view_model_omits_native_title() {
-    let hover_state = ReferenceHoverState::default();
+    let hover_state = ReferenceInteractionState::default();
     let plain = test_reference_marker(ReferenceMarkerRole::Reference, 0);
     let plain_view = reference_marker_view_model(&plain, &hover_state);
     assert_eq!(plain_view.native_title, None);

@@ -299,14 +299,13 @@ pub(super) fn AppShell() -> Element {
     let parsed_text = use_signal(move || initial_parsed_text.clone());
     let dialect = use_signal(move || initial_dialect.clone());
     let parsed_dialect = use_signal(move || initial_parsed_dialect.clone());
-    let reference_hover = use_signal(ReferenceHoverState::default);
-    let reference_tooltip_open = use_signal(ReferenceCardsOpen::default);
+    let reference_hover = use_signal(ReferenceInteractionState::default);
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
     use_effect(move || {
         let _ = gentufa_page.read();
         let _ = view_mode.read();
         let _ = route.read();
-        close_reference_tooltip(reference_tooltip_open, false);
+        close_reference_cards(reference_hover, false);
     });
     let gentufa_page_task = use_signal(|| None::<LatestAsyncTask>);
     let gentufa_diagnostics_open = use_signal(|| true);
@@ -1074,10 +1073,10 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
-            onclick: move |_| dismiss_reference_cards(reference_tooltip_open, reference_hover, false),
+            onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    dismiss_reference_cards(reference_tooltip_open, reference_hover, true);
+                    close_reference_cards(reference_hover, true);
                 }
             },
             { render_topbar(
@@ -1128,7 +1127,6 @@ pub(super) fn AppShell() -> Element {
                                     display_value: gentufa_display_value,
                                     settings: settings_value,
                                     reference_hover,
-                                    reference_tooltip_open,
                                     activity,
                                     export_task,
                                     toolbar_layout,
@@ -1195,7 +1193,7 @@ pub(super) fn AppShell() -> Element {
                     }
                 }
             }
-            ReferenceTooltipLayer { open: reference_tooltip_open, route: route_value, script: settings_value.script }
+            ReferenceTooltipLayer { state: reference_hover, route: route_value, script: settings_value.script }
         }
     }
 }

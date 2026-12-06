@@ -462,12 +462,30 @@ struct TopbarLayout {
     nav: TopbarNavLayout,
 }
 
+/// The one state that owns the reference arrows and cards.
+///
+/// `pointer_hovered` is written only by mouse pointer enter and
+/// leave. `cards_open` is written only by the label toggle and by
+/// the one close function. The arrow target is derived, never
+/// stored: open cards pin their label's arrows, and pointer hover
+/// shows arrows only while no cards are open. Touch and keyboard
+/// input never write `pointer_hovered`, so they cannot leave a
+/// stuck hover behind.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[invariant(true)]
-struct ReferenceHoverState {
-    hovered: Option<HoveredReference>,
+struct ReferenceInteractionState {
+    pointer_hovered: Option<HoveredReference>,
+    cards_open: ReferenceCardsOpen,
     overlay: Option<ArrowOverlay>,
     measurement_id: u64,
+}
+
+impl ReferenceInteractionState {
+    #[requires(true)]
+    #[ensures(ret == self.cards_open.marker().or(self.pointer_hovered.as_ref()))]
+    fn arrow_target(&self) -> Option<&HoveredReference> {
+        self.cards_open.marker().or(self.pointer_hovered.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,7 +522,7 @@ enum ReferenceCardsOpen {
 
 impl ReferenceCardsOpen {
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::LabelClick { .. }))]
     fn marker(&self) -> Option<&HoveredReference> {
         match self {
             Self::Closed => None,
@@ -513,7 +531,7 @@ impl ReferenceCardsOpen {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == (self.marker() == Some(marker)))]
     fn is_label_click_for(&self, marker: &HoveredReference) -> bool {
         self.marker() == Some(marker)
     }
