@@ -286,6 +286,25 @@ pub struct GentufaBlock<Tooltip = (), ReferenceTooltip = ()> {
     pub tooltip: Option<Tooltip>,
 }
 
+/// How sibling blocks are ordered before they are laid out.
+///
+/// `Source` orders by source range, which is the grammar order for valid
+/// text. `Grammar` is for recovered text, and follows the tree output:
+/// items are sorted inside one field at a time, an elided leaf and a
+/// node that contains only elided leaves keep their grammar index as
+/// barriers that no source-backed item crosses, and field groups are
+/// ordered by their first source start. Inside a field, a recovery
+/// error at the start is a group of its own and a later one joins the
+/// preceding group; a recovery error visited at a node, outside any
+/// field, is a group of its own. Elided source ranges are assigned
+/// afterwards, in a second pass over the ordered tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[invariant(true)]
+enum BlockSiblingOrder {
+    Source,
+    Grammar,
+}
+
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -475,8 +494,13 @@ pub fn generated_model_blocks_layout_with_references<Tooltip: Clone>(
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     options: &GentufaBlockOptions,
 ) -> GentufaBlocksLayout<Tooltip> {
-    let mut collector =
-        GeneratedBlockCollector::<false>::new(source, options, syntax_index, reference_model);
+    let mut collector = GeneratedBlockCollector::<false>::new(
+        source,
+        options,
+        syntax_index,
+        reference_model,
+        false,
+    );
     syntax.visit_in_order(&mut collector);
     finish_blocks_layout(collector, annotations, &[])
         .into_data()
@@ -495,7 +519,8 @@ pub fn recovered_generated_model_blocks_layout<Tooltip: Clone>(
     annotations: &[GentufaBlockAnnotation<Tooltip>],
     options: &GentufaBlockOptions,
 ) -> GentufaBlocksLayout<Tooltip> {
-    let mut collector = GeneratedBlockCollector::<true>::new(source, options, None, None);
+    let mut collector =
+        GeneratedBlockCollector::<true>::new(source, options, None, None, error_count > 0);
     syntax.visit_in_order(&mut collector);
     finish_blocks_layout(collector, annotations, &[])
         .into_data()
@@ -514,8 +539,13 @@ pub fn generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
     options: &GentufaBlockOptions,
     specs: &[GentufaCompoundSpec],
 ) -> GentufaCompoundLayout<Tooltip> {
-    let mut collector =
-        GeneratedBlockCollector::<false>::new(source, options, syntax_index, reference_model);
+    let mut collector = GeneratedBlockCollector::<false>::new(
+        source,
+        options,
+        syntax_index,
+        reference_model,
+        false,
+    );
     syntax.visit_in_order(&mut collector);
     finish_blocks_layout(collector, annotations, specs)
 }
@@ -532,7 +562,8 @@ pub fn recovered_generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
     options: &GentufaBlockOptions,
     specs: &[GentufaCompoundSpec],
 ) -> GentufaCompoundLayout<Tooltip> {
-    let mut collector = GeneratedBlockCollector::<true>::new(source, options, None, None);
+    let mut collector =
+        GeneratedBlockCollector::<true>::new(source, options, None, None, error_count > 0);
     syntax.visit_in_order(&mut collector);
     finish_blocks_layout(collector, annotations, specs)
 }
@@ -545,6 +576,7 @@ fn finish_blocks_layout<Tooltip: Clone, const RECOVERED: bool>(
     specs: &[GentufaCompoundSpec],
 ) -> GentufaCompoundLayout<Tooltip> {
     let source = collector.source;
+    let sibling_order = collector.sibling_order;
     let Some(root) = collector.finish() else {
         return new!(GentufaCompoundLayout {
             layout: new!(GentufaBlocksLayout {
@@ -569,10 +601,19 @@ fn finish_blocks_layout<Tooltip: Clone, const RECOVERED: bool>(
         rewrite_compounds(root, source, specs)
     };
     let root = collapse_safe_multi_child_parents(collapse_single_child_chains(root));
+    // The tree is ordered and collapsed by now, in the shape the layout
+    // will emit. Give each elided leaf its display range from those
+    // ordered leaves before the layout reads source ranges.
+    let root = if sibling_order == BlockSiblingOrder::Grammar {
+        assign_recovered_elided_ranges(root, source)
+    } else {
+        root
+    };
     let root = assign_tree_depths_and_ancestors(root);
     let max_depth = block_tree_max_depth(&root);
     let mut temp_blocks = Vec::new();
-    let max_col = push_positioned_blocks(&root, 0, max_depth, None, &mut temp_blocks);
+    let max_col =
+        push_positioned_blocks(&root, 0, max_depth, None, &mut temp_blocks, sibling_order);
     let blocks = annotate_blocks(assign_block_colors(temp_blocks, max_depth), annotations);
     new!(GentufaCompoundLayout {
         layout: new!(GentufaBlocksLayout {
@@ -717,6 +758,7 @@ struct GeneratedNodeFrame {
 #[invariant(true)]
 struct GeneratedFieldFrame {
     name: Option<&'static str>,
+    primary: bool,
     payload: GeneratedBlockPayload,
 }
 
@@ -871,6 +913,7 @@ struct GeneratedBlockCollector<'source, 'options, 'index, 'tree, const RECOVERED
     next_id: usize,
     last_token_end_range: Option<WebSourceRange>,
     recovery_projection: RecoveryProjection,
+    sibling_order: BlockSiblingOrder,
 }
 
 impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
@@ -883,6 +926,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         options: &'options GentufaBlockOptions,
         syntax_index: Option<&'index GeneratedSyntaxIndex<'tree>>,
         reference_model: Option<&'index ReferenceDisplayModel>,
+        has_recovery_errors: bool,
     ) -> Self {
         Self {
             source,
@@ -896,6 +940,11 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
                 .unwrap_or(0),
             last_token_end_range: None,
             recovery_projection: RecoveryProjection::default(),
+            sibling_order: if RECOVERED && has_recovery_errors {
+                BlockSiblingOrder::Grammar
+            } else {
+                BlockSiblingOrder::Source
+            },
         }
     }
 
@@ -952,7 +1001,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let Some(GeneratedBlockFrame::Node(frame)) = self.stack.pop() else {
             panic!("generated block collector exited a node without entering it");
         };
-        let node = generated_block_tree_node_from_frame(frame, self.source);
+        let node = generated_block_tree_node_from_frame(frame, self.source, self.sibling_order);
         if let Some(node) = node {
             self.push_node(node);
         }
@@ -964,6 +1013,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         self.stack
             .push(GeneratedBlockFrame::Field(GeneratedFieldFrame {
                 name: field.name,
+                primary: field.primary,
                 payload: GeneratedBlockPayload::default(),
             }));
     }
@@ -1015,8 +1065,12 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let Some(GeneratedBlockFrame::Chain(mut payload)) = self.stack.pop() else {
             panic!("generated block collector exited a chain without entering it");
         };
-        payload.children =
-            flatten_generated_chain_block_nodes(payload.children, self.source, &mut self.next_id);
+        payload.children = flatten_generated_chain_block_nodes(
+            payload.children,
+            self.source,
+            &mut self.next_id,
+            self.sibling_order,
+        );
         payload.source_range = generated_block_source_range(&payload.children, &payload.leaf_parts);
         self.push_payload(payload);
     }
@@ -1066,12 +1120,31 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             payload.leaf_parts,
             self.source,
             None,
+            self.sibling_order,
         )
+    }
+
+    /// The field an item is visited in at its parent, found by scanning
+    /// the frame stack: the first field frame, skipping sequence and
+    /// chain frames, before the first node frame.
+    #[requires(true)]
+    #[ensures(true)]
+    fn enclosing_field_key(&self) -> Option<&'static str> {
+        for frame in self.stack.iter().rev() {
+            match frame {
+                GeneratedBlockFrame::Field(frame) => return frame.name,
+                GeneratedBlockFrame::Node(_) => return None,
+                GeneratedBlockFrame::Collection(_) | GeneratedBlockFrame::Chain(_) => {}
+            }
+        }
+        None
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn push_node(&mut self, node: BlockTreeNode) {
+        let field_key = self.enclosing_field_key();
+        let node = node.with_data(data! { field_key: field_key });
         if let Some(frame) = self.stack.last_mut() {
             frame.payload_mut().push_node(node);
         } else {
@@ -1082,6 +1155,8 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
     #[requires(true)]
     #[ensures(true)]
     fn push_leaf_part(&mut self, part: BlockLeafPart) {
+        let field_key = self.enclosing_field_key();
+        let part = part.with_data(data! { field_key: field_key });
         if let Some(frame) = self.stack.last_mut() {
             frame.payload_mut().push_leaf_part(part);
         }
@@ -1185,6 +1260,8 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let id = self.allocate_id();
         self.push_leaf_part(new!(BlockLeafPart {
             id,
+            field_key: None,
+            own_entry: false,
             range,
             role: GentufaBlockRole::Normal,
             error_index: None,
@@ -1212,6 +1289,8 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let id = self.allocate_id();
         self.push_leaf_part(new!(BlockLeafPart {
             id,
+            field_key: None,
+            own_entry: false,
             range,
             role: GentufaBlockRole::Normal,
             error_index: None,
@@ -1245,13 +1324,29 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
             return;
         };
-        let Some(range) = self.last_token_end_range else {
-            return;
+        // In grammar order the leaf keeps only its grammar index for now.
+        // Its display range is assigned after the tree is ordered, so this
+        // placeholder range must never take part in ordering.
+        let range = match self.sibling_order {
+            BlockSiblingOrder::Grammar => new!(WebSourceRange {
+                byte_start: 0,
+                byte_end: 0,
+                char_start: 0,
+                char_end: 0
+            }),
+            BlockSiblingOrder::Source => {
+                let Some(range) = self.last_token_end_range else {
+                    return;
+                };
+                range
+            }
         };
         self.recovery_projection.separate();
         let id = self.allocate_id();
         self.push_leaf_part(new!(BlockLeafPart {
             id,
+            field_key: None,
+            own_entry: false,
             range,
             role: GentufaBlockRole::Elided,
             error_index: None,
@@ -1286,8 +1381,24 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             char_end: range.char_end,
         }));
         let id = self.allocate_id();
+        // The error is a node-level entry when the nearest enclosing
+        // frame of a node or a field is the node frame or a primary
+        // field, whose values the tree shows as entries of the node.
+        let mut own_entry = true;
+        for frame in self.stack.iter().rev() {
+            match frame {
+                GeneratedBlockFrame::Field(frame) => {
+                    own_entry = frame.primary;
+                    break;
+                }
+                GeneratedBlockFrame::Node(_) => break,
+                GeneratedBlockFrame::Collection(_) | GeneratedBlockFrame::Chain(_) => {}
+            }
+        }
         self.push_leaf_part(new!(BlockLeafPart {
             id,
+            field_key: None,
+            own_entry,
             range,
             role: GentufaBlockRole::Error,
             error_index: Some(error_index),
@@ -1457,6 +1568,7 @@ impl<'tree> TreeVisitor<'tree> for GeneratedBlockCollector<'_, '_, '_, 'tree, tr
 fn generated_block_tree_node_from_frame(
     frame: GeneratedNodeFrame,
     source: &str,
+    sibling_order: BlockSiblingOrder,
 ) -> Option<BlockTreeNode> {
     let GeneratedNodeFrame {
         id,
@@ -1478,7 +1590,147 @@ fn generated_block_tree_node_from_frame(
         payload.leaf_parts,
         source,
         None,
+        sibling_order,
     )
+}
+
+/// Order one node's leaf parts in grammar order.
+///
+/// The parts arrive in visitor order, inside one field. An elided part
+/// is a barrier on its own. A recovery error at the start of the field
+/// is a group of its own, as the tree sorts it as a field value; a
+/// later recovery error joins the preceding group, as it belongs to
+/// that group in the tree. A recovery error visited at a node, outside
+/// any field, is a group of its own. Each group takes its first source
+/// start, and groups are sorted by that start between barriers. Inside
+/// a group, a stable sort by start puts a trailing error after its
+/// value and keeps an empty marker before the word it precedes.
+#[requires(true)]
+#[ensures(ret.len() == old(parts.len()))]
+fn order_leaf_parts_in_grammar_order(parts: Vec<BlockLeafPart>) -> Vec<BlockLeafPart> {
+    let mut groups: Vec<Vec<BlockLeafPart>> = Vec::new();
+    let mut pending_errors: Vec<BlockLeafPart> = Vec::new();
+    for part in parts {
+        if part.role.is_elided() {
+            groups.extend(pending_errors.drain(..).map(|error| vec![error]));
+            groups.push(vec![part]);
+        } else if part.role.is_error() && !part.own_entry {
+            if groups.is_empty() {
+                groups.push(vec![part]);
+            } else {
+                match groups.last_mut() {
+                    Some(group) if !group.iter().all(|part| part.role.is_elided()) => {
+                        group.push(part);
+                    }
+                    _ => pending_errors.push(part),
+                }
+            }
+        } else {
+            let mut group: Vec<BlockLeafPart> = pending_errors.drain(..).collect();
+            group.push(part);
+            groups.push(group);
+        }
+    }
+    groups.extend(pending_errors.drain(..).map(|error| vec![error]));
+    for group in &mut groups {
+        group.sort_by_key(|part| part.range.byte_start);
+    }
+    for run in groups.split_mut(|group| group.iter().all(|part| part.role.is_elided())) {
+        run.sort_by_key(|group| {
+            group
+                .iter()
+                .map(|part| part.range.byte_start)
+                .min()
+                .unwrap_or(usize::MAX)
+        });
+    }
+    groups.into_iter().flatten().collect()
+}
+
+/// Order one node's layout children in grammar order, as
+/// [`order_leaf_parts_in_grammar_order`] orders leaf parts. The children
+/// arrive sorted by grammar key, which states the visitor position of a
+/// child node and a direct leaf against each other.
+#[requires(true)]
+#[ensures(ret.len() == old(children.len()))]
+fn order_layout_children_in_grammar_order(
+    children: Vec<BlockLayoutChild<'_>>,
+) -> Vec<BlockLayoutChild<'_>> {
+    let mut groups: Vec<Vec<BlockLayoutChild<'_>>> = Vec::new();
+    let mut pending_errors: Vec<BlockLayoutChild<'_>> = Vec::new();
+    for child in children {
+        if layout_child_is_elided_barrier(&child) {
+            groups.extend(pending_errors.drain(..).map(|error| vec![error]));
+            groups.push(vec![child]);
+        } else if layout_child_is_error(&child) {
+            if groups.is_empty() {
+                groups.push(vec![child]);
+            } else {
+                match groups.last_mut() {
+                    Some(group) if !group.iter().all(layout_child_is_elided_barrier) => {
+                        group.push(child);
+                    }
+                    _ => pending_errors.push(child),
+                }
+            }
+        } else {
+            let mut group: Vec<BlockLayoutChild<'_>> = pending_errors.drain(..).collect();
+            group.push(child);
+            groups.push(group);
+        }
+    }
+    groups.extend(pending_errors.drain(..).map(|error| vec![error]));
+    for group in &mut groups {
+        group.sort_by_key(layout_child_source_start);
+    }
+    for run in groups.split_mut(|group| group.iter().all(layout_child_is_elided_barrier)) {
+        run.sort_by_key(|group| {
+            group
+                .iter()
+                .map(layout_child_source_start)
+                .min()
+                .unwrap_or(usize::MAX)
+        });
+    }
+    groups.into_iter().flatten().collect()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn layout_child_field_key(child: &BlockLayoutChild<'_>) -> Option<&'static str> {
+    match child {
+        BlockLayoutChild::Node(child) => child.field_key,
+        BlockLayoutChild::Leaf(part) => part.field_key,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn layout_child_is_elided_barrier(child: &BlockLayoutChild<'_>) -> bool {
+    match child {
+        BlockLayoutChild::Node(child) => child.span.is_none(),
+        BlockLayoutChild::Leaf(part) => part.role.is_elided(),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn layout_child_is_error(child: &BlockLayoutChild<'_>) -> bool {
+    match child {
+        BlockLayoutChild::Node(child) => child.role.is_error(),
+        BlockLayoutChild::Leaf(part) => part.role.is_error() && !part.own_entry,
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn layout_child_source_start(child: &BlockLayoutChild<'_>) -> usize {
+    match child {
+        BlockLayoutChild::Node(child) => {
+            child.span.map(|span| span.byte_start).unwrap_or(usize::MAX)
+        }
+        BlockLayoutChild::Leaf(part) => part.range.byte_start,
+    }
 }
 
 #[requires(!label.is_empty())]
@@ -1497,13 +1749,68 @@ fn generated_block_tree_node_from_parts(
     mut leaf_parts: Vec<BlockLeafPart>,
     source: &str,
     computed_gloss: Option<String>,
+    sibling_order: BlockSiblingOrder,
 ) -> Option<BlockTreeNode> {
-    leaf_parts.sort_by_key(|part| (part.range.byte_start, part.role.sort_key()));
-    let span = generated_block_source_range(&children, &leaf_parts);
+    // Grammar order: elided items keep their index as barriers. Only the
+    // source-backed runs between barriers are sorted by source, which puts
+    // a trailing recovery error back after its value without ever moving
+    // an elided item or letting a source item cross it. Source order is
+    // the same sort with no barriers held fixed, as before.
+    match sibling_order {
+        BlockSiblingOrder::Source => {
+            leaf_parts.sort_by_key(|part| (part.range.byte_start, part.role.sort_key()));
+            children
+                .sort_by_key(|child| child.span.map(|span| span.byte_start).unwrap_or(usize::MAX));
+        }
+        BlockSiblingOrder::Grammar => {
+            // Sort inside one field at a time, then order the field
+            // groups between elided barriers by their first source start.
+            let mut segments: Vec<Vec<BlockLeafPart>> = Vec::new();
+            for part in leaf_parts {
+                match segments.last_mut() {
+                    Some(segment)
+                        if segment
+                            .first()
+                            .is_some_and(|first| first.field_key == part.field_key) =>
+                    {
+                        segment.push(part);
+                    }
+                    _ => segments.push(vec![part]),
+                }
+            }
+            let mut segments: Vec<Vec<BlockLeafPart>> = segments
+                .into_iter()
+                .map(order_leaf_parts_in_grammar_order)
+                .collect();
+            for run in
+                segments.split_mut(|segment| segment.iter().all(|part| part.role.is_elided()))
+            {
+                run.sort_by_key(|segment| {
+                    segment
+                        .iter()
+                        .filter(|part| !part.role.is_elided())
+                        .map(|part| part.range.byte_start)
+                        .min()
+                        .unwrap_or(usize::MAX)
+                });
+            }
+            leaf_parts = segments.into_iter().flatten().collect();
+            for run in children.split_mut(|child| child.span.is_none()) {
+                run.sort_by_key(|child| {
+                    child.span.map(|span| span.byte_start).unwrap_or(usize::MAX)
+                });
+            }
+        }
+    }
+    let span = match sibling_order {
+        BlockSiblingOrder::Source => generated_block_source_range(&children, &leaf_parts),
+        BlockSiblingOrder::Grammar => {
+            generated_block_source_range_without_elided(&children, &leaf_parts)
+        }
+    };
     if span.is_none() && children.is_empty() && leaf_parts.is_empty() {
         return None;
     }
-    children.sort_by_key(|child| child.span.map(|span| span.byte_start).unwrap_or(usize::MAX));
     let summary = generated_block_leaf_summary(&children, &leaf_parts);
     let leaf_word = summary.leaf_word.map(str::to_owned);
     let leaf_token_kind = summary.token_kind;
@@ -1511,6 +1818,7 @@ fn generated_block_tree_node_from_parts(
         keep_structural_host: false,
         id,
         field_label,
+        field_key: None,
         node_ids,
         label,
         role,
@@ -1572,6 +1880,151 @@ fn generated_block_source_range(
     range
 }
 
+/// Source range of a node in grammar order. Elided leaves carry no source
+/// range until the second pass, so they do not take part here.
+#[requires(true)]
+#[ensures(true)]
+fn generated_block_source_range_without_elided(
+    children: &[BlockTreeNode],
+    leaf_parts: &[BlockLeafPart],
+) -> Option<WebSourceRange> {
+    let mut range = None;
+    for child in children {
+        range = merge_source_ranges(range, child.span);
+    }
+    for part in leaf_parts.iter().filter(|part| !part.role.is_elided()) {
+        range = merge_source_ranges(range, Some(part.range));
+    }
+    range
+}
+
+#[derive(Debug, Clone, Copy)]
+#[invariant(::Node(..) => true)]
+#[invariant(::Leaf(..) => true)]
+enum BlockLeafTask<'a> {
+    Node(&'a BlockTreeNode),
+    Leaf(&'a BlockLeafPart),
+}
+
+#[derive(Debug, Clone, Copy)]
+#[invariant(true)]
+struct BlockLeafEvent {
+    id: RawSyntaxNodeId,
+    role: GentufaBlockRole,
+    range: WebSourceRange,
+}
+
+/// Assign each elided leaf its display range after ordering.
+///
+/// Walk the leaves in the layout order the grammar pass fixed. A source
+/// leaf sets the position to its own end. A recovery item can extend that
+/// position, but the next source leaf starts it afresh, so a recovery item
+/// in an earlier field cannot move an elided leaf past the source leaf
+/// that precedes it. Each elided leaf takes a zero-width range at that
+/// position, if one exists. This pass writes ranges only, so it keeps the
+/// leaf order from the ordering pass.
+#[requires(true)]
+#[ensures(true)]
+fn assign_recovered_elided_ranges(root: BlockTreeNode, source: &str) -> BlockTreeNode {
+    let mut assignments: HashMap<usize, WebSourceRange> = HashMap::new();
+    let mut last_end: Option<WebSourceRange> = None;
+    for event in block_leaf_events_in_layout_order(&root) {
+        match event.role {
+            GentufaBlockRole::Elided => {
+                if let Some(end) = last_end {
+                    assignments.insert(event.id.0, end);
+                }
+            }
+            GentufaBlockRole::Error => {
+                let end = zero_width_range_at_range_end(event.range);
+                last_end = Some(match last_end {
+                    Some(current) if current.byte_end >= end.byte_end => current,
+                    _ => end,
+                });
+            }
+            GentufaBlockRole::Normal => {
+                last_end = Some(zero_width_range_at_range_end(event.range));
+            }
+        }
+    }
+    apply_recovered_elided_ranges(root, &assignments, source)
+}
+
+#[requires(true)]
+#[ensures(ret.byte_start == ret.byte_end && ret.char_start == ret.char_end)]
+fn zero_width_range_at_range_end(range: WebSourceRange) -> WebSourceRange {
+    new!(WebSourceRange {
+        byte_start: range.byte_end,
+        byte_end: range.byte_end,
+        char_start: range.char_end,
+        char_end: range.char_end
+    })
+}
+
+/// Leaves in the order the layout will emit them: the merged, ordered
+/// children of each node, with a childless node's own parts in their
+/// stored order.
+#[requires(true)]
+#[ensures(true)]
+fn block_leaf_events_in_layout_order(root: &BlockTreeNode) -> Vec<BlockLeafEvent> {
+    let mut events = Vec::new();
+    let mut pending = vec![BlockLeafTask::Node(root)];
+    while let Some(task) = pending.pop() {
+        match task {
+            BlockLeafTask::Leaf(part) => events.push(BlockLeafEvent {
+                id: part.id,
+                role: part.role,
+                range: part.range,
+            }),
+            BlockLeafTask::Node(node) => {
+                if node.children.is_empty() {
+                    pending.extend(node.leaf_parts.iter().rev().map(BlockLeafTask::Leaf));
+                } else {
+                    let children = layout_children(node, BlockSiblingOrder::Grammar);
+                    pending.extend(children.into_iter().rev().map(|child| match child {
+                        BlockLayoutChild::Node(child) => BlockLeafTask::Node(child),
+                        BlockLayoutChild::Leaf(part) => BlockLeafTask::Leaf(part),
+                    }));
+                }
+            }
+        }
+    }
+    events
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn apply_recovered_elided_ranges(
+    node: BlockTreeNode,
+    assignments: &HashMap<usize, WebSourceRange>,
+    source: &str,
+) -> BlockTreeNode {
+    let mut node_data = node.into_data();
+    node_data.leaf_parts = std::mem::take(&mut node_data.leaf_parts)
+        .into_iter()
+        .map(|part| {
+            if part.role.is_elided()
+                && let Some(range) = assignments.get(&part.id.0)
+            {
+                part.with_data(data! { range: *range })
+            } else {
+                part
+            }
+        })
+        .collect();
+    node_data.children = std::mem::take(&mut node_data.children)
+        .into_iter()
+        .map(|child| apply_recovered_elided_ranges(child, assignments, source))
+        .collect();
+    // A node span stays a source range: an elided-only node keeps no span,
+    // so the layout still sees it as an elided barrier, not as a
+    // source-backed item that a later sort could move.
+    node_data.span =
+        generated_block_source_range_without_elided(&node_data.children, &node_data.leaf_parts);
+    node_data.raw_text = source_text_for_range(source, node_data.span);
+    BlockTreeNode::from_data(node_data)
+}
+
 #[requires(span.byte_start <= span.byte_end)]
 #[requires(span.char_start <= span.char_end)]
 #[ensures(ret.byte_start == ret.byte_end)]
@@ -1591,10 +2044,13 @@ fn flatten_generated_chain_block_nodes(
     nodes: Vec<BlockTreeNode>,
     source: &str,
     next_id: &mut usize,
+    sibling_order: BlockSiblingOrder,
 ) -> Vec<BlockTreeNode> {
     nodes
         .into_iter()
-        .flat_map(|node| split_generated_chain_link_block_node(node, source, next_id))
+        .flat_map(|node| {
+            split_generated_chain_link_block_node(node, source, next_id, sibling_order)
+        })
         .collect()
 }
 
@@ -1604,6 +2060,7 @@ fn split_generated_chain_link_block_node(
     node: BlockTreeNode,
     source: &str,
     next_id: &mut usize,
+    sibling_order: BlockSiblingOrder,
 ) -> Vec<BlockTreeNode> {
     let Some(element_label) = generated_chain_link_element_field(&node.label) else {
         return vec![node];
@@ -1618,10 +2075,12 @@ fn split_generated_chain_link_block_node(
     let Some(element_span) = node.children[element_index].span else {
         return vec![node];
     };
+    let element_id = node.children[element_index].id;
     let node_data = node.into_data();
     let original = new!(GeneratedChainLinkFragmentSource {
         id: node_data.id,
         field_label: node_data.field_label,
+        field_key: node_data.field_key,
         node_ids: node_data.node_ids,
         label: node_data.label,
         role: node_data.role,
@@ -1648,7 +2107,7 @@ fn split_generated_chain_link_block_node(
     let mut prefix_leaf_parts = Vec::new();
     let mut suffix_leaf_parts = Vec::new();
     for part in node_data.leaf_parts {
-        if leaf_part_precedes_chain_element(&part, element_span) {
+        if leaf_part_precedes_chain_element(&part, element_span, element_id, sibling_order) {
             prefix_leaf_parts.push(part);
         } else {
             suffix_leaf_parts.push(part);
@@ -1665,6 +2124,7 @@ fn split_generated_chain_link_block_node(
         prefix_children,
         prefix_leaf_parts,
         source,
+        sibling_order,
     ) {
         fragments.push(prefix);
     }
@@ -1676,6 +2136,7 @@ fn split_generated_chain_link_block_node(
         suffix_children,
         suffix_leaf_parts,
         source,
+        sibling_order,
     ) {
         fragments.push(suffix);
     }
@@ -1684,13 +2145,26 @@ fn split_generated_chain_link_block_node(
 
 #[requires(true)]
 #[ensures(true)]
-fn leaf_part_precedes_chain_element(part: &BlockLeafPart, element_span: WebSourceRange) -> bool {
-    // #197 restored zero-width elided leaves. Non-empty leaves are classified
-    // by start offset; an elided zero-width leaf exactly at the element start
-    // remains attached to the prefix fragment to preserve existing output.
-    part.range.byte_start < element_span.byte_start
-        || (part.range.byte_start == element_span.byte_start
-            && part.range.byte_end == element_span.byte_start)
+fn leaf_part_precedes_chain_element(
+    part: &BlockLeafPart,
+    element_span: WebSourceRange,
+    element_id: RawSyntaxNodeId,
+    sibling_order: BlockSiblingOrder,
+) -> bool {
+    match sibling_order {
+        // Allocation ids increase in visitor order, so they state the
+        // grammar position of a leaf next to the chain element. An elided
+        // leaf has no source range to compare yet in this order.
+        BlockSiblingOrder::Grammar => part.id.0 < element_id.0,
+        BlockSiblingOrder::Source => {
+            // #197 restored zero-width elided leaves. Non-empty leaves are classified
+            // by start offset; an elided zero-width leaf exactly at the element start
+            // remains attached to the prefix fragment to preserve existing output.
+            part.range.byte_start < element_span.byte_start
+                || (part.range.byte_start == element_span.byte_start
+                    && part.range.byte_end == element_span.byte_start)
+        }
+    }
 }
 
 #[invariant(!label.is_empty(), "chain link source label must not be empty")]
@@ -1698,6 +2172,7 @@ fn leaf_part_precedes_chain_element(part: &BlockLeafPart, element_span: WebSourc
 struct GeneratedChainLinkFragmentSource {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
+    field_key: Option<&'static str>,
     node_ids: Vec<RawSyntaxNodeId>,
     label: String,
     role: GentufaBlockRole,
@@ -1717,6 +2192,7 @@ fn generated_chain_link_fragment_node(
     children: Vec<BlockTreeNode>,
     leaf_parts: Vec<BlockLeafPart>,
     source: &str,
+    sibling_order: BlockSiblingOrder,
 ) -> Option<BlockTreeNode> {
     if children.is_empty() && leaf_parts.is_empty() {
         return None;
@@ -1747,7 +2223,9 @@ fn generated_chain_link_fragment_node(
         leaf_parts,
         source,
         computed_gloss,
+        sibling_order,
     )
+    .map(|node| node.with_data(data! { field_key: original.field_key }))
 }
 
 #[requires(true)]
@@ -1783,6 +2261,8 @@ fn generated_chain_link_element_field(constructor: &str) -> Option<&'static str>
 struct BlockTreeNode {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
+    /// The field this node was visited in, as on [`BlockLeafPart`].
+    field_key: Option<&'static str>,
     node_ids: Vec<RawSyntaxNodeId>,
     label: String,
     role: GentufaBlockRole,
@@ -1823,9 +2303,18 @@ struct BlockTreeNode {
 #[invariant(role.is_elided() == matches!(origin.as_data(), data!(BlockLeafOrigin::Elided)))]
 #[invariant(match origin.as_data() {data!(BlockLeafOrigin::Compound {..}) => columns.get() >= 2, _ => columns.get() == 1})]
 #[invariant(word_key.as_ref().is_none_or(|key| role.is_normal() && *token_kind == Some(key.kind)))]
+#[invariant(!*own_entry || role.is_error(), "only recovery errors are node-level entries")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BlockLeafPart {
     id: RawSyntaxNodeId,
+    /// The field this leaf was visited in, named by its parent node.
+    /// Grammar ordering sorts inside one field at a time.
+    field_key: Option<&'static str>,
+    /// A recovery error visited at a node, outside any field frame or
+    /// in a primary field. In the tree it is an entry of the node in
+    /// its own right, so grammar ordering keeps it as its own group
+    /// instead of joining it to a neighbouring field.
+    own_entry: bool,
     range: WebSourceRange,
     role: GentufaBlockRole,
     error_index: Option<usize>,
@@ -1970,6 +2459,9 @@ fn merge_parent_into_child(parent: BlockTreeNode, child: BlockTreeNode) -> Block
     child.node_ids = node_ids;
     child.node_types = node_types;
     child.ref_markers = ref_markers;
+    // The merged node sits where the parent sat, so it keeps the
+    // parent's field at that level, not the child's inner one.
+    child.field_key = parent.field_key;
     child.span = child.span.or(parent.span);
     child.leaf_parts = if child.leaf_parts.is_empty() {
         parent.leaf_parts
@@ -2027,7 +2519,16 @@ fn collapse_safe_multi_child_parents(node: BlockTreeNode) -> BlockTreeNode {
     for child in std::mem::take(&mut node_data.children) {
         let child = collapse_safe_multi_child_parents(child);
         if should_collapse_safe_multi_child_parent(&child) {
-            children.extend(child.into_data().children);
+            // Spliced children sit where their parent sat, so they take
+            // the parent's field at this level.
+            let field_key = child.field_key;
+            children.extend(
+                child
+                    .into_data()
+                    .children
+                    .into_iter()
+                    .map(|grandchild| grandchild.with_data(data! { field_key: field_key })),
+            );
         } else {
             children.push(child);
         }
@@ -2109,6 +2610,7 @@ fn push_positioned_blocks<Tooltip>(
     max_depth: usize,
     parent_id: Option<RawSyntaxNodeId>,
     blocks: &mut Vec<BlockTemp<Tooltip>>,
+    sibling_order: BlockSiblingOrder,
 ) -> usize {
     if node.children.is_empty() {
         if node.leaf_parts.len() > 1 {
@@ -2119,7 +2621,7 @@ fn push_positioned_blocks<Tooltip>(
     }
     let start_col = col;
     let mut next_col = col;
-    let children = layout_children(node);
+    let children = layout_children(node, sibling_order);
     let child_ids = children
         .iter()
         .map(|child| match child {
@@ -2130,8 +2632,14 @@ fn push_positioned_blocks<Tooltip>(
     for child in children {
         match child {
             BlockLayoutChild::Node(child) => {
-                next_col =
-                    push_positioned_blocks(child, next_col, max_depth, Some(node.id), blocks);
+                next_col = push_positioned_blocks(
+                    child,
+                    next_col,
+                    max_depth,
+                    Some(node.id),
+                    blocks,
+                    sibling_order,
+                );
             }
             BlockLayoutChild::Leaf(part) => {
                 let leaf_depth = node.depth + 1;
@@ -2171,7 +2679,10 @@ fn push_positioned_blocks<Tooltip>(
 
 #[requires(true)]
 #[ensures(true)]
-fn layout_children(node: &BlockTreeNode) -> Vec<BlockLayoutChild<'_>> {
+fn layout_children(
+    node: &BlockTreeNode,
+    sibling_order: BlockSiblingOrder,
+) -> Vec<BlockLayoutChild<'_>> {
     let mut children = node
         .children
         .iter()
@@ -2183,8 +2694,78 @@ fn layout_children(node: &BlockTreeNode) -> Vec<BlockLayoutChild<'_>> {
             .filter(|part| leaf_part_is_uncovered_by_children(&node.children, part))
             .map(BlockLayoutChild::Leaf),
     );
-    children.sort_by_key(layout_child_sort_key);
+    match sibling_order {
+        BlockSiblingOrder::Source => children.sort_by_key(layout_child_sort_key),
+        BlockSiblingOrder::Grammar => {
+            children.sort_by_key(layout_child_grammar_key);
+            // Sort inside one field at a time, then order the field
+            // groups between elided barriers by their first source start.
+            let mut segments: Vec<Vec<BlockLayoutChild<'_>>> = Vec::new();
+            for child in children {
+                match segments.last_mut() {
+                    Some(segment)
+                        if segment.first().is_some_and(|first| {
+                            layout_child_field_key(first) == layout_child_field_key(&child)
+                        }) =>
+                    {
+                        segment.push(child);
+                    }
+                    _ => segments.push(vec![child]),
+                }
+            }
+            let mut segments: Vec<Vec<BlockLayoutChild<'_>>> = segments
+                .into_iter()
+                .map(order_layout_children_in_grammar_order)
+                .collect();
+            for run in
+                segments.split_mut(|segment| segment.iter().all(layout_child_is_elided_barrier))
+            {
+                run.sort_by_key(|segment| {
+                    segment
+                        .iter()
+                        .filter(|child| !layout_child_is_elided_barrier(child))
+                        .map(layout_child_source_start)
+                        .min()
+                        .unwrap_or(usize::MAX)
+                });
+            }
+            children = segments.into_iter().flatten().collect();
+        }
+    }
     children
+}
+
+/// Grammar position of one layout child. Allocation ids increase in
+/// visitor order for a recovered tree. A node's own id comes before
+/// everything inside it, except for a chain fragment node, whose fresh id
+/// follows its parts and children; their original ids still state the
+/// fragment's position, so a node also counts its direct parts and
+/// children.
+#[requires(true)]
+#[ensures(true)]
+fn layout_child_grammar_key(child: &BlockLayoutChild<'_>) -> usize {
+    match child {
+        BlockLayoutChild::Node(child) => child
+            .id
+            .0
+            .min(
+                child
+                    .leaf_parts
+                    .iter()
+                    .map(|part| part.id.0)
+                    .min()
+                    .unwrap_or(usize::MAX),
+            )
+            .min(
+                child
+                    .children
+                    .iter()
+                    .map(|grandchild| grandchild.id.0)
+                    .min()
+                    .unwrap_or(usize::MAX),
+            ),
+        BlockLayoutChild::Leaf(part) => part.id.0,
+    }
 }
 
 #[requires(true)]
@@ -3174,6 +3755,7 @@ mod tests {
             keep_structural_host: false,
             id: RawSyntaxNodeId(1),
             field_label: None,
+            field_key: None,
             node_ids: vec![RawSyntaxNodeId(1)],
             label: "BridiTailContinuation".to_owned(),
             role: GentufaBlockRole::Normal,
@@ -3201,7 +3783,12 @@ mod tests {
         });
         let mut next_id = 10;
 
-        let parts = split_generated_chain_link_block_node(link, "", &mut next_id);
+        let parts = split_generated_chain_link_block_node(
+            link,
+            "",
+            &mut next_id,
+            BlockSiblingOrder::Source,
+        );
 
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[0].label, "BridiTailContinuation");
@@ -3317,6 +3904,229 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovered_elided_leaves_follow_grammar_order() {
+        // Each expected sequence is the leaf order of the recovered tree
+        // for the same text: elided leaves stay where the grammar puts
+        // them, and a skipped word stays before the elided terminator
+        // that follows its construct.
+        for (source, expected) in [
+            (
+                "reverse it",
+                vec![
+                    ("re", GentufaBlockRole::Normal),
+                    ("boi", GentufaBlockRole::Elided),
+                    ("vérse", GentufaBlockRole::Normal),
+                    ("it", GentufaBlockRole::Error),
+                    ("ku", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "to be a stickler",
+                vec![
+                    ("to", GentufaBlockRole::Normal),
+                    ("be", GentufaBlockRole::Normal),
+                    ("", GentufaBlockRole::Error),
+                    ("be'o", GentufaBlockRole::Elided),
+                    ("toi", GentufaBlockRole::Elided),
+                    (".a", GentufaBlockRole::Normal),
+                    ("stickler", GentufaBlockRole::Error),
+                ],
+            ),
+            (
+                "li pa sei broda se'u boi lo'o",
+                vec![
+                    ("li", GentufaBlockRole::Normal),
+                    ("pa", GentufaBlockRole::Normal),
+                    ("boi", GentufaBlockRole::Elided),
+                    ("seĭ", GentufaBlockRole::Normal),
+                    ("bróda", GentufaBlockRole::Normal),
+                    ("se'u", GentufaBlockRole::Normal),
+                    ("boi", GentufaBlockRole::Error),
+                    ("lo'o", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "lu toi li'u toi",
+                vec![
+                    ("lu", GentufaBlockRole::Normal),
+                    ("toi li'u toi", GentufaBlockRole::Error),
+                    ("", GentufaBlockRole::Error),
+                    ("li'u", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "to lu toi li'u toi",
+                vec![
+                    ("to", GentufaBlockRole::Normal),
+                    ("lu", GentufaBlockRole::Normal),
+                    ("li'u", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                    ("toĭ", GentufaBlockRole::Normal),
+                    ("li'u toi", GentufaBlockRole::Error),
+                ],
+            ),
+            (
+                "lu lu mi klama li'u toi",
+                vec![
+                    ("lu", GentufaBlockRole::Normal),
+                    ("lu", GentufaBlockRole::Normal),
+                    ("mi", GentufaBlockRole::Normal),
+                    ("kláma", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                    ("li'u", GentufaBlockRole::Normal),
+                    ("toi", GentufaBlockRole::Error),
+                    ("li'u", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "to to be a stickler",
+                vec![
+                    ("to", GentufaBlockRole::Normal),
+                    ("to", GentufaBlockRole::Normal),
+                    ("be", GentufaBlockRole::Normal),
+                    ("", GentufaBlockRole::Error),
+                    ("be'o", GentufaBlockRole::Elided),
+                    ("toi", GentufaBlockRole::Elided),
+                    (".a", GentufaBlockRole::Normal),
+                    ("stickler", GentufaBlockRole::Error),
+                    ("toi", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "mi klama .e to broda toi nai .i do cadzu",
+                vec![
+                    ("mi", GentufaBlockRole::Normal),
+                    ("kláma", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                    (".e", GentufaBlockRole::Normal),
+                    ("nai", GentufaBlockRole::Error),
+                    ("to", GentufaBlockRole::Normal),
+                    ("bróda", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                    ("toĭ", GentufaBlockRole::Normal),
+                    (".i", GentufaBlockRole::Normal),
+                    ("do", GentufaBlockRole::Normal),
+                    ("cádzu", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "lu do toi li.u toi",
+                vec![
+                    ("lu", GentufaBlockRole::Normal),
+                    ("do", GentufaBlockRole::Normal),
+                    ("vau", GentufaBlockRole::Elided),
+                    ("li'u", GentufaBlockRole::Elided),
+                    ("toi", GentufaBlockRole::Error),
+                    ("li", GentufaBlockRole::Normal),
+                    (".u", GentufaBlockRole::Normal),
+                    ("toi", GentufaBlockRole::Error),
+                    ("", GentufaBlockRole::Error),
+                    ("ku'e", GentufaBlockRole::Elided),
+                    ("lo'o", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                "lu lu toi li'u toi",
+                vec![
+                    ("lu", GentufaBlockRole::Normal),
+                    ("lu", GentufaBlockRole::Normal),
+                    ("li'u", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                    ("toi", GentufaBlockRole::Error),
+                    ("li'u", GentufaBlockRole::Normal),
+                    ("toi", GentufaBlockRole::Error),
+                ],
+            ),
+            (
+                "je'e .io toi ni valsi toi",
+                vec![
+                    ("je'e", GentufaBlockRole::Normal),
+                    ("ĭo", GentufaBlockRole::Normal),
+                    ("toi ni valsi toi", GentufaBlockRole::Error),
+                    ("do'u", GentufaBlockRole::Elided),
+                ],
+            ),
+            (
+                ".i le na mu'o se jdice cu cmalu pagbu le cukta",
+                vec![
+                    (".i", GentufaBlockRole::Normal),
+                    ("le", GentufaBlockRole::Normal),
+                    ("na", GentufaBlockRole::Normal),
+                    ("cu cmalu pagbu le cukta", GentufaBlockRole::Error),
+                    ("mu'o", GentufaBlockRole::Normal),
+                    ("se", GentufaBlockRole::Normal),
+                    ("jdíce", GentufaBlockRole::Normal),
+                    ("do'u", GentufaBlockRole::Elided),
+                    ("", GentufaBlockRole::Error),
+                    ("ku", GentufaBlockRole::Elided),
+                    ("vau", GentufaBlockRole::Elided),
+                ],
+            ),
+        ] {
+            let layout = recovered_test_blocks_layout_with_elided(source);
+            assert_eq!(
+                recovered_leaf_order(&layout),
+                expected
+                    .iter()
+                    .map(|(text, role)| (text.to_string(), *role))
+                    .collect::<Vec<_>>(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_elided_leaf_ranges_come_from_ordered_predecessors() {
+        let layout = recovered_test_blocks_layout_with_elided("reverse it");
+        let leaves: Vec<_> = layout.blocks.iter().filter(|block| block.is_leaf).collect();
+        let ku = leaves
+            .iter()
+            .find(|block| block.role.is_elided() && block.display_text == "ku")
+            .expect("elided ku leaf");
+        // The tree gives the elided `ku` the end of the skipped `it`.
+        assert_eq!(
+            ku.span.map(|span| (span.char_start, span.char_end)),
+            Some((10, 10))
+        );
+        let layout = recovered_test_blocks_layout_with_elided("li pa sei broda se'u boi lo'o");
+        let boi = layout
+            .blocks
+            .iter()
+            .find(|block| block.role.is_elided() && block.display_text == "boi")
+            .expect("elided boi leaf");
+        // The elided `boi` follows `pa`; the later skipped `boi` must not
+        // move it, even though that error is visited before the quantifier.
+        assert_eq!(
+            boi.span.map(|span| (span.char_start, span.char_end)),
+            Some((5, 5))
+        );
+        let layout = recovered_test_blocks_layout_with_elided(
+            ".i le na mu'o se jdice cu cmalu pagbu le cukta",
+        );
+        let ku = layout
+            .blocks
+            .iter()
+            .find(|block| block.role.is_elided() && block.display_text == "ku")
+            .expect("elided ku leaf");
+        // The skipped tail follows `jdice`; the elided `ku` takes the end
+        // of the empty marker before it, not the end of that tail.
+        assert_eq!(
+            ku.span.map(|span| (span.char_start, span.char_end)),
+            Some((23, 23))
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_layout_links_each_skipped_block_to_matching_diagnostic() {
         let source = "mi ku i do ku i mi klama";
         let (layout, errors) = recovered_test_blocks_layout(source);
@@ -3346,7 +4156,8 @@ mod tests {
     #[ensures(true)]
     fn top_level_payload_synthesizes_root_for_multiple_children() {
         let options = GentufaBlockOptions::default();
-        let mut collector = GeneratedBlockCollector::<false>::new("mi do", &options, None, None);
+        let mut collector =
+            GeneratedBlockCollector::<false>::new("mi do", &options, None, None, false);
         let mut payload = GeneratedBlockPayload::default();
         payload.push_node(test_generated_block_node(
             1,
@@ -3378,6 +4189,7 @@ mod tests {
             keep_structural_host: false,
             id: RawSyntaxNodeId(depth),
             field_label: None,
+            field_key: None,
             node_ids: vec![RawSyntaxNodeId(depth)],
             label: format!("node-{depth}"),
             role: GentufaBlockRole::Normal,
@@ -3405,6 +4217,8 @@ mod tests {
                     origin: new!(BlockLeafOrigin::PlainOther),
                     columns: NonZeroUsize::MIN,
                     id: RawSyntaxNodeId(index),
+                    field_key: None,
+                    own_entry: false,
                     range: new!(WebSourceRange {
                         byte_start: index,
                         byte_end: index + 1,
@@ -3465,6 +4279,39 @@ mod tests {
             &GentufaBlockOptions::default(),
         );
         (layout, recovered.errors.clone())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_test_blocks_layout_with_elided(source: &str) -> GentufaBlocksLayout {
+        let words = segment_words_with_modifiers(source).expect("test source has valid morphology");
+        let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &jbotci_syntax::ParseOptions::default(),
+        )
+        .expect("an uninterrupted recovered parse returns a tree");
+        recovered_generated_model_blocks_layout(
+            recovered.parse_tree.as_ref(),
+            source,
+            recovered.errors.len(),
+            &Vec::<GentufaBlockAnnotation<()>>::new(),
+            &GentufaBlockOptions {
+                show_elided: true,
+                ..GentufaBlockOptions::default()
+            },
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_leaf_order(layout: &GentufaBlocksLayout) -> Vec<(String, GentufaBlockRole)> {
+        let mut leaves: Vec<_> = layout.blocks.iter().filter(|block| block.is_leaf).collect();
+        leaves.sort_by_key(|block| (block.col, block.row));
+        leaves
+            .iter()
+            .map(|block| (block.display_text.clone(), block.role))
+            .collect()
     }
 
     #[requires(!raw_text.is_empty())]
@@ -3622,6 +4469,8 @@ mod tests {
             origin: new!(BlockLeafOrigin::PlainOther),
             columns: NonZeroUsize::MIN,
             id: RawSyntaxNodeId(id),
+            field_key: None,
+            own_entry: false,
             range,
             role: GentufaBlockRole::Normal,
             error_index: None,
@@ -3646,6 +4495,7 @@ mod tests {
             keep_structural_host: false,
             id: RawSyntaxNodeId(id),
             field_label,
+            field_key: None,
             node_ids: vec![RawSyntaxNodeId(id)],
             label: label.to_owned(),
             role: GentufaBlockRole::Normal,
