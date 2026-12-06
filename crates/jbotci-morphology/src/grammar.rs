@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+#[cfg(test)]
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;

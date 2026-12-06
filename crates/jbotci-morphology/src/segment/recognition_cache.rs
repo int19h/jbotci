@@ -468,6 +468,7 @@ pub(crate) struct RecognitionStorage {
     pub(super) checked_cmavo: super::reference_checks::Checked<BoundedRecognition>,
     checked_two_nuclei: super::reference_checks::Checked<RecognitionSpan>,
     checked_nucleus_ends: super::reference_checks::Checked<RecognitionSpan>,
+    #[cfg(feature = "expensive_contracts")]
     pub(super) reference_words: super::word_continuations::ReferenceWords,
     pub(super) word_continuations:
         super::recognition_eval::ForwardMemo<super::word_continuations::Query, bool>,
@@ -658,6 +659,7 @@ impl MorphologyRecognitionCache {
             checked_cmavo: Default::default(),
             checked_two_nuclei: Default::default(),
             checked_nucleus_ends: Default::default(),
+            #[cfg(feature = "expensive_contracts")]
             reference_words: Default::default(),
             word_continuations: super::recognition_eval::ForwardMemo::new(),
             cmavo_tail: super::recognition_eval::ForwardMemo::new(),

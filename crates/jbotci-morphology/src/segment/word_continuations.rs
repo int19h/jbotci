@@ -246,12 +246,11 @@ fn next_candidate(query: CandidateEndQuery) -> WordStep {
 
 /// This evaluator keeps its own answers. Brivla rules can ask about another
 /// word boundary, so those calls also use this evaluator during the comparison.
+#[cfg(feature = "expensive_contracts")]
 #[invariant(true)]
 #[derive(Debug, Default)]
 pub(super) struct ReferenceWords {
-    #[cfg(feature = "expensive_contracts")]
     active: Cell<bool>,
-    #[cfg(feature = "expensive_contracts")]
     answers: RefCell<HashMap<Query, bool>>,
 }
 
