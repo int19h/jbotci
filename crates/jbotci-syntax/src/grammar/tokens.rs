@@ -759,7 +759,7 @@ pub(super) fn syntax_error(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(matches!(ret, SyntaxError::Parse { .. }))]
 pub(super) fn render_located_syntax_error(
     error: Option<SyntaxParseError<'_>>,
     error_context_depth: usize,

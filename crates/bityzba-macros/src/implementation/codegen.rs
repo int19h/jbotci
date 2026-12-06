@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+use bityzba_contract_syntax::{path_is_ident, unraw};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::ToTokens;
 use syn::{
@@ -42,7 +43,7 @@ pub(crate) fn extract_old_calls(contracts: &mut [Contract]) {
         }
 
         if let Expr::Path(path) = &*call.func {
-            if path.path.is_ident("old") {
+            if path_is_ident(&path.path, "old") {
                 Some(call.args[0].clone())
             } else {
                 None
@@ -204,7 +205,7 @@ fn expensive_typecheck(exec_expr: &Expr, old_exprs: &[OldExpr]) -> TokenStream {
 
 /// Generate the resulting code for this function by inserting assertions.
 pub(crate) fn generate(mut func: FuncWithContracts, docs: Vec<Attribute>) -> TokenStream {
-    let func_name = func.function.sig.ident.to_string();
+    let func_name = unraw(&func.function.sig.ident).to_string();
 
     // creates an assertion appropriate for the current mode
     let make_assertion = |mode: ContractMode,

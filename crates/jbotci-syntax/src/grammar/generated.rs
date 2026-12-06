@@ -6686,10 +6686,10 @@ pub mod generated_model {
         pub trace: Option<TraceReport>,
     }
 
-    /// A failed parse, with what recovery needs: the furthest failure position and the rule
-    /// frames that were active there, each with its smallest distance from the innermost
-    /// frame of a failure at that position.
-    #[bityzba::invariant(true)]
+    /// A parse error and the rule frames and checkpoints used for recovery.
+    /// The reported location comes from the selected error. The recovery
+    /// location comes from the candidates used to rank the frames.
+    #[bityzba::invariant(matches!(public_error, crate::SyntaxError::Parse { .. }))]
     #[derive(Debug, Clone)]
     pub(crate) struct GeneratedParseFailure {
         pub public_error: crate::SyntaxError,
@@ -6905,7 +6905,7 @@ pub mod generated_model {
                 let reported_location = error.failure_location();
                 let public_error =
                     render_located_syntax_error(Some(error), options.error_context_depth);
-                Err(GeneratedParseFailure {
+                Err(bityzba::new!(GeneratedParseFailure {
                     public_error,
                     reported_location,
                     recovery_location,
@@ -6913,7 +6913,7 @@ pub mod generated_model {
                     checkpoints: RecoveryCheckpointIndex::from_checkpoints(
                         finish.tracked_recovery_checkpoints(),
                     ),
-                })
+                }))
             }
         };
         bityzba::new!(GeneratedParsedTextDetailedAttempt {
@@ -6984,7 +6984,7 @@ pub mod generated_model {
                 let reported_location = error.failure_location();
                 let public_error =
                     render_located_syntax_error(Some(error), options.error_context_depth);
-                Err(GeneratedParseFailure {
+                Err(bityzba::new!(GeneratedParseFailure {
                     public_error,
                     reported_location,
                     recovery_location,
@@ -6992,7 +6992,7 @@ pub mod generated_model {
                     checkpoints: RecoveryCheckpointIndex::from_checkpoints(
                         finish.tracked_recovery_checkpoints(),
                     ),
-                })
+                }))
             }
         };
         bityzba::new!(GeneratedRecoveredParsedTextAttempt {

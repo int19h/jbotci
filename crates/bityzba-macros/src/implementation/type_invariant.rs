@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bityzba_contract_syntax::{path_is_ident, unraw};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
@@ -84,12 +85,13 @@ fn generate_struct(
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
     let generics = &item.generics;
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
+    let wrapper_name = unraw(&wrapper_ident).to_string();
     let error_ident = shape.error_ident.clone();
     let builder_ident = shape.builder_ident.clone();
-    let update_builder_ident = format_ident!("{wrapper_ident}DataUpdate");
+    let update_builder_ident = format_ident!("{}DataUpdate", unraw(&wrapper_ident));
     let builder_unset_ident = format_ident!("{builder_ident}Unset");
     let builder_set_ident = format_ident!("{builder_ident}Set");
     let data_vis = shape.data_vis.clone();
@@ -114,7 +116,12 @@ fn generate_struct(
     let data_fields = fields.named.iter().collect::<Vec<_>>();
     let state_idents = field_idents
         .iter()
-        .map(|ident| format_ident!("Bityzba{}State", snake_to_upper_camel(&ident.to_string())))
+        .map(|ident| {
+            format_ident!(
+                "Bityzba{}State",
+                snake_to_upper_camel(&unraw(ident).to_string())
+            )
+        })
         .collect::<Vec<_>>();
     let type_args = generic_arguments(generics);
     let all_unset_states = field_idents
@@ -251,7 +258,7 @@ fn generate_struct(
         impl #error_ident {
             fn invariant_violation() -> Self {
                 Self {
-                    message: ::std::format!("type invariant violated for `{}`: {}", ::std::stringify!(#wrapper_ident), #invariant_docs),
+                    message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
             }
         }
@@ -411,9 +418,10 @@ fn generate_tuple_newtype_struct(
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
     let generics = &item.generics;
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
+    let wrapper_name = unraw(&wrapper_ident).to_string();
     let error_ident = shape.error_ident.clone();
     let data_vis = shape.data_vis.clone();
     let wrapper_vis = shape.wrapper_vis.clone();
@@ -454,7 +462,7 @@ fn generate_tuple_newtype_struct(
         impl #error_ident {
             fn invariant_violation() -> Self {
                 Self {
-                    message: ::std::format!("type invariant violated for `{}`: {}", ::std::stringify!(#wrapper_ident), #invariant_docs),
+                    message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
             }
         }
@@ -549,9 +557,10 @@ fn generate_enum(
     item: ItemEnum,
 ) -> TokenStream {
     let shape = TypeShape::new(&item.ident, &item.vis, &item.generics, &item.attrs);
-    let data_attrs = item.attrs.clone();
+    let data_attrs = shape.data_attrs(item.attrs.clone());
     let data_ident = shape.data_ident.clone();
     let wrapper_ident = shape.wrapper_ident.clone();
+    let wrapper_name = unraw(&wrapper_ident).to_string();
     let error_ident = shape.error_ident.clone();
     let data_vis = shape.data_vis.clone();
     let wrapper_vis = shape.wrapper_vis.clone();
@@ -596,7 +605,7 @@ fn generate_enum(
         impl #error_ident {
             fn invariant_violation() -> Self {
                 Self {
-                    message: ::std::format!("type invariant violated for `{}`: {}", ::std::stringify!(#wrapper_ident), #invariant_docs),
+                    message: ::std::format!("type invariant violated for `{}`: {}", #wrapper_name, #invariant_docs),
                 }
             }
         }
@@ -665,9 +674,9 @@ fn collect_type_option_errors(attrs: &mut Vec<Attribute>) -> Vec<TokenStream> {
     let mut retained = Vec::new();
 
     for attr in std::mem::take(attrs) {
-        if attr.path().is_ident("bityzba") {
+        if path_is_ident(attr.path(), "bityzba") {
             if let Err(error) = attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("no_new") {
+                if path_is_ident(&meta.path, "no_new") {
                     Err(meta.error(
                         "`#[bityzba(no_new)]` is obsolete; bityzba no longer generates `Type::new`",
                     ))
@@ -689,11 +698,19 @@ fn collect_type_option_errors(attrs: &mut Vec<Attribute>) -> Vec<TokenStream> {
 fn generated_builder_field_name_errors(field_idents: &[Ident]) -> Vec<TokenStream> {
     field_idents
         .iter()
-        .filter(|ident| matches!(ident.to_string().as_str(), "build" | "from_data" | "new"))
+        .filter(|ident| {
+            matches!(
+                unraw(ident).to_string().as_str(),
+                "build" | "from_data" | "new"
+            )
+        })
         .map(|ident| {
             syn::Error::new_spanned(
                 ident,
-                format!("field `{ident}` conflicts with a generated bityzba builder method name"),
+                format!(
+                    "field `{}` conflicts with a generated bityzba builder method name",
+                    unraw(ident)
+                ),
             )
             .to_compile_error()
         })
@@ -713,14 +730,7 @@ fn collect_type_invariants(
 
     let mut retained = Vec::new();
     for attr in std::mem::take(attrs) {
-        let name = attr
-            .path()
-            .segments
-            .last()
-            .expect("attribute path has at least one segment")
-            .ident
-            .to_string();
-        if let Some((ContractType::Invariant, mode)) = ContractType::contract_type_and_mode(&name) {
+        if let Some((ContractType::Invariant, mode)) = ContractType::from_attribute(&attr) {
             if let syn::Meta::List(list) = &attr.meta {
                 contracts.push(Contract::from_toks(
                     ContractType::Invariant,
@@ -746,14 +756,7 @@ fn collect_enum_type_invariants(
 
     let mut retained = Vec::new();
     for attr in std::mem::take(attrs) {
-        let name = attr
-            .path()
-            .segments
-            .last()
-            .expect("attribute path has at least one segment")
-            .ident
-            .to_string();
-        if let Some((ContractType::Invariant, mode)) = ContractType::contract_type_and_mode(&name) {
+        if let Some((ContractType::Invariant, mode)) = ContractType::from_attribute(&attr) {
             if let syn::Meta::List(list) = &attr.meta {
                 collect_enum_type_invariant_tokens(mode, list.tokens.clone(), &mut contracts);
             }
@@ -892,14 +895,14 @@ fn enum_variant_invariant_expression<'a>(
     variant_arms: &[EnumVariantInvariant],
 ) -> (TokenStream, Vec<TokenStream>) {
     let variants_by_name = variants
-        .map(|variant| (variant.ident.to_string(), variant))
+        .map(|variant| (unraw(&variant.ident).to_string(), variant))
         .collect::<BTreeMap<_, _>>();
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     let mut checks = Vec::new();
 
     for variant_arm in variant_arms {
-        let variant_name = variant_arm.variant_ident.to_string();
+        let variant_name = unraw(&variant_arm.variant_ident).to_string();
         if !seen.insert(variant_name.clone()) {
             errors.push(
                 syn::Error::new_spanned(
@@ -958,7 +961,7 @@ fn enum_variant_invariant_expression<'a>(
                 syn::Error::new_spanned(
                     &variant.ident,
                     format!(
-                        "missing invariant for data-carrying enum variant `{variant_name}`; add `#[invariant(::{variant_name} => true)]` if the variant data already expresses the invariant"
+                        "missing invariant for data-carrying enum variant `{variant_name}`; add `#[invariant(::{} => true)]` if the variant data already expresses the invariant", variant.ident
                     ),
                 )
                 .to_compile_error(),
@@ -1107,11 +1110,10 @@ fn type_mentions_type_param(field_type: &Type, type_params: &BTreeSet<String>) -
     impl<'ast> Visit<'ast> for TypeParamVisitor<'_> {
         fn visit_type_path(&mut self, type_path: &'ast TypePath) {
             if type_path.qself.is_none()
-                && type_path
-                    .path
-                    .segments
-                    .first()
-                    .is_some_and(|segment| self.type_params.contains(&segment.ident.to_string()))
+                && type_path.path.segments.first().is_some_and(|segment| {
+                    self.type_params
+                        .contains(&unraw(&segment.ident).to_string())
+                })
             {
                 self.found = true;
                 return;
@@ -1154,15 +1156,15 @@ impl TypeShape {
         let mut docs = Vec::new();
 
         for attr in attrs {
-            if attr.path().is_ident("doc") {
+            if path_is_ident(attr.path(), "doc") {
                 docs.push(attr.clone());
             }
-            if !attr.path().is_ident("derive") {
+            if !path_is_ident(attr.path(), "derive") {
                 continue;
             }
             let _ = attr.parse_nested_meta(|meta| {
                 if let Some(segment) = meta.path.segments.last() {
-                    match segment.ident.to_string().as_str() {
+                    match unraw(&segment.ident).to_string().as_str() {
                         "Debug" => derives_debug = true,
                         "Serialize" => derives_serialize = true,
                         "Deserialize" => derives_deserialize = true,
@@ -1174,11 +1176,12 @@ impl TypeShape {
             });
         }
 
+        let name = unraw(ident);
         Self {
             wrapper_ident: ident.clone(),
-            data_ident: format_ident!("{ident}Data"),
-            error_ident: format_ident!("{ident}InvariantError"),
-            builder_ident: format_ident!("{ident}DataBuilder"),
+            data_ident: format_ident!("{name}Data"),
+            error_ident: format_ident!("{name}InvariantError"),
+            builder_ident: format_ident!("{name}DataBuilder"),
             wrapper_vis: vis.clone(),
             data_vis: vis.clone(),
             generics: generics.clone(),
@@ -1195,9 +1198,24 @@ impl TypeShape {
         let mut attrs = self.docs.clone();
         if !self.derive_traits.is_empty() {
             let traits = &self.derive_traits;
+            attrs.push(syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]));
+            attrs.push(syn::parse_quote!(#[bityzba_wrapper]));
             attrs.push(syn::parse_quote!(#[derive(#(#traits),*)]));
         }
         attrs
+    }
+
+    fn data_attrs(&self, mut attrs: Vec<Attribute>) -> Vec<Attribute> {
+        if self.derive_traits.is_empty() {
+            return attrs;
+        }
+        let wrapper = &self.wrapper_ident;
+        let mut with_metadata = vec![
+            syn::parse_quote!(#[derive(::bityzba::__TypeInvariant)]),
+            syn::parse_quote!(#[bityzba_data_for(#wrapper)]),
+        ];
+        with_metadata.append(&mut attrs);
+        with_metadata
     }
 
     fn struct_debug_impl(&self, field_idents: &[Ident], field_types: &[syn::Type]) -> TokenStream {
@@ -1205,6 +1223,8 @@ impl TypeShape {
             return TokenStream::new();
         }
         let wrapper_ident = &self.wrapper_ident;
+        let name = unraw(wrapper_ident).to_string();
+        let field_names = field_idents.iter().map(|ident| unraw(ident).to_string());
         let mut generics = self.generics.clone();
         let (_, ty_generics, _) = self.generics.split_for_impl();
         let where_clause = generics.make_where_clause();
@@ -1218,9 +1238,9 @@ impl TypeShape {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
                 fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     let data = self.as_data();
-                    let mut debug = formatter.debug_struct(::std::stringify!(#wrapper_ident));
+                    let mut debug = formatter.debug_struct(#name);
                     #(
-                        debug.field(::std::stringify!(#field_idents), &data.#field_idents);
+                        debug.field(#field_names, &data.#field_idents);
                     )*
                     debug.finish()
                 }
@@ -1233,6 +1253,7 @@ impl TypeShape {
             return TokenStream::new();
         }
         let wrapper_ident = &self.wrapper_ident;
+        let name = unraw(wrapper_ident).to_string();
         let mut generics = self.generics.clone();
         let (_, ty_generics, _) = self.generics.split_for_impl();
         let where_clause = generics.make_where_clause();
@@ -1246,7 +1267,7 @@ impl TypeShape {
             impl #impl_generics ::std::fmt::Debug for #wrapper_ident #ty_generics #where_clause {
                 fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     formatter
-                        .debug_tuple(::std::stringify!(#wrapper_ident))
+                        .debug_tuple(#name)
                         .field(&self.as_data().0)
                         .finish()
                 }
@@ -1271,10 +1292,11 @@ impl TypeShape {
         let mut field_types = Vec::new();
         for variant in variants {
             let variant_ident = &variant.ident;
+            let variant_name = unraw(variant_ident).to_string();
             match &variant.fields {
                 Fields::Unit => {
                     arms.push(quote! {
-                        #data_ident::#variant_ident => #formatter.write_str(::std::stringify!(#variant_ident))
+                        #data_ident::#variant_ident => #formatter.write_str(#variant_name)
                     });
                 }
                 Fields::Unnamed(fields) => {
@@ -1284,7 +1306,7 @@ impl TypeShape {
                     field_types.extend(fields.unnamed.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
                         #data_ident::#variant_ident(#(#binding_idents,)*) => {
-                            let mut #debug = #formatter.debug_tuple(::std::stringify!(#variant_ident));
+                            let mut #debug = #formatter.debug_tuple(#variant_name);
                             #(
                                 #debug.field(#binding_idents);
                             )*
@@ -1298,12 +1320,13 @@ impl TypeShape {
                         .iter()
                         .map(|field| field.ident.clone().expect("named field"))
                         .collect::<Vec<_>>();
+                    let field_names = field_idents.iter().map(|ident| unraw(ident).to_string());
                     field_types.extend(fields.named.iter().map(|field| field.ty.clone()));
                     arms.push(quote! {
                         #data_ident::#variant_ident { #(#field_idents,)* } => {
-                            let mut #debug = #formatter.debug_struct(::std::stringify!(#variant_ident));
+                            let mut #debug = #formatter.debug_struct(#variant_name);
                             #(
-                                #debug.field(::std::stringify!(#field_idents), #field_idents);
+                                #debug.field(#field_names, #field_idents);
                             )*
                             #debug.finish()
                         }
@@ -1335,7 +1358,7 @@ impl TypeShape {
             .params
             .iter()
             .filter_map(|param| match param {
-                GenericParam::Type(param) => Some(param.ident.to_string()),
+                GenericParam::Type(param) => Some(unraw(&param.ident).to_string()),
                 GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
             })
             .collect::<BTreeSet<_>>();

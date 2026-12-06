@@ -7143,25 +7143,28 @@ mod tests {
         );
 
         // Replay compares each exact location even when both are at the cut.
-        let mut at_sentinel = failure;
-        at_sentinel.reported_location = cut.sentinel();
-        at_sentinel.recovery_location = cut.sentinel();
-        let mut at_eof = at_sentinel.clone();
+        let at_sentinel = failure.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.sentinel(),
+        });
+        let matching = at_sentinel.clone();
         assert!(continuation_replay_failure_matches(
-            &at_eof,
+            &matching,
             &at_sentinel,
             cut
         ));
-        at_eof.reported_location = cut.eof();
+        let reported_at_eof = matching.with_data(data! { reported_location: cut.eof() });
         assert!(!continuation_replay_failure_matches(
-            &at_eof,
+            &reported_at_eof,
             &at_sentinel,
             cut
         ));
-        at_eof.reported_location = cut.sentinel();
-        at_eof.recovery_location = cut.eof();
+        let recovery_at_eof = reported_at_eof.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.eof(),
+        });
         assert!(!continuation_replay_failure_matches(
-            &at_eof,
+            &recovery_at_eof,
             &at_sentinel,
             cut
         ));
