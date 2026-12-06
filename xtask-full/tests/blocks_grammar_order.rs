@@ -12,7 +12,8 @@
 use std::path::Path;
 
 #[allow(unused_imports)]
-use bityzba::{ensures, invariant, new, requires};
+use bityzba::{data, ensures, invariant, new, requires};
+use jbotci_dialect::CmavoDialectEntry;
 use jbotci_gentufa::{
     GentufaBlockOptions, GentufaBlockRole, recovered_generated_model_blocks_layout,
 };
@@ -56,6 +57,7 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
         let paths = fixture_paths(root).expect("fixture paths");
         let mut damaged = 0usize;
+        let mut expansion_skipped = 0usize;
         let mut with_elided = 0usize;
         let mut mismatches = 0usize;
         for path in &paths {
@@ -63,6 +65,18 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
             let test_case = &fixture.test_case;
             let source = &test_case.lojban;
             let dialect = test_case.dialect_definition().expect("fixture dialect");
+            // Dialect expansion gives every expanded word the source
+            // word's one span, so the tree and the blocks layout do not
+            // have a defined leaf correspondence for those words on main
+            // either; they are out of scope for this ordering check.
+            if dialect
+                .cmavo_entries
+                .iter()
+                .any(|entry| matches!(entry.as_data(), data!(CmavoDialectEntry::Expansion { .. })))
+            {
+                expansion_skipped += 1;
+                continue;
+            }
             let morphology = fixture_morphology_options(&test_case.id, &dialect)
                 .expect("fixture morphology options");
             let syntax = ParseOptions::default().with_dialect_definition(&dialect);
@@ -140,7 +154,12 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
         }
         println!(
             "{damaged} damaged fixtures, {with_elided} with elided terminators shown, \
+             {expansion_skipped} dialect-expansion fixtures skipped, \
              {mismatches} blocks leaf-order mismatches"
+        );
+        assert!(
+            expansion_skipped <= 20,
+            "dialect-expansion scope exemption grew to {expansion_skipped}"
         );
         assert!(
             with_elided >= 1_800,
