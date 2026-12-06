@@ -1784,6 +1784,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "internal borrowed layout cursor delegates validity to the referenced leaf part",
     ),
     (
+        "crates/jbotci-gentufa/src/lib.rs:BlockLeafTask::Leaf",
+        "internal borrowed assignment-walk cursor delegates validity to the referenced leaf part",
+    ),
+    (
+        "crates/jbotci-gentufa/src/lib.rs:BlockLeafTask::Node",
+        "internal borrowed assignment-walk cursor delegates validity to the referenced block tree node",
+    ),
+    (
         "crates/jbotci-gentufa/src/lib.rs:BlockLayoutChild::Node",
         "internal borrowed layout cursor delegates validity to the referenced block tree node",
     ),

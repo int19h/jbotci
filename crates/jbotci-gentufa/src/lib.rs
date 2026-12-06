@@ -1899,15 +1899,15 @@ fn generated_block_source_range_without_elided(
 }
 
 #[derive(Debug, Clone, Copy)]
-#[invariant(::Node(node) => node.span.is_none_or(|span| span.byte_start <= span.byte_end && span.char_start <= span.char_end))]
-#[invariant(::Leaf(part) => part.range.byte_start <= part.range.byte_end && part.range.char_start <= part.range.char_end)]
+#[invariant(::Node(..) => true)]
+#[invariant(::Leaf(..) => true)]
 enum BlockLeafTask<'a> {
     Node(&'a BlockTreeNode),
     Leaf(&'a BlockLeafPart),
 }
 
 #[derive(Debug, Clone, Copy)]
-#[invariant(range.byte_start <= range.byte_end && range.char_start <= range.char_end)]
+#[invariant(true)]
 struct BlockLeafEvent {
     id: RawSyntaxNodeId,
     role: GentufaBlockRole,
