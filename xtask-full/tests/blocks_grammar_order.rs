@@ -24,7 +24,7 @@ use jbotci_syntax::{ParseOptions, parse_syntax_tree_recovered_with_source_and_op
 use xtask_common::fixtures::{fixture_morphology_options, fixture_paths, load_fixture_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
+#[invariant(char_start.is_none() == char_end.is_none() && char_start.unwrap_or(0) <= char_end.unwrap_or(0))]
 struct LeafKey {
     kind: LeafKind,
     char_start: Option<usize>,
