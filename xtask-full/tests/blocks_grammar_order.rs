@@ -194,26 +194,60 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
 #[requires(true)]
 #[ensures(true)]
 fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    let mut want_iter = expected.iter();
+    // A compound leaf stands where its last member stands, while its
+    // members keep their own grammar positions in the tree, with elided
+    // or error leaves possibly between them. Move each compound's
+    // members in the expected sequence into one block at the last
+    // member's position, then compare leaf by leaf.
+    let mut want: Vec<LeafKey> = expected.to_vec();
+    for got in actual.iter().filter(|leaf| leaf.compound) {
+        let members: Vec<&str> = got.text.split(' ').collect();
+        let mut indices = Vec::new();
+        let mut search_from = 0usize;
+        for (member_index, member) in members.iter().enumerate() {
+            // The compound span starts at its first member, which pins
+            // that member when the same word also occurs earlier.
+            let Some(found) = want[search_from..]
+                .iter()
+                .position(|leaf| {
+                    leaf.kind == LeafKind::Normal
+                        && !leaf.compound
+                        && leaf.text == *member
+                        && (member_index > 0 || leaf.char_start == got.char_start)
+                })
+                .map(|offset| search_from + offset)
+            else {
+                return false;
+            };
+            indices.push(found);
+            search_from = found + 1;
+        }
+        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
+            return false;
+        };
+        if got.char_start != want[first].char_start || got.char_end != want[last].char_end {
+            return false;
+        }
+        let mut block: Vec<LeafKey> = Vec::new();
+        for &index in indices.iter().rev() {
+            block.push(want.remove(index));
+        }
+        block.reverse();
+        let insert_at = last + 1 - block.len();
+        for (offset, leaf) in block.into_iter().enumerate() {
+            want.insert(insert_at + offset, leaf);
+        }
+    }
+    let mut want_iter = want.iter();
     for got in actual {
         if got.compound {
-            let members: Vec<&str> = got.text.split(' ').collect();
-            let mut first_start = None;
-            let mut last_end = None;
-            for member in &members {
+            for member in got.text.split(' ') {
                 let Some(want) = want_iter.next() else {
                     return false;
                 };
-                if want.kind != LeafKind::Normal || want.text != *member {
+                if want.kind != LeafKind::Normal || want.text != member {
                     return false;
                 }
-                if first_start.is_none() {
-                    first_start = want.char_start;
-                }
-                last_end = want.char_end;
-            }
-            if got.char_start != first_start || got.char_end != last_end {
-                return false;
             }
             continue;
         }
