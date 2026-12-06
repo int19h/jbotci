@@ -759,7 +759,7 @@ pub(super) fn syntax_error(
 }
 
 #[requires(true)]
-#[bityzba::ensures(true)]
+#[bityzba::ensures(matches!(ret, SyntaxError::Parse { .. }))]
 pub(super) fn render_located_syntax_error(
     error: Option<SyntaxParseError<'_>>,
     error_context_depth: usize,

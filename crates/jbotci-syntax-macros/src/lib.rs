@@ -57,6 +57,7 @@ use std::{
 
 #[allow(unused_imports)]
 use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba_contract_syntax::{ident_from_name, path_is_ident, token_key, unraw};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
@@ -158,7 +159,7 @@ impl SyntaxGrammar {
             Err(error) => return error.into_compile_error(),
         };
         let rule_lookup_arms = self.rules.iter().enumerate().map(|(index, rule)| {
-            let name = rule.name().to_string();
+            let name = unraw(rule.name()).to_string();
             quote!(#name => Some(&SYNTAX_GRAMMAR_RULES[#index]))
         });
         let parser_functions = if self.generate_parsers {
@@ -494,7 +495,7 @@ impl Parse for SyntaxGrammar {
 fn validate_unique_recursive_rules(rules: &[RecursiveRule]) -> Result<()> {
     let mut names = BTreeSet::new();
     for rule in rules {
-        if !names.insert(rule.name.to_string()) {
+        if !names.insert(unraw(&rule.name).to_string()) {
             return Err(syn::Error::new_spanned(
                 &rule.name,
                 "duplicate recursive rule declaration",
@@ -514,19 +515,20 @@ fn validate_unique_rules<'a>(rule_names: impl Iterator<Item = &'a Ident>) -> Res
     let mut names = BTreeSet::new();
     let mut syntax_types = BTreeMap::new();
     for name in rule_names {
-        if !names.insert(name.to_string()) {
+        if !names.insert(unraw(name).to_string()) {
             return Err(syn::Error::new_spanned(
                 name,
                 "duplicate grammar rule declaration",
             ));
         }
-        let syntax_type = syntax_type_ident_for_rule(name).to_string();
-        if let Some(previous) = syntax_types.insert(syntax_type.clone(), name.to_string()) {
+        let syntax_type = syntax_type_ident_for_rule(&unraw(name).to_string()).to_string();
+        if let Some(previous) = syntax_types.insert(syntax_type.clone(), unraw(name).to_string()) {
             return Err(syn::Error::new_spanned(
                 name,
                 format!(
-                    "grammar rule `{name}` denotes syntax type `{syntax_type}`, as does rule \
-                     `{previous}`; branch fields are named for the one rule of their output type"
+                    "grammar rule `{}` denotes syntax type `{syntax_type}`, as does rule \
+                     `{previous}`; branch fields are named for the one rule of their output type",
+                    unraw(name)
                 ),
             ));
         }
@@ -561,7 +563,7 @@ fn parse_model_output_filter(input: ParseStream<'_>) -> Result<BTreeSet<String>>
     let mut outputs = BTreeSet::new();
     while !content.is_empty() {
         let ident: Ident = content.parse()?;
-        outputs.insert(ident.to_string());
+        outputs.insert(unraw(&ident).to_string());
         if content.peek(Token![,]) {
             content.parse::<Token![,]>()?;
         } else if !content.is_empty() {
@@ -609,7 +611,7 @@ impl SyntaxGrammar {
                 Rule::Struct(rule) => simple_type_ident(&rule.output),
                 Rule::Enum(rule) => simple_type_ident(&rule.output),
             })
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>();
         Some(outputs)
     }
@@ -692,18 +694,19 @@ impl SyntaxGrammar {
                     let Some(output) = simple_type_ident(&rule.output) else {
                         continue;
                     };
-                    if !self.generates_model_output_name(&output.to_string()) {
+                    if !self.generates_model_output_name(&unraw(output).to_string()) {
                         continue;
                     }
-                    let enum_name = output.to_string();
+                    let enum_name = unraw(output).to_string();
                     if let Some((_, existing_rule)) = enum_declarations
                         .insert(enum_name.clone(), (rule.attrs.clone(), rule.name.clone()))
                     {
                         return Err(syn::Error::new_spanned(
                             &rule.name,
                             format!(
-                                "cannot generate one enum `{enum_name}` from both `{existing_rule}` and `{}`; generated model ownership must be one rule per enum",
-                                rule.name,
+                                "cannot generate one enum `{enum_name}` from both `{}` and `{}`; generated model ownership must be one rule per enum",
+                                unraw(&existing_rule),
+                                unraw(&rule.name),
                             ),
                         ));
                     }
@@ -716,8 +719,8 @@ impl SyntaxGrammar {
                                 "enum branches must reference a known type-producing rule or recursive parser argument",
                             ));
                         };
-                        let variant = enum_variant_ident_for_output(branch_output, &branch.name);
-                        let variant_constructor = variant.to_string();
+                        let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
+                        let variant_constructor = unraw(&variant).to_string();
                         constructor_labels.insert(
                             variant_constructor.clone(),
                             self.rule_context_label(&branch.name)
@@ -726,22 +729,23 @@ impl SyntaxGrammar {
                         if let Some(branch_output_ident) = simple_type_ident(branch_output) {
                             variant_struct_outputs.insert((
                                 variant_constructor.clone(),
-                                branch_output_ident.to_string(),
+                                unraw(&branch_output_ident).to_string(),
                             ));
                         }
+                        let field_name = branch.field_name(branch_output, type_env)?;
                         let field = new!(GeneratedFieldModel {
                             attrs: branch
                                 .attrs
                                 .iter()
-                                .filter(|attr| attr.path().is_ident("doc"))
+                                .filter(|attr| path_is_ident(attr.path(), "doc"))
                                 .cloned()
                                 .collect(),
-                            name: branch.field_name(branch_output, type_env),
+                            name: field_name,
                             ty: branch.containment(branch_output, type_env).stored_type(),
                         });
                         push_generated_variant(
                             &mut enums,
-                            output.to_string(),
+                            unraw(output).to_string(),
                             GeneratedVariantModel::from_data(data!(GeneratedVariantModel {
                                 attrs: branch.attrs.clone(),
                                 variant,
@@ -758,10 +762,10 @@ impl SyntaxGrammar {
             let Some(output) = simple_type_ident(&rule.output) else {
                 continue;
             };
-            if !self.generates_model_output_name(&output.to_string()) {
+            if !self.generates_model_output_name(&unraw(output).to_string()) {
                 continue;
             }
-            let key = output.to_string();
+            let key = unraw(output).to_string();
             for (field, cmavo) in rule.generated_elidable_terminator_fields()? {
                 if let Some(existing) =
                     elidable_terminator_fields.insert(field.clone(), cmavo.clone())
@@ -784,7 +788,8 @@ impl SyntaxGrammar {
                     &rule.name,
                     format!(
                         "cannot generate one struct `{key}` from both `{}` and `{}`; generated model ownership must be one rule per struct",
-                        existing.rule_name, rule.name
+                        unraw(&existing.rule_name),
+                        unraw(&rule.name)
                     ),
                 ));
             }
@@ -802,7 +807,7 @@ impl SyntaxGrammar {
         for output in enums.keys() {
             if structs.contains_key(output) {
                 return Err(syn::Error::new_spanned(
-                    format_ident!("{output}"),
+                    ident_from_name(output, proc_macro2::Span::call_site())?,
                     format!(
                         "cannot generate `{output}` as both a struct and an enum; use an explicit enum rule for alternatives"
                     ),
@@ -813,20 +818,24 @@ impl SyntaxGrammar {
 
         let mut items = Vec::new();
         items.extend(structs.values().map(GeneratedStructModel::expand));
-        items.extend(enums.iter().map(|(name, variants)| {
-            let ident = format_ident!("{name}");
+        for (name, variants) in &enums {
+            let ident = ident_from_name(name, proc_macro2::Span::call_site())?;
             let (attrs, _) = enum_declarations
                 .get(name)
                 .expect("every generated enum has its declaration metadata");
-            let doc_attrs = attrs.iter().filter(|attr| attr.path().is_ident("doc"));
-            let other_attrs = attrs.iter().filter(|attr| !attr.path().is_ident("doc"));
+            let doc_attrs = attrs
+                .iter()
+                .filter(|attr| path_is_ident(attr.path(), "doc"));
+            let other_attrs = attrs
+                .iter()
+                .filter(|attr| !path_is_ident(attr.path(), "doc"));
             // Variant arms already state the invariant. A global `true` beside
             // them is redundant. An enum with no variants keeps the sole marker.
             let global_invariant = variants
                 .is_empty()
                 .then(|| quote!(#[bityzba::invariant(true)]));
             let invariants = variants.iter().map(GeneratedVariantModel::invariant_attr);
-            quote! {
+            items.push(quote! {
                 #(#doc_attrs)*
                 #global_invariant
                 #(#invariants)*
@@ -835,28 +844,34 @@ impl SyntaxGrammar {
                 pub enum #ident {
                     #(#variants,)*
                 }
-            }
-        }));
+            });
+        }
         let chain_link_element_fields = chain_link_element_fields
             .iter()
             .map(|(constructor, field)| quote!((#constructor, #field)));
         let constructor_label_items = constructor_labels
             .iter()
             .map(|(constructor, label)| quote!((#constructor, #label)));
-        let elidable_terminator_items = elidable_terminator_fields.iter().map(|(field, cmavo)| {
-            let cmavo = format_ident!("{cmavo}");
-            quote!(GeneratedModelElidableTerminator {
-                field: #field,
-                cmavo: Cmavo::#cmavo,
+        let elidable_terminator_items = elidable_terminator_fields
+            .iter()
+            .map(|(field, cmavo)| {
+                let cmavo = ident_from_name(cmavo, proc_macro2::Span::call_site())?;
+                Ok(quote!(GeneratedModelElidableTerminator {
+                    field: #field,
+                    cmavo: Cmavo::#cmavo,
+                }))
             })
-        });
+            .collect::<Result<Vec<_>>>()?;
         let struct_field_order_items =
             structs
                 .values()
                 .filter(|model| model.fields.len() > 1)
                 .map(|model| {
                     let constructor = generated_constructor_name(&model.ident);
-                    let fields = model.fields.iter().map(|field| field.name.to_string());
+                    let fields = model
+                        .fields
+                        .iter()
+                        .map(|field| unraw(&field.name).to_string());
                     quote!(GeneratedModelFieldOrder {
                         constructor: #constructor,
                         fields: &[#(#fields,)*],
@@ -870,7 +885,10 @@ impl SyntaxGrammar {
                     if model.fields.len() <= 1 {
                         return None;
                     }
-                    let fields = model.fields.iter().map(|field| field.name.to_string());
+                    let fields = model
+                        .fields
+                        .iter()
+                        .map(|field| unraw(&field.name).to_string());
                     Some(quote!(GeneratedModelFieldOrder {
                         constructor: #constructor,
                         fields: &[#(#fields,)*],
@@ -921,7 +939,7 @@ impl SyntaxGrammar {
     #[requires(true)]
     #[ensures(true)]
     fn rule_context_label(&self, name: &Ident) -> Option<String> {
-        let name = name.to_string();
+        let name = unraw(name).to_string();
         self.rules
             .iter()
             .flat_map(Rule::model_rules)
@@ -1027,7 +1045,7 @@ fn collect_chain_link_element_fields_for_parser_expr(
             })?;
             fields.insert((
                 generated_constructor_name(link_ident),
-                expr.element.to_string(),
+                unraw(&expr.element).to_string(),
             ));
             collect_chain_link_element_fields_for_parser_expr(
                 &expr.first,
@@ -1084,13 +1102,15 @@ fn push_generated_variant(
     let variants = enums.entry(output).or_default();
     if let Some(existing) = variants
         .iter()
-        .find(|existing| existing.variant == variant.variant)
+        .find(|existing| unraw(&existing.variant) == unraw(&variant.variant))
     {
         return Err(syn::Error::new_spanned(
             &variant.rule_name,
             format!(
                 "cannot generate enum variant `{}` from both `{}` and `{}`; generated model ownership must be one rule per enum variant",
-                variant.variant, existing.rule_name, variant.rule_name
+                unraw(&variant.variant),
+                unraw(&existing.rule_name),
+                unraw(&variant.rule_name)
             ),
         ));
     }
@@ -1101,7 +1121,7 @@ fn push_generated_variant(
 #[requires(true)]
 #[ensures(true)]
 fn token_streams_match(left: &TokenStream2, right: &TokenStream2) -> bool {
-    left.to_string() == right.to_string()
+    token_key(left.clone()) == token_key(right.clone())
 }
 
 #[requires(true)]
@@ -1140,7 +1160,7 @@ fn canonical_type_key(ty: &Type) -> Option<String> {
             let inner = canonical_type_key(&reference.elem)?;
             let mut prefix = String::from("&");
             if let Some(lifetime) = &reference.lifetime {
-                prefix.push_str(&lifetime.to_token_stream().to_string());
+                prefix.push_str(&token_key(lifetime.to_token_stream()));
                 prefix.push(' ');
             }
             if reference.mutability.is_some() {
@@ -1148,26 +1168,30 @@ fn canonical_type_key(ty: &Type) -> Option<String> {
             }
             Some(format!("{prefix}{inner}"))
         }
-        _ => Some(ty.to_token_stream().to_string()),
+        _ => Some(token_key(ty.to_token_stream())),
     }
 }
 
+/// A path ending in `Vec` or `Vec1` names the grammar's collection type.
+/// Grammars must keep these names unshadowed.
 #[requires(true)]
 #[ensures(true)]
 fn canonical_path_key(path: &Path) -> Option<String> {
     let last_segment = path.segments.last()?;
-    let is_vector_collection = last_segment.ident == "Vec" || last_segment.ident == "Vec1";
+    let is_vector_collection =
+        unraw(&last_segment.ident) == "Vec" || unraw(&last_segment.ident) == "Vec1";
     if is_vector_collection {
         return canonical_path_arguments(&last_segment.arguments)
-            .map(|args| format!("{}{}", last_segment.ident, args));
+            .map(|args| format!("{}{}", unraw(&last_segment.ident), args));
     }
 
     let segments = path
         .segments
         .iter()
         .map(|segment| {
+            let ident = &segment.ident;
             canonical_path_arguments(&segment.arguments)
-                .map(|args| format!("{}{}", segment.ident, args))
+                .map(|args| format!("{}{}", token_key(quote!(#ident)), args))
         })
         .collect::<Option<Vec<_>>>()?
         .join("::");
@@ -1189,19 +1213,19 @@ fn canonical_path_arguments(arguments: &PathArguments) -> Option<String> {
                 .iter()
                 .map(|argument| match argument {
                     GenericArgument::Type(ty) => canonical_type_key(ty),
-                    _ => Some(argument.to_token_stream().to_string()),
+                    _ => Some(token_key(argument.to_token_stream())),
                 })
                 .collect::<Option<Vec<_>>>()?
                 .join(",");
             Some(format!("<{arguments}>"))
         }
-        PathArguments::Parenthesized(arguments) => Some(arguments.to_token_stream().to_string()),
+        PathArguments::Parenthesized(arguments) => Some(token_key(arguments.to_token_stream())),
     }
 }
 
 #[requires(name.chars().any(|ch| ch != '_' && ch != '-' && ch != ' '))]
-#[ensures(!ret.to_string().is_empty())]
-fn pascal_case_ident(name: &str) -> Ident {
+#[ensures(!ret.is_empty())]
+fn pascal_case_name(name: &str) -> String {
     let mut out = String::new();
     let mut uppercase_next = true;
     for ch in name.chars() {
@@ -1216,20 +1240,20 @@ fn pascal_case_ident(name: &str) -> Ident {
             out.push(ch);
         }
     }
-    format_ident!("{out}")
+    out
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn syntax_type_ident_for_rule(name: &Ident) -> Ident {
-    let base = pascal_case_ident(&name.to_string());
+fn syntax_type_ident_for_rule(name: &str) -> Ident {
+    let base = pascal_case_name(name);
     format_ident!("{base}Syntax")
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn syntax_type_for_rule(name: &Ident) -> Type {
-    let ident = syntax_type_ident_for_rule(name);
+    let ident = syntax_type_ident_for_rule(&unraw(name).to_string());
     parse_quote!(#ident)
 }
 
@@ -1257,14 +1281,14 @@ fn require_generated_model_documentation(
         }
     };
     for model in structs.values() {
-        let ty = &model.ident;
+        let ty = unraw(&model.ident);
         require(&model.attrs, &model.rule_name, format!("model type `{ty}`"));
         for field in &model.fields {
             let name = &field.name;
             require(
                 &field.attrs,
                 name,
-                format!("model field `{name}` of `{ty}`"),
+                format!("model field `{}` of `{ty}`", unraw(name)),
             );
         }
     }
@@ -1272,7 +1296,7 @@ fn require_generated_model_documentation(
         let (attrs, rule_name) = &enum_declarations[name];
         require(attrs, rule_name, format!("model enum `{name}`"));
         for variant in variants {
-            let variant_name = &variant.variant;
+            let variant_name = unraw(&variant.variant);
             require(
                 &variant.attrs,
                 &variant.branch_name,
@@ -1294,10 +1318,10 @@ fn require_generated_model_documentation(
 
 /// Checks that `attrs` hold at least one `///` line with text in it.
 #[requires(!item.is_empty())]
-#[ensures(ret.is_err() || attrs.iter().any(|attr| attr.path().is_ident("doc")))]
+#[ensures(ret.is_err() || attrs.iter().any(|attr| path_is_ident(attr.path(), "doc")))]
 fn require_documentation(attrs: &[Attribute], site: &Ident, item: &str) -> Result<()> {
     let documented = attrs.iter().any(|attr| {
-        attr.path().is_ident("doc")
+        path_is_ident(attr.path(), "doc")
             && matches!(
                 &attr.meta,
                 Meta::NameValue(name_value)
@@ -1321,7 +1345,7 @@ fn require_documentation(attrs: &[Attribute], site: &Ident, item: &str) -> Resul
 #[requires(true)]
 #[ensures(true)]
 fn generated_constructor_name(output: &Ident) -> String {
-    let output = output.to_string();
+    let output = unraw(output).to_string();
     output
         .strip_suffix("Syntax")
         .unwrap_or(output.as_str())
@@ -1330,13 +1354,15 @@ fn generated_constructor_name(output: &Ident) -> String {
 
 #[requires(true)]
 #[ensures(true)]
-fn enum_variant_ident_for_output(output: &Type, fallback: &Ident) -> Ident {
+fn enum_variant_ident_for_output(output: &Type, fallback: &Ident) -> Result<Ident> {
     let Some(output) = simple_type_ident(output) else {
-        return pascal_case_ident(&fallback.to_string());
+        let variant = pascal_case_name(&unraw(fallback).to_string());
+        return ident_from_name(&variant, fallback.span());
     };
-    let output = output.to_string();
+    let span = output.span();
+    let output = unraw(output).to_string();
     let variant = output.strip_suffix("Syntax").unwrap_or(&output);
-    format_ident!("{variant}")
+    ident_from_name(variant, span)
 }
 
 #[invariant(true)]
@@ -1352,11 +1378,14 @@ impl GeneratedStructModel {
     #[requires(true)]
     #[ensures(true)]
     fn expand(&self) -> TokenStream2 {
-        let doc_attrs = self.attrs.iter().filter(|attr| attr.path().is_ident("doc"));
+        let doc_attrs = self
+            .attrs
+            .iter()
+            .filter(|attr| path_is_ident(attr.path(), "doc"));
         let other_attrs = self
             .attrs
             .iter()
-            .filter(|attr| !attr.path().is_ident("doc"));
+            .filter(|attr| !path_is_ident(attr.path(), "doc"));
         let visibility = &self.visibility;
         let ident = &self.ident;
         if self.fields.len() == 1 {
@@ -1494,7 +1523,7 @@ impl SyntaxGrammar {
         let all_recursive_names = self
             .recursive
             .iter()
-            .map(|rule| rule.name.to_string())
+            .map(|rule| unraw(&rule.name).to_string())
             .collect::<BTreeSet<_>>();
         let recursive_rules = self
             .recursive
@@ -1512,7 +1541,7 @@ impl SyntaxGrammar {
         }
         let local_recursive_names = recursive_rules
             .iter()
-            .map(|rule| rule.name.to_string())
+            .map(|rule| unraw(&rule.name).to_string())
             .collect::<BTreeSet<_>>();
         let family_ident = flavor.recursive_family_type();
         let family_function = flavor.recursive_family_function();
@@ -1543,19 +1572,19 @@ impl SyntaxGrammar {
                 let rule = self
                     .rules
                     .iter()
-                    .find(|rule| recursive.name == *rule.name())
+                    .find(|rule| unraw(&recursive.name) == unraw(rule.name()))
                     .ok_or_else(|| {
                         syn::Error::new_spanned(
                             &recursive.name,
                             "recursive parser declaration has no matching rule",
                         )
                     })?;
-                let parser_name = flavor.rule_parser_name(&rule.name().to_string());
+                let parser_name = flavor.rule_parser_name(&unraw(rule.name()).to_string());
                 let parser_arguments = rule
                     .arguments()
                     .iter()
                     .map(|argument| {
-                        let argument_name = argument.to_string();
+                        let argument_name = unraw(&argument).to_string();
                         if local_recursive_names.contains(&argument_name) {
                             Ok(quote!(#argument.clone().map(
                                 generated_runtime::SharedSyntaxOutput::into_owned
@@ -1576,7 +1605,7 @@ impl SyntaxGrammar {
                     rule.arguments()
                         .iter()
                         .map(|argument| {
-                            let argument_name = argument.to_string();
+                            let argument_name = unraw(&argument).to_string();
                             if local_recursive_names.contains(&argument_name) {
                                 Ok(quote!(__generated_normal_strict_family
                                     .#argument
@@ -1645,8 +1674,9 @@ impl SyntaxGrammar {
         });
         let root_functions = recursive_rules.iter().map(|rule| {
             let root_name = &rule.name;
-            let function = flavor.recursive_root_function(&root_name.to_string());
-            let shared_function = flavor.recursive_shared_root_function(&root_name.to_string());
+            let function = flavor.recursive_root_function(&unraw(root_name).to_string());
+            let shared_function =
+                flavor.recursive_shared_root_function(&unraw(root_name).to_string());
             let output = self.parser_type_tokens(&rule.output);
             quote! {
                 #[allow(unused_variables)]
@@ -1698,7 +1728,7 @@ impl SyntaxGrammar {
         let all_recursive_names = self
             .recursive
             .iter()
-            .map(|rule| rule.name.to_string())
+            .map(|rule| unraw(&rule.name).to_string())
             .collect::<BTreeSet<_>>();
         let recursive_rules = self
             .recursive
@@ -1716,7 +1746,7 @@ impl SyntaxGrammar {
         }
         let local_recursive_names = recursive_rules
             .iter()
-            .map(|rule| rule.name.to_string())
+            .map(|rule| unraw(&rule.name).to_string())
             .collect::<BTreeSet<_>>();
         let family_ident = format_ident!("RecoveredGeneratedParserFamily");
         let fields = recursive_rules.iter().map(|rule| {
@@ -1744,19 +1774,19 @@ impl SyntaxGrammar {
                     let rule = self
                         .rules
                         .iter()
-                        .find(|rule| recursive.name == *rule.name())
+                        .find(|rule| unraw(&recursive.name) == unraw(rule.name()))
                         .ok_or_else(|| {
                             syn::Error::new_spanned(
                                 &recursive.name,
                                 "recursive parser declaration has no matching rule",
                             )
                         })?;
-                    let parser_name = format_ident!("recovered_{}_parser", rule.name());
+                    let parser_name = format_ident!("recovered_{}_parser", unraw(rule.name()));
                     let parser_arguments = rule
                     .arguments()
                     .iter()
                     .map(|argument| {
-                        let argument_name = argument.to_string();
+                        let argument_name = unraw(&argument).to_string();
                         if local_recursive_names.contains(&argument_name) {
                             Ok(quote!(#argument.clone().map(
                                 generated_runtime::SharedSyntaxOutput::into_owned
@@ -1777,7 +1807,7 @@ impl SyntaxGrammar {
                         .arguments()
                         .iter()
                         .map(|argument| {
-                            let argument_name = argument.to_string();
+                            let argument_name = unraw(&argument).to_string();
                             if local_recursive_names.contains(&argument_name) {
                                 Ok(quote!(__generated_normal_strict_family
                                     .#argument
@@ -1844,8 +1874,9 @@ impl SyntaxGrammar {
         });
         let root_functions = recursive_rules.iter().map(|rule| {
             let root_name = &rule.name;
-            let function = format_ident!("recovered_generated_{}_parser", root_name);
-            let shared_function = format_ident!("recovered_generated_{}_shared_parser", root_name);
+            let function = format_ident!("recovered_generated_{}_parser", unraw(&root_name));
+            let shared_function =
+                format_ident!("recovered_generated_{}_shared_parser", unraw(&root_name));
             let output = recovered_rule_function_output_tokens(&rule.output, recovered_module);
             quote! {
                 #[allow(unused_variables)]
@@ -1909,7 +1940,7 @@ impl RecursiveRule {
     #[requires(true)]
     #[ensures(true)]
     fn expand(&self) -> TokenStream2 {
-        let name = self.name.to_string();
+        let name = unraw(&self.name).to_string();
         let output = compact_tokens(&self.output);
         quote! {
             SyntaxGrammarRecursiveRule {
@@ -1950,6 +1981,9 @@ impl ParserExpr {
     #[ensures(true)]
     fn compact_tokens(&self) -> String {
         match self {
+            Self::Rust(Expr::Path(path)) => {
+                unqualified_parser_name(path).unwrap_or_else(|| compact_tokens(path))
+            }
             Self::Rust(expr) => compact_tokens(expr),
             Self::Vector(expr) => compact_tokens(expr.to_token_stream()),
             Self::Chain(expr) => compact_tokens(expr.to_token_stream()),
@@ -1983,10 +2017,10 @@ impl ParserExpr {
 
     #[requires(true)]
     #[ensures(true)]
-    fn postfix(self, method: &str, args: Vec<Expr>) -> Self {
+    fn postfix(self, method: Ident, args: Vec<Expr>) -> Self {
         Self::Postfix {
             receiver: Box::new(self),
-            method: format_ident!("{method}"),
+            method,
             args,
         }
     }
@@ -2068,7 +2102,7 @@ impl Parse for ChainExpr {
             } else {
                 let label: Ident = content.parse()?;
                 content.parse::<Token![:]>()?;
-                match label.to_string().as_str() {
+                match unraw(&label).to_string().as_str() {
                     "first" => first = Some(Box::new(content.parse()?)),
                     "element" => element = Some(content.parse()?),
                     _ => {
@@ -2249,10 +2283,10 @@ enum Rule {
 }
 
 /// One grammar terminal and the model types that its result uses.
-#[invariant(!models.is_empty() && matches!(&models[0], Rule::Enum(model) if model.name == parser.name
+#[invariant(!models.is_empty() && matches!(&models[0], Rule::Enum(model) if unraw(&model.name) == unraw(&parser.name)
     && model.branches.len() + 1 == models.len()
     && model.branches.iter().zip(&models[1..]).all(|(branch, model)| {
-        matches!(model, Rule::Struct(product) if product.name == branch.name)
+        matches!(model, Rule::Struct(product) if unraw(&product.name) == unraw(&branch.name))
     })))]
 struct TerminalRule {
     parser: AliasRule,
@@ -2284,7 +2318,7 @@ impl Rule {
     #[requires(true)]
     #[ensures(true)]
     fn output<'a>(&'a self, type_env: &'a GrammarTypeEnv) -> Option<&'a Type> {
-        type_env.rules.get(&self.name().to_string())
+        type_env.rules.get(&unraw(self.name()).to_string())
     }
 
     #[requires(true)]
@@ -2444,8 +2478,8 @@ impl AliasRule {
         kind: &'static str,
         type_env: &GrammarTypeEnv,
     ) -> Result<TokenStream2> {
-        let name = self.name.to_string();
-        let arguments = self.arguments.iter().map(Ident::to_string);
+        let name = unraw(&self.name).to_string();
+        let arguments = self.arguments.iter().map(|ident| unraw(ident).to_string());
         let output = type_env
             .rules
             .get(&name)
@@ -2466,10 +2500,10 @@ impl AliasRule {
         let argument_names = self
             .arguments
             .iter()
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>();
         let parser = self.parser.compact_tokens();
-        let recovery = classify_parser_expr(&self.parser, &argument_names, type_env)?.expand();
+        let recovery = classify_parser_expr(&self.parser, &argument_names, type_env)?.expand()?;
         Ok(quote! {
             SyntaxGrammarRule {
                 kind: #kind,
@@ -2507,7 +2541,7 @@ impl AliasRule {
                 "cannot generate strict alias parser because an argument is not a declared recursive rule",
             )
         })?;
-        let output = type_env.rules.get(&self.name.to_string()).ok_or_else(|| {
+        let output = type_env.rules.get(&unraw(&self.name).to_string()).ok_or_else(|| {
             syn::Error::new_spanned(
                 &self.name,
                 "cannot generate strict alias parser because its output type cannot be inferred",
@@ -2529,7 +2563,7 @@ impl AliasRule {
             &free_modifier_parser,
             StrictParserCallMode::Local,
         )?;
-        let name = flavor.rule_parser_name(&self.name.to_string());
+        let name = flavor.rule_parser_name(&unraw(&self.name).to_string());
         let output = parser_type_tokens(output, generate_model, model_outputs);
         let argument_tokens = strict_parser_argument_tokens(
             &self.arguments,
@@ -2542,7 +2576,7 @@ impl AliasRule {
         let argument_params = &argument_tokens.params;
         let argument_where_clause = &argument_tokens.where_clause;
         let hidden_free_modifier = strict_free_modifier_param_tokens(flavor);
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let context = self.context.as_ref().map_or_else(
             || quote!(None),
             |context| {
@@ -2582,7 +2616,7 @@ impl AliasRule {
                 "cannot generate recovered alias parser because an argument is not a declared recursive rule",
             )
         })?;
-        let output = type_env.rules.get(&self.name.to_string()).ok_or_else(|| {
+        let output = type_env.rules.get(&unraw(&self.name).to_string()).ok_or_else(|| {
             syn::Error::new_spanned(
                 &self.name,
                 "cannot generate recovered alias parser because its output type cannot be inferred",
@@ -2603,7 +2637,7 @@ impl AliasRule {
             &free_modifier_parser,
             RecoveredParserCallMode::Local,
         )?;
-        let name = format_ident!("recovered_{}_parser", self.name);
+        let name = format_ident!("recovered_{}_parser", unraw(&self.name));
         let output = recovered_parser_value_type_tokens(output, model_outputs, recovered_module);
         let argument_tokens = recovered_parser_argument_tokens(
             &self.arguments,
@@ -2615,7 +2649,7 @@ impl AliasRule {
         let argument_params = &argument_tokens.params;
         let argument_where_clause = &argument_tokens.where_clause;
         let hidden_free_modifier = recovered_free_modifier_param_tokens(recovered_module);
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let context = self.context.as_ref().map_or_else(
             || quote!(None),
             |context| {
@@ -2645,8 +2679,11 @@ impl AliasRule {
     fn argument_types(&self, type_env: &GrammarTypeEnv) -> Option<BTreeMap<String, Type>> {
         let mut arguments = BTreeMap::new();
         for argument in &self.arguments {
-            let ty = type_env.recursive.get(&argument.to_string())?.clone();
-            arguments.insert(argument.to_string(), ty);
+            let ty = type_env
+                .recursive
+                .get(&unraw(&argument).to_string())?
+                .clone();
+            arguments.insert(unraw(&argument).to_string(), ty);
         }
         Some(arguments)
     }
@@ -2656,7 +2693,7 @@ impl AliasRule {
     fn argument_name_set(&self) -> BTreeSet<String> {
         self.arguments
             .iter()
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>()
     }
 }
@@ -2738,11 +2775,14 @@ impl EnumBranchOrigin {
     fn describe(&self, name: &str) -> String {
         match self {
             Self::Own => format!("branch `{name}`"),
-            Self::Spliced { splice, source } if splice == source => {
-                format!("branch `{name}` from `splice {splice}`")
-            }
             Self::Spliced { splice, source } => {
-                format!("branch `{name}` of `{source}` from `splice {splice}`")
+                let splice = unraw(splice);
+                let source = unraw(source);
+                if splice == source {
+                    format!("branch `{name}` from `splice {splice}`")
+                } else {
+                    format!("branch `{name}` of `{source}` from `splice {splice}`")
+                }
             }
         }
     }
@@ -2861,7 +2901,7 @@ fn resolve_enum_splices(parsed: UniqueParsedRules) -> Result<Vec<Rule>> {
             data!(ParsedRule::Enum(declaration)) => {
                 let declaration = declaration.into_data();
                 let branches = resolved
-                    .remove(&declaration.name.to_string())
+                    .remove(&unraw(&declaration.name).to_string())
                     .expect("every enum rule was resolved");
                 Rule::Enum(EnumRule::from_data(data!(EnumRule {
                     attrs: declaration.attrs,
@@ -2885,7 +2925,7 @@ fn resolve_enum_splices(parsed: UniqueParsedRules) -> Result<Vec<Rule>> {
 #[expensive_invariant(
     rules
         .iter()
-        .map(|rule| rule.name().to_string())
+        .map(|rule| unraw(rule.name()).to_string())
         .collect::<BTreeSet<_>>()
         .len()
         == rules.len(),
@@ -2894,7 +2934,7 @@ fn resolve_enum_splices(parsed: UniqueParsedRules) -> Result<Vec<Rule>> {
 #[expensive_invariant(
     rules
         .iter()
-        .map(|rule| syntax_type_ident_for_rule(rule.name()).to_string())
+        .map(|rule| syntax_type_ident_for_rule(&unraw(rule.name()).to_string()).to_string())
         .collect::<BTreeSet<_>>()
         .len()
         == rules.len(),
@@ -2935,16 +2975,16 @@ impl<'a> SpliceDeclarations<'a> {
         for rule in &parsed.rules {
             match rule.as_data() {
                 data!(ParsedRule::Enum(declaration)) => {
-                    enums.insert(declaration.name.to_string(), declaration);
+                    enums.insert(unraw(&declaration.name).to_string(), declaration);
                 }
                 data!(ParsedRule::Resolved(Rule::Alias(alias))) => {
-                    other_rule_kinds.insert(alias.name.to_string(), "an alias");
+                    other_rule_kinds.insert(unraw(&alias.name).to_string(), "an alias");
                 }
                 data!(ParsedRule::Resolved(Rule::Struct(rule))) => {
-                    other_rule_kinds.insert(rule.name.to_string(), "a struct rule");
+                    other_rule_kinds.insert(unraw(&rule.name).to_string(), "a struct rule");
                 }
                 data!(ParsedRule::Resolved(Rule::Terminal(rule))) => {
-                    other_rule_kinds.insert(rule.parser.name.to_string(), "terminal");
+                    other_rule_kinds.insert(unraw(&rule.parser.name).to_string(), "terminal");
                 }
                 data!(ParsedRule::Resolved(Rule::Enum(rule))) => {
                     unreachable!(
@@ -2965,10 +3005,10 @@ impl<'a> SpliceDeclarations<'a> {
 ///
 /// `resolved` memoizes the branch list of every enum rule resolved so far. `visiting` is the path
 /// of enum rules whose resolution is in progress, outermost first; it detects a splice cycle.
-#[requires(declarations.enums.contains_key(&declaration.name.to_string()))]
+#[requires(declarations.enums.contains_key(&unraw(&declaration.name).to_string()))]
 #[requires(visiting.iter().all(|name| !resolved.contains_key(name)))]
 #[ensures(ret.as_ref().is_ok_and(|branches| branches.len() >= declaration.items.len()) || ret.is_err())]
-#[ensures(ret.is_err() || resolved.contains_key(&declaration.name.to_string()))]
+#[ensures(ret.is_err() || resolved.contains_key(&unraw(&declaration.name).to_string()))]
 #[ensures(ret.is_err() || visiting.len() == old(visiting.len()))]
 fn resolve_enum_branches(
     declaration: &EnumRuleDecl,
@@ -2976,7 +3016,7 @@ fn resolve_enum_branches(
     resolved: &mut BTreeMap<String, Vec<EnumBranch>>,
     visiting: &mut Vec<String>,
 ) -> Result<Vec<EnumBranch>> {
-    let name = declaration.name.to_string();
+    let name = unraw(&declaration.name).to_string();
     if let Some(branches) = resolved.get(&name) {
         return Ok(branches.clone());
     }
@@ -3001,7 +3041,7 @@ fn resolve_enum_branches(
 }
 
 /// Appends to `branches` the copies that the entry `splice` of `parent` stands for.
-#[requires(visiting.last() == Some(&parent.name.to_string()))]
+#[requires(visiting.last() == Some(&unraw(&parent.name).to_string()))]
 #[ensures(ret.is_err() || branches.len() > old(branches.len()))]
 #[ensures(ret.is_err() || visiting.len() == old(visiting.len()))]
 fn append_spliced_branches(
@@ -3012,7 +3052,7 @@ fn append_spliced_branches(
     visiting: &mut Vec<String>,
     branches: &mut Vec<EnumBranch>,
 ) -> Result<()> {
-    let target_name = splice.rule.to_string();
+    let target_name = unraw(&splice.rule).to_string();
     let Some(target) = declarations.enums.get(&target_name).copied() else {
         let found = match declarations.other_rule_kinds.get(&target_name) {
             Some(kind) => format!("`{target_name}` is {kind}"),
@@ -3038,18 +3078,18 @@ fn append_spliced_branches(
     let parent_arguments = parent
         .arguments
         .iter()
-        .map(Ident::to_string)
+        .map(|ident| unraw(ident).to_string())
         .collect::<BTreeSet<_>>();
     let target_arguments = target
         .arguments
         .iter()
-        .map(Ident::to_string)
+        .map(|ident| unraw(ident).to_string())
         .collect::<BTreeSet<_>>();
     let missing = target
         .arguments
         .iter()
-        .filter(|argument| !parent_arguments.contains(&argument.to_string()))
-        .map(|argument| format!("`{argument}`"))
+        .filter(|argument| !parent_arguments.contains(&unraw(&argument).to_string()))
+        .map(|argument| format!("`{}`", unraw(argument)))
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -3057,14 +3097,14 @@ fn append_spliced_branches(
             format!(
                 "`{}` splices `{target_name}`, so it parses the spliced branches with its own \
                  parser arguments and must declare every argument of `{target_name}`; it lacks {}",
-                parent.name,
+                unraw(&parent.name),
                 missing.join(", "),
             ),
         ));
     }
     let spliced = resolve_enum_branches(target, declarations, resolved, visiting)?;
     for branch in spliced {
-        let branch_name = branch.name.to_string();
+        let branch_name = unraw(&branch.name).to_string();
         let origin = EnumBranchOrigin::Spliced {
             splice: splice.rule.clone(),
             source: match &branch.origin {
@@ -3079,7 +3119,7 @@ fn append_spliced_branches(
                     "the {} calls the rule `{branch_name}`, but `{}` declares a parser argument \
                      `{branch_name}`, which the spliced branch would use instead",
                     origin.describe(&branch_name),
-                    parent.name,
+                    unraw(&parent.name),
                 ),
             ));
         }
@@ -3112,12 +3152,12 @@ fn validate_spliced_variants(rules: &[Rule], type_env: &GrammarTypeEnv) -> Resul
         };
         let mut variants = BTreeMap::<String, &EnumBranch>::new();
         for branch in &rule.branches {
-            let branch_name = branch.name.to_string();
+            let branch_name = unraw(&branch.name).to_string();
             let Some(output) = rule.branch_output(branch, type_env) else {
                 // An unknown branch is reported where the enum rule is expanded.
                 continue;
             };
-            let variant = enum_variant_ident_for_output(output, &branch.name).to_string();
+            let variant = unraw(&enum_variant_ident_for_output(output, &branch.name)?).to_string();
             let Some(previous) = variants.get(&variant).copied() else {
                 variants.insert(variant, branch);
                 continue;
@@ -3136,8 +3176,8 @@ fn validate_spliced_variants(rules: &[Rule], type_env: &GrammarTypeEnv) -> Resul
                 spliced_site,
                 format!(
                     "enum rule `{}` gets variant `{variant}` from both the {} and the {}",
-                    rule.name,
-                    previous.origin.describe(&previous.name.to_string()),
+                    unraw(&rule.name),
+                    previous.origin.describe(&unraw(&previous.name).to_string()),
                     branch.origin.describe(&branch_name),
                 ),
             ));
@@ -3157,25 +3197,28 @@ impl EnumBranch {
         simple_type_ident(output).is_none_or(|output| type_env
             .rules
             .keys()
-            .filter(|rule| &syntax_type_ident_for_rule(&format_ident!("{rule}")) == output)
+            .filter(|rule| unraw(&syntax_type_ident_for_rule(rule)) == unraw(output))
             .count()
             <= 1),
         "at most one rule denotes the branch's output type (see `validate_unique_rules`)"
     )]
-    #[ensures(self.field_override.as_ref().is_none_or(|field| &ret == field))]
-    fn field_name(&self, output: &Type, type_env: &GrammarTypeEnv) -> Ident {
+    #[ensures(ret.is_err() || self.field_override.as_ref().is_none_or(|field| ret.as_ref().ok() == Some(field)))]
+    fn field_name(&self, output: &Type, type_env: &GrammarTypeEnv) -> Result<Ident> {
         if let Some(field) = &self.field_override {
-            return field.clone();
+            return Ok(field.clone());
         }
         let Some(output) = simple_type_ident(output) else {
-            return self.name.clone();
+            return Ok(self.name.clone());
         };
-        type_env
+        if let Some(rule) = type_env
             .rules
             .keys()
-            .map(|rule| format_ident!("{rule}"))
-            .find(|rule| &syntax_type_ident_for_rule(rule) == output)
-            .unwrap_or_else(|| self.name.clone())
+            .find(|rule| unraw(&syntax_type_ident_for_rule(rule)) == unraw(output))
+        {
+            ident_from_name(rule, self.name.span())
+        } else {
+            Ok(self.name.clone())
+        }
     }
 
     #[requires(true)]
@@ -3192,18 +3235,22 @@ impl EnumRule {
     /// The model, the parsers and the splice collision check all name a variant for this type, so
     /// they must resolve it in the same order. A branch name can denote both a parser argument and
     /// a rule, and the two can have different types, for example when the rule is an alias.
-    #[requires(self.branches.iter().any(|candidate| candidate.name == branch.name))]
+    #[requires(self.branches.iter().any(|candidate| unraw(&candidate.name) == unraw(&branch.name)))]
     #[ensures(
-        !self.arguments.contains(&branch.name)
-            || ret.is_none_or(|output| type_env.recursive.get(&branch.name.to_string()) == Some(output))
+        !self.arguments.iter().any(|argument| unraw(argument) == unraw(&branch.name))
+            || ret.is_none_or(|output| type_env.recursive.get(&unraw(&branch.name).to_string()) == Some(output))
     )]
     fn branch_output<'a>(
         &self,
         branch: &EnumBranch,
         type_env: &'a GrammarTypeEnv,
     ) -> Option<&'a Type> {
-        let name = branch.name.to_string();
-        if self.arguments.contains(&branch.name) {
+        let name = unraw(&branch.name).to_string();
+        if self
+            .arguments
+            .iter()
+            .any(|argument| unraw(argument) == name)
+        {
             return type_env.recursive.get(&name);
         }
         type_env
@@ -3215,8 +3262,8 @@ impl EnumRule {
     #[requires(true)]
     #[ensures(true)]
     fn expand_metadata(&self, type_env: &GrammarTypeEnv) -> Result<TokenStream2> {
-        let name = self.name.to_string();
-        let arguments = self.arguments.iter().map(Ident::to_string);
+        let name = unraw(&self.name).to_string();
+        let arguments = self.arguments.iter().map(|ident| unraw(ident).to_string());
         let output = compact_tokens(
             type_env
                 .rules
@@ -3227,7 +3274,7 @@ impl EnumRule {
         let argument_names = self.argument_name_set();
         let mut fields = Vec::new();
         for branch in &self.branches {
-            let branch_name = branch.name.to_string();
+            let branch_name = unraw(&branch.name).to_string();
             if !type_env.rule_known_for_recovery(&branch_name, &argument_names) {
                 return Err(syn::Error::new_spanned(
                     &branch.name,
@@ -3289,7 +3336,7 @@ impl EnumRule {
             .branches
             .iter()
             .map(|branch| {
-                let branch_name = branch.name.to_string();
+                let branch_name = unraw(&branch.name).to_string();
                 let branch_is_argument = argument_names.contains(&branch_name);
                 let branch_output = self.branch_output(branch, type_env).ok_or_else(|| {
                     syn::Error::new_spanned(
@@ -3301,8 +3348,8 @@ impl EnumRule {
                         },
                     )
                 })?;
-                let variant = enum_variant_ident_for_output(branch_output, &branch.name);
-                let field = &branch.field_name(branch_output, type_env);
+                let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
+                let field = &branch.field_name(branch_output, type_env)?;
                 let branch_parser = if branch_is_argument {
                     strict_argument_parser_tokens(
                         &branch_name,
@@ -3354,7 +3401,7 @@ impl EnumRule {
             })
             .collect::<Result<Vec<_>>>()?;
         let parser = enum_choice_chain(alternatives, &self.name)?;
-        let name = flavor.rule_parser_name(&self.name.to_string());
+        let name = flavor.rule_parser_name(&unraw(&self.name).to_string());
         let argument_tokens = strict_parser_argument_tokens(
             &self.arguments,
             &argument_types,
@@ -3366,7 +3413,7 @@ impl EnumRule {
         let argument_params = &argument_tokens.params;
         let argument_where_clause = &argument_tokens.where_clause;
         let hidden_free_modifier = strict_free_modifier_param_tokens(flavor);
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let context = self.context.value();
         Ok(quote! {
             #[allow(unused_variables)]
@@ -3414,7 +3461,7 @@ impl EnumRule {
             .branches
             .iter()
             .map(|branch| {
-                let branch_name = branch.name.to_string();
+                let branch_name = unraw(&branch.name).to_string();
                 let branch_is_argument = argument_names.contains(&branch_name);
                 let branch_output = self.branch_output(branch, type_env).ok_or_else(|| {
                     syn::Error::new_spanned(
@@ -3426,8 +3473,8 @@ impl EnumRule {
                         },
                     )
                 })?;
-                let variant = enum_variant_ident_for_output(branch_output, &branch.name);
-                let field = &branch.field_name(branch_output, type_env);
+                let variant = enum_variant_ident_for_output(branch_output, &branch.name)?;
+                let field = &branch.field_name(branch_output, type_env)?;
                 let branch_parser = if branch_is_argument {
                     recovered_argument_parser_tokens(
                         &branch_name,
@@ -3481,7 +3528,7 @@ impl EnumRule {
             })
             .collect::<Result<Vec<_>>>()?;
         let parser = enum_choice_chain(alternatives, &self.name)?;
-        let name = format_ident!("recovered_{}_parser", self.name);
+        let name = format_ident!("recovered_{}_parser", unraw(&self.name));
         let argument_tokens = recovered_parser_argument_tokens(
             &self.arguments,
             &argument_types,
@@ -3492,7 +3539,7 @@ impl EnumRule {
         let argument_params = &argument_tokens.params;
         let argument_where_clause = &argument_tokens.where_clause;
         let hidden_free_modifier = recovered_free_modifier_param_tokens(recovered_module);
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let context = self.context.value();
         Ok(quote! {
             #[allow(unused_variables)]
@@ -3516,8 +3563,11 @@ impl EnumRule {
     fn argument_types(&self, type_env: &GrammarTypeEnv) -> Option<BTreeMap<String, Type>> {
         let mut arguments = BTreeMap::new();
         for argument in &self.arguments {
-            let ty = type_env.recursive.get(&argument.to_string())?.clone();
-            arguments.insert(argument.to_string(), ty);
+            let ty = type_env
+                .recursive
+                .get(&unraw(&argument).to_string())?
+                .clone();
+            arguments.insert(unraw(&argument).to_string(), ty);
         }
         Some(arguments)
     }
@@ -3527,7 +3577,7 @@ impl EnumRule {
     fn argument_name_set(&self) -> BTreeSet<String> {
         self.arguments
             .iter()
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>()
     }
 }
@@ -3596,7 +3646,7 @@ impl NodeRule {
                     field
                         .name
                         .as_ref()
-                        .map(|name| Ok((name.to_string(), cmavo)))
+                        .map(|name| Ok((unraw(name).to_string(), cmavo)))
                         .unwrap_or_else(|| {
                             Err(syn::Error::new_spanned(
                                 field.parser.to_token_stream(),
@@ -3617,8 +3667,8 @@ impl NodeRule {
         kind: &'static str,
         type_env: &GrammarTypeEnv,
     ) -> Result<TokenStream2> {
-        let name = self.name.to_string();
-        let arguments = self.arguments.iter().map(Ident::to_string);
+        let name = unraw(&self.name).to_string();
+        let arguments = self.arguments.iter().map(|ident| unraw(ident).to_string());
         let output = compact_tokens(&self.output);
         let context = self.context.as_ref().map_or_else(
             || quote!(None),
@@ -3630,7 +3680,7 @@ impl NodeRule {
         let argument_names = self
             .arguments
             .iter()
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>();
         let fields = self
             .fields
@@ -3681,14 +3731,14 @@ impl NodeRule {
             flavor,
         };
         let (parser, pattern) = strict_sequence_parser_tokens(
-            &self.name.to_string(),
+            &unraw(&self.name).to_string(),
             &sequence_items,
             &argument_names,
             &generation,
             &free_modifier_parser,
             StrictParserCallMode::Local,
         )?;
-        let name = flavor.rule_parser_name(&self.name.to_string());
+        let name = flavor.rule_parser_name(&unraw(&self.name).to_string());
         let output = &self.output;
         let output_tokens = parser_type_tokens(output, generate_model, model_outputs);
         let argument_tokens = strict_parser_argument_tokens(
@@ -3798,7 +3848,7 @@ impl NodeRule {
                 "strict parser generation supports unit, tuple, and path output types",
             ));
         };
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let parser_body = quote!(#parser.map(|#pattern| #body));
         let context = self.context.as_ref().map_or_else(
             || quote!(None),
@@ -3854,7 +3904,7 @@ impl NodeRule {
             recovered_module,
         };
         let (parser, pattern) = recovered_sequence_parser_tokens(
-            &self.name.to_string(),
+            &unraw(&self.name).to_string(),
             &sequence_items,
             &argument_names,
             &generation,
@@ -3863,7 +3913,7 @@ impl NodeRule {
             RecoveredFieldInstrumentation::Directive,
         )?;
         let (plain_parser, plain_pattern) = recovered_sequence_parser_tokens(
-            &self.name.to_string(),
+            &unraw(&self.name).to_string(),
             &sequence_items,
             &argument_names,
             &generation,
@@ -3871,13 +3921,13 @@ impl NodeRule {
             RecoveredParserCallMode::Local,
             RecoveredFieldInstrumentation::Checkpoint,
         )?;
-        if pattern.to_string() != plain_pattern.to_string() {
+        if !token_streams_match(&pattern, &plain_pattern) {
             return Err(syn::Error::new_spanned(
                 &self.name,
                 "recovered and plain rule parsers must produce the same sequence shape",
             ));
         }
-        let name = format_ident!("recovered_{}_parser", self.name);
+        let name = format_ident!("recovered_{}_parser", unraw(&self.name));
         let output = &self.output;
         let output_tokens = recovered_rule_function_output_tokens(output, recovered_module);
         let argument_tokens = recovered_parser_argument_tokens(
@@ -3967,13 +4017,13 @@ impl NodeRule {
                 "recovered parser generation supports unit, tuple, and path output types",
             ));
         };
-        let rule_name = self.name.to_string();
+        let rule_name = unraw(&self.name).to_string();
         let recovered_factory_argument_clones = self
             .arguments
             .iter()
             .map(|argument| quote!(let #argument = #argument.clone();));
         let strict_factory_argument_clones = self.arguments.iter().map(|argument| {
-            let strict_argument = format_ident!("__strict_{argument}");
+            let strict_argument = format_ident!("__strict_{}", unraw(argument));
             quote!(let #strict_argument = #strict_argument.clone();)
         });
         // Construct the plain body once with the parser family. Recovery stays
@@ -4025,8 +4075,11 @@ impl NodeRule {
     fn argument_types(&self, type_env: &GrammarTypeEnv) -> Option<BTreeMap<String, Type>> {
         let mut arguments = BTreeMap::new();
         for argument in &self.arguments {
-            let ty = type_env.recursive.get(&argument.to_string())?.clone();
-            arguments.insert(argument.to_string(), ty);
+            let ty = type_env
+                .recursive
+                .get(&unraw(&argument).to_string())?
+                .clone();
+            arguments.insert(unraw(&argument).to_string(), ty);
         }
         Some(arguments)
     }
@@ -4036,7 +4089,7 @@ impl NodeRule {
     fn argument_name_set(&self) -> BTreeSet<String> {
         self.arguments
             .iter()
-            .map(Ident::to_string)
+            .map(|ident| unraw(ident).to_string())
             .collect::<BTreeSet<_>>()
     }
 }
@@ -4288,23 +4341,26 @@ impl GrammarTypeEnv {
     #[requires(true)]
     #[ensures(true)]
     fn new(recursive: &[RecursiveRule], rules: &[Rule]) -> Self {
-        let grammar_rules = rules.iter().map(|rule| rule.name().to_string()).collect();
+        let grammar_rules = rules
+            .iter()
+            .map(|rule| unraw(rule.name()).to_string())
+            .collect();
         let rules = rules.iter().flat_map(Rule::model_rules).collect::<Vec<_>>();
         let mut type_env = Self {
             grammar_rules,
             recursive: recursive
                 .iter()
-                .map(|rule| (rule.name.to_string(), rule.output.clone()))
+                .map(|rule| (unraw(&rule.name).to_string(), rule.output.clone()))
                 .collect(),
             rules: BTreeMap::new(),
             rule_arguments: rules
                 .iter()
                 .map(|rule| {
                     (
-                        rule.name().to_string(),
+                        unraw(rule.name()).to_string(),
                         rule.arguments()
                             .iter()
-                            .map(Ident::to_string)
+                            .map(|ident| unraw(ident).to_string())
                             .collect::<Vec<_>>(),
                     )
                 })
@@ -4321,7 +4377,7 @@ impl GrammarTypeEnv {
                 .collect(),
             rule_labels: rules
                 .iter()
-                .filter_map(|rule| Some((rule.name().to_string(), rule.context_label()?)))
+                .filter_map(|rule| Some((unraw(rule.name()).to_string(), rule.context_label()?)))
                 .collect(),
         };
 
@@ -4329,7 +4385,7 @@ impl GrammarTypeEnv {
             if let Some(output) = rule.declared_output() {
                 type_env
                     .rules
-                    .insert(rule.name().to_string(), output.clone());
+                    .insert(unraw(rule.name()).to_string(), output.clone());
             }
         }
 
@@ -4339,7 +4395,7 @@ impl GrammarTypeEnv {
                 let Rule::Alias(alias) = rule else {
                     continue;
                 };
-                let name = alias.name.to_string();
+                let name = unraw(&alias.name).to_string();
                 if type_env.rules.contains_key(&name) {
                     continue;
                 }
@@ -4365,13 +4421,13 @@ impl GrammarTypeEnv {
                 let Rule::Struct(rule) = rule else {
                     return None;
                 };
-                let output = simple_type_ident(&rule.output)?.to_string();
+                let output = unraw(simple_type_ident(&rule.output)?).to_string();
                 let argument_types = rule.argument_types(&type_env)?;
                 let fields = rule
                     .fields
                     .iter()
                     .filter_map(|field| {
-                        let name = field.name.as_ref()?.to_string();
+                        let name = unraw(field.name.as_ref()?).to_string();
                         let ty = field_type_for_chain_metadata(field, &type_env, &argument_types)?;
                         let ty = if matches!(field.kind, FieldKind::Field | FieldKind::Computed) {
                             field.containment(&ty, &type_env).ok()?.stored_type()
@@ -4419,7 +4475,9 @@ impl GrammarTypeEnv {
                 receiver,
                 method,
                 args,
-            } if args.is_empty() && (method == "lookahead" || method == "ignored") => {
+            } if args.is_empty()
+                && (unraw(method) == "lookahead" || unraw(method) == "ignored") =>
+            {
                 self.parser_expr_probe_label(receiver)
             }
             ParserExpr::Vector(_) | ParserExpr::Chain(_) | ParserExpr::Postfix { .. } => None,
@@ -4433,7 +4491,8 @@ impl GrammarTypeEnv {
             Expr::Paren(paren) => return self.rust_expr_probe_label(&paren.expr),
             Expr::MethodCall(method)
                 if method.args.is_empty()
-                    && (method.method == "lookahead" || method.method == "ignored") =>
+                    && (unraw(&method.method) == "lookahead"
+                        || unraw(&method.method) == "ignored") =>
             {
                 return self.rust_expr_probe_label(&method.receiver);
             }
@@ -4445,7 +4504,7 @@ impl GrammarTypeEnv {
             _ => return None,
         };
         self.rule_labels
-            .get(&rule.to_string())
+            .get(&unraw(rule).to_string())
             .map(String::as_str)
             .filter(|label| !label.is_empty())
     }
@@ -4473,8 +4532,8 @@ impl GrammarTypeEnv {
         let ty = syn::parse2::<Type>(struct_ty.clone()).ok()?;
         let output = simple_type_ident(&ty)?;
         self.generated_struct_fields
-            .get(&output.to_string())?
-            .get(&field.to_string())
+            .get(&unraw(output).to_string())?
+            .get(&unraw(field).to_string())
             .map(|ty| quote!(#ty))
     }
 }
@@ -4529,7 +4588,7 @@ fn strict_parser_argument_tokens(
     for (index, argument) in arguments.iter().enumerate() {
         let generic = format_ident!("__Argument{index}Parser");
         let ty = argument_types
-            .get(&argument.to_string())
+            .get(&unraw(&argument).to_string())
             .expect("argument types are populated from recursive declarations");
         let ty = parser_type_tokens(ty, generate_model, model_outputs);
         generic_params.push(generic.clone());
@@ -4542,10 +4601,10 @@ fn strict_parser_argument_tokens(
         for (index, argument) in arguments.iter().enumerate() {
             let generic = format_ident!("__StrictArgument{index}Parser");
             let ty = argument_types
-                .get(&argument.to_string())
+                .get(&unraw(&argument).to_string())
                 .expect("argument types are populated from recursive declarations");
             let ty = parser_type_tokens(ty, generate_model, model_outputs);
-            let strict_argument = format_ident!("__strict_{argument}");
+            let strict_argument = format_ident!("__strict_{}", unraw(argument));
             generic_params.push(generic.clone());
             params.push(quote!(#strict_argument: #generic));
             where_predicates.push(quote!(
@@ -4588,7 +4647,7 @@ fn recovered_parser_argument_tokens(
     for (index, argument) in arguments.iter().enumerate() {
         let generic = format_ident!("__Argument{index}RecoveredParser");
         let ty = argument_types
-            .get(&argument.to_string())
+            .get(&unraw(&argument).to_string())
             .expect("argument types are populated from recursive declarations");
         let ty = if output_is_generated_model(true, model_outputs, ty) {
             recovered_rule_function_output_tokens(ty, recovered_module)
@@ -4604,11 +4663,11 @@ fn recovered_parser_argument_tokens(
     for (index, argument) in arguments.iter().enumerate() {
         let strict_generic = format_ident!("__StrictArgument{index}Parser");
         let ty = argument_types
-            .get(&argument.to_string())
+            .get(&unraw(&argument).to_string())
             .expect("argument types are populated from recursive declarations");
         let strict_ty = parser_type_tokens(ty, true, model_outputs);
         generic_params.push(strict_generic.clone());
-        let strict_argument = format_ident!("__strict_{}", argument);
+        let strict_argument = format_ident!("__strict_{}", unraw(argument));
         params.push(quote!(#strict_argument: #strict_generic));
         where_predicates.push(quote!(
             #strict_generic: Parser<'tokens, #strict_ty> + Clone + 'tokens
@@ -4705,7 +4764,7 @@ fn repeated_vector_field<'a>(
             receiver,
             method,
             args,
-        } => match (method.to_string().as_str(), args.len()) {
+        } => match (unraw(method).to_string().as_str(), args.len()) {
             ("preceded_by" | "elidable_terminator" | "reject_output", 1) | ("lookahead", 0) => {
                 repeated_vector_field(receiver, type_env, arguments)
             }
@@ -5375,7 +5434,7 @@ fn strict_chain_parser_expr_tokens(
 fn inline_warning_probe_tokens(inner: TokenStream2, construct: &Expr) -> Result<TokenStream2> {
     let construct =
         required_path_expr_last_segment(construct, "warn_if requires a construct path")?;
-    let construct = format_ident!("{construct}");
+    let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
     Ok(quote!(generated_runtime::inline_warn_if(#inner, ExperimentalConstruct::#construct)))
 }
 
@@ -5451,7 +5510,7 @@ fn strict_postfix_with_inner_tokens(
     free_modifier_parser: &Ident,
     mode: StrictParserCallMode,
 ) -> Result<TokenStream2> {
-    match (method.to_string().as_str(), args.len()) {
+    match (unraw(method).to_string().as_str(), args.len()) {
         ("project", 3) => project_parser_tokens(
             inner,
             &args[0],
@@ -5463,7 +5522,7 @@ fn strict_postfix_with_inner_tokens(
         ("warn_if", 2) => {
             let construct =
                 required_path_expr_last_segment(&args[0], "warn_if requires a construct path")?;
-            let construct = format_ident!("{construct}");
+            let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
             let gates = &args[1];
             Ok(
                 quote!(generated_runtime::warn_if(#inner, ExperimentalConstruct::#construct, #gates)),
@@ -5531,7 +5590,7 @@ fn strict_postfix_with_inner_tokens(
                 args.first().expect("length checked"),
                 "wf_when() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let free_modifier =
                 strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
             Ok(quote! {
@@ -5547,7 +5606,7 @@ fn strict_postfix_with_inner_tokens(
         ("wf" | "prohibited_wf", 0) => {
             let free_modifier =
                 strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
-            let free_modifier_list = if method == "prohibited_wf" {
+            let free_modifier_list = if unraw(method) == "prohibited_wf" {
                 quote!(generated_runtime::strict_cll_prohibited_free_modifier_list_parser(
                     #free_modifier
                 ))
@@ -5810,7 +5869,7 @@ fn recovered_postfix_parser_expr_tokens(
     free_modifier_parser: &Ident,
     mode: RecoveredParserCallMode,
 ) -> Result<TokenStream2> {
-    if method == "warn_if" {
+    if unraw(method) == "warn_if" {
         let strict_generation = generation.normal_strict_generation();
         let strict_free_modifier = format_ident!("__generated_strict_free_modifier");
         let inner = strict_parser_expr_tokens(
@@ -5820,14 +5879,10 @@ fn recovered_postfix_parser_expr_tokens(
             &strict_free_modifier,
             StrictParserCallMode::Local,
         )?;
-        let bindings = arguments.iter().map(|argument| {
-            let argument_ident = format_ident!("{argument}");
-            let strict_argument = format_ident!("__strict_{argument}");
-            quote!(let #argument_ident = #strict_argument.clone();)
-        });
+        let bindings = strict_argument_bindings(arguments)?;
         let construct =
             required_path_expr_last_segment(&args[0], "warn_if requires a construct path")?;
-        let construct = format_ident!("{construct}");
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         let gates = &args[1];
         return Ok(quote!({ #(#bindings)* generated_runtime::warn_if(#inner,
             ExperimentalConstruct::#construct, #gates) }));
@@ -5859,7 +5914,7 @@ fn recovered_postfix_with_inner_tokens(
     free_modifier_parser: &Ident,
     mode: RecoveredParserCallMode,
 ) -> Result<TokenStream2> {
-    match (method.to_string().as_str(), args.len()) {
+    match (unraw(method).to_string().as_str(), args.len()) {
         ("project", 3) => project_parser_tokens(
             inner,
             &args[0],
@@ -5933,7 +5988,7 @@ fn recovered_postfix_with_inner_tokens(
                 args.first().expect("length checked"),
                 "wf_when() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let free_modifier =
                 recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
             let recovered_module = generation.recovered_module;
@@ -5952,7 +6007,7 @@ fn recovered_postfix_with_inner_tokens(
         ("wf" | "prohibited_wf", 0) => {
             let free_modifier =
                 recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
-            let free_modifier_list = if method == "prohibited_wf" {
+            let free_modifier_list = if unraw(method) == "prohibited_wf" {
                 quote!(generated_runtime::recovered_cll_prohibited_free_modifier_list_parser(
                     #free_modifier
                 ))
@@ -6193,7 +6248,7 @@ fn strict_method_parser_expr_tokens(
     free_modifier_parser: &Ident,
     mode: StrictParserCallMode,
 ) -> Result<TokenStream2> {
-    if method.method == "warn_if" && method.args.len() == 1 {
+    if unraw(&method.method) == "warn_if" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6202,7 +6257,7 @@ fn strict_method_parser_expr_tokens(
             mode,
         )?;
         inline_warning_probe_tokens(inner, method.args.first().expect("length checked"))
-    } else if method.method == "elidable_terminator" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "elidable_terminator" && method.args.len() == 1 {
         strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6210,7 +6265,7 @@ fn strict_method_parser_expr_tokens(
             free_modifier_parser,
             mode,
         )
-    } else if method.method == "warn" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "warn" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6222,7 +6277,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "warn() requires a generated construct path",
         )?;
-        let construct = format_ident!("{construct}");
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner.map_with(
                 |value, extra: &mut MapExtra<'tokens, '_>| {
@@ -6231,7 +6286,7 @@ fn strict_method_parser_expr_tokens(
                 },
             )
         })
-    } else if method.method == "not_next_selmaho" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "not_next_selmaho" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6243,13 +6298,13 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "not_next_selmaho() requires a selma'o path",
         )?;
-        let selmaho = format_ident!("{selmaho}");
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner
                 .then(generated_runtime::not_next_selmaho(Selmaho::#selmaho))
                 .map(|(value, _)| value)
         })
-    } else if method.method == "followed_by" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "followed_by" && method.args.len() == 1 {
         let guard_expr = method.args.first().expect("length checked");
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
@@ -6267,7 +6322,7 @@ fn strict_method_parser_expr_tokens(
         )?;
         let guard_expected = generation.type_env.rust_probe_construct_tokens(guard_expr);
         Ok(quote!(generated_runtime::followed_by(#inner, #guard, #guard_expected)))
-    } else if method.method == "complete_before_selmaho" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "complete_before_selmaho" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6279,13 +6334,13 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "complete_before_selmaho() requires a selma'o path",
         )?;
-        let selmaho = format_ident!("{selmaho}");
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote!(generated_runtime::complete_before_selmaho(
             #inner,
             Selmaho::#selmaho,
             "complete form before selma'o",
         )))
-    } else if method.method == "lookahead" && method.args.is_empty() {
+    } else if unraw(&method.method) == "lookahead" && method.args.is_empty() {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6297,7 +6352,7 @@ fn strict_method_parser_expr_tokens(
             .type_env
             .rust_probe_construct_tokens(&method.receiver);
         Ok(quote!(generated_runtime::lookahead(#inner, #expected)))
-    } else if method.method == "not" && method.args.is_empty() {
+    } else if unraw(&method.method) == "not" && method.args.is_empty() {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6306,7 +6361,7 @@ fn strict_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(generated_runtime::not(#inner)))
-    } else if method.method == "ignored" && method.args.is_empty() {
+    } else if unraw(&method.method) == "ignored" && method.args.is_empty() {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6315,7 +6370,7 @@ fn strict_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(#inner.map(|_| ())))
-    } else if method.method == "recursive_output" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "recursive_output" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6334,7 +6389,7 @@ fn strict_method_parser_expr_tokens(
             ));
         }
         Ok(inner)
-    } else if method.method == "reject_output" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "reject_output" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6344,7 +6399,7 @@ fn strict_method_parser_expr_tokens(
         )?;
         let rejection = output_rejection_argument(method.args.first().expect("length checked"))?;
         Ok(quote!(generated_runtime::reject_output(#inner, #rejection)))
-    } else if method.method == "project" && method.args.len() == 3 {
+    } else if unraw(&method.method) == "project" && method.args.len() == 3 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6360,7 +6415,7 @@ fn strict_method_parser_expr_tokens(
             generation.type_env,
             false,
         )
-    } else if method.method == "map_to" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "map_to" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6379,7 +6434,7 @@ fn strict_method_parser_expr_tokens(
             ));
         }
         Ok(quote!(#inner.map(Into::into)))
-    } else if method.method == "ignore_then" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "ignore_then" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6395,7 +6450,7 @@ fn strict_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(#inner.ignore_then(#parser)))
-    } else if method.method == "wf_when" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "wf_when" && method.args.len() == 1 {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -6407,7 +6462,7 @@ fn strict_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "wf_when() requires a feature path",
         )?;
-        let feature = format_ident!("{feature}");
+        let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
         let free_modifier =
             strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
         Ok(quote! {
@@ -6419,7 +6474,8 @@ fn strict_method_parser_expr_tokens(
                 ),
             )
         })
-    } else if (method.method == "wf" || method.method == "prohibited_wf") && method.args.is_empty()
+    } else if (unraw(&method.method) == "wf" || unraw(&method.method) == "prohibited_wf")
+        && method.args.is_empty()
     {
         let inner = strict_rust_parser_expr_tokens(
             &method.receiver,
@@ -6430,7 +6486,7 @@ fn strict_method_parser_expr_tokens(
         )?;
         let free_modifier =
             strict_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
-        let free_modifier_list = if method.method == "prohibited_wf" {
+        let free_modifier_list = if unraw(&method.method) == "prohibited_wf" {
             quote!(generated_runtime::strict_cll_prohibited_free_modifier_list_parser(
                 #free_modifier
             ))
@@ -6480,7 +6536,7 @@ fn validate_rule_call_arguments(
     for (argument, parameter) in call.args.iter().zip(parameters) {
         let names_parameter = matches!(
             argument,
-            Expr::Path(path) if path.qself.is_none() && path.path.is_ident(parameter.as_str())
+            Expr::Path(path) if path.qself.is_none() && path_is_ident(&path.path, parameter)
         );
         if !names_parameter {
             return Err(syn::Error::new_spanned(
@@ -6524,7 +6580,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "cmavo() requires a cmavo path",
             )?;
-            let cmavo = format_ident!("{cmavo}");
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(cmavo(Cmavo::#cmavo)))
         }
         ("selmaho", 1) => {
@@ -6532,7 +6588,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "selmaho() requires a selma'o path",
             )?;
-            let selmaho = format_ident!("{selmaho}");
+            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
             Ok(quote!(selmaho(Selmaho::#selmaho)))
         }
         ("word_category", 1) => {
@@ -6540,7 +6596,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "word_category() requires a word category path",
             )?;
-            let category = format_ident!("{category}");
+            let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::word_category(SyntaxWordCategory::#category)))
         }
         ("quote_marker", 1) => {
@@ -6548,7 +6604,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "quote_marker() requires a cmavo path",
             )?;
-            let cmavo = format_ident!("{cmavo}");
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::quote_marker(Cmavo::#cmavo)))
         }
         ("word_not_cmavo", _) if !call.args.is_empty() => {
@@ -6560,7 +6616,7 @@ fn strict_call_parser_expr_tokens(
                         argument,
                         "word_not_cmavo() requires cmavo paths",
                     )?;
-                    let cmavo = format_ident!("{cmavo}");
+                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                     Ok(quote!(Cmavo::#cmavo))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -6571,7 +6627,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let inner = strict_rust_parser_expr_tokens(
                 call.args.iter().nth(1).expect("length checked"),
                 arguments,
@@ -6589,7 +6645,7 @@ fn strict_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::feature_gate(
                 ::jbotci_dialect::DialectFeature::#feature,
                 generated_runtime::empty(),
@@ -6603,7 +6659,7 @@ fn strict_call_parser_expr_tokens(
             Ok(quote!(generated_runtime::text_leading_cmevla_word()))
         }
         ("cmevla_word", 0) => {
-            let parser = format_ident!("{function}");
+            let parser = ident_from_name(&function, proc_macro2::Span::call_site())?;
             Ok(quote!(#parser()))
         }
         ("pa_word", 0) => Ok(quote!(pa_word())),
@@ -6686,7 +6742,7 @@ fn strict_path_parser_expr_tokens(
         && path.path.segments.len() == 1
         && let Some(segment) = path.path.segments.first()
     {
-        let name = segment.ident.to_string();
+        let name = unraw(&segment.ident).to_string();
         if arguments.contains(&name) {
             return strict_argument_parser_tokens(&name, arguments, generation, mode);
         }
@@ -6771,11 +6827,7 @@ fn strict_rule_call_parser_tokens<'a>(
         argument_exprs
             .iter()
             .map(|argument| {
-                let bindings = arguments.iter().map(|argument| {
-                    let argument_ident = format_ident!("{argument}");
-                    let strict_argument = format_ident!("__strict_{argument}");
-                    quote!(let #argument_ident = #strict_argument.clone();)
-                });
+                let bindings = strict_argument_bindings(arguments)?;
                 let parser = strict_rust_parser_expr_tokens(
                     argument,
                     arguments,
@@ -6809,7 +6861,7 @@ fn strict_rule_call_by_argument_names(
     free_modifier_parser: &Ident,
     mode: StrictParserCallMode,
 ) -> Result<TokenStream2> {
-    let function_name = function.to_string();
+    let function_name = unraw(function).to_string();
     if !generation.type_env.rules.contains_key(&function_name) {
         return Err(syn::Error::new_spanned(
             function,
@@ -6880,6 +6932,19 @@ fn strict_rule_call_tokens(
     ).map(generated_runtime::SharedSyntaxOutput::into_owned))
 }
 
+#[requires(true)]
+#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bindings| bindings.len() == arguments.len()))]
+fn strict_argument_bindings(arguments: &BTreeSet<String>) -> Result<Vec<TokenStream2>> {
+    arguments
+        .iter()
+        .map(|argument| {
+            let binding = ident_from_name(argument, proc_macro2::Span::call_site())?;
+            let strict_argument = format_ident!("__strict_{argument}");
+            Ok(quote!(let #binding = #strict_argument.clone();))
+        })
+        .collect()
+}
+
 #[requires(!argument.is_empty())]
 #[ensures(true)]
 fn strict_argument_parser_tokens(
@@ -6894,13 +6959,11 @@ fn strict_argument_parser_tokens(
             format!("parser argument `{argument}` is not available in this strict parser"),
         ));
     }
-    let argument = format_ident!("{argument}");
-    if mode == StrictParserCallMode::External
-        && generation.recursive_has_local_parser(&argument.to_string())
-    {
-        Ok(generation.external_recursive_parser(&argument))
+    let ident = ident_from_name(argument, proc_macro2::Span::call_site())?;
+    if mode == StrictParserCallMode::External && generation.recursive_has_local_parser(argument) {
+        Ok(generation.external_recursive_parser(&ident))
     } else {
-        Ok(quote!(#argument.clone()))
+        Ok(quote!(#ident.clone()))
     }
 }
 
@@ -7146,7 +7209,7 @@ fn recovered_method_parser_expr_tokens(
     free_modifier_parser: &Ident,
     mode: RecoveredParserCallMode,
 ) -> Result<TokenStream2> {
-    if method.method == "warn_if" && method.args.len() == 1 {
+    if unraw(&method.method) == "warn_if" && method.args.len() == 1 {
         let strict_generation = generation.normal_strict_generation();
         let strict_free_modifier = format_ident!("__generated_strict_free_modifier");
         let inner = strict_rust_parser_expr_tokens(
@@ -7156,15 +7219,11 @@ fn recovered_method_parser_expr_tokens(
             &strict_free_modifier,
             StrictParserCallMode::Local,
         )?;
-        let bindings = arguments.iter().map(|argument| {
-            let argument_ident = format_ident!("{argument}");
-            let strict_argument = format_ident!("__strict_{argument}");
-            quote!(let #argument_ident = #strict_argument.clone();)
-        });
+        let bindings = strict_argument_bindings(arguments)?;
         let probe =
             inline_warning_probe_tokens(inner, method.args.first().expect("length checked"))?;
         Ok(quote!({ #(#bindings)* #probe }))
-    } else if method.method == "elidable_terminator" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "elidable_terminator" && method.args.len() == 1 {
         recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7172,7 +7231,7 @@ fn recovered_method_parser_expr_tokens(
             free_modifier_parser,
             mode,
         )
-    } else if method.method == "warn" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "warn" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7184,7 +7243,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "warn() requires a generated construct path",
         )?;
-        let construct = format_ident!("{construct}");
+        let construct = ident_from_name(&construct, proc_macro2::Span::call_site())?;
         let recovered_module = generation.recovered_module;
         Ok(quote! {
             #inner.map_with(
@@ -7196,7 +7255,7 @@ fn recovered_method_parser_expr_tokens(
                 },
             )
         })
-    } else if method.method == "not_next_selmaho" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "not_next_selmaho" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7208,13 +7267,13 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "not_next_selmaho() requires a selma'o path",
         )?;
-        let selmaho = format_ident!("{selmaho}");
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote! {
             #inner
                 .then(generated_runtime::not_next_selmaho(Selmaho::#selmaho))
                 .map(|(value, _)| value)
         })
-    } else if method.method == "followed_by" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "followed_by" && method.args.len() == 1 {
         let guard_expr = method.args.first().expect("length checked");
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
@@ -7232,7 +7291,7 @@ fn recovered_method_parser_expr_tokens(
         )?;
         let guard_expected = generation.type_env.rust_probe_construct_tokens(guard_expr);
         Ok(quote!(generated_runtime::followed_by(#inner, #guard, #guard_expected)))
-    } else if method.method == "complete_before_selmaho" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "complete_before_selmaho" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7244,13 +7303,13 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "complete_before_selmaho() requires a selma'o path",
         )?;
-        let selmaho = format_ident!("{selmaho}");
+        let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
         Ok(quote!(generated_runtime::complete_before_selmaho(
             #inner,
             Selmaho::#selmaho,
             "complete form before selma'o",
         )))
-    } else if method.method == "lookahead" && method.args.is_empty() {
+    } else if unraw(&method.method) == "lookahead" && method.args.is_empty() {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7262,7 +7321,7 @@ fn recovered_method_parser_expr_tokens(
             .type_env
             .rust_probe_construct_tokens(&method.receiver);
         Ok(quote!(generated_runtime::lookahead(#inner, #expected)))
-    } else if method.method == "not" && method.args.is_empty() {
+    } else if unraw(&method.method) == "not" && method.args.is_empty() {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7271,7 +7330,7 @@ fn recovered_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(generated_runtime::not(#inner)))
-    } else if method.method == "ignored" && method.args.is_empty() {
+    } else if unraw(&method.method) == "ignored" && method.args.is_empty() {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7280,7 +7339,7 @@ fn recovered_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(#inner.map(|_| ())))
-    } else if method.method == "recursive_output" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "recursive_output" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7302,7 +7361,7 @@ fn recovered_method_parser_expr_tokens(
             #inner,
             stringify!(#target),
         )))
-    } else if method.method == "reject_output" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "reject_output" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7312,7 +7371,7 @@ fn recovered_method_parser_expr_tokens(
         )?;
         let rejection = output_rejection_argument(method.args.first().expect("length checked"))?;
         Ok(quote!(generated_runtime::reject_output(#inner, #rejection)))
-    } else if method.method == "project" && method.args.len() == 3 {
+    } else if unraw(&method.method) == "project" && method.args.len() == 3 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7328,7 +7387,7 @@ fn recovered_method_parser_expr_tokens(
             generation.type_env,
             true,
         )
-    } else if method.method == "map_to" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "map_to" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7347,7 +7406,7 @@ fn recovered_method_parser_expr_tokens(
             ));
         }
         Ok(quote!(#inner.map(Into::into)))
-    } else if method.method == "ignore_then" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "ignore_then" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7363,7 +7422,7 @@ fn recovered_method_parser_expr_tokens(
             mode,
         )?;
         Ok(quote!(#inner.ignore_then(#parser)))
-    } else if method.method == "wf_when" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "wf_when" && method.args.len() == 1 {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
             arguments,
@@ -7375,7 +7434,7 @@ fn recovered_method_parser_expr_tokens(
             method.args.first().expect("length checked"),
             "wf_when() requires a feature path",
         )?;
-        let feature = format_ident!("{feature}");
+        let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
         let free_modifier =
             recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
         let recovered_module = generation.recovered_module;
@@ -7390,7 +7449,8 @@ fn recovered_method_parser_expr_tokens(
                     free_modifiers,
                 })
         })
-    } else if (method.method == "wf" || method.method == "prohibited_wf") && method.args.is_empty()
+    } else if (unraw(&method.method) == "wf" || unraw(&method.method) == "prohibited_wf")
+        && method.args.is_empty()
     {
         let inner = recovered_rust_parser_expr_tokens(
             &method.receiver,
@@ -7401,7 +7461,7 @@ fn recovered_method_parser_expr_tokens(
         )?;
         let free_modifier =
             recovered_free_modifier_argument_tokens(generation, free_modifier_parser, mode);
-        let free_modifier_list = if method.method == "prohibited_wf" {
+        let free_modifier_list = if unraw(&method.method) == "prohibited_wf" {
             quote!(generated_runtime::recovered_cll_prohibited_free_modifier_list_parser(
                 #free_modifier
             ))
@@ -7455,7 +7515,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "cmavo() requires a cmavo path",
             )?;
-            let cmavo = format_ident!("{cmavo}");
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(quote!(cmavo(Cmavo::#cmavo).map(#recovered_module::Recovered::valid)))
         }
         ("selmaho", 1) => {
@@ -7463,7 +7523,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "selmaho() requires a selma'o path",
             )?;
-            let selmaho = format_ident!("{selmaho}");
+            let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
             Ok(quote!(selmaho(Selmaho::#selmaho).map(#recovered_module::Recovered::valid)))
         }
         ("word_category", 1) => {
@@ -7471,7 +7531,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "word_category() requires a word category path",
             )?;
-            let category = format_ident!("{category}");
+            let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
             Ok(
                 quote!(generated_runtime::word_category(SyntaxWordCategory::#category).map(#recovered_module::Recovered::valid)),
             )
@@ -7481,7 +7541,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "quote_marker() requires a cmavo path",
             )?;
-            let cmavo = format_ident!("{cmavo}");
+            let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
             Ok(
                 quote!(generated_runtime::quote_marker(Cmavo::#cmavo).map(#recovered_module::Recovered::valid)),
             )
@@ -7495,7 +7555,7 @@ fn recovered_call_parser_expr_tokens(
                         argument,
                         "word_not_cmavo() requires cmavo paths",
                     )?;
-                    let cmavo = format_ident!("{cmavo}");
+                    let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                     Ok(quote!(Cmavo::#cmavo))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -7508,7 +7568,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             let inner = recovered_rust_parser_expr_tokens(
                 call.args.iter().nth(1).expect("length checked"),
                 arguments,
@@ -7526,7 +7586,7 @@ fn recovered_call_parser_expr_tokens(
                 call.args.first().expect("length checked"),
                 "feature() requires a feature path",
             )?;
-            let feature = format_ident!("{feature}");
+            let feature = ident_from_name(&feature, proc_macro2::Span::call_site())?;
             Ok(quote!(generated_runtime::feature_gate(
                 ::jbotci_dialect::DialectFeature::#feature,
                 generated_runtime::empty(),
@@ -7622,7 +7682,7 @@ fn recovered_path_parser_expr_tokens(
         && path.path.segments.len() == 1
         && let Some(segment) = path.path.segments.first()
     {
-        let name = segment.ident.to_string();
+        let name = unraw(&segment.ident).to_string();
         if arguments.contains(&name) {
             return recovered_argument_parser_tokens(&name, arguments, generation, mode, true);
         }
@@ -7683,7 +7743,7 @@ fn recovered_rule_argument_expr_tokens(
         && path.path.segments.len() == 1
         && let Some(segment) = path.path.segments.first()
     {
-        let name = segment.ident.to_string();
+        let name = unraw(&segment.ident).to_string();
         if arguments.contains(&name) {
             return recovered_argument_parser_tokens(&name, arguments, generation, mode, false);
         }
@@ -7773,11 +7833,7 @@ fn recovered_rule_call_parser_tokens<'a>(
                 &strict_free_modifier_parser,
                 StrictParserCallMode::Local,
             )?;
-            let bindings = arguments.iter().map(|argument| {
-                let argument_ident = format_ident!("{argument}");
-                let strict_argument = format_ident!("__strict_{argument}");
-                quote!(let #argument_ident = #strict_argument.clone();)
-            });
+            let bindings = strict_argument_bindings(arguments)?;
             Ok(quote!({ #(#bindings)* (#parser).clone() }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -7802,7 +7858,7 @@ fn recovered_rule_call_by_argument_names(
     free_modifier_parser: &Ident,
     mode: RecoveredParserCallMode,
 ) -> Result<TokenStream2> {
-    let function_name = function.to_string();
+    let function_name = unraw(function).to_string();
     if !generation.type_env.rules.contains_key(&function_name) {
         return Err(syn::Error::new_spanned(
             function,
@@ -7895,16 +7951,15 @@ fn recovered_argument_parser_tokens(
             format!("parser argument `{argument}` is not available in this recovered parser"),
         ));
     }
-    let argument = format_ident!("{argument}");
+    let ident = ident_from_name(argument, proc_macro2::Span::call_site())?;
     let parser = if mode == RecoveredParserCallMode::External
-        && generation.recursive_has_local_parser(&argument.to_string())
+        && generation.recursive_has_local_parser(argument)
     {
-        generation.external_recursive_parser(&argument)
+        generation.external_recursive_parser(&ident)
     } else {
-        quote!(#argument.clone())
+        quote!(#ident.clone())
     };
-    if wrap_generated_model_output && generation.recursive_is_generated_model(&argument.to_string())
-    {
+    if wrap_generated_model_output && generation.recursive_is_generated_model(argument) {
         let recovered_module = generation.recovered_module;
         Ok(quote!(#parser.map(#recovered_module::Recovered::valid)))
     } else {
@@ -8044,7 +8099,7 @@ fn postfix_parser_output_type(
     type_env: &GrammarTypeEnv,
     arguments: &BTreeMap<String, Type>,
 ) -> Option<TokenStream2> {
-    match (method.to_string().as_str(), args.len()) {
+    match (unraw(method).to_string().as_str(), args.len()) {
         ("project", 3) => {
             let target = required_path_expr_last_segment(&args[2], "project target").ok()?;
             type_env.rules.get(&target).map(|ty| quote!(#ty))
@@ -8202,9 +8257,9 @@ fn vector_collection_type_parts(ty: &Type) -> Option<(bool, &Type)> {
         return None;
     };
     let segment = path.path.segments.last()?;
-    let is_vec1 = if segment.ident == "Vec1" {
+    let is_vec1 = if unraw(&segment.ident) == "Vec1" {
         true
-    } else if segment.ident == "Vec" {
+    } else if unraw(&segment.ident) == "Vec" {
         false
     } else {
         return None;
@@ -8245,46 +8300,46 @@ fn method_rust_parser_output_type(
     type_env: &GrammarTypeEnv,
     arguments: &BTreeMap<String, Type>,
 ) -> Option<TokenStream2> {
-    if method.method == "warn_if" && method.args.len() == 1 {
+    if unraw(&method.method) == "warn_if" && method.args.len() == 1 {
         Some(quote!(()))
-    } else if method.method == "warn"
-        || method.method == "elidable_terminator"
-        || method.method == "not_next_selmaho"
-        || method.method == "followed_by"
-        || method.method == "lookahead"
-        || method.method == "reject_output"
+    } else if unraw(&method.method) == "warn"
+        || unraw(&method.method) == "elidable_terminator"
+        || unraw(&method.method) == "not_next_selmaho"
+        || unraw(&method.method) == "followed_by"
+        || unraw(&method.method) == "lookahead"
+        || unraw(&method.method) == "reject_output"
     {
         rust_parser_output_type(&method.receiver, type_env, arguments)
-    } else if method.method == "project" && method.args.len() == 3 {
+    } else if unraw(&method.method) == "project" && method.args.len() == 3 {
         let target =
             required_path_expr_last_segment(&method.args[2], "project() requires a target rule")
                 .ok()?;
         type_env.rules.get(&target).map(|ty| quote!(#ty))
-    } else if method.method == "map_to" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "map_to" && method.args.len() == 1 {
         let target = required_path_expr_last_segment(
             method.args.first().expect("length checked"),
             "map_to target",
         )
         .ok()?;
         type_env.rules.get(&target).map(|ty| quote!(#ty))
-    } else if method.method == "recursive_output" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "recursive_output" && method.args.len() == 1 {
         let target = required_path_expr_last_segment(
             method.args.first().expect("length checked"),
             "recursive_output target",
         )
         .ok()?;
         type_env.recursive.get(&target).map(|ty| quote!(#ty))
-    } else if method.method == "not" || method.method == "ignored" {
+    } else if unraw(&method.method) == "not" || unraw(&method.method) == "ignored" {
         Some(quote!(()))
-    } else if method.method == "ignore_then" && method.args.len() == 1 {
+    } else if unraw(&method.method) == "ignore_then" && method.args.len() == 1 {
         rust_parser_output_type(
             method.args.first().expect("length checked"),
             type_env,
             arguments,
         )
-    } else if ((method.method == "wf" || method.method == "prohibited_wf")
+    } else if ((unraw(&method.method) == "wf" || unraw(&method.method) == "prohibited_wf")
         && method.args.is_empty())
-        || (method.method == "wf_when" && method.args.len() == 1)
+        || (unraw(&method.method) == "wf_when" && method.args.len() == 1)
     {
         let inner = rust_parser_output_type(&method.receiver, type_env, arguments)?;
         Some(quote!(WithFreeModifiers<#inner, FreeModifierSyntax>))
@@ -8485,7 +8540,7 @@ fn path_rust_parser_output_type(
         && path.path.segments.len() == 1
         && let Some(segment) = path.path.segments.first()
     {
-        let name = segment.ident.to_string();
+        let name = unraw(&segment.ident).to_string();
         if let Some(ty) = arguments.get(&name).or_else(|| type_env.rules.get(&name)) {
             return Some(quote!(#ty));
         }
@@ -8600,7 +8655,7 @@ fn recovered_field_type_tokens(
 #[ensures(true)]
 fn is_wrapper_ident(ident: &Ident) -> bool {
     matches!(
-        ident.to_string().as_str(),
+        unraw(ident).to_string().as_str(),
         "Arc"
             | "Box"
             | "Chain"
@@ -8646,7 +8701,7 @@ fn recovered_wrapper_type_tokens(
     let Some(inner) = first_type_argument(arguments) else {
         return quote!(#wrapper);
     };
-    let wrapper_name = wrapper.to_string();
+    let wrapper_name = unraw(wrapper).to_string();
     match wrapper_name.as_str() {
         "Box" => {
             let inner = recovered_field_type_tokens(inner, model_outputs, recovered_module);
@@ -8718,7 +8773,7 @@ fn type_mentions_generated_model(ty: &Type, model_outputs: &Option<BTreeSet<Stri
             if path.qself.is_none()
                 && path.path.segments.len() == 1
                 && model_outputs.as_ref().is_none_or(|outputs| {
-                    outputs.contains(&path.path.segments[0].ident.to_string())
+                    outputs.contains(&unraw(&path.path.segments[0].ident).to_string())
                 })
             {
                 return true;
@@ -9021,7 +9076,7 @@ fn parse_explicit_struct_field(input: ParseStream<'_>) -> Result<FieldItem> {
             kind: FieldKind::Require,
             name: None,
             ty: None,
-            parser: parser.postfix("warn_if", vec![construct, gates]),
+            parser: parser.postfix(parse_quote!(warn_if), vec![construct, gates]),
         })))
     } else if input.peek(kw::assert) {
         input.parse::<kw::assert>()?;
@@ -9032,11 +9087,11 @@ fn parse_explicit_struct_field(input: ParseStream<'_>) -> Result<FieldItem> {
         let parser: ParserExpr = input.parse()?;
         input.parse::<Token![;]>()?;
         let parser = if negated {
-            parser.postfix("not", Vec::new())
+            parser.postfix(parse_quote!(not), Vec::new())
         } else {
             parser
-                .postfix("lookahead", Vec::new())
-                .postfix("ignored", Vec::new())
+                .postfix(parse_quote!(lookahead), Vec::new())
+                .postfix(parse_quote!(ignored), Vec::new())
         };
         Ok(FieldItem::from_data(data!(FieldItem {
             attrs,
@@ -9087,9 +9142,9 @@ impl FieldItem {
         let name = self
             .name
             .as_ref()
-            .map_or_else(String::new, Ident::to_string);
+            .map_or_else(String::new, |ident| unraw(ident).to_string());
         let parser = self.parser.compact_tokens();
-        let recovery = classify_parser_expr(&self.parser, arguments, type_env)?.expand();
+        let recovery = classify_parser_expr(&self.parser, arguments, type_env)?.expand()?;
         let recovery_boundary = self.recovery_boundary()?;
         let conditions = self.conditions.iter().map(Condition::expand);
         Ok(quote! {
@@ -9171,7 +9226,7 @@ impl FieldItem {
             attrs: self
                 .attrs
                 .iter()
-                .filter(|attr| !attr.path().is_ident("recovery_boundary"))
+                .filter(|attr| !path_is_ident(attr.path(), "recovery_boundary"))
                 .cloned()
                 .collect(),
             name,
@@ -9185,7 +9240,7 @@ impl FieldItem {
         let attrs = self
             .attrs
             .iter()
-            .filter(|attr| attr.path().is_ident("recovery_boundary"))
+            .filter(|attr| path_is_ident(attr.path(), "recovery_boundary"))
             .collect::<Vec<_>>();
         if attrs.len() > 1 {
             return Err(syn::Error::new_spanned(
@@ -9216,7 +9271,7 @@ impl FieldItem {
     fn elidable_terminator_cmavo(&self) -> Result<Option<String>> {
         match &self.parser {
             ParserExpr::Rust(Expr::MethodCall(method))
-                if method.method == "elidable_terminator" =>
+                if unraw(&method.method) == "elidable_terminator" =>
             {
                 self.elidable_terminator_cmavo_from_rust_method(method)
             }
@@ -9224,7 +9279,7 @@ impl FieldItem {
                 receiver,
                 method,
                 args,
-            } if method == "elidable_terminator" => {
+            } if unraw(method) == "elidable_terminator" => {
                 self.elidable_terminator_cmavo_from_parser_postfix(receiver, args)
             }
             ParserExpr::Rust(_)
@@ -9234,7 +9289,7 @@ impl FieldItem {
         }
     }
 
-    #[requires(method.method == "elidable_terminator")]
+    #[requires(unraw(&method.method) == "elidable_terminator")]
     #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|cmavo| cmavo.as_ref().is_some_and(|cmavo| !cmavo.is_empty())))]
     fn elidable_terminator_cmavo_from_rust_method(
         &self,
@@ -9370,7 +9425,10 @@ fn elidable_terminator_terminal_cmavo(expr: &Expr) -> Option<String> {
                 _ => None,
             }
         }
-        Expr::MethodCall(method) => match (method.method.to_string().as_str(), method.args.len()) {
+        Expr::MethodCall(method) => match (
+            unraw(&method.method).to_string().as_str(),
+            method.args.len(),
+        ) {
             ("wf" | "prohibited_wf" | "lookahead", 0)
             | ("wf_when", 1)
             | ("warn" | "reject_output", 1) => elidable_terminator_terminal_cmavo(&method.receiver),
@@ -9506,49 +9564,48 @@ enum RecoveryExpr {
 impl RecoveryExpr {
     #[requires(true)]
     #[ensures(true)]
-    fn expand(self) -> TokenStream2 {
-        match self {
+    fn expand(self) -> Result<TokenStream2> {
+        Ok(match self {
             RecoveryExpr::Cmavo(cmavo) => {
-                let cmavo = syn::Ident::new(&cmavo, proc_macro2::Span::call_site());
+                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::Cmavo(Cmavo::#cmavo))
             }
             RecoveryExpr::Selmaho(selmaho) => {
-                let selmaho = syn::Ident::new(&selmaho, proc_macro2::Span::call_site());
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::Selmaho(Selmaho::#selmaho))
             }
             RecoveryExpr::WordCategory(category) => {
-                let category = syn::Ident::new(&category, proc_macro2::Span::call_site());
+                let category = ident_from_name(&category, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::WordCategory(crate::SyntaxWordCategory::#category))
             }
             RecoveryExpr::Opt(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Opt(&#inner))
             }
             RecoveryExpr::Many(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Many(&#inner))
             }
             RecoveryExpr::Many1(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Many1(&#inner))
             }
             RecoveryExpr::Boxed(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Boxed(&#inner))
             }
             RecoveryExpr::Arc(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Arc(&#inner))
             }
             RecoveryExpr::WithFreeModifiers { inner, condition } => {
-                let inner = inner.expand();
-                let condition = condition.map_or_else(
-                    || quote!(None),
-                    |condition| {
-                        let condition = condition.expand();
-                        quote!(Some(#condition))
-                    },
-                );
+                let inner = inner.expand()?;
+                let condition = if let Some(condition) = condition {
+                    let condition = condition.expand()?;
+                    quote!(Some(#condition))
+                } else {
+                    quote!(None)
+                };
                 quote!(SyntaxGrammarRecoveryExpr::WithFreeModifiers {
                     inner: &#inner,
                     condition: #condition,
@@ -9556,35 +9613,41 @@ impl RecoveryExpr {
             }
 
             RecoveryExpr::Ignored(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Ignored(&#inner))
             }
             RecoveryExpr::NotNextSelmaho(selmaho) => {
-                let selmaho = syn::Ident::new(&selmaho, proc_macro2::Span::call_site());
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarRecoveryExpr::NotNextSelmaho(Selmaho::#selmaho))
             }
 
             RecoveryExpr::Lookahead(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Lookahead(&#inner))
             }
             RecoveryExpr::Not(inner) => {
-                let inner = inner.expand();
+                let inner = inner.expand()?;
                 quote!(SyntaxGrammarRecoveryExpr::Not(&#inner))
             }
             RecoveryExpr::Choice(alternatives) => {
-                let alternatives = alternatives.into_iter().map(RecoveryExpr::expand);
+                let alternatives = alternatives
+                    .into_iter()
+                    .map(RecoveryExpr::expand)
+                    .collect::<Result<Vec<_>>>()?;
                 quote!(SyntaxGrammarRecoveryExpr::Choice(&[#(#alternatives),*]))
             }
             RecoveryExpr::Sequence(parts) => {
-                let parts = parts.into_iter().map(RecoveryExpr::expand);
+                let parts = parts
+                    .into_iter()
+                    .map(RecoveryExpr::expand)
+                    .collect::<Result<Vec<_>>>()?;
                 quote!(SyntaxGrammarRecoveryExpr::Sequence(&[#(#parts),*]))
             }
 
             RecoveryExpr::RelationWord => quote!(SyntaxGrammarRecoveryExpr::RelationWord),
             RecoveryExpr::Rule(rule) => quote!(SyntaxGrammarRecoveryExpr::Rule(#rule)),
             RecoveryExpr::Opaque(text) => quote!(SyntaxGrammarRecoveryExpr::Opaque(#text)),
-        }
+        })
     }
 }
 
@@ -9658,7 +9721,7 @@ fn classify_postfix_recovery_expr(
     type_env: &GrammarTypeEnv,
 ) -> Result<RecoveryExpr> {
     let inner = || classify_parser_expr(receiver, arguments, type_env).map(Box::new);
-    match (method.to_string().as_str(), args.len()) {
+    match (unraw(method).to_string().as_str(), args.len()) {
         ("warn_if", 2) => Ok(RecoveryExpr::Opt(Box::new(RecoveryExpr::Lookahead(
             inner()?
         )))),
@@ -9684,7 +9747,7 @@ fn classify_postfix_recovery_expr(
         ("preceded_by", 1) => {
             let prefix = args.first().expect("length checked");
             if matches!(prefix, Expr::MethodCall(probe)
-                if probe.method == "warn_if" && probe.args.len() == 1)
+                if unraw(&probe.method) == "warn_if" && probe.args.len() == 1)
             {
                 classify_parser_expr(receiver, arguments, type_env)
             } else {
@@ -9761,11 +9824,14 @@ fn classify_method_recovery_expr(
     type_env: &GrammarTypeEnv,
 ) -> Result<RecoveryExpr> {
     let inner = || classify_recovery_expr(&method.receiver, arguments, type_env).map(Box::new);
-    match (method.method.to_string().as_str(), method.args.len()) {
+    match (
+        unraw(&method.method).to_string().as_str(),
+        method.args.len(),
+    ) {
         ("warn_if", 1) => Ok(RecoveryExpr::Sequence(Vec::new())),
         ("ignore_then", 1)
             if matches!(method.receiver.as_ref(), Expr::MethodCall(probe)
-            if probe.method == "warn_if" && probe.args.len() == 1) =>
+            if unraw(&probe.method) == "warn_if" && probe.args.len() == 1) =>
         {
             classify_recovery_expr(
                 method.args.first().expect("length checked"),
@@ -9902,7 +9968,7 @@ fn classify_path_recovery_expr(
     arguments: &BTreeSet<String>,
     type_env: &GrammarTypeEnv,
 ) -> Result<RecoveryExpr> {
-    let text = compact_tokens(path);
+    let text = unqualified_parser_name(path).unwrap_or_else(|| compact_tokens(path));
     if type_env.rule_known_for_recovery(&text, arguments) {
         Ok(RecoveryExpr::Rule(text))
     } else if path.qself.is_none() && path.path.segments.len() == 1 {
@@ -9917,6 +9983,15 @@ fn classify_path_recovery_expr(
 
 #[requires(true)]
 #[ensures(true)]
+fn unqualified_parser_name(path: &ExprPath) -> Option<String> {
+    if path.qself.is_some() {
+        return None;
+    }
+    path.path.get_ident().map(|ident| unraw(ident).to_string())
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn call_name(call: &ExprCall) -> Option<String> {
     let Expr::Path(path) = call.func.as_ref() else {
         return None;
@@ -9924,7 +9999,7 @@ fn call_name(call: &ExprCall) -> Option<String> {
     path.path
         .segments
         .last()
-        .map(|segment| segment.ident.to_string())
+        .map(|segment| unraw(&segment.ident).to_string())
 }
 
 #[requires(true)]
@@ -9936,7 +10011,7 @@ fn path_expr_last_segment(expr: &Expr) -> Option<String> {
     path.path
         .segments
         .last()
-        .map(|segment| segment.ident.to_string())
+        .map(|segment| unraw(&segment.ident).to_string())
 }
 
 #[requires(!message.is_empty())]
@@ -9971,9 +10046,7 @@ fn output_rejection_argument(expr: &Expr) -> Result<TokenStream2> {
 #[requires(true)]
 #[ensures(true)]
 fn compact_tokens(tokens: impl ToTokens) -> String {
-    tokens
-        .to_token_stream()
-        .to_string()
+    token_key(tokens.to_token_stream())
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect()
@@ -10002,17 +10075,17 @@ impl AnchorToken {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        match self.as_data() {
+    fn expand(&self) -> Result<TokenStream2> {
+        Ok(match self.as_data() {
             data!(AnchorToken::Cmavo(cmavo)) => {
-                let cmavo = format_ident!("{cmavo}");
+                let cmavo = ident_from_name(&cmavo, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarAnchorToken::Cmavo(Cmavo::#cmavo))
             }
             data!(AnchorToken::Selmaho(selmaho)) => {
-                let selmaho = format_ident!("{selmaho}");
+                let selmaho = ident_from_name(&selmaho, proc_macro2::Span::call_site())?;
                 quote!(SyntaxGrammarAnchorToken::Selmaho(Selmaho::#selmaho))
             }
-        }
+        })
     }
 }
 
@@ -10028,22 +10101,22 @@ impl AnchorCondition {
     #[ensures(!ret.feature.is_empty())]
     fn from_condition(condition: &Condition) -> Self {
         Self::from_data(data!(AnchorCondition {
-            feature: condition.feature.to_string(),
+            feature: unraw(&condition.feature).to_string(),
             negated: condition.negated,
         }))
     }
 
     #[requires(!self.feature.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let feature = format_ident!("{}", self.feature);
+    fn expand(&self) -> Result<TokenStream2> {
+        let feature = ident_from_name(&self.feature, proc_macro2::Span::call_site())?;
         let negated = self.negated;
-        quote! {
+        Ok(quote! {
             SyntaxGrammarCondition {
                 feature: ::jbotci_dialect::DialectFeature::#feature,
                 negated: #negated,
             }
-        }
+        })
     }
 }
 
@@ -10073,15 +10146,15 @@ impl FirstEntry {
 
     #[requires(!self.tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let tokens = expand_anchor_token_slice(&self.tokens);
-        let conditions = expand_anchor_condition_slice(&self.conditions);
-        quote! {
+    fn expand(&self) -> Result<TokenStream2> {
+        let tokens = expand_anchor_token_slice(&self.tokens)?;
+        let conditions = expand_anchor_condition_slice(&self.conditions)?;
+        Ok(quote! {
             SyntaxGrammarAnchorTokenSet {
                 tokens: #tokens,
                 conditions: #conditions,
             }
-        }
+        })
     }
 }
 
@@ -10139,13 +10212,13 @@ impl AnchorRunSpec {
 
     #[requires(!self.start_tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
-        let start_tokens = expand_anchor_token_slice(&self.start_tokens);
+    fn expand(&self) -> Result<TokenStream2> {
+        let start_tokens = expand_anchor_token_slice(&self.start_tokens)?;
         let resume_field = self.resume_field;
         let origin = self.origin.expand();
         let boundary_resync = self.boundary_resync;
-        let conditions = expand_anchor_condition_slice(&self.conditions);
-        quote! {
+        let conditions = expand_anchor_condition_slice(&self.conditions)?;
+        Ok(quote! {
             SyntaxGrammarAnchorRun {
                 start_tokens: #start_tokens,
                 resume_field: #resume_field,
@@ -10153,7 +10226,7 @@ impl AnchorRunSpec {
                 boundary_resync: #boundary_resync,
                 conditions: #conditions,
             }
-        }
+        })
     }
 }
 
@@ -10179,17 +10252,21 @@ impl FieldAnchorSpec {
 
     #[requires(true)]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
+    fn expand(&self) -> Result<TokenStream2> {
         let field_index = self.field_index;
         let field_name = &self.field_name;
-        let anchors = self.anchors.iter().map(AnchorRunSpec::expand);
-        quote! {
+        let anchors = self
+            .anchors
+            .iter()
+            .map(AnchorRunSpec::expand)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(quote! {
             SyntaxGrammarFieldAnchors {
                 field_index: #field_index,
                 field_name: #field_name,
                 anchors: &[#(#anchors),*],
             }
-        }
+        })
     }
 }
 
@@ -10233,14 +10310,14 @@ impl SubtextContainerSpec {
     #[requires(!self.opener_tokens.is_empty())]
     #[requires(!self.closer_tokens.is_empty())]
     #[ensures(true)]
-    fn expand(&self) -> TokenStream2 {
+    fn expand(&self) -> Result<TokenStream2> {
         let rule = &self.rule;
         let opener_field = self.opener_field;
-        let opener_tokens = expand_anchor_token_slice(&self.opener_tokens);
+        let opener_tokens = expand_anchor_token_slice(&self.opener_tokens)?;
         let text_field = self.text_field;
         let closer_field = self.closer_field;
-        let closer_tokens = expand_anchor_token_slice(&self.closer_tokens);
-        quote! {
+        let closer_tokens = expand_anchor_token_slice(&self.closer_tokens)?;
+        Ok(quote! {
             SyntaxGrammarSubtextContainer {
                 rule: #rule,
                 opener_field: #opener_field,
@@ -10249,7 +10326,7 @@ impl SubtextContainerSpec {
                 closer_field: #closer_field,
                 closer_tokens: #closer_tokens,
             }
-        }
+        })
     }
 }
 
@@ -10275,7 +10352,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             rule_indices: rules
                 .iter()
                 .enumerate()
-                .map(|(index, rule)| (rule.name().to_string(), index))
+                .map(|(index, rule)| (unraw(rule.name()).to_string(), index))
                 .collect(),
             first_cache: RefCell::new(BTreeMap::new()),
             first_visiting: RefCell::new(BTreeSet::new()),
@@ -10292,14 +10369,14 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
             rule_items.push(self.expand_rule_metadata(rule)?);
         }
         let rule_lookup_arms = self.rules.iter().enumerate().map(|(index, rule)| {
-            let name = rule.name().to_string();
+            let name = unraw(rule.name()).to_string();
             quote!(#name => Some(&SYNTAX_GRAMMAR_RECOVERY_ANCHORS[#index]))
         });
         let container_items = self
             .subtext_containers()?
             .iter()
             .map(SubtextContainerSpec::expand)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         Ok(quote! {
             pub(crate) const SYNTAX_GRAMMAR_RECOVERY_ANCHORS: &[SyntaxGrammarRuleAnchorMetadata] = &[
                 #(#rule_items),*
@@ -10325,14 +10402,17 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn expand_rule_metadata(&self, rule: &Rule) -> Result<TokenStream2> {
-        let name = rule.name().to_string();
+        let name = unraw(rule.name()).to_string();
         let first = self.rule_first_entries(&name)?;
-        let first_items = first.iter().map(FirstEntry::expand);
+        let first_items = first
+            .iter()
+            .map(FirstEntry::expand)
+            .collect::<Result<Vec<_>>>()?;
         let field_items = self
             .field_anchor_specs(rule)?
             .iter()
             .map(FieldAnchorSpec::expand)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         Ok(quote! {
             SyntaxGrammarRuleAnchorMetadata {
                 rule: #name,
@@ -10359,7 +10439,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
                 field
                     .name
                     .as_ref()
-                    .map_or_else(String::new, Ident::to_string),
+                    .map_or_else(String::new, |ident| unraw(ident).to_string()),
                 self.anchor_runs_from_field(rule, &argument_names, field_index)?,
             ));
         }
@@ -10529,7 +10609,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
         let mut entries = Vec::new();
         for branch in &rule.branches {
             let conditions = anchor_conditions_from(&branch.conditions);
-            for entry in self.rule_first_entries(&branch.name.to_string())? {
+            for entry in self.rule_first_entries(&unraw(&branch.name).to_string())? {
                 push_first_entry(&mut entries, entry.with_conditions(&conditions));
             }
         }
@@ -10679,7 +10759,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
                 Rule::Enum(rule) => {
                     let mut nullable = false;
                     for branch in &rule.branches {
-                        nullable |= self.rule_nullable(&branch.name.to_string())?;
+                        nullable |= self.rule_nullable(&unraw(&branch.name).to_string())?;
                     }
                     nullable
                 }
@@ -10724,7 +10804,7 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
                     continue;
                 };
                 containers.push(SubtextContainerSpec::new(
-                    rule.name.to_string(),
+                    unraw(&rule.name).to_string(),
                     opener_field,
                     opener_tokens,
                     field_index,
@@ -10966,16 +11046,22 @@ fn next_literal_field(
 
 #[requires(true)]
 #[ensures(true)]
-fn expand_anchor_token_slice(tokens: &BTreeSet<AnchorToken>) -> TokenStream2 {
-    let tokens = tokens.iter().map(AnchorToken::expand);
-    quote!(&[#(#tokens),*])
+fn expand_anchor_token_slice(tokens: &BTreeSet<AnchorToken>) -> Result<TokenStream2> {
+    let tokens = tokens
+        .iter()
+        .map(AnchorToken::expand)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote!(&[#(#tokens),*]))
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn expand_anchor_condition_slice(conditions: &[AnchorCondition]) -> TokenStream2 {
-    let conditions = conditions.iter().map(AnchorCondition::expand);
-    quote!(&[#(#conditions),*])
+fn expand_anchor_condition_slice(conditions: &[AnchorCondition]) -> Result<TokenStream2> {
+    let conditions = conditions
+        .iter()
+        .map(AnchorCondition::expand)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote!(&[#(#conditions),*]))
 }
 
 #[cfg(test)]
@@ -11078,7 +11164,7 @@ mod tests {
                         .path
                         .segments
                         .last()
-                        .is_some_and(|segment| segment.ident == "tree_model") =>
+                        .is_some_and(|segment| unraw(&segment.ident) == "tree_model") =>
                 {
                     Some(item.mac.tokens)
                 }
@@ -11097,13 +11183,13 @@ mod tests {
         generated_tree_model_items(expanded)
             .into_iter()
             .find_map(|item| match item {
-                syn::Item::Enum(item) if item.ident == name => Some(item),
+                syn::Item::Enum(item) if unraw(&item.ident) == name => Some(item),
                 _ => None,
             })
             .expect("requested generated enum is present")
             .variants
             .iter()
-            .map(|variant| variant.ident.to_string())
+            .map(|variant| unraw(&variant.ident).to_string())
             .collect()
     }
 
@@ -11120,12 +11206,12 @@ mod tests {
     }
 
     #[requires(!name.is_empty())]
-    #[ensures(ret.ident == name)]
+    #[ensures(unraw(&ret.ident) == name)]
     fn generated_struct(expanded: TokenStream2, name: &str) -> syn::ItemStruct {
         generated_tree_model_items(expanded)
             .into_iter()
             .find_map(|item| match item {
-                syn::Item::Struct(item) if item.ident == name => Some(item),
+                syn::Item::Struct(item) if unraw(&item.ident) == name => Some(item),
                 _ => None,
             })
             .expect("requested generated struct is present")
@@ -11166,6 +11252,25 @@ mod tests {
             &quote!(&Token),
             &quote!(&mut Token),
         ));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    #[test]
+    fn type_keys_keep_raw_keywords_and_macro_arguments() {
+        for (literal, constant) in [
+            (quote!(Flag<{ true }>), quote!(Flag<{ r#true }>)),
+            (quote!(Flag<{ false }>), quote!(Flag<{ r#false }>)),
+            (quote!(Flag<true>), quote!(Flag<r#true>)),
+            (
+                quote!(Flag<{ value!(name) }>),
+                quote!(Flag<{ value!(r#name) }>),
+            ),
+        ] {
+            assert!(!type_token_streams_match(&literal, &constant));
+        }
+        assert_eq!(compact_tokens(quote!(value!(r#name))), "value!(r#name)");
+        assert_eq!(compact_tokens(quote!(r#true)), "r#true");
     }
 
     #[requires(true)]
@@ -11759,10 +11864,10 @@ mod tests {
         let mut whole_true = false;
         let mut variant_arm = false;
         for attr in attrs {
-            let Some(name) = attr.path().segments.last() else {
+            let Some(name) = bityzba_contract_syntax::bityzba_attribute_name(attr.path()) else {
                 continue;
             };
-            if name.ident != "invariant" && name.ident != "expensive_invariant" {
+            if name != "invariant" && name != "expensive_invariant" {
                 continue;
             }
             let syn::Meta::List(list) = &attr.meta else {
@@ -12415,6 +12520,53 @@ mod tests {
                 && expanded.contains("rule `group` must receive its own parameter `item` here"),
             "a call that passes another parser for a parameter should be reported: {expanded}"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn grammar_names_normalize_raw_rules_fields_and_arguments() {
+        let grammar = syn::parse2::<SyntaxGrammar>(quote! {
+            tree_model {}
+            model;
+            env generated_runtime::SyntaxGrammarEnv;
+            strict_parsers;
+            recursive {
+                r#type: TypeSyntax;
+                free_modifier: FreeModifierSyntax;
+            }
+            /// The free modifier for this grammar.
+            rule "free modifier" free_modifier -> struct {
+                /// Its marker.
+                field token <- cmavo(Vau);
+            }
+            /// The recursive input.
+            rule "type" r#type -> struct {
+                /// Its marker.
+                field token <- cmavo(Ke);
+            }
+            /// A wrapper that uses the raw parser argument.
+            rule "wrapper" r#wrapper(r#type) -> struct {
+                /// Its parsed value.
+                field r#match <- r#type;
+            }
+            /// A caller with a plain reference to the raw rule name.
+            rule "caller" caller(r#type) -> struct {
+                /// Its parsed wrapper.
+                field wrapped <- wrapper(r#type);
+            }
+        })
+        .unwrap();
+        let expanded = grammar.expand().to_string();
+        assert!(!expanded.contains("compile_error"), "{expanded}");
+        assert!(expanded.contains("struct TypeSyntax"));
+        assert!(expanded.contains("strict_wrapper_parser"));
+        assert!(expanded.contains("recovered_wrapper_parser"));
+        assert!(expanded.contains("__strict_type"));
+        assert!(expanded.contains("r#match"));
+        assert!(expanded.contains("r#type"));
+        assert!(!expanded.contains("\"r#type\""));
+        assert!(!expanded.contains("\"r#match\""));
     }
 
     #[requires(true)]

@@ -88,7 +88,7 @@ fn outer_with_nested() {
 }
 
 #[contract_trait]
-trait RedundantTrait {
+trait r#RedundantTrait {
     #[requires(true)]
     #[requires(value > 0)]
     #[ensures(ret > 0)]
@@ -111,7 +111,7 @@ impl RedundantTrait for Holder {
     #[requires(true)]
     #[requires(value > 0)]
     #[ensures(ret > 0)]
-    fn trait_method(&self, value: u32) -> u32 {
+    fn r#trait_method(&self, value: u32) -> u32 {
         value
     }
 }
@@ -131,7 +131,7 @@ struct ParserStatePattern {
 #[expensive_invariant(true, "memo keys stay private")]
 #[expensive_invariant(self.value > 0)]
 #[expensive_invariant(self.flag || self.value > 0)]
-impl ParserStatePattern {}
+impl r#ParserStatePattern {}
 
 #[invariant(true)]
 #[invariant(::Real(value) => value > 0)]
@@ -221,6 +221,6 @@ macro_rules! hidden_labels {
 
 #[invariant(true)]
 #[invariant(value > 0)]
-struct RedundantStruct {
+struct r#RedundantStruct {
     value: u32,
 }
