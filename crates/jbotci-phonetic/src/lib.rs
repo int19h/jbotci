@@ -4246,6 +4246,40 @@ mod tests {
             |error| matches!(error, jbotci_interrupt::Interrupted),
         );
     }
+
+    /// A trip inside the expansion rows, not only at the last row.
+    ///
+    /// A 200-phone query builds 200 rows and each row loads the flag first.
+    /// A token that trips after 10 loads stops at an early row. If the row
+    /// loop stopped loading the flag, the same token would finish the table
+    /// and this test would see a prepared query instead of an interrupt.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_prepare_sound_query() {
+        // Floor: the same trip count on a one-phone query finishes, so load
+        // 10 is past every pre-loop load and inside the row loop below.
+        let small = new!(SoundQuerySequence::Concrete(
+            tokenize_ipa_text("a").expect("a is one phone")
+        ));
+        let small_token = CancellationToken::trip_after_checks(10);
+        assert!(
+            prepare_sound_query(&small, &small_token).is_ok(),
+            "a one-phone query must finish under a trip at load 10"
+        );
+        let query = new!(SoundQuerySequence::Concrete(
+            tokenize_ipa_text(&"a".repeat(200)).expect("a run of a is phones")
+        ));
+        let prepared = prepare_sound_query(&query, &CancellationToken::never())
+            .expect("a clear flag prepares a long query");
+        assert!(prepared.query_len > 10);
+        let token = CancellationToken::trip_after_checks(10);
+        let stopped = prepare_sound_query(&query, &token);
+        assert!(
+            matches!(stopped, Err(jbotci_interrupt::Interrupted)),
+            "the mid-loop trip must be an interrupt, not a finished table"
+        );
+    }
 }
 
 #[requires(true)]
