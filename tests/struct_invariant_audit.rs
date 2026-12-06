@@ -2570,10 +2570,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "latest-task state couples Dioxus task handles with activity ids returned by the activity state",
     ),
     (
-        "crates/jbotci-ui/src/lib.rs:ReferenceInteractionState",
-        "reference interaction state is transient UI state; its arrow target is derived from pointer hover and the open cards, so no field relation can be stated",
-    ),
-    (
         "crates/jbotci-ui/src/lib.rs:UserSettings",
         "browser settings are persisted transport state constrained by closed enum fields",
     ),

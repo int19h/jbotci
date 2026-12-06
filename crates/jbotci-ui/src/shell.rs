@@ -305,7 +305,9 @@ pub(super) fn AppShell() -> Element {
         let _ = gentufa_page.read();
         let _ = view_mode.read();
         let _ = route.read();
-        close_reference_cards(reference_hover, false);
+        // A new page, view, or route can unmount the labels, so
+        // this is a full reset, not a card dismissal.
+        reset_reference_interaction(reference_hover);
     });
     let gentufa_page_task = use_signal(|| None::<LatestAsyncTask>);
     let gentufa_diagnostics_open = use_signal(|| true);

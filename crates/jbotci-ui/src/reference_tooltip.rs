@@ -53,14 +53,14 @@ pub(super) fn toggle_reference_cards_state(
         tooltip,
         base_path: base_path.to_owned(),
     }));
-    let current = state.read().clone();
-    state.set(ReferenceInteractionState {
-        cards_open: ReferenceCardsOpen::LabelClick {
+    let pointer_hovered = state.read().pointer_hovered.clone();
+    commit_reference_interaction(
+        state,
+        pointer_hovered,
+        ReferenceCardsOpen::LabelClick {
             marker: marker.clone(),
         },
-        ..current
-    });
-    sync_reference_overlay(state);
+    );
     true
 }
 
@@ -80,21 +80,34 @@ pub(super) fn close_reference_cards(
     if restore_focus && was_open {
         focus_reference_tooltip_anchor();
     }
-    if was_open {
-        let current = state.read().clone();
-        state.set(ReferenceInteractionState {
-            cards_open: ReferenceCardsOpen::Closed,
-            ..current
-        });
-    }
     if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
         && active.peek().is_some()
     {
         active.set(None);
     }
     if was_open {
-        sync_reference_overlay(state);
+        let pointer_hovered = state.read().pointer_hovered.clone();
+        commit_reference_interaction(state, pointer_hovered, ReferenceCardsOpen::Closed);
     }
+}
+
+/// The full reset for changes that can unmount labels: a route,
+/// view, text, or parse change. Unlike `close_reference_cards`,
+/// which keeps pointer hover because its labels are still on the
+/// page, this clears pointer hover, the open cards, the overlay,
+/// and the active card data in one validated write (through the
+/// commit helper, with a new measurement id). A hovered label
+/// that is not in the new layout is dropped here, because no
+/// `pointerleave` will ever fire for its removed node.
+#[requires(true)]
+#[ensures(state.peek().pointer_hovered.is_none() && state.peek().cards_open == ReferenceCardsOpen::Closed && state.peek().overlay.is_none())]
+pub(super) fn reset_reference_interaction(state: Signal<ReferenceInteractionState>) {
+    if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
+        && active.peek().is_some()
+    {
+        active.set(None);
+    }
+    commit_reference_interaction(state, None, ReferenceCardsOpen::Closed);
 }
 
 #[requires(true)]
@@ -309,11 +322,8 @@ mod tests {
                 Rc::clone(&tooltip),
                 ""
             ));
-            let current = state.read().clone();
-            state.set(ReferenceInteractionState {
-                pointer_hovered: Some(other.clone()),
-                ..current
-            });
+            let cards_open = state.peek().cards_open.clone();
+            commit_reference_interaction(state, Some(other.clone()), cards_open);
             close_reference_cards(state, false);
             assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
             assert_eq!(state.peek().arrow_target(), Some(&other));
@@ -393,11 +403,7 @@ mod tests {
         ] {
             let visible = cards_open.marker() == Some(&marker);
             dom.in_runtime(|| {
-                let current = state.read().clone();
-                state.set(ReferenceInteractionState {
-                    cards_open,
-                    ..current
-                })
+                commit_reference_interaction(state, None, cards_open);
             });
             dom.render_immediate_to_vec();
             let html = dioxus::ssr::render(&dom);

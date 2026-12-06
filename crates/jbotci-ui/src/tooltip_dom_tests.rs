@@ -787,6 +787,14 @@ fn LabelCardsPage() -> Element {
     };
     let hover_state = state.read().clone();
     rsx! {
+        // Stands in for the shell effect: a route, view, or parse
+        // change resets the interaction because labels can unmount.
+        button {
+            id: "unmount-labels",
+            r#type: "button",
+            onclick: move |_| reset_reference_interaction(state),
+            "change text"
+        }
         div { id: "label-blocks",
             { gentufa::render_reference_overlay(&hover_state) }
             { gentufa::render_blocks(&success, false, GentufaScript::Latin, state, activity, export_task, &page_find) }
@@ -1074,6 +1082,51 @@ fn hovering_another_label_keeps_the_open_labels_arrows() {
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
     assert!(html.contains("ref-highlight"), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reset_after_mouse_hover_and_mouse_click_clears_everything() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // Mouse hover, then the labels go away (the test page's
+    // change button runs the same reset as the shell effect).
+    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), host);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    for raw in 0..800 {
+        fire_label_event(&mut dom, "click", mouse_click_event(), ElementId(raw));
+        if state.peek().pointer_hovered.is_none() {
+            break;
+        }
+    }
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().overlay.is_none());
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("ref-highlight"), "{html}");
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+
+    // Mouse click opens the cards, then the labels go away.
+    let button = click_label(&mut dom, state, host, &first);
+    let _ = button;
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    dom.in_scope(ScopeId::ROOT, || reset_reference_interaction(state));
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().overlay.is_none());
+    dom.render_immediate_to_vec();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
 }
 
 #[test]

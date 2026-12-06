@@ -2380,11 +2380,21 @@ fn embedding_progress_display_formats_byte_progress() {
 #[requires(true)]
 #[ensures(true)]
 fn reference_hover_measurement_id_is_monotonic_and_saturating() {
-    let mut state = ReferenceInteractionState::default();
+    let state = ReferenceInteractionState::default();
     assert_eq!(next_reference_hover_measurement_id(&state), 1);
-    state.measurement_id = 41;
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: None,
+        cards_open: ReferenceCardsOpen::Closed,
+        overlay: None,
+        measurement_id: 41,
+    });
     assert_eq!(next_reference_hover_measurement_id(&state), 42);
-    state.measurement_id = u64::MAX;
+    let state = new!(ReferenceInteractionState {
+        pointer_hovered: None,
+        cards_open: ReferenceCardsOpen::Closed,
+        overlay: None,
+        measurement_id: u64::MAX,
+    });
     assert_eq!(next_reference_hover_measurement_id(&state), u64::MAX);
 }
 
@@ -2419,12 +2429,12 @@ fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
         height: 80.0,
         paths: vec!["M 1.00 2.00 L 3.00 4.00".to_owned()],
     });
-    let state = ReferenceInteractionState {
+    let state = new!(ReferenceInteractionState {
         pointer_hovered: Some(hovered.clone()),
         cards_open: ReferenceCardsOpen::Closed,
         overlay: Some(overlay.clone()),
         measurement_id: 7,
-    };
+    });
     assert_eq!(
         reference_overlay_for_measurement_request(&state, &hovered, &None, true),
         Some(overlay.clone())

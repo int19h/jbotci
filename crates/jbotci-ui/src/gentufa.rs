@@ -2107,10 +2107,47 @@ pub(super) fn reference_label_pointer_leave(
     }
 }
 
+/// The one write path for the interaction state. It measures
+/// the overlay for the new derived target first, then writes all
+/// four fields in one validated `new!`, so no transition can
+/// leave an overlay with no target behind.
+#[requires(true)]
+#[ensures(state.peek().overlay.is_none() || state.peek().arrow_target().is_some())]
+pub(super) fn commit_reference_interaction(
+    mut state: Signal<ReferenceInteractionState>,
+    pointer_hovered: Option<HoveredReference>,
+    cards_open: ReferenceCardsOpen,
+) {
+    let current = state.read().clone();
+    let target = cards_open.marker().or(pointer_hovered.as_ref()).cloned();
+    let measurement_id = next_reference_hover_measurement_id(&current);
+    let overlay = match &target {
+        Some(target) => {
+            let measured_overlay = measure_reference_overlay(target);
+            reference_overlay_for_measurement_request(
+                &current,
+                target,
+                &measured_overlay,
+                reference_overlay_measurement_is_async(),
+            )
+        }
+        None => None,
+    };
+    state.set(new!(ReferenceInteractionState {
+        pointer_hovered: pointer_hovered,
+        cards_open: cards_open,
+        overlay: overlay,
+        measurement_id: measurement_id,
+    }));
+    if let Some(target) = target {
+        schedule_reference_overlay_measure(state, target, measurement_id);
+    }
+}
+
 #[requires(true)]
 #[ensures(state.peek().pointer_hovered.as_ref().is_some_and(|hovered| hovered.role == role && hovered.label == label))]
 pub(super) fn set_reference_pointer_hover(
-    mut state: Signal<ReferenceInteractionState>,
+    state: Signal<ReferenceInteractionState>,
     role: ReferenceMarkerRole,
     label: ReferenceLabel,
 ) {
@@ -2118,90 +2155,44 @@ pub(super) fn set_reference_pointer_hover(
         role,
         label: label.clone(),
     };
-    let current = state.read().clone();
-    state.set(ReferenceInteractionState {
-        pointer_hovered: Some(hovered),
-        ..current
-    });
-    sync_reference_overlay(state);
+    let cards_open = state.read().cards_open.clone();
+    commit_reference_interaction(state, Some(hovered), cards_open);
 }
 
 #[requires(true)]
 #[ensures(state.peek().pointer_hovered.as_ref() != Some(marker))]
 pub(super) fn clear_reference_pointer_hover(
-    mut state: Signal<ReferenceInteractionState>,
+    state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
 ) {
     if state.peek().pointer_hovered.as_ref() != Some(marker) {
         return;
     }
-    let current = state.read().clone();
-    state.set(ReferenceInteractionState {
-        pointer_hovered: None,
-        ..current
-    });
-    sync_reference_overlay(state);
-}
-
-/// Recompute the overlay for the current derived arrow target.
-/// This is the one place that writes the overlay, so the shown
-/// arrows always match `arrow_target` by construction.
-#[requires(true)]
-#[ensures(state.peek().arrow_target().is_none() -> state.peek().overlay.is_none())]
-pub(super) fn sync_reference_overlay(mut state: Signal<ReferenceInteractionState>) {
-    let current = state.read().clone();
-    let measurement_id = next_reference_hover_measurement_id(&current);
-    let Some(target) = current.arrow_target().cloned() else {
-        state.set(ReferenceInteractionState {
-            overlay: None,
-            measurement_id,
-            ..current
-        });
-        return;
-    };
-    let measured_overlay = measure_reference_overlay(&target);
-    let overlay = reference_overlay_for_measurement_request(
-        &current,
-        &target,
-        &measured_overlay,
-        reference_overlay_measurement_is_async(),
-    );
-    state.set(ReferenceInteractionState {
-        overlay,
-        measurement_id,
-        ..current
-    });
-    schedule_reference_overlay_measure(state, target, measurement_id);
+    let cards_open = state.read().cards_open.clone();
+    commit_reference_interaction(state, None, cards_open);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn refresh_reference_hover(
-    mut reference_hover: Signal<ReferenceInteractionState>,
+    state: Signal<ReferenceInteractionState>,
     reason: ReferenceHoverRefreshReason,
 ) {
-    let async_measurement = reference_overlay_measurement_is_async();
-    if !reference_hover_refresh_requires_measurement(reason, async_measurement) {
+    if !reference_hover_refresh_requires_measurement(
+        reason,
+        reference_overlay_measurement_is_async(),
+    ) {
         return;
     }
-    let current = reference_hover.read().clone();
-    let Some(hovered) = current.arrow_target().cloned() else {
+    let current = state.read().clone();
+    if current.arrow_target().is_none() {
         return;
-    };
-    let measured_overlay = measure_reference_overlay(&hovered);
-    let overlay = reference_overlay_for_measurement_request(
-        &current,
-        &hovered,
-        &measured_overlay,
-        async_measurement,
+    }
+    commit_reference_interaction(
+        state,
+        current.pointer_hovered.clone(),
+        current.cards_open.clone(),
     );
-    let measurement_id = next_reference_hover_measurement_id(&current);
-    reference_hover.set(ReferenceInteractionState {
-        overlay,
-        measurement_id,
-        ..current
-    });
-    schedule_reference_overlay_measure(reference_hover, hovered, measurement_id);
 }
 
 #[requires(true)]
@@ -2265,11 +2256,16 @@ pub(super) fn schedule_reference_overlay_measure(
 ) {
     spawn(async move {
         let overlay = measure_reference_overlay_desktop(&hovered).await;
-        reference_hover.with_mut(|state| {
-            if state.measurement_id == measurement_id && state.arrow_target() == Some(&hovered) {
-                state.overlay = overlay;
-            }
-        });
+        let current = reference_hover.read().clone();
+        if current.measurement_id == measurement_id && current.arrow_target() == Some(&hovered) {
+            let measurement_id = current.measurement_id;
+            reference_hover.set(new!(ReferenceInteractionState {
+                pointer_hovered: current.pointer_hovered.clone(),
+                cards_open: current.cards_open.clone(),
+                overlay: overlay,
+                measurement_id: measurement_id,
+            }));
+        }
     });
 }
 

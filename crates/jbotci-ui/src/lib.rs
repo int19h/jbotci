@@ -471,8 +471,8 @@ struct TopbarLayout {
 /// shows arrows only while no cards are open. Touch and keyboard
 /// input never write `pointer_hovered`, so they cannot leave a
 /// stuck hover behind.
+#[invariant(overlay.is_none() || cards_open.marker().is_some() || pointer_hovered.is_some())]
 #[derive(Debug, Clone, Default, PartialEq)]
-#[invariant(true)]
 struct ReferenceInteractionState {
     pointer_hovered: Option<HoveredReference>,
     cards_open: ReferenceCardsOpen,
@@ -482,7 +482,10 @@ struct ReferenceInteractionState {
 
 impl ReferenceInteractionState {
     #[requires(true)]
-    #[ensures(ret == self.cards_open.marker().or(self.pointer_hovered.as_ref()))]
+    #[ensures(match &self.cards_open {
+        ReferenceCardsOpen::LabelClick { marker } => ret == Some(marker),
+        ReferenceCardsOpen::Closed => ret == self.pointer_hovered.as_ref(),
+    })]
     fn arrow_target(&self) -> Option<&HoveredReference> {
         self.cards_open.marker().or(self.pointer_hovered.as_ref())
     }
