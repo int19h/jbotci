@@ -1334,36 +1334,39 @@ pub enum CllPhraseRole {
     Hangul,
 }
 
-/// The one table of DocBook role names. Parsing, writing and the wire
-/// format all read this table, so the names cannot drift apart.
-static CLL_PHRASE_ROLE_NAMES: [(CllPhraseRole, &str); 6] = [
-    (CllPhraseRole::Ipa, "IPA"),
-    (CllPhraseRole::Xsampa, "X-SAMPA"),
-    (CllPhraseRole::LogicalVowel, "logical-vowel"),
-    (CllPhraseRole::StatusMark, "status-mark"),
-    (CllPhraseRole::Zbalermorna, "zbalermorna"),
-    (CllPhraseRole::Hangul, "hangul"),
-];
-
 impl CllPhraseRole {
+    /// Every role, for parsing by name. The names themselves live only in
+    /// `as_str`, so the two cannot drift apart.
+    const ALL: [Self; 6] = [
+        Self::Ipa,
+        Self::Xsampa,
+        Self::LogicalVowel,
+        Self::StatusMark,
+        Self::Zbalermorna,
+        Self::Hangul,
+    ];
+
     #[requires(true)]
     #[ensures(ret.is_none_or(|role| role.as_str() == value))]
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        CLL_PHRASE_ROLE_NAMES
+        Self::ALL
             .iter()
-            .find(|(_, name)| *name == value)
-            .map(|(role, _)| *role)
+            .find(|role| role.as_str() == value)
+            .copied()
     }
 
     /// The DocBook role value and its class name in HTML.
     #[requires(true)]
     #[ensures(!ret.is_empty() && !ret.chars().any(char::is_whitespace))]
     pub fn as_str(self) -> &'static str {
-        CLL_PHRASE_ROLE_NAMES
-            .iter()
-            .find(|(role, _)| *role == self)
-            .map(|(_, name)| *name)
-            .expect("every phrase role has a name")
+        match self {
+            Self::Ipa => "IPA",
+            Self::Xsampa => "X-SAMPA",
+            Self::LogicalVowel => "logical-vowel",
+            Self::StatusMark => "status-mark",
+            Self::Zbalermorna => "zbalermorna",
+            Self::Hangul => "hangul",
+        }
     }
 }
 

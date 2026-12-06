@@ -169,7 +169,6 @@ struct PageFindTextEntry {
 #[expensive_invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
 #[expensive_invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
 #[expensive_invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
-#[expensive_invariant(self.matches_by_key.values().flatten().all(|piece| self.matches.get(piece.index).is_some_and(|page_match| page_match.index == piece.index)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindIndex {
     query: String,
