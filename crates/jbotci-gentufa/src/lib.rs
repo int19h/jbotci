@@ -298,8 +298,8 @@ pub struct GentufaBlock<Tooltip = (), ReferenceTooltip = ()> {
 /// preceding group; a recovery error visited at a node, outside any
 /// field, is a group of its own. Elided source ranges are assigned
 /// afterwards, in a second pass over the ordered tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockSiblingOrder {
     Source,
     Grammar,
@@ -718,28 +718,24 @@ pub fn reference_label_plain_text(text: &str) -> String {
 struct GeneratedBlockPayload {
     children: Vec<BlockTreeNode>,
     leaf_parts: Vec<BlockLeafPart>,
-    source_range: Option<WebSourceRange>,
 }
 
 impl GeneratedBlockPayload {
     #[requires(true)]
     #[ensures(true)]
     fn push_node(&mut self, node: BlockTreeNode) {
-        self.source_range = merge_source_ranges(self.source_range, node.span);
         self.children.push(node);
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn push_leaf_part(&mut self, part: BlockLeafPart) {
-        self.source_range = merge_source_ranges(self.source_range, Some(part.range));
         self.leaf_parts.push(part);
     }
 
     #[requires(true)]
     #[ensures(true)]
     fn extend(&mut self, payload: GeneratedBlockPayload) {
-        self.source_range = merge_source_ranges(self.source_range, payload.source_range);
         self.leaf_parts.extend(payload.leaf_parts);
         self.children.extend(payload.children);
     }
@@ -1071,7 +1067,6 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             &mut self.next_id,
             self.sibling_order,
         );
-        payload.source_range = generated_block_source_range(&payload.children, &payload.leaf_parts);
         self.push_payload(payload);
     }
 
@@ -1262,7 +1257,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             id,
             field_key: None,
             own_entry: false,
-            range,
+            range: Some(range),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: None,
@@ -1291,7 +1286,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             id,
             field_key: None,
             own_entry: false,
-            range,
+            range: Some(range),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: Some(word.kind()),
@@ -1324,21 +1319,16 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
         let Some(cmavo) = elidable_terminator_for_absent_field_ref(field) else {
             return;
         };
-        // In grammar order the leaf keeps only its grammar index for now.
-        // Its display range is assigned after the tree is ordered, so this
-        // placeholder range must never take part in ordering.
+        // In grammar order the leaf has no source range yet: absence is
+        // represented as None, never as a placeholder range. Its display
+        // range is assigned after the tree is ordered.
         let range = match self.sibling_order {
-            BlockSiblingOrder::Grammar => new!(WebSourceRange {
-                byte_start: 0,
-                byte_end: 0,
-                char_start: 0,
-                char_end: 0
-            }),
+            BlockSiblingOrder::Grammar => None,
             BlockSiblingOrder::Source => {
                 let Some(range) = self.last_token_end_range else {
                     return;
                 };
-                range
+                Some(range)
             }
         };
         self.recovery_projection.separate();
@@ -1399,7 +1389,7 @@ impl<'source, 'options, 'index, 'tree, const RECOVERED: bool>
             id,
             field_key: None,
             own_entry,
-            range,
+            range: Some(range),
             role: GentufaBlockRole::Error,
             error_index: Some(error_index),
             token_kind: None,
@@ -1633,13 +1623,21 @@ fn order_leaf_parts_in_grammar_order(parts: Vec<BlockLeafPart>) -> Vec<BlockLeaf
     }
     groups.extend(pending_errors.drain(..).map(|error| vec![error]));
     for group in &mut groups {
-        group.sort_by_key(|part| part.range.byte_start);
+        group.sort_by_key(|part| {
+            part.range
+                .map(|range| range.byte_start)
+                .unwrap_or(usize::MAX)
+        });
     }
     for run in groups.split_mut(|group| group.iter().all(|part| part.role.is_elided())) {
         run.sort_by_key(|group| {
             group
                 .iter()
-                .map(|part| part.range.byte_start)
+                .map(|part| {
+                    part.range
+                        .map(|range| range.byte_start)
+                        .unwrap_or(usize::MAX)
+                })
                 .min()
                 .unwrap_or(usize::MAX)
         });
@@ -1729,7 +1727,10 @@ fn layout_child_source_start(child: &BlockLayoutChild<'_>) -> usize {
         BlockLayoutChild::Node(child) => {
             child.span.map(|span| span.byte_start).unwrap_or(usize::MAX)
         }
-        BlockLayoutChild::Leaf(part) => part.range.byte_start,
+        BlockLayoutChild::Leaf(part) => part
+            .range
+            .map(|range| range.byte_start)
+            .unwrap_or(usize::MAX),
     }
 }
 
@@ -1758,7 +1759,14 @@ fn generated_block_tree_node_from_parts(
     // the same sort with no barriers held fixed, as before.
     match sibling_order {
         BlockSiblingOrder::Source => {
-            leaf_parts.sort_by_key(|part| (part.range.byte_start, part.role.sort_key()));
+            leaf_parts.sort_by_key(|part| {
+                (
+                    part.range
+                        .map(|range| range.byte_start)
+                        .unwrap_or(usize::MAX),
+                    part.role.sort_key(),
+                )
+            });
             children
                 .sort_by_key(|child| child.span.map(|span| span.byte_start).unwrap_or(usize::MAX));
         }
@@ -1789,7 +1797,8 @@ fn generated_block_tree_node_from_parts(
                     segment
                         .iter()
                         .filter(|part| !part.role.is_elided())
-                        .map(|part| part.range.byte_start)
+                        .filter_map(|part| part.range)
+                        .map(|range| range.byte_start)
                         .min()
                         .unwrap_or(usize::MAX)
                 });
@@ -1875,7 +1884,7 @@ fn generated_block_source_range(
         range = merge_source_ranges(range, child.span);
     }
     for part in leaf_parts {
-        range = merge_source_ranges(range, Some(part.range));
+        range = merge_source_ranges(range, part.range);
     }
     range
 }
@@ -1893,25 +1902,25 @@ fn generated_block_source_range_without_elided(
         range = merge_source_ranges(range, child.span);
     }
     for part in leaf_parts.iter().filter(|part| !part.role.is_elided()) {
-        range = merge_source_ranges(range, Some(part.range));
+        range = merge_source_ranges(range, part.range);
     }
     range
 }
 
-#[derive(Debug, Clone, Copy)]
 #[invariant(::Node(..) => true)]
 #[invariant(::Leaf(..) => true)]
+#[derive(Debug, Clone, Copy)]
 enum BlockLeafTask<'a> {
     Node(&'a BlockTreeNode),
     Leaf(&'a BlockLeafPart),
 }
 
-#[derive(Debug, Clone, Copy)]
 #[invariant(true)]
+#[derive(Debug, Clone, Copy)]
 struct BlockLeafEvent {
     id: RawSyntaxNodeId,
     role: GentufaBlockRole,
-    range: WebSourceRange,
+    range: Option<WebSourceRange>,
 }
 
 /// Assign each elided leaf its display range after ordering.
@@ -1936,14 +1945,17 @@ fn assign_recovered_elided_ranges(root: BlockTreeNode, source: &str) -> BlockTre
                 }
             }
             GentufaBlockRole::Error => {
-                let end = zero_width_range_at_range_end(event.range);
+                let Some(range) = event.range else { continue };
+                let end = zero_width_range_at_range_end(range);
                 last_end = Some(match last_end {
                     Some(current) if current.byte_end >= end.byte_end => current,
                     _ => end,
                 });
             }
             GentufaBlockRole::Normal => {
-                last_end = Some(zero_width_range_at_range_end(event.range));
+                if let Some(range) = event.range {
+                    last_end = Some(zero_width_range_at_range_end(range));
+                }
             }
         }
     }
@@ -2006,7 +2018,7 @@ fn apply_recovered_elided_ranges(
             if part.role.is_elided()
                 && let Some(range) = assignments.get(&part.id.0)
             {
-                part.with_data(data! { range: *range })
+                part.with_data(data! { range: Some(*range) })
             } else {
                 part
             }
@@ -2160,9 +2172,11 @@ fn leaf_part_precedes_chain_element(
             // #197 restored zero-width elided leaves. Non-empty leaves are classified
             // by start offset; an elided zero-width leaf exactly at the element start
             // remains attached to the prefix fragment to preserve existing output.
-            part.range.byte_start < element_span.byte_start
-                || (part.range.byte_start == element_span.byte_start
-                    && part.range.byte_end == element_span.byte_start)
+            part.range.is_some_and(|range| {
+                range.byte_start < element_span.byte_start
+                    || (range.byte_start == element_span.byte_start
+                        && range.byte_end == element_span.byte_start)
+            })
         }
     }
 }
@@ -2296,8 +2310,12 @@ struct BlockTreeNode {
 #[invariant(
     !role.is_error()
         || !raw_text.is_empty()
-        || (range.byte_start == range.byte_end && range.char_start == range.char_end),
+        || range.is_none_or(|range| range.byte_start == range.byte_end && range.char_start == range.char_end),
     "empty error markers must have zero-width source ranges"
+)]
+#[invariant(
+    range.is_some() || role.is_elided(),
+    "only elided leaf parts may lack a source range"
 )]
 #[invariant(role.is_error() == matches!(origin.as_data(), data!(BlockLeafOrigin::Error)))]
 #[invariant(role.is_elided() == matches!(origin.as_data(), data!(BlockLeafOrigin::Elided)))]
@@ -2315,7 +2333,7 @@ struct BlockLeafPart {
     /// its own right, so grammar ordering keeps it as its own group
     /// instead of joining it to a neighbouring field.
     own_entry: bool,
-    range: WebSourceRange,
+    range: Option<WebSourceRange>,
     role: GentufaBlockRole,
     error_index: Option<usize>,
     token_kind: Option<WordKind>,
@@ -2785,9 +2803,10 @@ fn leaf_part_is_uncovered_by_children(children: &[BlockTreeNode], part: &BlockLe
 #[requires(true)]
 #[ensures(true)]
 fn child_covers_part(child: &BlockTreeNode, part: &BlockLeafPart) -> bool {
-    child
-        .span
-        .is_some_and(|child_span| range_contains(child_span, part.range))
+    child.span.is_some_and(|child_span| {
+        part.range
+            .is_some_and(|range| range_contains(child_span, range))
+    })
 }
 
 #[requires(container.byte_start <= container.byte_end)]
@@ -2805,7 +2824,12 @@ fn layout_child_sort_key(child: &BlockLayoutChild<'_>) -> (usize, usize) {
             .span
             .map(|span| (span.byte_start, 1))
             .unwrap_or((usize::MAX, 1)),
-        BlockLayoutChild::Leaf(part) => (part.range.byte_start, 0),
+        BlockLayoutChild::Leaf(part) => (
+            part.range
+                .map(|range| range.byte_start)
+                .unwrap_or(usize::MAX),
+            0,
+        ),
     }
 }
 
@@ -2880,7 +2904,7 @@ fn synthetic_leaf_block<Tooltip>(
         word_key: part.word_key.clone(),
         compound_kind: part_compound_kind(part),
         ref_markers: Vec::new(),
-        span: Some(part.range),
+        span: part.range,
         node_types: node.node_types.clone(),
         ancestors: synthetic_leaf_ancestors(node),
         col,
@@ -4219,12 +4243,12 @@ mod tests {
                     id: RawSyntaxNodeId(index),
                     field_key: None,
                     own_entry: false,
-                    range: new!(WebSourceRange {
+                    range: Some(new!(WebSourceRange {
                         byte_start: index,
                         byte_end: index + 1,
                         char_start: index,
                         char_end: index + 1,
-                    }),
+                    })),
                     role: GentufaBlockRole::Normal,
                     error_index: None,
                     token_kind: token_kind_for_text(&format!("w{index}")),
@@ -4474,7 +4498,7 @@ mod tests {
             id: RawSyntaxNodeId(id),
             field_key: None,
             own_entry: false,
-            range,
+            range: Some(range),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: token_kind_for_text(display_text),

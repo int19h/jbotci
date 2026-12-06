@@ -11,7 +11,8 @@
 
 use std::path::Path;
 
-use bityzba::{ensures, invariant, requires};
+#[allow(unused_imports)]
+use bityzba::{ensures, invariant, new, requires};
 use jbotci_gentufa::{
     GentufaBlockOptions, GentufaBlockRole, recovered_generated_model_blocks_layout,
 };
@@ -21,18 +22,25 @@ use jbotci_output::{
 };
 use jbotci_source::SourceId;
 use jbotci_syntax::{ParseOptions, parse_syntax_tree_recovered_with_source_and_options};
+use jbotci_web_core::{GentufaBlocksProjectionOptions, recovered_gentufa_blocks_projection};
 use xtask_common::fixtures::{fixture_morphology_options, fixture_paths, load_fixture_path};
 
+#[invariant(
+    char_start.is_none() == char_end.is_none() && char_start.unwrap_or(0) <= char_end.unwrap_or(0),
+    "leaf char span endpoints must be paired and ordered"
+)]
+#[invariant(*kind == LeafKind::Error || !text.is_empty(), "non-error leaves must have text")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[invariant(true)]
 struct LeafKey {
     kind: LeafKind,
+    text: String,
+    compound: bool,
     char_start: Option<usize>,
     char_end: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeafKind {
     Normal,
     Elided,
@@ -94,66 +102,124 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
                 continue;
             }
             with_elided += 1;
-            let layout = recovered_generated_model_blocks_layout(
+            let block_options = GentufaBlockOptions {
+                show_elided: true,
+                ..GentufaBlockOptions::default()
+            };
+            let bare = recovered_generated_model_blocks_layout(
                 recovered.parse_tree.as_ref(),
                 source,
                 recovered.errors.len(),
                 &Vec::<jbotci_gentufa::GentufaBlockAnnotation<()>>::new(),
-                &GentufaBlockOptions {
-                    show_elided: true,
-                    ..GentufaBlockOptions::default()
-                },
+                &block_options,
             );
-            let mut blocks: Vec<_> = layout.blocks.iter().filter(|block| block.is_leaf).collect();
-            blocks.sort_by_key(|block| (block.col, block.row));
-            let actual: Vec<LeafKey> = blocks
-                .iter()
-                .map(|block| LeafKey {
-                    kind: match block.role {
-                        GentufaBlockRole::Normal => LeafKind::Normal,
-                        GentufaBlockRole::Elided => LeafKind::Elided,
-                        GentufaBlockRole::Error => LeafKind::Error,
-                    },
-                    char_start: block.span.map(|span| span.char_start),
-                    char_end: block.span.map(|span| span.char_end),
-                })
-                .collect();
-            if !leaf_sequences_match(&expected, &actual) {
-                mismatches += 1;
-                eprintln!(
-                    "blocks-order\t{}\texpected={expected:?}\tactual={actual:?}",
-                    path.display()
-                );
+            // Compounds on is the default CLI and web path: exercise the
+            // dictionary-backed projection, not only bare blocks.
+            let compounds = recovered_gentufa_blocks_projection(
+                &recovered,
+                source,
+                &words,
+                &GentufaBlocksProjectionOptions {
+                    blocks: block_options,
+                    show_compounds: true,
+                },
+            )
+            .into_blocks_layout();
+            for (mode, blocks) in [("bare", &bare.blocks), ("compounds", &compounds.blocks)] {
+                let actual = actual_leaf_keys(blocks);
+                if !leaf_sequences_match(&expected, &actual) {
+                    mismatches += 1;
+                    eprintln!(
+                        "blocks-order\t{mode}\t{}\texpected={expected:?}\tactual={actual:?}",
+                        path.display()
+                    );
+                }
             }
         }
         println!(
             "{damaged} damaged fixtures, {with_elided} with elided terminators shown, \
              {mismatches} blocks leaf-order mismatches"
         );
-        assert!(with_elided > 0, "expected a damaged fixture with elision");
+        assert!(
+            with_elided >= 1_800,
+            "expected the damaged corpus to keep covering elided terminators, got {with_elided}"
+        );
         assert_eq!(mismatches, 0);
     });
 }
 
-/// Two leaf sequences match when they have the same length and each pair has
-/// the same kind. An elided leaf also compares its span when the tree gave it
-/// one; a source or error leaf must match its span exactly.
+#[requires(true)]
+#[ensures(true)]
+fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
+    blocks: &[jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>],
+) -> Vec<LeafKey> {
+    let mut blocks: Vec<_> = blocks.iter().filter(|block| block.is_leaf).collect();
+    blocks.sort_by_key(|block| (block.col, block.row));
+    blocks
+        .iter()
+        .map(|block| {
+            new!(LeafKey {
+                kind: match block.role {
+                    GentufaBlockRole::Normal => LeafKind::Normal,
+                    GentufaBlockRole::Elided => LeafKind::Elided,
+                    GentufaBlockRole::Error => LeafKind::Error,
+                },
+                text: block.display_text.clone(),
+                compound: block.compound_kind.is_some(),
+                char_start: block.span.map(|span| span.char_start),
+                char_end: block.span.map(|span| span.char_end),
+            })
+        })
+        .collect()
+}
+
+/// Leaf sequences match when every leaf has the same kind, text, and span,
+/// so a dropped, renamed, or swapped leaf fails even when two leaves share
+/// one span. A compound leaf matches the consecutive expected leaves its
+/// space-joined text names, bounded by the first and last member spans.
 #[requires(true)]
 #[ensures(true)]
 fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    expected.len() == actual.len()
-        && expected.iter().zip(actual).all(|(want, got)| {
-            want.kind == got.kind
-                && match want.kind {
-                    LeafKind::Elided => {
-                        want.char_start.is_none()
-                            || (want.char_start == got.char_start && want.char_end == got.char_end)
-                    }
-                    LeafKind::Normal | LeafKind::Error => {
-                        want.char_start == got.char_start && want.char_end == got.char_end
-                    }
+    let mut want_iter = expected.iter();
+    for got in actual {
+        if got.compound {
+            let members: Vec<&str> = got.text.split(' ').collect();
+            let mut first_start = None;
+            let mut last_end = None;
+            for member in &members {
+                let Some(want) = want_iter.next() else {
+                    return false;
+                };
+                if want.kind != LeafKind::Normal || want.text != *member {
+                    return false;
                 }
-        })
+                if first_start.is_none() {
+                    first_start = want.char_start;
+                }
+                last_end = want.char_end;
+            }
+            if got.char_start != first_start || got.char_end != last_end {
+                return false;
+            }
+            continue;
+        }
+        let Some(want) = want_iter.next() else {
+            return false;
+        };
+        let spans_match = match want.kind {
+            LeafKind::Elided => {
+                want.char_start.is_none()
+                    || (want.char_start == got.char_start && want.char_end == got.char_end)
+            }
+            LeafKind::Normal | LeafKind::Error => {
+                want.char_start == got.char_start && want.char_end == got.char_end
+            }
+        };
+        if want.kind != got.kind || want.text != got.text || !spans_match {
+            return false;
+        }
+    }
+    want_iter.next().is_none()
 }
 
 /// Read the leaf sequence out of a rendered recovered tree. A word leaf with
@@ -208,11 +274,18 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
     } else {
         LeafKind::Normal
     };
-    Some(LeafKey {
+    let text = {
+        let open = line.find('"')?;
+        let rest = &line[open + 1..];
+        rest[..rest.find('"')?].to_owned()
+    };
+    Some(new!(LeafKey {
         kind,
+        text,
+        compound: false,
         char_start,
         char_end,
-    })
+    }))
 }
 
 #[requires(true)]

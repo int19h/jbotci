@@ -135,9 +135,11 @@ pub(super) fn node_compound_kind(node: &BlockTreeNode) -> Option<GentufaCompound
 }
 
 #[invariant(!path.is_empty())]
+#[invariant(field_keys.len() == path.len())]
 struct IndexedLeaf<'a> {
     part: &'a BlockLeafPart,
     path: Vec<RawSyntaxNodeId>,
+    field_keys: Vec<Option<&'static str>>,
 }
 
 #[requires(true)]
@@ -145,6 +147,7 @@ struct IndexedLeaf<'a> {
 fn index_leaves<'a>(
     node: &'a BlockTreeNode,
     path: &mut Vec<RawSyntaxNodeId>,
+    field_keys: &mut Vec<Option<&'static str>>,
     leaves: &mut Vec<IndexedLeaf<'a>>,
 ) {
     // The collected tree can retain hundreds of grammar layers before collapse.
@@ -153,10 +156,12 @@ fn index_leaves<'a>(
     while let Some(children) = pending.last_mut() {
         if let Some(node) = children.next() {
             path.push(node.id);
+            field_keys.push(node.field_key);
             for part in &node.leaf_parts {
                 leaves.push(new!(IndexedLeaf {
                     part,
-                    path: path.clone()
+                    path: path.clone(),
+                    field_keys: field_keys.clone()
                 }));
             }
             pending.push(node.children.iter());
@@ -166,6 +171,7 @@ fn index_leaves<'a>(
                 break;
             }
             path.pop();
+            field_keys.pop();
         }
     }
 }
@@ -177,6 +183,7 @@ struct PreparedCompound<'a> {
     anchor_depth: usize,
     id: RawSyntaxNodeId,
     parts: Vec<BlockLeafPart>,
+    field_key: Option<&'static str>,
     node_ids: Vec<RawSyntaxNodeId>,
     node_types: Vec<String>,
     ref_markers: Vec<ReferenceMarker>,
@@ -194,8 +201,16 @@ pub(super) fn rewrite_compounds(
     Vec<GentufaCompoundNonApplication>,
 ) {
     let mut leaves = Vec::new();
-    index_leaves(&root, &mut Vec::new(), &mut leaves);
-    leaves.sort_by_key(|leaf| (leaf.part.range.byte_start, leaf.part.role.sort_key()));
+    index_leaves(&root, &mut Vec::new(), &mut Vec::new(), &mut leaves);
+    leaves.sort_by_key(|leaf| {
+        (
+            leaf.part
+                .range
+                .map(|range| range.byte_start)
+                .unwrap_or(usize::MAX),
+            leaf.part.role.sort_key(),
+        )
+    });
     let normal: Vec<_> = leaves
         .iter()
         .filter(|leaf| !leaf.part.role.is_elided())
@@ -203,8 +218,11 @@ pub(super) fn rewrite_compounds(
     let mut by_range: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     let mut zei_group_lengths = HashMap::<RawSyntaxNodeId, usize>::new();
     for (index, leaf) in normal.iter().enumerate() {
+        let Some(range) = leaf.part.range else {
+            continue;
+        };
         by_range
-            .entry((leaf.part.range.byte_start, leaf.part.range.byte_end))
+            .entry((range.byte_start, range.byte_end))
             .or_default()
             .push(index);
         if let data!(BlockLeafOrigin::CompositeMember {
@@ -241,12 +259,22 @@ pub(super) fn rewrite_compounds(
                 for index in indices {
                     owners.insert(normal[index].part.id, groups.len());
                 }
+                let anchor_depth = common_len - 1;
+                // The compound sits at the anchor, so it keeps the field of
+                // the anchor's direct child on the path to its first member,
+                // not a field from inside that child.
+                let field_key = if first.path.len() > anchor_depth + 1 {
+                    first.field_keys[anchor_depth + 1]
+                } else {
+                    first.part.field_key
+                };
                 groups.push(PreparedCompound {
                     spec,
                     anchor: first.path[common_len - 1],
-                    anchor_depth: common_len - 1,
+                    anchor_depth,
                     id: first.part.id,
                     parts: Vec::new(),
+                    field_key,
                     node_ids: vec![first.part.id],
                     node_types: Vec::new(),
                     ref_markers: Vec::new(),
@@ -315,7 +343,7 @@ fn prepare_compound(
             return Err(Reason::MissingOrAmbiguousMember);
         };
         let part = leaves[*index].part;
-        if part.range != member.range {
+        if part.range != Some(member.range) {
             return Err(Reason::SourceRangeMismatch);
         }
         if !part.role.is_normal()
@@ -475,7 +503,11 @@ fn finish_rewrite_node(
     node.keep_structural_host = frame.keep_structural_host;
     for &index in anchors.get(&node.id).into_iter().flatten() {
         let group = &mut groups[index];
-        group.parts.sort_by_key(|part| part.range.byte_start);
+        group.parts.sort_by_key(|part| {
+            part.range
+                .map(|range| range.byte_start)
+                .unwrap_or(usize::MAX)
+        });
         let display_text = group
             .parts
             .iter()
@@ -488,7 +520,7 @@ fn finish_rewrite_node(
             id: group.id,
             field_key: None,
             own_entry: false,
-            range: group.spec.range,
+            range: Some(group.spec.range),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind,
@@ -500,7 +532,7 @@ fn finish_rewrite_node(
             }),
             columns: group.spec.columns
         });
-        let compound_field_key = group.parts.first().and_then(|part| part.field_key);
+        let compound_field_key = group.field_key;
         let compound = generated_block_tree_node_from_parts(
             group.id,
             None,
@@ -905,7 +937,7 @@ mod tests {
                 id: RawSyntaxNodeId(index),
                 field_key: None,
                 own_entry: false,
-                range: range_from_span(word.span()),
+                range: Some(range_from_span(word.span())),
                 role: GentufaBlockRole::Normal,
                 error_index: None,
                 token_kind: Some(WordKind::Cmavo),

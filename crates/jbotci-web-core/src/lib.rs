@@ -8697,6 +8697,49 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn recovered_web_blocks_with_compounds_keep_fi_and_assign_elided_ranges() {
+        let success = parse_success_with_options(
+            "mi klama fi lo pa moi .i ku",
+            GentufaWebOptions {
+                show_elided: true,
+                ..GentufaWebOptions::default()
+            },
+        );
+        let mut leaves: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf)
+            .collect();
+        leaves.sort_by_key(|block| block.col);
+        let texts: Vec<&str> = leaves
+            .iter()
+            .map(|block| block.display_text.as_str())
+            .collect();
+        // The undamaged place-tag word must survive compound rewriting, and
+        // no leaf may carry the old (0, 0) placeholder as a real span.
+        assert!(texts.contains(&"fi"), "{texts:?}");
+        assert!(
+            leaves.iter().all(|block| block
+                .span
+                .is_none_or(|span| !(span.byte_start == 0 && span.byte_end == 0)
+                    || block.raw_text.starts_with("mi"))),
+            "{leaves:#?}"
+        );
+        let vau = leaves
+            .iter()
+            .find(|block| block.role.is_elided() && block.display_text.contains("vau"))
+            .expect("elided vau leaf");
+        assert_eq!(
+            vau.span.map(|span| (span.byte_start, span.byte_end)),
+            Some((21, 21)),
+            "{leaves:#?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_web_error_indexes_resolve_all_diagnostic_spans() {
         let success = parse_success("mi ku i do ku i mi klama");
         let errors = recovered_error_blocks(&success);
