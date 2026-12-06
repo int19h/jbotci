@@ -4257,6 +4257,16 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn a_mid_loop_trip_stops_prepare_sound_query() {
+        // Floor: the same trip count on a one-phone query finishes, so load
+        // 10 is past every pre-loop load and inside the row loop below.
+        let small = new!(SoundQuerySequence::Concrete(
+            tokenize_ipa_text("a").expect("a is one phone")
+        ));
+        let small_token = CancellationToken::trip_after_checks(10);
+        assert!(
+            prepare_sound_query(&small, &small_token).is_ok(),
+            "a one-phone query must finish under a trip at load 10"
+        );
         let query = new!(SoundQuerySequence::Concrete(
             tokenize_ipa_text(&"a".repeat(200)).expect("a run of a is phones")
         ));

@@ -6972,6 +6972,20 @@ mod tests {
     #[ensures(true)]
     fn a_mid_loop_trip_stops_sound_query_preparation() {
         let dictionary = jbotci_dictionary_data::english();
+        // Floor: the same trip count on a one-phone query reaches ranking
+        // (tables start), so load 10 is past preparation's pre-loop loads.
+        let _ = super::take_sound_rank_tables();
+        let small_token = CancellationToken::trip_after_checks(10);
+        let small = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::sound("[a]")],
+            &options_with(&small_token),
+        );
+        let small_tables = super::take_sound_rank_tables();
+        assert!(
+            small_tables > 0,
+            "a one-phone query must reach ranking under a trip at load 10, got {small:?}"
+        );
         let query = format!("[{}]", "a".repeat(200));
         let _ = super::take_sound_rank_tables();
         let _ = jbotci_phonetic::take_aline_work();
@@ -6995,18 +7009,16 @@ mod tests {
     fn a_mid_loop_trip_stops_a_bracketed_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(SLOW_BRACKETED_A_COPIES));
-        let clear = CancellationToken::never();
-        let sequence =
-            sound_query_to_sequence(&query, &clear).expect("a bracketed run of a is a sound query");
-        let prepared =
-            prepare_sound_query(&sequence, &clear).expect("a clear token prepares the query");
         let _ = super::take_sound_rank_tables();
         let _ = jbotci_phonetic::take_aline_work();
         let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let options = VlackuSearchOptions::default().with_data(data! {
-            cancellation: token,
-        });
-        let result = super::rank_sound_entries(&prepared, dictionary, &options);
+        // Through the public entry point, so the `cards_for_sound` handoff
+        // to ranking is the one under test, not only ranking itself.
+        let result = super::run_vlacku_requests(
+            dictionary,
+            &[VlackuRequest::sound(query.as_str())],
+            &options_with(&token),
+        );
         let tables = super::take_sound_rank_tables();
         let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
         assert!(

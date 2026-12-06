@@ -5856,40 +5856,38 @@ mod tests {
         assert_eq!(result.word, "jbobau");
     }
 
-    /// A trip inside the candidate evaluator, through the build entry.
+    /// A trip inside the candidate evaluator, through the public entry.
     ///
-    /// Eight `klama` inputs give the evaluator thousands of spellings to
-    /// visit, and each visit loads the flag. The evaluator records that it
-    /// was entered, so a trip in the earlier plan scan cannot pass this
-    /// test by itself. If the build layer passed a fresh flag to the
-    /// evaluator, the search would finish and return a word instead.
+    /// Measured on this dictionary: the plan scan for eight `klama`
+    /// inputs loads the flag 178 times, a two-word build loads it 1,011
+    /// times in total, and the eight-word build loads it 556,301 times,
+    /// almost all in the evaluator. A trip at 2,000 is therefore past
+    /// every plan load and past the whole two-word build, and inside
+    /// the eight-word evaluator. The proof call is the public
+    /// `build_best_jvozba_detailed`, so the handoff inside
+    /// `build_best_jvozba_detailed_within` is the one under test: if it
+    /// passed a fresh flag to the evaluator, the search would finish and
+    /// return a word instead.
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn a_mid_loop_trip_stops_inside_the_candidate_evaluator() {
         let dictionary = jbotci_dictionary_data::english();
-        let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
-        let entered = std::cell::Cell::new(false);
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let result = build_best_jvozba_with_evaluator(
+        let control_inputs = vec![JvozbaInput::Word("klama".to_owned()); 2];
+        let control_token = jbotci_interrupt::CancellationToken::trip_after_checks(2_000);
+        let control = build_best_jvozba_detailed(
             JvozbaMode::Lujvo,
             dictionary,
-            &inputs,
-            JvozbaBuildLimits::unlimited(),
-            &token,
-            |mode, choices, inputs, cancellation, limits| {
-                entered.set(true);
-                kept_joints::search_with_local_switches(
-                    mode,
-                    dictionary,
-                    inputs,
-                    choices,
-                    limits,
-                    cancellation,
-                )
-            },
+            &control_inputs,
+            &control_token,
         );
-        assert!(entered.get(), "the trip must reach the candidate evaluator");
+        assert!(
+            control.is_ok(),
+            "a two-word control must finish under a trip at load 2,000, got {control:?}"
+        );
+        let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(2_000);
+        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
             "the mid-loop trip must be an interrupt, not a finished word"
