@@ -186,6 +186,9 @@ pub(crate) fn syntax_recovery_item<E: RecoveryItemState + Serialize>(
         ))
     })?;
     let (diagnostic_code, expected) = match error {
+        SyntaxError::InvalidPreparedTokenOrder(error) => {
+            return Err(OutputError::Recovery(error.to_string()));
+        }
         SyntaxError::NotImplemented => (
             "syntax.not-implemented".to_owned(),
             vec!["implemented syntax parser".to_owned()],
@@ -1592,6 +1595,10 @@ mod tests {
     #[ensures(!ret.0.is_empty() && ret.1.0 <= ret.1.1)]
     fn syntax_error_code_and_span(error: &SyntaxError) -> (&'static str, (usize, usize)) {
         match error {
+            SyntaxError::InvalidPreparedTokenOrder(error) => (
+                "syntax.invalid-prepared-token-order",
+                (error.byte_start, error.byte_start),
+            ),
             SyntaxError::NotImplemented => ("syntax.not-implemented", (0, 0)),
             SyntaxError::Interrupted => ("syntax.interrupted", (0, 0)),
             SyntaxError::Parse {
@@ -1713,6 +1720,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovered_description_renders_the_missing_tail_between_expansion_siblings() {
+        let replacement = jbotci_dialect::parse_dialect_definition("((ko'oi -> lo ku))")
+            .expect("valid replacement formula");
+        let mut description_expectations = Vec::new();
+        for (source, dialect, brackets, span) in [
+            (
+                "mi viska ko'oi",
+                replacement.clone(),
+                "(mi [viska {lo ‼‼ ku}])",
+                9..14,
+            ),
+            (
+                "mi viska lo ku",
+                jbotci_dialect::DialectDefinition::baseline(),
+                "(mi [viska {lo ‼‼ ku}])",
+                12..14,
+            ),
+            (
+                "mi viska ba'e ko'oi",
+                replacement,
+                "(mi [viska {(ba'e lo) ‼‼ ku}])",
+                14..19,
+            ),
+        ] {
+            let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+            let morphology = jbotci_morphology::MorphologyOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let words = jbotci_morphology::segment_words_with_modifiers_with_options_and_source_id(
+                source,
+                &morphology,
+                None,
+            )
+            .expect("valid morphology");
+            let options = ParseOptions::default()
+                .with_dialect_definition(&dialect)
+                .with_cancellation(&cancellation);
+            let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words, source, &options,
+            )
+            .expect("recovered description");
+            let render_options = BracketRenderOptions {
+                phonemes: crate::PhonemeRenderOptions {
+                    mark_stress: crate::StressMark::None,
+                    mark_glides: crate::GlideMark::None,
+                },
+                ..BracketRenderOptions::default()
+            };
+
+            assert_eq!(
+                pretty_recovered_syntax_brackets_with_options(&recovered, source, render_options)
+                    .unwrap(),
+                brackets,
+            );
+            let [error] = recovered.errors.as_slice() else {
+                panic!("expected one description diagnostic for {source}");
+            };
+            let SyntaxError::Parse {
+                expected,
+                expectations,
+                ..
+            } = error
+            else {
+                panic!("expected a syntax error for {source}");
+            };
+            assert!(
+                expectations
+                    .iter()
+                    .flat_map(|item| &item.tokens)
+                    .all(|token| {
+                        !matches!(
+                            token.as_data(),
+                            data!(jbotci_syntax::SyntaxExpectedToken::EndOfInput)
+                        )
+                    })
+            );
+            description_expectations.push((expected.clone(), expectations.clone()));
+
+            let diagnostic = error.to_diagnostic(None, source);
+            assert_eq!(diagnostic.code, "syntax.unexpected-cmavo");
+            let primary = &diagnostic
+                .labels
+                .iter()
+                .find(|label| label.primary)
+                .expect("primary description diagnostic")
+                .span;
+            assert_eq!(primary.byte_start..primary.byte_end, span);
+
+            let json = recovered_syntax_json(source, &recovered);
+            let mut errors = Vec::new();
+            collect_error_objects(&json, &mut errors);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0]["span"],
+                serde_json::json!([span.start, span.start])
+            );
+            assert_eq!(errors[0]["text"], "");
+            assert_eq!(errors[0]["error_index"], 0);
+        }
+        assert!(
+            description_expectations
+                .windows(2)
+                .all(|pair| pair[0] == pair[1])
+        );
     }
 
     #[test]
