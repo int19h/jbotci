@@ -18,7 +18,11 @@ use std::{
 
 use bityzba::{contract_trait, data, invariant, new, requires};
 
-use super::{ParserCheckpoint, ParserState, Token, parse_error::SyntaxParseError};
+use super::{
+    ParserCheckpoint, ParserState, Token,
+    location::{FailureSite, ProbeSuccess, TokenLocation},
+    parse_error::SyntaxParseError,
+};
 
 /// A rule output shared between the active parse and its packrat memo entry.
 ///
@@ -284,14 +288,14 @@ pub(crate) struct MappedInput<'tokens> {
 impl MappedInput<'_> {
     #[requires(true)]
     #[ensures(ret == cursor.index)]
-    pub(crate) fn cursor_location(cursor: &CursorInner) -> usize {
+    pub(crate) fn cursor_location(cursor: &CursorInner) -> TokenLocation {
         cursor.index
     }
 
     #[requires(start.index <= end.index)]
     #[ensures(true)]
     fn span_between(&self, start: CursorInner, end: CursorInner) -> SimpleSpan {
-        match self.tokens.get(start.index) {
+        match self.tokens.get(start.index.as_index()) {
             Some(token) => SimpleSpan::from(token.span.start..end.last_end.unwrap_or(self.eoi.end)),
             None => SimpleSpan::from(self.eoi.end..self.eoi.end),
         }
@@ -316,10 +320,10 @@ impl<'tokens> Input<'tokens> for &'tokens [Spanned<Token>] {
 }
 
 /// The mapped-input cursor state needed to reproduce Chumsky span construction.
-#[invariant(last_end.is_none() -> *index == 0)]
+#[invariant(last_end.is_none() -> *index == TokenLocation::eof(0))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CursorInner {
-    index: usize,
+    index: TokenLocation,
     last_end: Option<usize>,
 }
 
@@ -410,7 +414,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     #[requires(true)]
     #[ensures(ret == self.cursor.index)]
     #[inline(always)]
-    pub(crate) fn position(&self) -> usize {
+    pub(crate) fn position(&self) -> TokenLocation {
         self.cursor.index
     }
 
@@ -451,13 +455,13 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     }
 
     #[requires(true)]
-    #[ensures(ret.is_some() -> self.cursor.index == old(self.cursor.index) + 1)]
+    #[ensures(ret.is_some() -> self.cursor.index == old(self.cursor.index).next(self.input.tokens.len()))]
     #[ensures(ret.is_none() -> self.cursor.index == old(self.cursor.index))]
     #[inline(always)]
     pub(crate) fn next(&mut self) -> Option<Token> {
-        let token = self.input.tokens.get(self.cursor.index)?.clone();
+        let token = self.input.tokens.get(self.cursor.index.as_index())?.clone();
         self.cursor = self.cursor.with_data(data! {
-            index: self.cursor.index + 1,
+            index: self.cursor.index.next(self.input.tokens.len()),
             last_end: Some(token.span.end),
         });
         self.state.on_token(&token.inner, token.span);
@@ -492,17 +496,17 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     /// Live construct exits compute the same span for the same tokens, so a
     /// replayed construct and a run construct report one span (#1168).
     #[requires(start_location <= end_location)]
-    #[requires(end_location <= self.input.tokens.len())]
+    #[requires(end_location <= TokenLocation::eof(self.input.tokens.len()))]
     #[ensures(ret.start <= ret.end)]
     pub(crate) fn byte_span_for_locations(
         &self,
-        start_location: usize,
-        end_location: usize,
+        start_location: TokenLocation,
+        end_location: TokenLocation,
     ) -> Range<usize> {
         let (start, end) = if start_location < end_location {
             (
-                self.input.tokens[start_location].span.start,
-                self.input.tokens[end_location - 1].span.end,
+                self.input.tokens[start_location.as_index()].span.start,
+                self.input.tokens[end_location.as_index() - 1].span.end,
             )
         } else {
             let at = self.byte_start_for_location(start_location);
@@ -518,8 +522,8 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     /// parser state's location offset table, so the two cannot drift
     /// apart (round-2 Low 2).
     #[requires(true)]
-    #[ensures(ret == self.input.tokens.get(location).map_or(self.input.eoi.end, |token| token.span.start))]
-    pub(crate) fn byte_start_for_location(&self, location: usize) -> usize {
+    #[ensures(ret == self.input.tokens.get(location.as_index()).map_or(self.input.eoi.end, |token| token.span.start))]
+    pub(crate) fn byte_start_for_location(&self, location: TokenLocation) -> usize {
         self.state.byte_offset_for_location(location)
     }
 
@@ -551,11 +555,11 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
 
     /// Read the next token without changing the cursor or inspector.
     #[requires(true)]
-    #[ensures(ret.is_some() == (self.cursor.index < self.input.tokens.len()))]
+    #[ensures(ret.is_some() == (self.cursor.index < TokenLocation::eof(self.input.tokens.len())))]
     pub(crate) fn peek_token(&self) -> Option<&'tokens Token> {
         self.input
             .tokens
-            .get(self.cursor.index)
+            .get(self.cursor.index.as_index())
             .map(|token| &token.inner)
     }
 
@@ -569,7 +573,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     pub(crate) fn isolated_probe<O, P>(
         &self,
         parser: P,
-    ) -> Result<(O, SimpleSpan), ProbeFailure<'tokens>>
+    ) -> Result<ProbeSuccess<O>, ProbeFailure<'tokens>>
     where
         P: Parser<'tokens, O>,
     {
@@ -604,7 +608,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
     pub(crate) fn probe<O, P>(
         &mut self,
         parser: P,
-    ) -> Result<(O, SimpleSpan), ProbeFailure<'tokens>>
+    ) -> Result<ProbeSuccess<O>, ProbeFailure<'tokens>>
     where
         P: Parser<'tokens, O>,
     {
@@ -612,7 +616,11 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         let pending_alternative = self.take_alternative();
         let diagnostics = self.state.diagnostic_checkpoint();
         let result = match parser.drive_emit(self) {
-            Ok(output) => Ok((output, self.span_since(before.cursor()))),
+            Ok(value) => Ok(ProbeSuccess {
+                value,
+                span: self.span_since(before.cursor()),
+                end_location: self.position(),
+            }),
             Err(()) => Err(self
                 .take_alternative()
                 .expect("failed parsers register a primary error")
@@ -647,6 +655,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         expected: E,
         found: Option<MaybeRef<'tokens, Token>>,
         span: SimpleSpan,
+        extent_end: TokenLocation,
     ) where
         E: IntoIterator<Item = L>,
         SyntaxParseError<'tokens>: LabelError<'tokens, L>,
@@ -655,7 +664,7 @@ impl<'tokens, 'parse> InputRef<'tokens, 'parse> {
         let error = <SyntaxParseError<'tokens> as LabelError<'tokens, L>>::expected_found(
             expected, found, span,
         )
-        .at_position(position.index);
+        .at_site(FailureSite::new(position.index, extent_end));
         self.add_alternative_error(position, error);
     }
 
@@ -702,7 +711,7 @@ pub(crate) enum ProbeFailure<'tokens> {
 /// The failure of a probed parser at the probe position. Its only use is `into_report`.
 #[invariant(error.position() == Some(*probe_position), "the failure is at the probe position")]
 pub(crate) struct ProbePositionFailure<'tokens> {
-    probe_position: usize,
+    probe_position: TokenLocation,
     error: SyntaxParseError<'tokens>,
 }
 
@@ -786,7 +795,7 @@ pub(super) trait Parser<'tokens, O> {
             let mut input = InputRef {
                 input,
                 cursor: new!(CursorInner {
-                    index: 0,
+                    index: TokenLocation::at_index(0, input.tokens.len()),
                     last_end: None,
                 }),
                 errors: &mut errors,
@@ -800,7 +809,12 @@ pub(super) trait Parser<'tokens, O> {
             if output.is_none() && input.errors.alternative.is_none() {
                 let cursor = input.cursor();
                 let span = input.span_since(&cursor);
-                input.add_expected(std::iter::empty::<RichPattern<'tokens>>(), None, span);
+                input.add_expected(
+                    std::iter::empty::<RichPattern<'tokens>>(),
+                    None,
+                    span,
+                    input.position(),
+                );
             }
             output
         };
@@ -1058,8 +1072,14 @@ impl<'tokens> Parser<'tokens, ()> for End {
             None => Ok(()),
             Some(token) => {
                 let span = input.span_since(before.cursor());
+                let extent_end = input.position();
                 input.rewind(before);
-                input.add_expected([RichPattern::EndOfInput], Some(MaybeRef::Val(token)), span);
+                input.add_expected(
+                    [RichPattern::EndOfInput],
+                    Some(MaybeRef::Val(token)),
+                    span,
+                    extent_end,
+                );
                 Err(())
             }
         }

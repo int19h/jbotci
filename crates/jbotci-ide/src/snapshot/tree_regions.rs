@@ -95,8 +95,9 @@ impl TreeRegionProjection {
         line_index: &LineIndex,
     ) -> Self {
         let mut regions = collect_parse_regions(parse, line_index);
-        let tokens = syntax_tokens(words);
-        append_paragraph_regions(&mut regions, &tokens, line_index);
+        if let Ok(tokens) = syntax_tokens(words) {
+            append_paragraph_regions(&mut regions, &tokens, line_index);
+        }
 
         if let SyntaxRecoveryParseData::Recovered { parse } = parse.as_data() {
             let mut skipped = new!(SkippedTokenRunCollector {
@@ -453,7 +454,8 @@ fn collect_parse_regions(parse: &SyntaxRecoveryParse, line_index: &LineIndex) ->
             regions.into_inner()
         }
         // No regions: the cancellation flag stopped the parse before a tree existed.
-        SyntaxRecoveryParseData::Interrupted => Vec::new(),
+        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. }
+        | SyntaxRecoveryParseData::Interrupted => Vec::new(),
     }
 }
 
@@ -464,7 +466,11 @@ fn append_paragraph_regions(
     tokens: &[Token],
     line_index: &LineIndex,
 ) {
-    for unit in partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph) {
+    let Ok(units) = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
+    else {
+        return;
+    };
+    for unit in units {
         if let Some(bounds) = token_slice_bounds(&tokens[unit.token_start..unit.token_end]) {
             regions.push(new!(TreeRegion {
                 span: span_for_bounds(bounds, line_index),
@@ -481,7 +487,11 @@ fn append_recovered_run_regions(
     tokens: &[Token],
     line_index: &LineIndex,
 ) {
-    for paragraph in partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph) {
+    let Ok(paragraphs) = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
+    else {
+        return;
+    };
+    for paragraph in paragraphs {
         let paragraph_tokens = &tokens[paragraph.token_start..paragraph.token_end];
         if let Some(bounds) = token_slice_bounds(paragraph_tokens) {
             regions.push(new!(TreeRegion {
@@ -489,9 +499,12 @@ fn append_recovered_run_regions(
                 foldable: true,
             }));
         }
-        for statement in
+        let Ok(statements) =
             partition_syntax_text_units(paragraph_tokens, SyntaxTextUnitGranularity::Statement)
-        {
+        else {
+            continue;
+        };
+        for statement in statements {
             let statement_tokens = &paragraph_tokens[statement.token_start..statement.token_end];
             let parse = parse_syntax_tokens_with_recovery_with_source_and_options_attempt(
                 statement_tokens,

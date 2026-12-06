@@ -13,8 +13,96 @@ use jbotci_syntax::{
     ParseOptions, SyntaxRecoveryItem, Token, generated_model,
     parse_syntax_tree_recovered_with_source_and_options, parse_syntax_tree_with_source_and_options,
 };
+use vec1::Vec1;
+use xtask_common::tree_comparison::remove_source_span_fields;
 
 const JBOPONEI: &str = "(jboponei)";
+
+#[requires(true)]
+#[ensures(true)]
+fn prepared_expansion(
+    formula: &str,
+    source: &str,
+) -> (Vec<jbotci_morphology::WordLike>, ParseOptions) {
+    let dialect = parse_dialect_definition(formula).unwrap();
+    let cancellation = jbotci_interrupt::CancellationToken::trip_after_checks(1_000_000);
+    let morphology = MorphologyOptions::default()
+        .with_dialect_definition(&dialect)
+        .with_cancellation(&cancellation);
+    let words = segment_words_with_modifiers_with_options_and_source_id(source, &morphology, None)
+        .expect("valid morphology");
+    let syntax = ParseOptions::default()
+        .with_dialect_definition(&dialect)
+        .with_cancellation(&cancellation);
+    (words, syntax)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn strict_parse_keeps_generated_emphasis() {
+    let source = "mi viska ko'oi";
+    let formula = "((ko'oi -> lo ba'e mlatu ku))";
+    let (words, syntax) = prepared_expansion(formula, source);
+    let parse = parse_syntax_tree_with_source_and_options(&words, source, &syntax)
+        .expect("the generated emphasis belongs to a valid description");
+    let explicit = "mi viska lo ba'e mlatu ku";
+    let (explicit_words, explicit_syntax) = prepared_expansion(formula, explicit);
+    let explicit =
+        parse_syntax_tree_with_source_and_options(&explicit_words, explicit, &explicit_syntax)
+            .expect("valid explicit description");
+    assert!(syntax_tree_eq_ignoring_spans(
+        &parse.parse_tree,
+        &explicit.parse_tree
+    ));
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn generated_emphasis_survives_both_recovery_limits() {
+    let source = "mi viska ko'oi";
+    let formula = "((ko'oi -> lo ba'e ku))";
+    for limit in [1, 8] {
+        let (words, syntax) = prepared_expansion(formula, source);
+        let parse = parse_syntax_tree_recovered_with_source_and_options(
+            &words,
+            source,
+            &syntax.with_max_recovery_errors(limit),
+        )
+        .expect("the source attribution remains valid during recovery");
+        assert_eq!(parse.errors.len(), 1);
+        let mut collector = SkippedTokenCollector::default();
+        generated_model::recovered::TreeWalkable::walk_with(
+            parse.parse_tree.as_ref(),
+            &mut collector,
+        );
+        let runs = collector.into_data().skipped_runs.into_inner();
+        if limit == 1 {
+            let [run] = runs.as_slice() else {
+                panic!("expected one skipped run");
+            };
+            let [_, _, lo, ku] = run.as_slice() else {
+                panic!("expected the full prepared stream");
+            };
+            assert_eq!(lo.cmavo(), Some(Cmavo::Lo));
+            assert_eq!(ku.cmavo(), Some(Cmavo::Ku));
+            assert_eq!(ku.source_spans(), vec![lo.source_spans()[0]; 2]);
+            let item = bityzba::new!(jbotci_syntax::tree::SyntaxRecoveryItem::SkippedTokens {
+                error_index: 0,
+                tokens: Vec1::try_from_vec(run.clone()).unwrap(),
+            });
+            let json = serde_json::to_value(item).unwrap();
+            let decoded: SyntaxRecoveryItem = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+        } else {
+            assert!(runs.is_empty());
+            let tree = serde_json::to_string(&parse.parse_tree).unwrap();
+            assert!(tree.contains("\"kind\":\"missing-required-field\""));
+            assert!(tree.contains("\"span\":[9,9]"));
+        }
+    }
+}
 
 #[requires(true)]
 #[ensures(true)]
@@ -205,26 +293,4 @@ fn syntax_tree_eq_ignoring_spans(
     remove_source_span_fields(&mut left);
     remove_source_span_fields(&mut right);
     left == right
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn remove_source_span_fields(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            object.remove("span");
-            for child in object.values_mut() {
-                remove_source_span_fields(child);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                remove_source_span_fields(child);
-            }
-        }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
-    }
 }
