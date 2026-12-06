@@ -50,12 +50,15 @@ fn a_late_trip_stops_inside_reference_analysis() {
     assert!(analysis.syntax_index.node_count() > 0);
 }
 
-/// A trip inside the analysis builders, not only at the exit load.
+/// Trips inside each analysis builder, not only at the exit load.
 ///
-/// The repeated text builds a tree with far more nodes than the trip
-/// count. Each builder loads the flag as it walks. If a builder stopped
-/// getting the caller's flag, the trip would never fire inside the walk
-/// and the analysis would finish instead of stopping.
+/// The entry point runs three builders in sequence: the syntax index,
+/// the place analysis, and the discourse references. Stage boundaries
+/// are measured one builder at a time, and trips at 10 past each
+/// boundary land one in each builder. The full run must load the flag
+/// at least the sum of the three stages: a builder that stopped getting
+/// the caller's flag would shrink the total below that sum or let its
+/// trip finish instead of stopping.
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -64,10 +67,27 @@ fn a_mid_loop_trip_stops_inside_reference_analysis() {
     let words = jbotci_morphology::segment_words_with_modifiers(&text)
         .expect("the repeated sentence is valid morphology");
     let parse = parse_syntax_tree(&words).expect("the repeated sentence is valid syntax");
-    let token = jbotci_interrupt::CancellationToken::trip_after_checks(10);
-    let stopped = analyze_generated_references(parse.parse_tree.as_ref(), &token);
+    let tree = parse.parse_tree.as_ref();
+    let (index_loads, place_loads, discourse_loads) =
+        crate::references::reference_stage_load_counts(tree);
     assert!(
-        matches!(stopped, Err(ReferenceAnalysisError::Interrupted)),
-        "the mid-loop trip must be an interrupt, not a finished analysis"
+        index_loads >= 50 && place_loads >= 50 && discourse_loads >= 50,
+        "each builder must load the flag at least 50 times on this tree: index {index_loads}, place {place_loads}, discourse {discourse_loads}"
     );
+    let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
+    let analysis = analyze_generated_references(tree, &counting).expect("clear flag analyzes");
+    assert!(analysis.syntax_index.node_count() > 10);
+    let loads = seen.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        loads + 2 >= index_loads + place_loads + discourse_loads,
+        "the full run must load the flag in every builder: total {loads}, stages {index_loads}+{place_loads}+{discourse_loads}"
+    );
+    for trip_at in [10, index_loads + 10, index_loads + place_loads + 10] {
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
+        let stopped = analyze_generated_references(tree, &token);
+        assert!(
+            matches!(stopped, Err(ReferenceAnalysisError::Interrupted)),
+            "trip at load {trip_at} must stop inside a builder, not finish the analysis"
+        );
+    }
 }

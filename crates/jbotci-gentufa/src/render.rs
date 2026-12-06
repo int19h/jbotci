@@ -268,6 +268,7 @@ impl Drop for RestoreRenderPollBudget {
 #[cfg(any(test, feature = "render_poll_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
+#[ensures(RENDER_POLLS_LEFT.with(std::cell::Cell::get) == old(RENDER_POLLS_LEFT.with(std::cell::Cell::get)))]
 pub fn with_render_poll_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
     let previous = RENDER_POLLS_LEFT.with(|remaining| remaining.replace(Some(limit)));
     let _restore = RestoreRenderPollBudget { previous };
@@ -299,10 +300,10 @@ fn note_render_poll() {}
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled())]
 fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
-    note_render_poll();
     if cancellation.is_cancelled() {
         Err(GentufaExportError::Interrupted)
     } else {
+        note_render_poll();
         Ok(())
     }
 }
@@ -2552,10 +2553,11 @@ mod tests {
 
     /// A trip inside the render loops, not only at the exit load.
     ///
-    /// The budget allows 200 checkpoints. A render that stops loading the
-    /// flag in its loops walks past that budget and panics. The trip token
-    /// sets its flag at the same count, so a render that does load the flag
-    /// stops with an interrupt well before it can finish 48 blocks.
+    /// On 49 blocks the checkpoints run layout first, then the SVG block
+    /// loop, then the SVG gloss loop. A trip at 270 lands inside the gloss
+    /// loop, the last of them. A loop that stops loading the flag walks
+    /// past the budget of 270 and panics, and a loop that drops the flag
+    /// leaves the total below 270 and finishes, so neither passes.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -2569,21 +2571,27 @@ mod tests {
         });
         let options = GentufaSvgOptions::default();
         let fonts = EmbeddedGentufaFonts::get();
-        let token = CancellationToken::trip_after_checks(200);
-        let (svg, visits) = with_render_poll_budget(200, || {
+        let token = CancellationToken::trip_after_checks(270);
+        let (svg, visits) = with_render_poll_budget(270, || {
             render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token)
         });
-        assert!(visits > 0, "the render must reach a diagram checkpoint");
+        assert!(
+            visits > 2,
+            "the render must pass entry checkpoints into a loop"
+        );
         assert!(
             matches!(svg, Err(GentufaExportError::Interrupted)),
             "the mid-loop trip must be an interrupt, not a finished document"
         );
         let png_options = GentufaPngOptions::default();
-        let token = CancellationToken::trip_after_checks(200);
-        let (png, visits) = with_render_poll_budget(200, || {
+        let token = CancellationToken::trip_after_checks(270);
+        let (png, visits) = with_render_poll_budget(270, || {
             render_gentufa_blocks_png_with_limits(&layout, &png_options, fonts, limits, &token)
         });
-        assert!(visits > 0, "the png render must reach a diagram checkpoint");
+        assert!(
+            visits > 2,
+            "the png render must pass entry checkpoints into a loop"
+        );
         assert!(
             matches!(png, Err(GentufaExportError::Interrupted)),
             "the mid-loop trip must stop the png render before the raster"

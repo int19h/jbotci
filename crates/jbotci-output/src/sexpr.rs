@@ -246,6 +246,32 @@ pub(crate) fn render_text_with_limit(
     write_document(&document, options.color, limit, cancellation)
 }
 
+/// Clear-load counts of the document build and write stages, measured
+/// one stage at a time. Test code compares the sum with a full render,
+/// so it needs boundaries that a dropped stage cannot adapt to.
+#[cfg(test)]
+#[requires(true)]
+#[ensures(ret.0 > 0 && ret.1 > 0)]
+pub(crate) fn render_stage_load_counts(
+    expr: &SExpr,
+    layout: TextLayout,
+    options: BracketRenderOptions,
+    limit: ByteLimit,
+) -> (usize, usize) {
+    use std::sync::atomic::Ordering;
+
+    let (token, seen) = jbotci_interrupt::CancellationToken::counting();
+    let document = build_document(expr, layout, options, &token, Some(limit))
+        .expect("clear flag builds the document");
+    let build_loads = seen.load(Ordering::Relaxed);
+    let (token, seen) = jbotci_interrupt::CancellationToken::counting();
+    let _ = document
+        .write_limited(options.color, limit, &token)
+        .expect("clear flag writes the document");
+    let write_loads = seen.load(Ordering::Relaxed);
+    (build_loads, write_loads)
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn write_document(
