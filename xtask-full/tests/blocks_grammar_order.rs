@@ -125,8 +125,10 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
                 },
             )
             .into_blocks_layout();
-            for (mode, blocks) in [("bare", &bare.blocks), ("compounds", &compounds.blocks)] {
-                let actual = actual_leaf_keys(blocks);
+            for (mode, actual) in [
+                ("bare", actual_leaf_keys(&bare.blocks)),
+                ("compounds", actual_leaf_keys(&compounds.blocks)),
+            ] {
                 if !leaf_sequences_match(&expected, &actual) {
                     mismatches += 1;
                     eprintln!(
