@@ -122,6 +122,10 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
             pieces: pieces.as_slice(),
             domain
         });
+        // One charge per assembled spelling. The cell is unset outside the
+        // jvozba refusal test, so this call does nothing there.
+        #[cfg(any(test, feature = "lujvo_search_counter"))]
+        crate::lujvo::charge_lujvo_search();
         return visitor(&plan, selected);
     }
     let index = remaining - 1;

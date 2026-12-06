@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
+use bityzba_contract_syntax::bityzba_attribute_name;
+use syn::parse::Parser;
 use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
@@ -3032,6 +3034,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the slot marks a valid selection. The payload type constrains its value",
     ),
     (
+        "crates/jbotci-tree/tests/pretty_debug.rs:RawVariants::const",
+        "The fixture exercises a raw identifier on a tuple variant. Any field value is valid.",
+    ),
+    (
+        "crates/jbotci-tree/tests/pretty_debug.rs:RawVariants::loop",
+        "The fixture exercises a raw identifier on a named variant. Any field value is valid.",
+    ),
+    (
+        "crates/jbotci-tree/tests/raw_identifiers.rs:Item::loop",
+        "The variant can hold any instance of the test leaf.",
+    ),
+    (
         "crates/jbotci-tree/tests/syntax_view.rs:Choice::Child",
         "the test child accepts every string. The enum adds no constraint",
     ),
@@ -3562,7 +3576,7 @@ fn enum_placeholder_invariant_audit_is_current() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn qualified_invariant_attributes_are_audited_by_final_path_segment() {
+fn bare_and_qualified_invariant_attributes_are_audited() {
     let source = concat!(
         "#[invariant(::Unqualified(..) => true)]\n",
         "#[bityzba::invariant(\n",
@@ -3716,15 +3730,13 @@ fn invariant_attribute(lines: &[&str], index: usize) -> Option<(Option<String>, 
 #[ensures(true)]
 fn invariant_attribute_arguments(attribute: &str) -> Option<&str> {
     let attribute = attribute.trim().strip_prefix("#[")?;
-    let open = attribute.find('(')?;
-    let path = attribute[..open].trim();
-    if !matches!(
-        path.rsplit("::").next()?.trim(),
-        "invariant" | "expensive_invariant"
-    ) {
+    let (path, arguments) = attribute.split_once('(')?;
+    let path = syn::Path::parse_mod_style.parse_str(path).ok()?;
+    let name = bityzba_attribute_name(&path)?;
+    if name != "invariant" && name != "expensive_invariant" {
         return None;
     }
-    Some(&attribute[open + 1..])
+    Some(arguments)
 }
 
 #[requires(true)]
@@ -3733,6 +3745,7 @@ fn placeholder_variant(attribute: &str) -> Option<&str> {
     let rest = invariant_attribute_arguments(attribute)?
         .trim_start()
         .strip_prefix("::")?;
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
     if !rest.trim_end().ends_with("=> true)]") {
         return None;
     }
@@ -3750,6 +3763,7 @@ fn enum_name(line: &str) -> Option<&str> {
     while let Some(word) = words.next() {
         if word == "enum" {
             let name = words.next()?;
+            let name = name.strip_prefix("r#").unwrap_or(name);
             let end = name
                 .char_indices()
                 .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric()))
@@ -3758,4 +3772,22 @@ fn enum_name(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn raw_enum_and_variant_names_are_audited() {
+    let source = concat!(
+        "#[bityzba::r#invariant(::r#loop => true)]\n",
+        "enum r#enum { r#loop }\n",
+        "#[other::invariant(::Variant => true)]\n",
+        "enum Unrelated { Variant }\n",
+    );
+    let mut placeholders = BTreeSet::new();
+    scan_rust_source(Path::new("raw.rs"), source, &mut placeholders);
+    assert_eq!(
+        placeholders,
+        BTreeSet::from(["raw.rs:enum::loop".to_owned()])
+    );
 }

@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
+use bityzba_contract_syntax::unraw;
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{
@@ -255,7 +256,7 @@ fn rewrite_path_to_data_type(path: &mut Path) {
         .iter_mut()
         .nth(data_segment_index)
         .expect("path segment index is in bounds");
-    segment.ident = Ident::new(&format!("{}Data", segment.ident), segment.ident.span());
+    segment.ident = format_ident!("{}Data", unraw(&segment.ident));
 }
 
 fn data_type_segment_index(path: &Path) -> Option<usize> {
@@ -314,7 +315,7 @@ fn wrapper_path_for_variant(path: &Path) -> Option<Path> {
 
 fn is_keyword_path_segment(ident: &Ident) -> bool {
     matches!(
-        ident.to_string().as_str(),
+        unraw(ident).to_string().as_str(),
         "Self" | "self" | "crate" | "super"
     )
 }
@@ -348,7 +349,7 @@ fn reject_duplicate_field_values(
         let Member::Named(name) = &field.member else {
             continue;
         };
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(unraw(name).to_string()) {
             return Err(syn::Error::new_spanned(
                 name,
                 format!("duplicate field in {macro_name} macro"),
@@ -367,7 +368,7 @@ fn setters_for_assignments(
 
     for assignment in assignments {
         let name = assignment.name;
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(unraw(&name).to_string()) {
             return Err(syn::Error::new_spanned(
                 name,
                 format!("duplicate field in {macro_name} macro"),
@@ -383,7 +384,7 @@ fn setters_for_assignments(
 }
 
 fn starts_with_uppercase(ident: &Ident) -> bool {
-    ident
+    unraw(ident)
         .to_string()
         .chars()
         .next()

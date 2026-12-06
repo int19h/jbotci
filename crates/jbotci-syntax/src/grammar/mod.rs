@@ -422,18 +422,18 @@ enum ParseStop {
     Cancelled,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parse_stop_counter"))]
 thread_local! {
     static PARSE_STOP_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parse_stop_counter"))]
 #[invariant(true)]
 struct RestoreParseStopBudget {
     previous: Option<usize>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parse_stop_counter"))]
 impl Drop for RestoreParseStopBudget {
     #[requires(true)]
     #[ensures(PARSE_STOP_BUDGET.with(|remaining| remaining.get() == self.previous))]
@@ -442,13 +442,14 @@ impl Drop for RestoreParseStopBudget {
     }
 }
 
-/// Run one test with a limit on parser checks that continue.
+/// Run one call with a limit on parser checks that continue.
 /// Return the result and the number of checks that continued.
-#[cfg(test)]
+/// An unset budget does not count. A normal build leaves this off.
+#[cfg(any(test, feature = "parse_stop_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
 #[ensures(PARSE_STOP_BUDGET.with(Cell::get) == old(PARSE_STOP_BUDGET.with(Cell::get)))]
-pub(crate) fn with_parse_stop_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+pub fn with_parse_stop_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
     let previous = PARSE_STOP_BUDGET.with(|remaining| remaining.replace(Some(limit)));
     let _restore = RestoreParseStopBudget { previous };
     let result = run();
@@ -479,7 +480,7 @@ fn parse_stop(
     };
     // Count a continuation after the poll that guards it. A missing poll
     // keeps returning Continue, and an installed test budget then fails.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "parse_stop_counter"))]
     if matches!(stop, ParseStop::Continue) {
         PARSE_STOP_BUDGET.with(|budget| {
             if let Some(remaining) = budget.get() {
@@ -5185,13 +5186,50 @@ thread_local! {
     static SYNTAX_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(any(test, feature = "parser_work_counters"))]
+thread_local! {
+    static RECOVERY_TRIAL_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+    static RECOVERY_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+    static SYNTAX_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures({
+    let previous = old(count.with(Cell::get));
+    let next = count.with(Cell::get);
+    let previous_limit = old(limit.with(Cell::get));
+    let current_limit = limit.with(Cell::get);
+    next == previous.saturating_add(1)
+        && current_limit == previous_limit
+        && current_limit.is_none_or(|cap| next <= cap)
+})]
+fn charge_counted_work(
+    count: &'static std::thread::LocalKey<Cell<u64>>,
+    limit: &'static std::thread::LocalKey<Cell<Option<u64>>>,
+    what: &str,
+) {
+    let next = count.with(|count| {
+        let next = count.get().saturating_add(1);
+        count.set(next);
+        next
+    });
+    if let Some(limit) = limit.with(Cell::get) {
+        if next > limit {
+            panic!("{what} budget exceeded: {next} > {limit}");
+        }
+    }
+}
+
 /// Record one recovery trial.
 #[inline(always)]
 #[requires(true)]
 #[ensures(true)]
 fn note_recovery_trial() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    RECOVERY_TRIALS.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        charge_counted_work(&RECOVERY_TRIALS, &RECOVERY_TRIAL_LIMIT, "recovery trial");
+    }
 }
 
 /// Record one store into the recovery memo.
@@ -5200,7 +5238,13 @@ fn note_recovery_trial() {
 #[ensures(true)]
 fn note_recovery_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    RECOVERY_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        charge_counted_work(
+            &RECOVERY_MEMO_STORES,
+            &RECOVERY_MEMO_LIMIT,
+            "recovery memo store",
+        );
+    }
 }
 
 /// Record one syntax-memo store in strict or recovered mode.
@@ -5209,7 +5253,9 @@ fn note_recovery_memo_store() {
 #[ensures(true)]
 fn note_syntax_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    SYNTAX_MEMO_STORES.with(|count| count.set(count.get().saturating_add(1)));
+    {
+        charge_counted_work(&SYNTAX_MEMO_STORES, &SYNTAX_MEMO_LIMIT, "syntax memo store");
+    }
 }
 
 /// Return work since the last read and reset the counts to zero.
@@ -5227,6 +5273,56 @@ pub fn take_parser_work() -> crate::ParserWork {
         recovery_memo_stores: RECOVERY_MEMO_STORES.with(|count| count.replace(0)),
         syntax_memo_stores: SYNTAX_MEMO_STORES.with(|count| count.replace(0)),
     })
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[invariant(true)]
+struct RestoreParserWorkBudget {
+    trials: Option<u64>,
+    recovery_memo_stores: Option<u64>,
+    syntax_memo_stores: Option<u64>,
+}
+
+#[cfg(any(test, feature = "parser_work_counters"))]
+impl Drop for RestoreParserWorkBudget {
+    #[requires(true)]
+    #[ensures(RECOVERY_TRIAL_LIMIT.with(Cell::get) == self.trials)]
+    #[ensures(RECOVERY_MEMO_LIMIT.with(Cell::get) == self.recovery_memo_stores)]
+    #[ensures(SYNTAX_MEMO_LIMIT.with(Cell::get) == self.syntax_memo_stores)]
+    fn drop(&mut self) {
+        RECOVERY_TRIAL_LIMIT.with(|limit| limit.set(self.trials));
+        RECOVERY_MEMO_LIMIT.with(|limit| limit.set(self.recovery_memo_stores));
+        SYNTAX_MEMO_LIMIT.with(|limit| limit.set(self.syntax_memo_stores));
+    }
+}
+
+/// Run one test with limits on recovery trials and memo stores.
+/// `None` leaves that counter uncapped.
+/// A count past a set cap panics inside the walk.
+/// Counts from earlier tests are cleared first.
+/// Return the result and the work this run recorded.
+#[cfg(any(test, feature = "parser_work_counters"))]
+#[requires(true)]
+#[ensures(budget.trials.is_none_or(|cap| ret.work.trials <= cap))]
+#[ensures(budget.recovery_memo_stores.is_none_or(|cap| ret.work.recovery_memo_stores <= cap))]
+#[ensures(budget.syntax_memo_stores.is_none_or(|cap| ret.work.syntax_memo_stores <= cap))]
+pub fn with_parser_work_budget<R>(
+    budget: crate::ParserWorkBudget,
+    run: impl FnOnce() -> R,
+) -> crate::ParserWorkRun<R> {
+    let trials_previous = RECOVERY_TRIAL_LIMIT.with(|limit| limit.replace(budget.trials));
+    let recovery_previous =
+        RECOVERY_MEMO_LIMIT.with(|limit| limit.replace(budget.recovery_memo_stores));
+    let syntax_previous = SYNTAX_MEMO_LIMIT.with(|limit| limit.replace(budget.syntax_memo_stores));
+    let _restore = RestoreParserWorkBudget {
+        trials: trials_previous,
+        recovery_memo_stores: recovery_previous,
+        syntax_memo_stores: syntax_previous,
+    };
+    let _ = take_parser_work();
+    let result = run();
+    let work = take_parser_work();
+    crate::ParserWorkRun { result, work }
 }
 
 #[requires(!trial_directives.is_empty())]
@@ -6684,14 +6780,7 @@ mod tests {
         segment_words_with_modifiers_with_options_and_source_id,
     };
     use jbotci_tree::RecoveredFieldState;
-    use std::{
-        collections::BTreeMap,
-        fmt::Write as _,
-        fs,
-        path::Path,
-        rc::Rc,
-        time::{Duration, Instant},
-    };
+    use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, rc::Rc, time::Duration};
     use vec1::Vec1;
 
     use crate::tree::{SyntaxRecoveryItem, SyntaxRecoveryItemData, WithFreeModifiers};
@@ -7143,25 +7232,28 @@ mod tests {
         );
 
         // Replay compares each exact location even when both are at the cut.
-        let mut at_sentinel = failure;
-        at_sentinel.reported_location = cut.sentinel();
-        at_sentinel.recovery_location = cut.sentinel();
-        let mut at_eof = at_sentinel.clone();
+        let at_sentinel = failure.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.sentinel(),
+        });
+        let matching = at_sentinel.clone();
         assert!(continuation_replay_failure_matches(
-            &at_eof,
+            &matching,
             &at_sentinel,
             cut
         ));
-        at_eof.reported_location = cut.eof();
+        let reported_at_eof = matching.with_data(data! { reported_location: cut.eof() });
         assert!(!continuation_replay_failure_matches(
-            &at_eof,
+            &reported_at_eof,
             &at_sentinel,
             cut
         ));
-        at_eof.reported_location = cut.sentinel();
-        at_eof.recovery_location = cut.eof();
+        let recovery_at_eof = reported_at_eof.with_data(data! {
+            reported_location: cut.sentinel(),
+            recovery_location: cut.eof(),
+        });
         assert!(!continuation_replay_failure_matches(
-            &at_eof,
+            &recovery_at_eof,
             &at_sentinel,
             cut
         ));
@@ -9446,7 +9538,7 @@ mod tests {
             let words = segment_words_with_modifiers(prefix)
                 .expect("the owner-document prefix should have valid morphology");
             let options = ParseOptions::default();
-            let mut tokens = syntax_tokens(&words);
+            let tokens = syntax_tokens(&words);
             let cut_byte = tokens
                 .last()
                 .and_then(tokens::word_byte_range)
@@ -9457,39 +9549,116 @@ mod tests {
                 phrase_start + "mukti".len(),
                 "the syntax cut must follow mukti immediately before the current lo seed",
             );
-            tokens.push(expected_continuation_sentinel(cut_byte));
-            let cut = CompletionCut::new(tokens.len());
-
-            let started = Instant::now();
-            let tracked_attempt = generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
-                &tokens,
-                &options,
-                cut,
-                None,
-            );
-            let data!(
-                generated::generated_model::GeneratedParsedTextDetailedAttempt {
-                    result,
+            // Diagnostics recovery uses this prefix and no completion sentinel.
+            // Sentinel completion appends the sentinel and asks for that cut.
+            // The cut names the sentinel token by its position.
+            // Both parses share the recovery memo across trials.
+            // Completion then replays the winning chain once.
+            // A parse that clears the memo between sentinel trials repeats that work.
+            let recover = |parse_tokens: Vec<Token>, cut: Option<CompletionCut>| {
+                let tracked = match cut {
+                    Some(cut) => {
+                        generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
+                            &parse_tokens,
+                            &options,
+                            cut,
+                            None,
+                        )
+                    }
+                    None => generated::generated_model::parse_entry_detailed_tracked_attempt(
+                        SyntaxParseEntry::Text,
+                        &parse_tokens,
+                        &options,
+                    ),
+                };
+                let data!(
+                    generated::generated_model::GeneratedParsedTextDetailedAttempt {
+                        result,
+                        trace,
+                        continuation_expectations: _,
+                    }
+                ) = tracked.into_data();
+                let failure = match result {
+                    Ok(_) => panic!("the prefix fails the strict root parser"),
+                    Err(failure) => failure,
+                };
+                recover_after_strict_failure(
+                    SyntaxParseEntry::Text,
+                    parse_tokens,
+                    None,
+                    &options,
+                    failure,
                     trace,
-                    continuation_expectations: _,
-                }
-            ) = tracked_attempt.into_data();
-            let failure = match result {
-                Ok(_) => panic!("the sentinel should fail the strict root parser"),
-                Err(failure) => failure,
+                    cut,
+                    None,
+                )
             };
-            let recovered = recover_after_strict_failure(
-                SyntaxParseEntry::Text,
-                tokens,
-                None,
-                &options,
-                failure,
-                trace,
-                Some(cut),
-                None,
-            );
-            let elapsed = started.elapsed();
 
+            // This release run records 241 trials, 339,587 recovery stores, and
+            // 366,875 syntax stores. The recorded owner run has the same counts.
+            // The ceiling is 2 times the trials and 3 times each store count.
+            // A parse that does not reuse the syntax memo passes 1,100,625 syntax stores.
+            let baseline_budget = crate::ParserWorkBudget {
+                trials: Some(482),
+                recovery_memo_stores: Some(1_018_761),
+                syntax_memo_stores: Some(1_100_625),
+            };
+            let diagnostics_run =
+                with_parser_work_budget(baseline_budget, || recover(tokens.clone(), None));
+            let crate::ParserWorkRun {
+                result: diagnostics,
+                work: diagnostics_work,
+            } = diagnostics_run;
+            let data!(RecoveryParseOutcome::Recovered { .. }) = diagnostics.into_data() else {
+                panic!("diagnostics recovery did not finish");
+            };
+
+            let mut completion_tokens = tokens;
+            completion_tokens.push(expected_continuation_sentinel(cut_byte));
+            let cut = CompletionCut::new(completion_tokens.len());
+            assert!(
+                diagnostics_work.trials > 0,
+                "diagnostics recovery recorded no trials"
+            );
+            assert!(
+                diagnostics_work.recovery_memo_stores > 0,
+                "diagnostics recovery recorded no recovery memo stores"
+            );
+            assert!(
+                diagnostics_work.syntax_memo_stores > 0,
+                "diagnostics recovery recorded no syntax memo stores"
+            );
+            // The caps are 3 times the diagnostics counts.
+            // Those counts are above 0, so the caps are above 0.
+            // The completion parse installs them before it walks.
+            // The charge panics inside that walk when a count passes its cap.
+            let completion_budget = crate::ParserWorkBudget {
+                trials: Some(
+                    diagnostics_work
+                        .trials
+                        .checked_mul(3)
+                        .expect("the trial cap overflows"),
+                ),
+                recovery_memo_stores: Some(
+                    diagnostics_work
+                        .recovery_memo_stores
+                        .checked_mul(3)
+                        .expect("the recovery store cap overflows"),
+                ),
+                syntax_memo_stores: Some(
+                    diagnostics_work
+                        .syntax_memo_stores
+                        .checked_mul(3)
+                        .expect("the syntax store cap overflows"),
+                ),
+            };
+            let completion_run = with_parser_work_budget(completion_budget, || {
+                recover(completion_tokens, Some(cut))
+            });
+            let crate::ParserWorkRun {
+                result: recovered,
+                work: completion_work,
+            } = completion_run;
             let data!(RecoveryParseOutcome::Recovered {
                 parse,
                 continuation_cut_reached,
@@ -9502,15 +9671,33 @@ mod tests {
                 continuation_cut_reached,
                 "unbounded recovery must reach the requested completion cut",
             );
+            // This owner document's winning recovery reports 49 errors.
             assert_eq!(
                 parse.errors.len(),
-                14,
+                49,
                 "the winning recovery must retain every prior owner-document error",
             );
             assert!(
-                elapsed <= Duration::from_secs(30),
-                "unbounded issue #463 recovery took {elapsed:?}; the generous ceiling guards memo-retention regressions",
+                completion_work.trials > 0,
+                "sentinel completion recorded no trials"
             );
+            assert!(
+                completion_work.recovery_memo_stores > 0,
+                "sentinel completion recorded no recovery memo stores"
+            );
+            assert!(
+                completion_work.syntax_memo_stores > 0,
+                "sentinel completion recorded no syntax memo stores"
+            );
+            // A release run records completion stores at 1.91 times the diagnostics stores.
+            // The two parses record the same trial count.
+            // Diagnostics recovery keeps one memo across its trials.
+            // Sentinel completion does that search, then replays the winning chain once.
+            // The replay builds a fresh memo, and that walk is about as large as the search.
+            // Two times the diagnostics count sits about 5 percent above this measurement.
+            // The cap is 3 times, so the replay can grow and the test still passes.
+            // A parse that clears the memo between sentinel trials repeats the search on every trial.
+            // That repeat is far above 3 times.
         });
     }
 

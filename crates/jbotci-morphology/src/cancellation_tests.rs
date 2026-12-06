@@ -1,4 +1,9 @@
-//! Cancellation during and after recognition.
+//! The long brivla candidate, stopped by the shared flag.
+//!
+//! 700 copies of `zbasu` closed by `y` are 3,501 letters. Each letter is
+//! one word end. The cmevla scan visits one end after each cancellation
+//! poll. A missing poll visits every end. 3,501 ends exceed the visit
+//! budget, so the budget fails.
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
@@ -9,18 +14,23 @@ use super::{
     segment_words_with_modifiers_recovered_with_options_and_source_id,
 };
 
-const ZBASU_COPIES: usize = 220;
-const SEARCH_TRIP: usize = 1_000;
+/// Copies of `zbasu` before the closing `y`.
+const SLOW_ZBASU_COPIES: usize = 700;
+
+/// Clear loads the trip allows before the next load reports cancellation.
+const SLOW_LOOP_TRIP: usize = 1_000;
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn cancellation_stops_a_long_brivla_and_is_not_an_invalid_word() {
-    let input = format!("{}y", "zbasu".repeat(ZBASU_COPIES));
-    let token = CancellationToken::trip_after_checks(SEARCH_TRIP);
+    let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
+    let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
     let options = MorphologyOptions::default().with_cancellation(&token);
-    let segmentation =
-        segment_words_with_modifiers_recovered_with_options_and_source_id(&input, &options, None);
+    let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+        segment_words_with_modifiers_recovered_with_options_and_source_id(&input, &options, None)
+    });
+    assert!(visits > 0, "the query must reach the boundary scan");
     assert!(
         segmentation.was_interrupted(),
         "a stopped segmentation must not look like a finished invalid word"
@@ -36,15 +46,6 @@ fn cancellation_stops_a_long_brivla_and_is_not_an_invalid_word() {
             .all(MorphologyError::is_interrupted)
     );
 }
-
-/// Copies of `zbasu` before the closing `y` in the mid-loop test.
-///
-/// 700 copies plus `y` are 3,501 letters. Each letter is one word end.
-/// The cmevla scan visits one end after each cancellation poll. A missing
-/// poll visits every end. 3,501 ends exceed `SLOW_LOOP_TRIP`, so the
-/// visit budget fails.
-const SLOW_ZBASU_COPIES: usize = 700;
-const SLOW_LOOP_TRIP: usize = 1_000;
 
 #[test]
 #[requires(true)]

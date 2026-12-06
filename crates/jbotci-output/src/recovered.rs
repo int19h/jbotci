@@ -18,13 +18,11 @@ use crate::{
     JsonRenderOptions, OutputError, TreeRenderOptions, brackets, sexpr,
 };
 
-// Derive from the original fields before bityzba wraps the struct.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(error_index < diagnostic_count, "recovery error indices must resolve to a diagnostic")]
 #[invariant(!diagnostic_code.is_empty(), "recovery errors must identify their diagnostic")]
 #[invariant(!expected.is_empty(), "recovery errors must describe what was expected")]
 #[invariant(span.is_empty() == text.is_empty(), "zero-width recovery markers have no source text")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, jbotci_tree::PrettyDebug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryRenderItem {
     pub(crate) error_index: usize,
     pub(crate) diagnostic_count: usize,
@@ -46,11 +44,9 @@ pub(crate) enum LeafEncoding {
     Debug,
 }
 
-// Derive from the original variant fields before bityzba wraps the enum.
-#[derive(jbotci_tree::PrettyDebug)]
 #[invariant(::Valid { .. } => true)]
 #[invariant(::Error { item } => item.error_index < item.diagnostic_count)]
-#[derive(Debug)]
+#[derive(Debug, jbotci_tree::PrettyDebug)]
 enum RecoveredMorphologySequenceItem<'tree> {
     Valid {
         word: &'tree jbotci_morphology::WordLike,
@@ -648,11 +644,13 @@ fn recovery_error_json_value(item: &RecoveryRenderItem) -> Value {
 #[requires(indent.is_none_or(|indent| indent.spaces() == 0))]
 #[ensures(ret.ends_with('\n'))]
 fn debug_output(value: &impl PrettyDebug, indent: Option<Indentation>) -> String {
-    let value = RawDebug(value);
     if indent == Some(Indentation::compact()) {
         format!("{value:?}\n")
     } else {
-        format!("{value:#?}\n")
+        let mut output = String::new();
+        RawDebug(value).write(&mut output).expect("write to string");
+        output.push('\n');
+        output
     }
 }
 
@@ -1190,10 +1188,8 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn debug_write_count(value: &(impl PrettyDebug + ?Sized)) -> DebugWriteCount {
-        use std::fmt::Write as _;
-
         let mut count = DebugWriteCount::default();
-        write!(count, "{:#?}", RawDebug(value)).expect("count writes");
+        RawDebug(value).write(&mut count).expect("count writes");
         count
     }
 
@@ -3350,42 +3346,40 @@ mod tests {
             .expect("plain render of lone-CR quote")
         };
 
-        // Warm up once and verify both outputs preserve every lone CR line break.
+        // This count guards line-break scans in function bodies on the render path.
+        // It catches a body scan that grows with the remaining text.
+        // It cannot see a scan inside a contract predicate.
+        // The contract-layer rule covers that case.
+        // The small source is 225,020 bytes and the scan records 225,018 visits.
+        // The ceiling is 4 times the source length, which is linear in the input.
+        // A scan that continues after the first break records 2,812,587,519 visits.
+        // The large input is rendered once, under ten times the small visit count.
+        let small_char_limit = (small_source.len() as u64)
+            .checked_mul(4)
+            .expect("the linear ceiling overflows");
+        let _small_limit = crate::styled::set_line_break_char_limit(small_char_limit);
+        let _ = crate::styled::take_line_break_char_visits();
         let small_out = render(&small_tree, &small_source);
-        let large_out = render(&large_tree, &large_source);
+        let small_visits = crate::styled::take_line_break_char_visits();
         assert_eq!(
             small_out.bytes().filter(|&byte| byte == b'\r').count(),
             small_lines - 1
         );
+        assert!(
+            small_visits > 0,
+            "the line-break scan recorded no characters"
+        );
+        let _large_limit =
+            crate::styled::set_line_break_char_limit(small_visits.saturating_mul(10));
+        let large_out = render(&large_tree, &large_source);
+        let large_visits = crate::styled::take_line_break_char_visits();
         assert_eq!(
             large_out.bytes().filter(|&byte| byte == b'\r').count(),
             large_lines - 1
         );
-
-        let mut small_min = std::time::Duration::MAX;
-        let mut large_min = std::time::Duration::MAX;
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            let rendered = render(&small_tree, &small_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), small_out.len());
-            small_min = small_min.min(elapsed);
-
-            let started = std::time::Instant::now();
-            let rendered = render(&large_tree, &large_source);
-            let elapsed = started.elapsed();
-            assert_eq!(rendered.len(), large_out.len());
-            large_min = large_min.min(elapsed);
-        }
-
-        // Linear scaling for 4N / N is ~4x; quadratic scaling is ~16x.
-        // Keep a generous 10x ceiling so slow or noisy runners stay stable.
-        let small_ns = small_min.as_nanos().max(1);
-        let large_ns = large_min.as_nanos();
         assert!(
-            large_ns <= small_ns.saturating_mul(10),
-            "plain render of lone-CR lines grew super-linearly: N={small_lines} took {small_min:?}, 4N={large_lines} took {large_min:?} (ratio {:.2}x)",
-            large_ns as f64 / small_ns as f64
+            large_visits >= small_visits.saturating_mul(2),
+            "4x lines recorded {large_visits} visits after {small_visits}"
         );
     }
 }
@@ -3437,13 +3431,17 @@ pub fn raw_with_limit(
     indent: Option<Indentation>,
     limit: ByteLimit,
 ) -> Result<String, OutputError> {
-    let value = RawDebug(value);
-    let rendered = if indent == Some(Indentation::compact()) {
+    use std::io::Write as _;
+
+    let result = if indent == Some(Indentation::compact()) {
         crate::budget::bounded_format(format_args!("{value:?}\n"), limit)
     } else {
-        crate::budget::bounded_format(format_args!("{value:#?}\n"), limit)
+        crate::budget::bounded_format_with(limit, |output| {
+            RawDebug(value).write_io(output)?;
+            output.write_all(b"\n")
+        })
     };
-    rendered.map_err(|error| OutputError::from_render_io(error, limit))
+    result.map_err(|error| OutputError::from_render_io(error, limit))
 }
 
 #[cfg(test)]
