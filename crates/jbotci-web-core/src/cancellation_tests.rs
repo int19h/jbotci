@@ -120,12 +120,20 @@ fn a_mid_loop_trip_stops_inside_each_web_parse_stage() {
         let _ = parse_gentufa_for_web_with_limits(&request, None, token);
     });
     // The stages after syntax are the blocks projection and then the
-    // brackets renderer. Nothing else on the valid path loads the flag,
-    // so the post-syntax loads minus the brackets loads measured on
-    // their own are the projection's loads in place.
+    // brackets renderer. Each is measured on its own, and the full parse
+    // must load the flag at least the sum of all three stages.
     let stage_words =
         jbotci_morphology::segment_words_with_modifiers(&request.text).expect("morphology");
     let stage_parse = jbotci_syntax::parse_syntax_tree(&stage_words).expect("syntax");
+    let projection_loads = loads_of(&|token| {
+        let _ = crate::generated_model_gentufa_blocks_projection(
+            stage_parse.parse_tree.as_ref(),
+            &request.text,
+            &stage_words,
+            &crate::gentufa_blocks_projection_options(&request.options),
+            token,
+        );
+    });
     let brackets_loads = loads_of(&|token| {
         let _ = jbotci_output::pretty_generated_model_brackets_with_limit(
             stage_parse.parse_tree.as_ref(),
@@ -136,12 +144,12 @@ fn a_mid_loop_trip_stops_inside_each_web_parse_stage() {
         );
     });
     assert!(
-        morphology_loads < syntax_loads && brackets_loads > 10,
-        "stage loads: morphology {morphology_loads}, syntax {syntax_loads}, brackets {brackets_loads}"
+        syntax_loads >= morphology_loads + 10 && projection_loads > 10 && brackets_loads > 10,
+        "stage loads: morphology {morphology_loads}, syntax {syntax_loads}, projection {projection_loads}, brackets {brackets_loads}"
     );
     assert!(
-        total_loads >= syntax_loads + brackets_loads + 100,
-        "the projection must add at least 100 loads between syntax and brackets: total {total_loads}, syntax {syntax_loads}, brackets {brackets_loads}"
+        total_loads + 5 >= syntax_loads + projection_loads + brackets_loads,
+        "the full parse must load the flag in every stage: total {total_loads}, syntax {syntax_loads}, projection {projection_loads}, brackets {brackets_loads}"
     );
     for trip_at in [morphology_loads + 10, syntax_loads + 10, total_loads - 2] {
         let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);

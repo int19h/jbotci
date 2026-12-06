@@ -5894,6 +5894,45 @@ mod tests {
         );
     }
 
+    /// Trips inside the blocked-joint diagnosis and the second search
+    /// pass, through the public entry.
+    ///
+    /// `jbobau` before `onji` fails the first candidate pass, so the
+    /// search diagnoses blocked kept joints and searches again with a
+    /// switched joint. Measured on this dictionary, the three stages
+    /// load the flag about 334, 144, and 1,656 times (2,134 in total):
+    /// dropping the diagnosis leaves 1,990 loads and dropping the second
+    /// pass leaves 478, so the floor below catches either one. Trips at
+    /// 100, 400, and 1,000 land one in each stage.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_inside_blocked_joint_stages() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = [
+            JvozbaInput::Word("jbobau".to_owned()),
+            JvozbaInput::Word("onji".to_owned()),
+        ];
+        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
+        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &counting)
+            .expect("clear flag builds the switched word");
+        assert_eq!(result.word, "jbobany'onji");
+        let total = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            total >= 2_090,
+            "all three search stages must load the flag: saw {total}, diagnosis alone is 144"
+        );
+        for trip_at in [100, 400, 1_000] {
+            let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
+            let stopped =
+                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(
+                matches!(stopped, Err(JvozbaError::Interrupted)),
+                "trip at load {trip_at} of {total} must stop inside a search stage"
+            );
+        }
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
