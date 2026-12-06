@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     cmp::Ordering,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,11 +10,9 @@ use jbotci_diagnostics::{Diagnostic, DiagnosticLabel, DiagnosticPhase, Diagnosti
 use jbotci_morphology::{Selmaho, WordLike, map_word_like_spans};
 use jbotci_source::SourceSpan;
 use jbotci_syntax::{
-    SyntaxParseEntry, SyntaxRecoveryItem, SyntaxRecoveryParse, SyntaxRecoveryParseData,
-    SyntaxTextUnitGranularity, Token, generated_model, partition_syntax_text_units,
-    syntax_text_structure, syntax_tokens,
+    SyntaxParseEntry, SyntaxRecoveryParseData, SyntaxTextUnitGranularity, Token,
+    partition_syntax_text_units, syntax_text_structure, syntax_tokens,
 };
-use jbotci_tree::TreeVisitor;
 use jbotci_web_core::{
     GentufaMorphologyAnalysis, GentufaWebOptions, analyze_gentufa_morphology_source,
     analyze_gentufa_syntax_diagnostics_for_words, complete_gentufa_source_analysis,
@@ -221,55 +218,6 @@ enum DiagnosticParagraphSide {
     CrossesBoundary,
 }
 
-#[invariant(true)]
-struct ValidTokenCollector {
-    tokens: Vec<Token>,
-}
-
-impl<'tree> TreeVisitor<'tree> for ValidTokenCollector {
-    type Node = generated_model::NodeRef<'tree>;
-    type Atom = generated_model::AtomRef<'tree>;
-
-    #[requires(true)]
-    #[ensures(self.tokens.len() == old(self.tokens.len()) + 1)]
-    fn visit_atom(&mut self, atom: Self::Atom) {
-        let generated_model::AtomRef::Token(token) = atom;
-        self.tokens.push(token.clone());
-    }
-}
-
-#[invariant(true)]
-struct RecoveredTokenCollector {
-    tokens: Vec<Token>,
-}
-
-impl<'tree> TreeVisitor<'tree> for RecoveredTokenCollector {
-    type Node = generated_model::recovered::NodeRef<'tree>;
-    type Atom = generated_model::recovered::AtomRef<'tree>;
-
-    #[requires(true)]
-    #[ensures(self.tokens.len() == old(self.tokens.len()) + 1)]
-    fn visit_atom(&mut self, atom: Self::Atom) {
-        let generated_model::recovered::AtomRef::Token(token) = atom;
-        self.tokens.push(token.clone());
-    }
-}
-
-#[invariant(runs.borrow().iter().all(|run| !run.is_empty()))]
-struct SkippedTokenCollector<'tree> {
-    runs: RefCell<Vec<&'tree [Token]>>,
-}
-
-impl<'tree> generated_model::recovered::TreeWalker<'tree> for SkippedTokenCollector<'tree> {
-    #[requires(true)]
-    #[ensures(true)]
-    fn walk_recovered_error(&mut self, item: &'tree SyntaxRecoveryItem) {
-        if let Some(tokens) = item.skipped_tokens() {
-            self.runs.borrow_mut().push(tokens);
-        }
-    }
-}
-
 #[requires(confirmed.version < version)]
 #[ensures(ret.1.is_some() == (ret.0 == IncrementalDiagnosticGate::Passed))]
 fn provisional_diagnostics(
@@ -279,7 +227,17 @@ fn provisional_diagnostics(
     morphology: &GentufaMorphologyAnalysis,
 ) -> (IncrementalDiagnosticGate, Option<Arc<DiagnosticSnapshot>>) {
     let edit = document_edit(&confirmed.text, &text);
-    let old_tokens = confirmed_tree_tokens(&confirmed.parse);
+    // Recovery can store skipped tokens before earlier source tokens in a field.
+    // Partition the same token stream that the confirmed parse read.
+    if !matches!(
+        confirmed.parse.as_data(),
+        SyntaxRecoveryParseData::Valid { .. } | SyntaxRecoveryParseData::Recovered { .. }
+    ) {
+        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+    }
+    let Ok(old_tokens) = syntax_tokens(&confirmed.words.words) else {
+        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
+    };
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
         return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
     };
@@ -299,9 +257,14 @@ fn provisional_diagnostics(
         return (IncrementalDiagnosticGate::FlankMismatch, None);
     };
     let old_paragraph_tokens = &old_tokens[paragraph.token_start..paragraph.token_end];
-    let new_paragraph_tokens =
-        syntax_tokens(&morphology.morphology().words[new_word_range.clone()]);
-    if syntax_text_structure(old_paragraph_tokens) != syntax_text_structure(&new_paragraph_tokens) {
+    let Ok(new_paragraph_tokens) =
+        syntax_tokens(&morphology.morphology().words[new_word_range.clone()])
+    else {
+        return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
+    };
+    let structures = syntax_text_structure(old_paragraph_tokens)
+        .and_then(|old| syntax_text_structure(&new_paragraph_tokens).map(|new| (old, new)));
+    if !structures.is_ok_and(|(old, new)| old == new) {
         return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
     }
 
@@ -485,52 +448,13 @@ fn byte_offset_for_char(text: &str, char_offset: usize) -> usize {
 }
 
 #[requires(true)]
-#[ensures(ret.windows(2).all(|tokens| token_byte_start(&tokens[0]) <= token_byte_start(&tokens[1])))]
-fn confirmed_tree_tokens(parse: &SyntaxRecoveryParse) -> Vec<Token> {
-    let mut tokens = match parse.as_data() {
-        SyntaxRecoveryParseData::Valid { parse } => {
-            let mut collector = ValidTokenCollector { tokens: Vec::new() };
-            generated_model::TreeNode::visit_in_order(&parse.parse_tree, &mut collector);
-            collector.tokens
-        }
-        SyntaxRecoveryParseData::Recovered { parse } => {
-            let mut collector = RecoveredTokenCollector { tokens: Vec::new() };
-            generated_model::recovered::TreeNode::visit_in_order(&parse.parse_tree, &mut collector);
-            let mut skipped = new!(SkippedTokenCollector {
-                runs: RefCell::new(Vec::new()),
-            });
-            generated_model::recovered::TreeWalkable::walk_with(
-                parse.parse_tree.as_ref(),
-                &mut skipped,
-            );
-            let data!(SkippedTokenCollector { runs }) = skipped.into_data();
-            let mut tokens = collector.tokens;
-            tokens.extend(runs.into_inner().into_iter().flatten().cloned());
-            tokens
-        }
-        // No confirmed tokens: the cancellation flag stopped the parse.
-        SyntaxRecoveryParseData::Interrupted => Vec::new(),
-    };
-    tokens.sort_by_key(token_byte_start);
-    tokens
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn token_byte_start(token: &Token) -> usize {
-    token
-        .source_spans()
-        .first()
-        .map_or(usize::MAX, |span| span.byte_start)
-}
-
-#[requires(true)]
 #[ensures(true)]
 fn confirmed_paragraph_covering_edit(
     tokens: &[Token],
     edit: DocumentEdit,
 ) -> Option<ConfirmedParagraph> {
     let mut matches = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
+        .ok()?
         .into_iter()
         .filter_map(|unit| {
             let first = tokens

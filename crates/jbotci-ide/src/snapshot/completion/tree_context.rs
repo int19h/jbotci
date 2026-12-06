@@ -69,7 +69,8 @@ impl TreeCompletionContext {
             }
             // An interrupted parse has no tree. The LSP does not set the flag;
             // this arm keeps a cancelled result from being read as a partial tree.
-            SyntaxRecoveryParseData::Interrupted => collector,
+            SyntaxRecoveryParseData::Interrupted
+            | SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. } => collector,
         };
         collector.finish()
     }
