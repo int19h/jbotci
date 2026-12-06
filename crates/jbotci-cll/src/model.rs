@@ -1318,14 +1318,11 @@ impl CllLanguageSpanKind {
 
 /// A DocBook role on a phrase or foreign phrase in the CLL.
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CllPhraseRole {
     /// Pronunciation in the International Phonetic Alphabet.
-    #[serde(rename = "IPA")]
     Ipa,
     /// Pronunciation written with the ASCII symbols of X-SAMPA.
-    #[serde(rename = "X-SAMPA")]
     Xsampa,
     /// A component vowel in Lojban logical connectives.
     LogicalVowel,
@@ -1338,18 +1335,24 @@ pub enum CllPhraseRole {
 }
 
 impl CllPhraseRole {
+    /// Every role, for parsing by name. The names themselves live only in
+    /// `as_str`, so the two cannot drift apart.
+    const ALL: [Self; 6] = [
+        Self::Ipa,
+        Self::Xsampa,
+        Self::LogicalVowel,
+        Self::StatusMark,
+        Self::Zbalermorna,
+        Self::Hangul,
+    ];
+
     #[requires(true)]
     #[ensures(ret.is_none_or(|role| role.as_str() == value))]
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "IPA" => Self::Ipa,
-            "X-SAMPA" => Self::Xsampa,
-            "logical-vowel" => Self::LogicalVowel,
-            "status-mark" => Self::StatusMark,
-            "zbalermorna" => Self::Zbalermorna,
-            "hangul" => Self::Hangul,
-            _ => return None,
-        })
+        Self::ALL
+            .iter()
+            .find(|role| role.as_str() == value)
+            .copied()
     }
 
     /// The DocBook role value and its class name in HTML.
@@ -1364,6 +1367,30 @@ impl CllPhraseRole {
             Self::Zbalermorna => "zbalermorna",
             Self::Hangul => "hangul",
         }
+    }
+}
+
+impl Serialize for CllPhraseRole {
+    #[requires(true)]
+    #[ensures(true)]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CllPhraseRole {
+    #[requires(true)]
+    #[ensures(true)]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown CLL phrase role {text:?}")))
     }
 }
 

@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use bityzba::expensive_requires;
-
 use super::*;
 
 #[invariant(true)]
@@ -389,7 +387,7 @@ struct RewriteFrame {
     keep_structural_host: bool,
 }
 
-#[expensive_requires(owners.values().all(|index| *index < groups.len()))]
+#[bityzba::expensive_requires(owners.values().all(|index| *index < groups.len()))]
 #[ensures(ret.node.id == old(node.id))]
 #[ensures(ret.remaining_children.len() == old(node.children.len()))]
 fn enter_rewrite_node(
@@ -458,8 +456,8 @@ fn rewrite_node(
 }
 
 #[requires(frame.remaining_children.len() == 0)]
-#[expensive_requires(frame.touched.iter().all(|index| *index < groups.len()))]
-#[expensive_requires(anchors.values().flatten().all(|index| *index < groups.len()))]
+#[bityzba::expensive_requires(frame.touched.iter().all(|index| *index < groups.len()))]
+#[bityzba::expensive_requires(anchors.values().flatten().all(|index| *index < groups.len()))]
 #[ensures(ret.node.is_some() || !ret.removed_groups.is_empty())]
 fn finish_rewrite_node(
     frame: RewriteFrame,
