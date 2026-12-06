@@ -1740,7 +1740,7 @@ where
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-pub(crate) fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
+pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
