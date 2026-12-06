@@ -34,6 +34,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The guard restores the reference check flag when it drops.",
     ),
     (
+        "crates/jbotci-morphology/src/segment.rs:LujvoReference",
+        "The private search owns its failed positions and path and borrows the failure record.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:ReferenceWords",
+        "The scope flag and the separate reference answers can change independently.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:ReferenceWordScope",
+        "The guard clears the flag that it set when it drops.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:CandidateBacking",
         "The candidate type validates the text and the test guard tracks its allocation.",
     ),

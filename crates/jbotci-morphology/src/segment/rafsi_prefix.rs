@@ -17,6 +17,7 @@ const MAX_ENDING_LENGTH: usize = 8;
 #[invariant(true)]
 #[derive(Debug)]
 pub(super) struct RafsiPrefixMemo {
+    checked_selected: super::reference_checks::Checked<LookaheadPoint>,
     selected: RefCell<HashMap<LookaheadPoint, Option<RecognitionPos>>>,
     landing: ForwardMemo<BoundedRecognition, RecognitionPos>,
     starts: ForwardMemo<LookaheadPoint, bool>,
@@ -27,6 +28,7 @@ impl RafsiPrefixMemo {
     #[ensures(true)]
     pub(super) fn new() -> Self {
         Self {
+            checked_selected: Default::default(),
             selected: RefCell::new(HashMap::new()),
             landing: ForwardMemo::new(),
             starts: ForwardMemo::new(),
@@ -43,7 +45,7 @@ impl RafsiPrefixMemo {
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| at < next && next <= limit && next - at <= 5))]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.rafsi_prefix.checked_selected, LookaheadPoint::new(at, limit), ||
     ret == greedy_y_less_rafsi_end(at, limit, limit, cache)
 ))]
 fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> Option<usize> {
@@ -68,7 +70,9 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret >= start && ret <= end)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(cache.rafsi_prefix.landing.check_once(cache, bityzba::new!(BoundedRecognition {
+    span: RecognitionSpan::new(start, end), lookahead_end: RecognitionPos(limit),
+}), ||
     ret == super::fresh_greedy_landing_cursor(start, end, limit, cache)
 ))]
 pub(super) fn landing(
@@ -120,7 +124,7 @@ pub(super) fn landing(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(cache.rafsi_prefix.starts.check_once(cache, LookaheadPoint::new(start, limit), ||
     ret == super::fresh_rafsi_string_starts(start, limit, cache)
 ))]
 pub(super) fn starts(cache: &MorphologyRecognitionCache, start: usize, limit: usize) -> bool {

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use bityzba::{invariant, requires};
 
 use super::recognition_cache::LookaheadPoint;
+use super::recognition_cache::{BoundedRecognition, RecognitionSpan};
 use super::recognition_eval::{ForwardMemo, Step};
 use super::{
     MorphologyRecognitionCache, RecognitionPos, SyllableFlags, append_brivla_onset_ends_unsorted,
@@ -107,6 +108,9 @@ pub(super) struct SyllableMemo {
     chain: ForwardMemo<ChainQuery, bool>,
     stress: ForwardMemo<StressQuery, bool>,
     stressed_syllable: RefCell<HashMap<LookaheadPoint, bool>>,
+    checked_successors: super::reference_checks::Checked<BoundedRecognition>,
+    checked_ends: super::reference_checks::Checked<SyllableQuery>,
+    checked_implicit_stress: super::reference_checks::Checked<LookaheadPoint>,
 }
 
 impl SyllableMemo {
@@ -119,6 +123,9 @@ impl SyllableMemo {
             chain: ForwardMemo::new(),
             stress: ForwardMemo::new(),
             stressed_syllable: RefCell::new(HashMap::new()),
+            checked_successors: Default::default(),
+            checked_ends: Default::default(),
+            checked_implicit_stress: Default::default(),
         }
     }
 
@@ -135,7 +142,7 @@ impl SyllableMemo {
 
 #[requires(at <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+#[bityzba::expensive_ensures(cache.syllables.flags.check_once(cache, LookaheadPoint::new(at, lookahead_end), || {
     let old = super::syllable_flags_at(cache.nuclei(), at, lookahead_end);
     ret.starts_any == old.starts_any
         && ret.coda_before_syllable == old.coda_before_syllable
@@ -218,7 +225,9 @@ fn coda_successor(
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.is_none_or(|next| matches!(next - at, 2 | 3) && next <= end))]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_successors, bityzba::new!(BoundedRecognition {
+    span: RecognitionSpan::new(at, end), lookahead_end: RecognitionPos(lookahead_end),
+}), ||
     ret.iter().copied().eq(super::consonantal_syllable_ends(cache.nuclei(), at, end, lookahead_end))
 ))]
 pub(super) fn consonantal_successor(
@@ -240,14 +249,27 @@ pub(super) fn consonantal_successor(
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_ends, SyllableQuery { point: LookaheadPoint::new(at, lookahead_end), kind }, || {
     let nuclei = cache.nuclei();
-    let reference = match kind {
-        SyllableKind::Vowel => super::syllable_ends(nuclei, at, end, lookahead_end),
-        SyllableKind::Unstressed => super::unstressed_syllable_ends_for_fuhivla(nuclei, at, end, lookahead_end),
-        SyllableKind::Stressed => super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, lookahead_end),
+    let reference = if kind == SyllableKind::Vowel {
+        super::syllable_ends(nuclei, at, lookahead_end, lookahead_end)
+    } else {
+        let mut vowels = ends(cache, at, lookahead_end, lookahead_end, SyllableKind::Vowel)
+            .iter()
+            .filter(|&end| {
+                let marked = super::syllable_has_explicit_stress(cache.chars(), at, end);
+                let stressed = marked || implicit_stress(cache, end, lookahead_end);
+                stressed == (kind == SyllableKind::Stressed)
+            })
+            .collect::<Vec<_>>();
+        if kind == SyllableKind::Unstressed {
+            vowels.extend(consonantal_successor(cache, at, lookahead_end, lookahead_end));
+            vowels.sort_unstable();
+            vowels.dedup();
+        }
+        vowels
     };
-    ret.iter().eq(reference)
+    ret.all.iter().copied().eq(reference)
 }))]
 pub(super) fn ends(
     cache: &MorphologyRecognitionCache,
@@ -346,14 +368,25 @@ fn vowel_ends(cache: &MorphologyRecognitionCache, at: usize, lookahead_end: usiz
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
-    let nuclei = cache.nuclei();
-    match terminal {
-        ChainTerminal::OnsetAtEnd => ret == super::consonantal_chain_then_onset(nuclei, at, end, lookahead_end),
-        ChainTerminal::FinalSyllable if end == lookahead_end => ret == super::consonantal_chain_then_final(nuclei, at, end),
-        ChainTerminal::VowelSyllable if end == lookahead_end => ret == super::syllable_after_consonantal_chain(nuclei, at, end),
-        _ => true,
-    }
+#[bityzba::expensive_ensures(cache.syllables.chain.check_once(cache, bityzba::new!(ChainQuery { point: LookaheadPoint::new(at, lookahead_end), end: RecognitionPos(end), terminal }), || {
+    // This walk reads the separately checked edges and never reads the chain memo.
+    let mut cursor = at;
+    let expected = loop {
+        let accepts = match terminal {
+            ChainTerminal::FinalSyllable => final_syllable(cache, cursor, end),
+            ChainTerminal::OnsetAtEnd => cache.chars().get(cursor) != Some(&'\'')
+                && has_parse_onset_end(cache.nuclei(), cursor, end),
+            ChainTerminal::VowelSyllable => !ends(cache, cursor, end, lookahead_end, SyllableKind::Vowel).is_empty(),
+        };
+        if accepts {
+            break true;
+        }
+        let Some(next) = consonantal_successor(cache, cursor, end, lookahead_end) else {
+            break false;
+        };
+        cursor = next;
+    };
+    ret == expected
 }))]
 pub(super) fn chain(
     cache: &MorphologyRecognitionCache,
@@ -416,8 +449,11 @@ pub(super) fn final_syllable(cache: &MorphologyRecognitionCache, start: usize, e
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
-    ret == super::stressed_syllable_has_implicit_stress(cache.nuclei(), at, limit)
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_implicit_stress, LookaheadPoint::new(at, limit), ||
+    ret == (final_syllable(cache, at, limit)
+        || consonantal_successor(cache, at, limit, limit)
+            .is_some_and(|next| chain(cache, next, limit, limit, ChainTerminal::FinalSyllable))
+        || stress_tail(cache, at, limit, StressTerminal::Hyphen))
 ))]
 pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, limit: usize) -> bool {
     let key = LookaheadPoint::new(at, limit);
@@ -450,7 +486,7 @@ pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, lim
 
 #[requires(at <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+#[bityzba::expensive_ensures(cache.syllables.stress.check_once(cache, StressQuery { point: LookaheadPoint::new(at, limit), terminal }, || {
     let nuclei = cache.nuclei();
     ret == match terminal {
         StressTerminal::WordBoundary => super::nucleus_has_implicit_stress_uncached(at, limit, cache),

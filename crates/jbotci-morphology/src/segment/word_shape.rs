@@ -34,6 +34,8 @@ struct ShapeScanQuery {
 #[invariant(true)]
 #[derive(Debug)]
 pub(super) struct ShapeIndex {
+    checked_first: super::reference_checks::Checked<ShapeScanQuery>,
+    checked_blocks: super::reference_checks::Checked<RecognitionSpan>,
     first: ForwardMemo<ShapeScanQuery, Option<RecognitionSpan>>,
 }
 
@@ -42,6 +44,8 @@ impl ShapeIndex {
     #[ensures(true)]
     pub(super) fn new() -> Self {
         Self {
+            checked_first: Default::default(),
+            checked_blocks: Default::default(),
             first: ForwardMemo::new(),
         }
     }
@@ -54,7 +58,9 @@ impl ShapeIndex {
 
     #[requires(start <= end && end <= cache.char_count())]
     #[ensures(ret.as_ref().is_none_or(|range| start <= range.start && range.start < range.end && range.end <= end))]
-    #[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+    #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.shape_index.checked_first, bityzba::new!(ShapeScanQuery {
+        at: RecognitionPos(start), view_end: RecognitionPos(end), kind,
+    }), || {
         let nuclei = cache.nuclei().slice(start, end);
         let chars = nuclei.chars;
         let reference = match kind {
@@ -195,7 +201,7 @@ fn event_at(nuclei: NucleusLookahead<'_>, at: usize, kind: ShapeEventKind) -> Op
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.shape_index.checked_blocks, RecognitionSpan::new(start, end), ||
     ret == super::blocks_word_shape(cache.nuclei().slice(start, end))
 ))]
 pub(super) fn blocks(cache: &MorphologyRecognitionCache, start: usize, end: usize) -> bool {

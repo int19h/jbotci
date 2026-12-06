@@ -15,6 +15,7 @@ use crate::segment::{
     ExplicitStress, MorphologyRecognitionCache, NormalizedSourceChar, RecognitionPos, base_vowel,
     count_recognition_work, matches_diphthong_semivowel, next_non_comma_index, starts_with_nucleus,
 };
+#[cfg(test)]
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
 use crate::trace::MorphologyTraceLabel;
 use crate::{
@@ -4887,6 +4888,7 @@ pub(crate) fn boundary_repeats_diphthong_semivowel_chars(
     })
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
@@ -4905,6 +4907,7 @@ pub(crate) fn explicit_brivla_stress_is_valid_chars(chars: &[char]) -> bool {
         .is_some_and(|penultimate| stressed.as_slice() == [penultimate])
 }
 
+#[cfg(test)]
 #[requires(true)]
 #[ensures(ret.iter().all(|range| range.start < range.end && range.end <= chars.len()))]
 fn stressable_nucleus_spans(chars: &[char]) -> Vec<Range<usize>> {

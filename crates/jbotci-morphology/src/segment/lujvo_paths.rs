@@ -114,11 +114,16 @@ type ParseStep = Step<LujvoQuery, ParseMemo, Continuation>;
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
-    let mut reference_failure = old(*failure);
-    let reference = super::fresh_lujvo_part_ranges(start, end, false, &mut reference_failure, cache);
-    ret.as_deref() == reference.as_deref() && *failure == reference_failure
-}))]
+#[bityzba::expensive_ensures({
+    let query = LujvoQuery { span: RecognitionSpan::new(start, end), initial_state: InitialRafsiState::Absent };
+    let parse = &cache.lujvo_paths.parse;
+    parse.check_once(cache, query, || {
+        let mut reference_failure = None;
+        let reference = super::fresh_lujvo_part_ranges(start, end, false, &mut reference_failure, cache);
+        ret.as_deref() == reference.as_deref()
+            && parse.completed(query).is_some_and(|actual| actual.failure == reference_failure)
+    })
+})]
 pub(super) fn analyze(
     cache: &MorphologyRecognitionCache,
     start: usize,

@@ -1,4 +1,7 @@
 use std::cell::Cell;
+use std::hash::Hash;
+#[cfg(feature = "expensive_contracts")]
+use std::{cell::RefCell, collections::HashSet};
 
 use bityzba::{invariant, requires};
 
@@ -36,11 +39,40 @@ pub(super) fn compare(check: impl FnOnce() -> bool) -> bool {
     check()
 }
 
+#[cfg(feature = "expensive_contracts")]
+pub(super) type Checked<Key> = RefCell<HashSet<Key>>;
+
+// The disabled contracts still type-check without storing any keys.
+#[cfg(not(feature = "expensive_contracts"))]
+pub(super) type Checked<Key> = std::marker::PhantomData<fn() -> Key>;
+
+/// Remember successful comparisons by query key. Each new comparison
+/// obtains its own answer from the reference recognizer.
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn unless_cancelled(
+pub(super) fn once<Key: Eq + Hash>(
     cache: &super::MorphologyRecognitionCache,
+    checked: &Checked<Key>,
+    key: Key,
     check: impl FnOnce() -> bool,
 ) -> bool {
-    checking() || cache.is_cancelled() || compare(check) || cache.is_cancelled()
+    #[cfg(feature = "expensive_contracts")]
+    {
+        if checking() || checked.borrow().contains(&key) || cache.is_cancelled() {
+            return true;
+        }
+        let matches = compare(check);
+        if cache.is_cancelled() {
+            return true;
+        }
+        if matches {
+            checked.borrow_mut().insert(key);
+        }
+        matches
+    }
+    #[cfg(not(feature = "expensive_contracts"))]
+    {
+        let _ = (cache, checked, key, check);
+        true
+    }
 }

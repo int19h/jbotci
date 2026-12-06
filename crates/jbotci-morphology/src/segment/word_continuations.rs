@@ -1,3 +1,9 @@
+#[cfg(feature = "expensive_contracts")]
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
+
 use bityzba::{invariant, new, requires};
 
 use super::recognition_cache::RecognitionPos;
@@ -98,10 +104,15 @@ impl Query {
 
 #[requires(root.context_end() <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
+#[bityzba::expensive_ensures(cache.word_continuations.check_once(cache, root, ||
     ret == reference(cache, root)
 ))]
 pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool {
+    #[cfg(feature = "expensive_contracts")]
+    if cache.reference_words.active.get() {
+        return reference(cache, root);
+    }
+
     let result = cache.word_continuations.evaluate(
         root,
         || cache.is_cancelled(),
@@ -233,10 +244,63 @@ fn next_candidate(query: CandidateEndQuery) -> WordStep {
     }
 }
 
+/// This evaluator keeps its own answers. Brivla rules can ask about another
+/// word boundary, so those calls also use this evaluator during the comparison.
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(super) struct ReferenceWords {
+    #[cfg(feature = "expensive_contracts")]
+    active: Cell<bool>,
+    #[cfg(feature = "expensive_contracts")]
+    answers: RefCell<HashMap<Query, bool>>,
+}
+
+#[cfg(feature = "expensive_contracts")]
+#[invariant(true)]
+struct ReferenceWordScope<'a>(&'a Cell<bool>);
+
+#[cfg(feature = "expensive_contracts")]
+impl Drop for ReferenceWordScope<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 #[requires(query.context_end() <= cache.char_count())]
 #[ensures(true)]
-pub(super) fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
-    let chars = cache.chars();
+fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
+    #[cfg(feature = "expensive_contracts")]
+    {
+        let words = &cache.reference_words;
+        let _scope = (!words.active.replace(true)).then(|| ReferenceWordScope(&words.active));
+        if let Some(found) = words.answers.borrow().get(&query).copied() {
+            return found;
+        }
+        let evaluate = || reference_query(cache, query);
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = stacker::maybe_grow(64 * 1024, 1024 * 1024, evaluate);
+        #[cfg(target_arch = "wasm32")]
+        let result = evaluate();
+        if !cache.is_cancelled() {
+            words.answers.borrow_mut().insert(query, result);
+        }
+        result
+    }
+    #[cfg(not(feature = "expensive_contracts"))]
+    {
+        true
+    }
+}
+
+#[cfg(feature = "expensive_contracts")]
+#[requires(query.context_end() <= cache.char_count())]
+#[ensures(true)]
+fn reference_query(cache: &MorphologyRecognitionCache, query: Query) -> bool {
+    if cache.is_cancelled() {
+        return false;
+    }
     match query {
         Query::Word(query) => {
             let start = query.at.0;
@@ -264,18 +328,21 @@ pub(super) fn reference(cache: &MorphologyRecognitionCache, query: Query) -> boo
             query.context_end.0,
             query.mode,
         ),
-        Query::PostWord(query) => match super::next_non_comma_index(chars, query.at.0) {
+        Query::PostWord(query) => match cache.nuclei().next(query.at.0) {
             None => true,
             Some(next) if next >= query.context_end.0 => true,
-            Some(next) if query.mode == WordMode::Prefix && is_separator(chars[next]) => true,
+            Some(next) if query.mode == WordMode::Prefix && is_separator(cache.chars()[next]) => {
+                true
+            }
             Some(next) => {
-                !super::nucleus::reference_starts(chars, next)
-                    && recognize(cache, Query::word(next, query.context_end.0, query.mode))
+                !cache.nuclei().starts(next)
+                    && reference(cache, Query::word(next, query.context_end.0, query.mode))
             }
         },
     }
 }
 
+#[cfg(feature = "expensive_contracts")]
 #[requires(start < first_end && first_end <= end && end <= cache.char_count())]
 #[ensures(true)]
 fn reference_candidates(
@@ -285,9 +352,17 @@ fn reference_candidates(
     end: usize,
     mode: WordMode,
 ) -> bool {
-    let nuclei = cache.nuclei();
-    (first_end..=end).any(|candidate| {
-        super::parse_cmavo_form_span_into(nuclei, start, candidate, end, &mut None).is_some()
+    // Cmavo forms have a separate reference check. These grammar facts
+    // can be reused by each candidate without reading a word-start answer.
+    for candidate in first_end..=end {
+        if cache.is_cancelled() {
+            return false;
+        }
+        if cmavo_tail::form(cache, start, candidate, end).is_some()
             && reference(cache, Query::post_word(candidate, end, mode))
-    })
+        {
+            return true;
+        }
+    }
+    false
 }

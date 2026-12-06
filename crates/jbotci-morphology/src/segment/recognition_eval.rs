@@ -33,6 +33,7 @@ struct Pending<Key, Continuation> {
 #[derive(Debug)]
 pub(super) struct ForwardMemo<Key, Value> {
     entries: RefCell<HashMap<Key, Entry<Value>>>,
+    checked: super::reference_checks::Checked<Key>,
 }
 
 impl<Key, Value> ForwardMemo<Key, Value>
@@ -45,7 +46,19 @@ where
     pub(super) fn new() -> Self {
         Self {
             entries: RefCell::new(HashMap::new()),
+            checked: Default::default(),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn check_once(
+        &self,
+        cache: &super::MorphologyRecognitionCache,
+        key: Key,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        super::reference_checks::once(cache, &self.checked, key, check)
     }
 
     #[requires(true)]

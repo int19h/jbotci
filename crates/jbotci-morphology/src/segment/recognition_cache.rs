@@ -465,6 +465,10 @@ pub(crate) struct RecognitionStorage {
     explicit_stress: RefCell<HashMap<RecognitionSpan, Rc<super::ExplicitStressPrefixes>>>,
     pub(super) shape_index: super::word_shape::ShapeIndex,
     pub(super) cmavo_form: RefCell<HashMap<BoundedRecognition, Option<super::cmavo_tail::Form>>>,
+    pub(super) checked_cmavo: super::reference_checks::Checked<BoundedRecognition>,
+    checked_two_nuclei: super::reference_checks::Checked<RecognitionSpan>,
+    checked_nucleus_ends: super::reference_checks::Checked<RecognitionSpan>,
+    pub(super) reference_words: super::word_continuations::ReferenceWords,
     pub(super) word_continuations:
         super::recognition_eval::ForwardMemo<super::word_continuations::Query, bool>,
     pub(super) cmavo_tail:
@@ -554,7 +558,7 @@ impl MorphologyRecognitionCache {
 
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
-    #[bityzba::expensive_ensures(super::reference_checks::compare(||
+    #[bityzba::expensive_ensures(super::reference_checks::once(self, &self.checked_two_nuclei, RecognitionSpan::new(start, end), ||
         ret == super::fresh_has_two_vocalic_nuclei(self.nuclei(), start, end)
     ))]
     pub(super) fn has_two_vocalic_nuclei(&self, start: usize, end: usize) -> bool {
@@ -563,7 +567,7 @@ impl MorphologyRecognitionCache {
 
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
-    #[bityzba::expensive_ensures(super::reference_checks::compare(||
+    #[bityzba::expensive_ensures(super::reference_checks::once(self, &self.checked_nucleus_ends, RecognitionSpan::new(start, end), ||
         self.selected_nuclei().stressable_ends(start, end)
             .eq(super::fresh_cvcy_stressable_nucleus_ends(self.nuclei(), start, end))
     ))]
@@ -651,6 +655,10 @@ impl MorphologyRecognitionCache {
             explicit_stress: RefCell::new(HashMap::new()),
             shape_index: super::word_shape::ShapeIndex::new(),
             cmavo_form: RefCell::new(HashMap::new()),
+            checked_cmavo: Default::default(),
+            checked_two_nuclei: Default::default(),
+            checked_nucleus_ends: Default::default(),
+            reference_words: Default::default(),
             word_continuations: super::recognition_eval::ForwardMemo::new(),
             cmavo_tail: super::recognition_eval::ForwardMemo::new(),
             #[cfg(test)]

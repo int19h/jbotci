@@ -158,8 +158,10 @@ impl Witness<'_> {
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_some() -> start < end)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, ||
-    ret.as_ref().map(Witness::render) == super::fresh_cmavo_form(cache.nuclei(), start, end, limit)
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.checked_cmavo, bityzba::new!(BoundedRecognition {
+    span: RecognitionSpan::new(start, end), lookahead_end: RecognitionPos(limit),
+}), ||
+    ret.as_ref().map(Witness::render) == super::fresh_cmavo_form(cache, start, end, limit)
 ))]
 pub(crate) fn form(
     cache: &MorphologyRecognitionCache,

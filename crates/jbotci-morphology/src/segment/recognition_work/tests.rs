@@ -831,7 +831,7 @@ fn recognition_results(
         fuhivla_head: fresh_fuhivla_head_ends(start, end, lookahead, cache),
         rafsi_prefix: rafsi_string_starts_slice_with_cache(start, lookahead, cache),
         rafsi_exact: rafsi_string_from_with_cache(start, end, lookahead, cache),
-        cmavo: fresh_cmavo_form(nuclei, start, end, lookahead),
+        cmavo: fresh_cmavo_form(cache, start, end, lookahead),
     };
     for (kind, reference) in [
         (syllables::SyllableKind::Vowel, &result.syllable),
@@ -900,6 +900,11 @@ fn recognition_results(
     assert_eq!(
         result.rafsi_prefix,
         fresh_rafsi_string_starts(start, lookahead, cache),
+        "{chars:?} {bounds:?}"
+    );
+    assert_eq!(
+        result.rafsi_prefix,
+        (start + 1..=lookahead).any(|cap| fresh_rafsi_string_from(start, cap, lookahead, cache)),
         "{chars:?} {bounds:?}"
     );
     assert_eq!(
@@ -1195,7 +1200,7 @@ fn assert_cmavo_witness(
     end: usize,
     limit: usize,
 ) {
-    let fresh = fresh_cmavo_form(cache.nuclei(), start, end, limit);
+    let fresh = fresh_cmavo_form(cache, start, end, limit);
     let witness = cmavo_tail::form(cache, start, end, limit);
     assert_eq!(
         witness.as_ref().map(|witness| witness.canonical_len()),

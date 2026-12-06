@@ -44,6 +44,8 @@ struct HeadTailQuery {
     tail: HeadTailKind,
 }
 
+type HeadCheck = (HeadKind, HeadTailQuery);
+
 #[invariant(next > &0)]
 struct RemainingEdges {
     ends: Ends,
@@ -53,9 +55,12 @@ struct RemainingEdges {
 #[invariant(true)]
 #[derive(Debug)]
 pub(super) struct HeadMemo {
+    checked_eligible: super::reference_checks::Checked<Eligibility>,
+    checked_two_syllables: super::reference_checks::Checked<LookaheadPoint>,
     eligible: RefCell<HashMap<Eligibility, bool>>,
     folds: ForwardMemo<HeadTailQuery, bool>,
     two_syllables: RefCell<HashMap<LookaheadPoint, bool>>,
+    checked: super::reference_checks::Checked<HeadCheck>,
 }
 
 impl HeadMemo {
@@ -63,9 +68,12 @@ impl HeadMemo {
     #[ensures(true)]
     pub(super) fn new() -> Self {
         Self {
+            checked_eligible: Default::default(),
+            checked_two_syllables: Default::default(),
             eligible: RefCell::new(HashMap::new()),
             folds: ForwardMemo::new(),
             two_syllables: RefCell::new(HashMap::new()),
+            checked: Default::default(),
         }
     }
 
@@ -80,11 +88,11 @@ impl HeadMemo {
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.heads.checked_two_syllables, LookaheadPoint::new(start, limit), || {
     let nuclei = cache.nuclei();
     ret == super::syllable_ends(nuclei, start, limit, limit)
         .into_iter()
-        .any(|next| super::syllable_after_consonantal_chain(nuclei, next, limit))
+        .any(|next| syllables::chain(cache, next, limit, limit, ChainTerminal::VowelSyllable))
 }))]
 pub(super) fn two_syllables(
     cache: &MorphologyRecognitionCache,
@@ -116,14 +124,15 @@ pub(super) fn two_syllables(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::unless_cancelled(cache, || {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.heads.checked_eligible, Eligibility {
+    point: LookaheadPoint::new(start, limit), kind,
+}, || {
     let excludes_rafsi = kind == HeadKind::Brivla
-        || !super::fresh_rafsi_string_starts(start, limit, cache);
+        || !rafsi_string_starts_slice_with_cache(start, limit, cache);
     ret == (excludes_rafsi
         && cache.chars().get(start) != Some(&'\'')
         && starts_with_onset(cache.nuclei(), start)
-        && !super::word_continuations::reference(cache,
-            super::word_continuations::Query::cmavo(start, limit, super::word_continuations::WordMode::Whole))
+        && !cmavo_word_slice_with_cache(start, limit, cache)
         && !slinkuhi_slice_with_cache(start, limit, cache))
 }))]
 pub(super) fn eligible(
@@ -167,8 +176,9 @@ pub(super) fn eligible(
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(true)]
 #[bityzba::expensive_ensures(
-    (tail == HeadTailKind::FuhivlaCore && end != limit)
-        || super::reference_checks::unless_cancelled(cache, || ret == reference_accepts(cache, start, end, limit, kind, tail))
+    super::reference_checks::once(cache, &cache.heads.checked, (kind, bityzba::new!(HeadTailQuery {
+            point: LookaheadPoint::new(start, limit), end: RecognitionPos(end), tail,
+        })), || ret == reference_accepts(cache, start, end, limit, kind, tail))
 )]
 pub(super) fn accepts(
     cache: &MorphologyRecognitionCache,
@@ -194,7 +204,6 @@ pub(super) fn accepts(
 }
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
-#[requires(tail != HeadTailKind::FuhivlaCore || end == limit)]
 #[ensures(true)]
 fn reference_accepts(
     cache: &MorphologyRecognitionCache,
@@ -211,20 +220,22 @@ fn reference_accepts(
     let nuclei = cache.nuclei();
     endpoints.iter().copied().any(|at| match tail {
         HeadTailKind::ExactEnd => at == end,
-        HeadTailKind::FuhivlaCore => {
-            super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
-                .into_iter()
-                .any(|next| super::consonantal_chain_then_final(nuclei, next, end))
-        }
+        HeadTailKind::FuhivlaCore => syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+            .iter()
+            .any(|next| syllables::chain(cache, next, end, limit, ChainTerminal::FinalSyllable)),
         HeadTailKind::StressedBrivlaRafsi => {
             at < end
-                && super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit).contains(&end)
+                && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+                    .iter()
+                    .any(|next| next == end)
         }
         HeadTailKind::StressedFuhivlaRafsi => {
             at < end
-                && super::stressed_syllable_ends_for_fuhivla(nuclei, at, end, limit)
-                    .into_iter()
-                    .any(|next| super::consonantal_chain_then_onset(nuclei, next, end, limit))
+                && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+                    .iter()
+                    .any(|next| {
+                        syllables::chain(cache, next, end, limit, ChainTerminal::OnsetAtEnd)
+                    })
         }
         HeadTailKind::FuhivlaBaseOnset => {
             start < at
