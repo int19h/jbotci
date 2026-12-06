@@ -252,6 +252,7 @@ impl StreamUnit {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {
     units
         .into_iter()
@@ -612,6 +613,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
@@ -818,6 +820,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         loop {

@@ -13,6 +13,9 @@ use vec1::Vec1;
 use crate::{Cmavo, Phonemes, Selmaho};
 
 /// A word span with the original source span of its dialect expansion, if any.
+///
+/// The crate root exports this type. The generated tree `AtomRef` exposes it
+/// to other crates, so they must be able to name it in their own signatures.
 #[invariant(true)]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WordSource {
@@ -194,6 +197,10 @@ tree_model! {
         },
         _ => true,
     })]
+    // The spans inside one word must have ordered source attribution. This
+    // invariant makes a word with overlapping parts impossible to construct
+    // in an expensive-contract build, instead of failing later in `Token`.
+    #[bityzba::expensive_invariant(crate::word_like_has_ordered_source_attribution(self))]
     #[invariant(::DelimitedWordQuote => super::is_single_word_quote_marker(marker))]
     #[invariant(::LerfuWord => bu.is_cmavo(Cmavo::Bu))]
     #[invariant(::ZeiCompound => zei.is_cmavo(Cmavo::Zei))]

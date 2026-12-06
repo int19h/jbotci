@@ -118,11 +118,10 @@ pub use surface::{
     word_needs_leading_pause_in_context,
 };
 pub use syntax_eq::{word_like_syntax_eq, word_syntax_eq};
-use tree::WordSource;
 pub use tree::{
     AtomRef, LujvoPart, NodeRef, ReplacementQuoteRun, ReplacementQuoteRunData,
     ReplacementQuoteWord, ReplacementQuoteWordData, TreeNode, Verbatim, VerbatimData, Word,
-    WordData, WordLike, WordLikeData,
+    WordData, WordLike, WordLikeData, WordSource,
 };
 
 /// Stable string metadata for finite fieldless domain enums.
@@ -344,6 +343,7 @@ impl MorphologyOptions {
 
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
+#[bityzba::expensive_invariant(result.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 #[derive(Debug, Clone)]
 pub struct MorphologySegmentAttempt {
     pub result: Result<Vec<WordLike>, MorphologyError>,
@@ -354,6 +354,11 @@ pub struct MorphologySegmentAttempt {
 #[invariant(recovered_morphology_errors_match_regions(&errors, &error_regions))]
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[bityzba::expensive_invariant(recovered_morphology_words_disjoint_from_error_regions(&words, &error_regions))]
+// Every producer of a recovered segmentation must emit words with ordered
+// source attribution. This invariant is the contract for those producers.
+// Consumers that turn the words into syntax tokens can rely on it. A
+// malformed sequence is a contract violation here, not a typed error.
+#[bityzba::expensive_invariant(words_have_ordered_source_attribution(&words))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredMorphologySegmentation {
     pub words: Vec<WordLike>,
@@ -1670,6 +1675,7 @@ pub(crate) fn replacement_quote_spans_in_source_order(
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, word_like_has_ordered_source_attribution))]
 pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
@@ -2755,6 +2761,7 @@ pub fn lex_words(
 
 #[requires(true)]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 pub fn segment_words_with_modifiers(input: &str) -> Result<Vec<WordLike>, MorphologyError> {
     segment_words_with_modifiers_with_options_and_source_id(
         input,
@@ -2932,6 +2939,7 @@ fn valsi_lujvo_part(part: &LujvoPart, next: Option<&LujvoPart>) -> ValsiLujvoPar
 
 #[requires(true)]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 pub fn segment_words_with_modifiers_with_options_and_source_id(
     input: &str,
     options: &MorphologyOptions,
@@ -2944,6 +2952,7 @@ pub fn segment_words_with_modifiers_with_options_and_source_id(
 
 #[expensive_invariant(faho_terminator.as_ref().is_none_or(|span| source_spans.contains(span)))]
 #[expensive_invariant(source_spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start), "source spans are sorted and unique")]
+#[bityzba::expensive_invariant(words_have_ordered_source_attribution(&words))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModifierSegmentation {
     pub words: Vec<WordLike>,
@@ -3019,6 +3028,7 @@ pub fn segment_words_with_modifiers_recovered_with_options_and_source_id_attempt
 
 #[requires(true)]
 #[ensures(true)]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 pub fn segment_words_for_display_with_options_and_source_id(
     input: &str,
     options: &MorphologyOptions,
@@ -3127,6 +3137,29 @@ impl<'a> SourceAttributionOrder<'a> {
     }
 }
 
+/// True when the spans inside one word have ordered source attribution.
+///
+/// Words from the same dialect expansion can repeat the exact same span.
+/// Other overlapping spans conflict.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn word_like_has_ordered_source_attribution(word_like: &WordLike) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn word_append_keeps_ordered_source_attribution(output: &[WordLike], word_like: &WordLike) -> bool {
+    let mut order = SourceAttributionOrder::new();
+    for word in output {
+        order.observe_word(word);
+    }
+    order.observe_word(word_like);
+    order.conflict().is_none()
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn words_have_ordered_source_attribution(words: &[WordLike]) -> bool {
@@ -3160,8 +3193,12 @@ impl<'a> DialectApplication<'a> {
         data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()),
         _ => true,
     })]
+    // Every word stream producer calls this function to append one word.
+    // The caller must keep the stream ordered. The result stays ordered.
+    #[bityzba::expensive_requires(word_append_keeps_ordered_source_attribution(output, &word_like))]
     #[ensures(ret.is_err() || (output.len() > old(output.len()) && output.len() - old(output.len()) <= DialectExpansionLimit::default().words))]
     #[ensures(ret.is_ok() || output.len() == old(output.len()))]
+    #[bityzba::expensive_ensures(ret.is_err() || words_have_ordered_source_attribution(output))]
     fn append_word(
         &self,
         word_like: WordLike,
