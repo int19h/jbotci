@@ -486,6 +486,8 @@ fn finish_rewrite_node(
             (group.spec.kind == GentufaCompoundKind::CmavoSequence).then_some(WordKind::Cmavo);
         let part = new!(BlockLeafPart {
             id: group.id,
+            field_key: None,
+            own_entry: false,
             range: group.spec.range,
             role: GentufaBlockRole::Normal,
             error_index: None,
@@ -498,6 +500,7 @@ fn finish_rewrite_node(
             }),
             columns: group.spec.columns
         });
+        let compound_field_key = group.parts.first().and_then(|part| part.field_key);
         let compound = generated_block_tree_node_from_parts(
             group.id,
             None,
@@ -512,8 +515,10 @@ fn finish_rewrite_node(
             vec![part],
             source,
             None,
+            BlockSiblingOrder::Source,
         )
-        .expect("compound has positive source coverage");
+        .expect("compound has positive source coverage")
+        .with_data(data! { field_key: compound_field_key });
         node.children.push(compound);
     }
     if let Some(donors) = shared_donors.remove(&node.id) {
@@ -881,6 +886,7 @@ mod tests {
             parts,
             source,
             None,
+            BlockSiblingOrder::Source,
         )
         .expect("fixture has source coverage")
     }
@@ -897,6 +903,8 @@ mod tests {
             let word = word.bare_word().unwrap();
             new!(BlockLeafPart {
                 id: RawSyntaxNodeId(index),
+                field_key: None,
+                own_entry: false,
                 range: range_from_span(word.span()),
                 role: GentufaBlockRole::Normal,
                 error_index: None,
@@ -1216,7 +1224,8 @@ mod tests {
                 &[],
                 &options,
             );
-            let mut collector = GeneratedBlockCollector::<false>::new(source, &options, None, None);
+            let mut collector =
+                GeneratedBlockCollector::<false>::new(source, &options, None, None, false);
             syntax.visit_in_order(&mut collector);
             let mut markers = Vec::new();
             collector.root = Some(mark_shared_donors(
@@ -1339,7 +1348,8 @@ mod tests {
                 show_elided,
                 ..GentufaBlockOptions::default()
             };
-            let mut collector = GeneratedBlockCollector::<false>::new(source, &options, None, None);
+            let mut collector =
+                GeneratedBlockCollector::<false>::new(source, &options, None, None, false);
             syntax.visit_in_order(&mut collector);
             let mut moved = Vec::new();
             let mut retained = Vec::new();
