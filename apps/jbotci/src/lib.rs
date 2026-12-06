@@ -2131,11 +2131,11 @@ fn read_text_input(
 
 #[cfg(test)]
 mod dialect_help_tests {
-    use bityzba::{ensures, requires};
+    use bityzba::requires;
 
     #[test]
     #[requires(true)]
-    #[ensures(true)]
+    #[bityzba::ensures(true)]
     fn dialect_help_contains_every_feature_description() {
         for feature in jbotci_dialect::DialectFeature::all() {
             assert!(super::DIALECT_HELP.contains(feature.description()));

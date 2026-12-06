@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::{ExperimentalConstruct, Token, WithIndicators, WithIndicatorsData};
-use bityzba::{data, ensures, invariant, new, requires};
+use bityzba::{data, invariant, new, requires};
 use jbotci_diagnostics::{TraceEventKind, TraceLevel};
 use jbotci_morphology::{Cmavo, Selmaho, Word, WordKind, WordLike, WordLikeData};
 
@@ -21,13 +21,13 @@ use crate::{
 };
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
+#[bityzba::ensures(!ret.is_empty())]
 pub(super) fn cmavo_trace_label(cmavo: Cmavo) -> &'static str {
     cmavo.canonical_text()
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
+#[bityzba::ensures(!ret.is_empty())]
 pub(super) fn selmaho_trace_label(selmaho: Selmaho) -> &'static str {
     selmaho.name()
 }
@@ -48,8 +48,8 @@ pub(super) struct TanruUnitRelationWordCategories {
 }
 
 #[requires(true)]
-#[ensures(ret.selbri_word == SyntaxWordCategory::SelbriWord)]
-#[ensures(ret.cmevla == SyntaxWordCategory::Cmevla)]
+#[bityzba::ensures(ret.selbri_word == SyntaxWordCategory::SelbriWord)]
+#[bityzba::ensures(ret.cmevla == SyntaxWordCategory::Cmevla)]
 pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCategories {
     new!(TanruUnitRelationWordCategories {
         selbri_word: SyntaxWordCategory::SelbriWord,
@@ -58,7 +58,7 @@ pub(super) fn tanru_unit_relation_word_categories() -> TanruUnitRelationWordCate
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
     token_matching(
         "cmavo",
@@ -69,7 +69,7 @@ pub(super) fn cmavo<'tokens>(cmavo: Cmavo) -> BoxedParser<'tokens, Token> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> {
     token_matching_with_experimental_context(
         selmaho.name(),
@@ -81,13 +81,13 @@ pub(super) fn selmaho<'tokens>(selmaho: Selmaho) -> BoxedParser<'tokens, Token> 
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn pa_word<'tokens>() -> BoxedParser<'tokens, Token> {
     selmaho(Selmaho::Pa)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
     token_matching(
         "selbri word",
@@ -100,7 +100,7 @@ pub(super) fn relation_word<'tokens>() -> BoxedParser<'tokens, Token> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
     token_matching(
         "CMEVLA",
@@ -115,7 +115,7 @@ pub(super) fn cmevla_word<'tokens>() -> BoxedParser<'tokens, Token> {
 #[requires(!label.is_empty())]
 #[requires(!debug_label.is_empty())]
 #[requires(!expected.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn token_matching<'tokens>(
     label: &'static str,
     debug_label: &'static str,
@@ -134,7 +134,7 @@ pub(super) fn token_matching<'tokens>(
 #[requires(!label.is_empty())]
 #[requires(!debug_label.is_empty())]
 #[requires(!expected.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(super) fn token_matching_with_experimental_context<'tokens>(
     label: &'static str,
     debug_label: &'static str,
@@ -228,7 +228,7 @@ pub(super) enum ExperimentalCmavoContext {
 }
 
 #[requires(!expected.is_empty())]
-#[ensures(!ret.is_empty())]
+#[bityzba::ensures(!ret.is_empty())]
 fn expected_token_detail(expected: &[SyntaxExpectedToken]) -> String {
     format!(
         "expected {}",
@@ -241,7 +241,7 @@ fn expected_token_detail(expected: &[SyntaxExpectedToken]) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn warn_experimental_cmavo(
     state: &mut ParserState,
     context: ExperimentalCmavoContext,
@@ -263,7 +263,7 @@ fn warn_experimental_cmavo(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn experimental_construct_for_cmavo(
     context: ExperimentalCmavoContext,
     cmavo: Cmavo,
@@ -301,13 +301,13 @@ fn experimental_construct_for_cmavo(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn warn_experimental_indicators(state: &mut ParserState, word: &Token) {
     warn_experimental_indicators_inner(state, word.as_indicators(), word);
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn warn_experimental_indicators_inner(
     state: &mut ParserState,
     word: &WithIndicators<WordLike>,
@@ -343,7 +343,7 @@ fn warn_experimental_indicators_inner(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn indicator_cmavo_context(indicator: &Word) -> Option<ExperimentalCmavoContext> {
     let cmavo = indicator.cmavo()?;
     if cmavo.is_selmaho(Selmaho::Noi) {
@@ -360,25 +360,25 @@ fn indicator_cmavo_context(indicator: &Word) -> Option<ExperimentalCmavoContext>
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn parser_word_cmavo(state: &mut ParserState, word: &Token) -> Option<Cmavo> {
     state.token_cmavo(word)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn parser_word_is_cmavo(state: &mut ParserState, word: &Token, cmavo: Cmavo) -> bool {
     parser_word_cmavo(state, word) == Some(cmavo)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn parser_word_is_selmaho(state: &mut ParserState, word: &Token, selmaho: Selmaho) -> bool {
     parser_word_cmavo(state, word).is_some_and(|cmavo| selmaho.contains(cmavo))
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn is_general_experimental_cmavo_for_context(
     context: ExperimentalCmavoContext,
     cmavo: Cmavo,
@@ -531,19 +531,19 @@ fn is_general_experimental_cmavo_for_context(
     }
 }
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn is_koha_argument(word: &Token) -> bool {
     word.is_selmaho(Selmaho::Koha)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn is_relation_word(word: &Token) -> bool {
     is_relation_indicators(word.as_indicators())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn is_relation_indicators(word: &WithIndicators<WordLike>) -> bool {
     if let data!(WithIndicators::WithIndicator { base, .. }) = word.as_data() {
         return is_relation_indicators(base);
@@ -563,13 +563,13 @@ fn is_relation_indicators(word: &WithIndicators<WordLike>) -> bool {
 }
 
 #[requires(true)]
-#[ensures(ret == (is_relation_word(word) && !word.is_selmaho(Selmaho::Goha)))]
+#[bityzba::ensures(ret == (is_relation_word(word) && !word.is_selmaho(Selmaho::Goha)))]
 pub(crate) fn is_brivla_relation_word(word: &Token) -> bool {
     is_relation_word(word) && !word.is_selmaho(Selmaho::Goha)
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn word_like_is_relation_word(word_like: &WordLike) -> bool {
     match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => {
@@ -584,13 +584,13 @@ pub(crate) fn word_like_is_relation_word(word_like: &WordLike) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn is_cmevla_word(word: &Token) -> bool {
     is_cmevla_indicators(word.as_indicators())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn is_cmevla_indicators(word: &WithIndicators<WordLike>) -> bool {
     match word.as_data() {
         data!(WithIndicators::Plain(word_like))
@@ -602,13 +602,13 @@ fn is_cmevla_indicators(word: &WithIndicators<WordLike>) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn is_letter_word(word: &Token) -> bool {
     is_letter_indicators(word.as_indicators())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn is_letter_indicators(word: &WithIndicators<WordLike>) -> bool {
     match word.as_data() {
         data!(WithIndicators::Plain(word_like))
@@ -630,7 +630,7 @@ fn is_letter_indicators(word: &WithIndicators<WordLike>) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 pub(crate) fn word_like_kind(word_like: &WordLike) -> Option<WordKind> {
     let data!(WordLike::PlainWord(word)) = word_like.as_data() else {
         return None;
@@ -639,7 +639,7 @@ pub(crate) fn word_like_kind(word_like: &WordLike) -> Option<WordKind> {
 }
 
 #[requires(true)]
-#[ensures(ret.iter().all(|token| token.span.start <= token.span.end))]
+#[bityzba::ensures(ret.iter().all(|token| token.span.start <= token.span.end))]
 pub(super) fn spanned_tokens(words: &[Token]) -> Vec<SpannedToken> {
     words
         .iter()
@@ -655,13 +655,13 @@ pub(super) fn spanned_tokens(words: &[Token]) -> Vec<SpannedToken> {
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
+#[bityzba::ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 pub(super) fn word_byte_range(word: &Token) -> Option<Range<usize>> {
     word_indicators_byte_range(word.as_indicators())
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
+#[bityzba::ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 fn word_indicators_byte_range(word: &WithIndicators<WordLike>) -> Option<Range<usize>> {
     match word.as_data() {
         data!(WithIndicators::Plain(word_like)) => word_like_byte_range(word_like),
@@ -710,7 +710,7 @@ fn word_indicators_byte_range(word: &WithIndicators<WordLike>) -> Option<Range<u
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
+#[bityzba::ensures(ret.as_ref().is_none_or(|range| range.start <= range.end))]
 fn word_like_byte_range(word_like: &WordLike) -> Option<Range<usize>> {
     match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => Some(word.span().byte_start..word.span().byte_end),
@@ -746,7 +746,7 @@ fn word_like_byte_range(word_like: &WordLike) -> Option<Range<usize>> {
 }
 
 #[requires(true)]
-#[ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
+#[bityzba::ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
 pub(super) fn syntax_error(
     errors: Vec<SyntaxParseError<'_>>,
     error_context_depth: usize,
@@ -800,7 +800,7 @@ pub(super) fn syntax_error(
 }
 
 #[requires(true)]
-#[ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
+#[bityzba::ensures(matches!(ret, SyntaxError::Parse { ref reason, .. } if !reason.is_empty()) || !matches!(ret, SyntaxError::Parse { .. }))]
 pub(super) fn syntax_error_with_diagnostic_candidate<'tokens>(
     mut errors: Vec<SyntaxParseError<'tokens>>,
     diagnostic_candidate: Option<SyntaxParseError<'tokens>>,
@@ -822,7 +822,7 @@ pub(super) fn syntax_error_with_diagnostic_candidate<'tokens>(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn diagnostic_candidate_refines_root_context(
     candidate: &SyntaxParseError<'_>,
     errors: &[SyntaxParseError<'_>],
@@ -849,7 +849,7 @@ fn diagnostic_candidate_refines_root_context(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn diagnostic_candidate_matches_root_context(
     candidate: &SyntaxParseError<'_>,
     errors: &[SyntaxParseError<'_>],
@@ -870,7 +870,7 @@ fn diagnostic_candidate_matches_root_context(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_error_kind(
     error: &SyntaxParseError<'_>,
     expectations: &[SyntaxExpectation],
@@ -899,13 +899,13 @@ fn syntax_error_kind(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_error_kind_for_token(token: &Token) -> SyntaxErrorKind {
     syntax_error_kind_for_word_like(token.core_word())
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_error_kind_for_word_like(word_like: &WordLike) -> SyntaxErrorKind {
     match word_like.as_data() {
         data!(WordLike::PlainWord(word)) => match word.kind() {
@@ -927,7 +927,7 @@ fn syntax_error_kind_for_word_like(word_like: &WordLike) -> SyntaxErrorKind {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind(
     context: Option<&SyntaxConstructContext>,
     expectations: &[SyntaxExpectation],
@@ -950,7 +950,7 @@ fn syntax_incomplete_kind(
 }
 
 #[requires(!construct.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_for_generic_context(
     construct: &str,
     contexts: &[SyntaxConstructContext],
@@ -969,7 +969,7 @@ fn syntax_incomplete_kind_for_generic_context(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_from_committed_expectations(
     expectations: &[SyntaxExpectation],
     context: Option<&SyntaxConstructContext>,
@@ -991,7 +991,7 @@ fn syntax_incomplete_kind_from_committed_expectations(
 }
 
 #[requires(!construct.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn incomplete_expectation_context_is_compatible(
     construct: &str,
     context: Option<&SyntaxConstructContext>,
@@ -1008,7 +1008,7 @@ fn incomplete_expectation_context_is_compatible(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_from_expectations(
     expectations: &[SyntaxExpectation],
 ) -> Option<SyntaxErrorKind> {
@@ -1022,7 +1022,7 @@ fn syntax_incomplete_kind_from_expectations(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_candidate_for_expectation_reason(
     reason: &crate::SyntaxExpectationReason,
 ) -> Option<IncompleteKindCandidate> {
@@ -1042,7 +1042,7 @@ fn syntax_incomplete_kind_candidate_for_expectation_reason(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_candidate_for_constructs<'a>(
     constructs: impl Iterator<Item = &'a str>,
 ) -> Option<IncompleteKindCandidate> {
@@ -1062,7 +1062,7 @@ struct IncompleteKindCandidate {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn select_incomplete_kind_candidate(
     selected: Option<IncompleteKindCandidate>,
     candidate: IncompleteKindCandidate,
@@ -1075,7 +1075,7 @@ fn select_incomplete_kind_candidate(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn select_committed_incomplete_kind_candidate(
     selected: Option<IncompleteKindCandidate>,
     candidate: IncompleteKindCandidate,
@@ -1088,7 +1088,7 @@ fn select_committed_incomplete_kind_candidate(
 }
 
 #[requires(!construct.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_candidate_for_construct(
     construct: &str,
 ) -> Option<IncompleteKindCandidate> {
@@ -1102,7 +1102,7 @@ fn syntax_incomplete_kind_candidate_for_construct(
 }
 
 #[requires(!construct.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn syntax_incomplete_kind_for_construct(construct: &str) -> Option<SyntaxErrorKind> {
     if syntax_construct_uses_generic_incomplete_attribution(construct) {
         let parent = syntax_construct_generic_incomplete_parent(construct)?;
@@ -1158,14 +1158,14 @@ fn syntax_incomplete_kind_for_construct(construct: &str) -> Option<SyntaxErrorKi
 }
 
 #[requires(!construct.is_empty())]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn is_forethought_connection_construct(construct: &str) -> bool {
     construct == "forethought bridi branch"
         || (construct.starts_with("forethought ") && construct.ends_with(" connection"))
 }
 
 #[requires(true)]
-#[ensures(!ret.is_empty())]
+#[bityzba::ensures(!ret.is_empty())]
 fn syntax_error_reason(
     reason: &RichReason<'_, Token, Cow<'static, str>>,
     expected: &[String],
@@ -1183,7 +1183,7 @@ fn syntax_error_reason(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn merge_farthest_errors(errors: Vec<SyntaxParseError<'_>>) -> Option<SyntaxParseError<'_>> {
     let farthest_start = errors.iter().map(|error| error.span().start).max()?;
     errors
