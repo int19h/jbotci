@@ -31,6 +31,7 @@ pub fn fold_lojban_diacritic(value: char) -> Option<char> {
 
 #[requires(true)]
 #[ensures(output.len() >= old(output.len()))]
+#[cfg(test)]
 pub fn push_stripped_lojban_diacritics_to(text: &str, output: &mut String) {
     output.extend(text.chars().filter_map(strip_lojban_diacritic));
 }
@@ -44,6 +45,7 @@ pub fn push_folded_lojban_diacritics_to(text: &str, output: &mut String) {
 #[requires(true)]
 #[ensures(true)]
 #[expensive_ensures(ret.chars().all(|value| strip_lojban_diacritic(value) == Some(value)))]
+#[cfg(test)]
 pub fn strip_lojban_diacritics(text: &str) -> String {
     let mut stripped = String::with_capacity(text.len());
     push_stripped_lojban_diacritics_to(text, &mut stripped);
@@ -61,6 +63,7 @@ pub fn fold_lojban_diacritics(text: &str) -> String {
 
 #[requires(true)]
 #[ensures(true)]
+#[cfg(test)]
 pub fn stripped_lojban_diacritics_eq(left: &str, right: &str) -> bool {
     left.chars()
         .filter_map(strip_lojban_diacritic)
@@ -76,19 +79,8 @@ pub fn folded_lojban_diacritics_eq(left: &str, right: &str) -> bool {
 }
 
 #[requires(true)]
-#[ensures(output.len() >= old(output.len()))]
-pub fn push_stripped_diacritics_to(text: &str, output: &mut String) {
-    push_folded_lojban_diacritics_to(text, output);
-}
-
-#[requires(true)]
 #[ensures(true)]
+#[cfg(test)]
 pub fn strip_diacritics(text: &str) -> String {
     fold_lojban_diacritics(text)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub fn strip_diacritics_eq(left: &str, right: &str) -> bool {
-    folded_lojban_diacritics_eq(left, right)
 }

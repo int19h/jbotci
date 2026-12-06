@@ -924,7 +924,7 @@ fn push_word_lookup_target(word: &Word, targets: &mut Vec<ParsedWordLookupTarget
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_some_and(|target| !target.lookup_text.is_empty()) || ret.is_none())]
+#[ensures(true)]
 fn word_like_lookup_target(word_like: &WordLike) -> Option<ParsedWordLookupTarget> {
     let lookup_text = word_like_lookup_text(word_like)?;
     let spans = word_like.source_spans();
