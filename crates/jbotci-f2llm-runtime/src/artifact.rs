@@ -157,10 +157,7 @@ pub enum ArtifactPathError {
 
 /// A canonical lowercase SHA-256 hexadecimal digest.
 #[invariant(
-    self.len() == 64
-        && self
-            .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+    jbotci_hex::decode_hex_array::<32>(self.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok()
 )]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -171,18 +168,13 @@ impl Sha256Digest {
     #[ensures(ret.as_ref().is_ok_and(|digest| digest.as_str().len() == 64) || ret.is_err())]
     pub fn parse(value: impl Into<String>) -> Result<Self, Sha256DigestError> {
         let value = value.into();
-        if value.len() != 64 {
-            return Err(new!(Sha256DigestError::Length {
+        match jbotci_hex::decode_hex_array::<32>(value.as_bytes(), jbotci_hex::HexAlphabet::Lower) {
+            Ok(_) => Ok(new!(Sha256Digest(value))),
+            Err(jbotci_hex::HexDecodeError::Length) => Err(new!(Sha256DigestError::Length {
                 actual: value.len(),
-            }));
+            })),
+            Err(jbotci_hex::HexDecodeError::Encoding) => Err(new!(Sha256DigestError::Character)),
         }
-        if !value
-            .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
-        {
-            return Err(new!(Sha256DigestError::Character));
-        }
-        Ok(new!(Sha256Digest(value)))
     }
 
     #[requires(true)]

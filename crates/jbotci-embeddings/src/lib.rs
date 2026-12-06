@@ -3533,8 +3533,8 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
     Ok(())
 }
 
-#[invariant(dictionary_fingerprint.len() == 64 && dictionary_fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))]
-#[invariant(cll_fingerprint.len() == 64 && cll_fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))]
+#[invariant(jbotci_hex::decode_hex_array::<32>(dictionary_fingerprint.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok())]
+#[invariant(jbotci_hex::decode_hex_array::<32>(cll_fingerprint.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok())]
 #[derive(Debug, Clone)]
 struct NativeCorpusIdentity {
     dictionary_fingerprint: String,
