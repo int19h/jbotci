@@ -150,6 +150,18 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
     });
 }
 
+/// Word identity for comparison: the blocks renderer marks a leading or
+/// trailing pause with a dot (`.a`, `.not.`), while the tree quotes the
+/// word itself. Strip those pause dots on both sides so a dropped or
+/// renamed word still fails, but a pause mark does not.
+#[requires(true)]
+#[ensures(!ret.starts_with('.') && !ret.ends_with('.'))]
+fn normalize_leaf_text(text: &str) -> String {
+    text.trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
@@ -166,7 +178,7 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
                     GentufaBlockRole::Elided => LeafKind::Elided,
                     GentufaBlockRole::Error => LeafKind::Error,
                 },
-                text: block.display_text.clone(),
+                text: normalize_leaf_text(&block.display_text),
                 compound: block.compound_kind.is_some(),
                 char_start: block.span.map(|span| span.char_start),
                 char_end: block.span.map(|span| span.char_end),
@@ -279,7 +291,7 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
     let text = {
         let open = line.find('"')?;
         let rest = &line[open + 1..];
-        rest[..rest.find('"')?].to_owned()
+        normalize_leaf_text(&rest[..rest.find('"')?])
     };
     Some(new!(LeafKey {
         kind,
