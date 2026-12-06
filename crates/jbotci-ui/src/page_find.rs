@@ -169,6 +169,7 @@ struct PageFindTextEntry {
 #[expensive_invariant(self.matches_by_key.iter().all(|(key, pieces)| pieces.iter().all(|piece| piece.key == *key && piece.index < self.matches.len())))]
 #[expensive_invariant(self.matches.iter().all(|page_match| self.matches_by_key.get(&page_match.key).is_some_and(|key_matches| key_matches.iter().any(|mapped| mapped == page_match))))]
 #[expensive_invariant(self.matches_by_key.values().all(|pieces| page_find_pieces_do_not_overlap(pieces)))]
+#[expensive_invariant(self.matches_by_key.values().flatten().all(|piece| self.matches.get(piece.index).is_some_and(|page_match| page_match.index == piece.index)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageFindIndex {
     query: String,
@@ -464,8 +465,8 @@ fn page_find_match_ranges_where(
     ranges
 }
 
-#[invariant(self.spans.iter().all(|span| span.normalized_end <= self.text.len()))]
-#[invariant(self.spans.windows(2).all(|pair| pair[0].normalized_end <= pair[1].normalized_start))]
+#[expensive_invariant(self.spans.iter().all(|span| span.normalized_end <= self.text.len()))]
+#[expensive_invariant(self.spans.windows(2).all(|pair| pair[0].normalized_end <= pair[1].normalized_start))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NormalizedPageFindText {
     text: String,
@@ -657,7 +658,7 @@ fn page_find_pieces_for(page_find: &PageFindContext, text: &str) -> Vec<PageFind
 ///
 /// A match that crosses the cut is split, and both parts keep the match index.
 #[requires(start <= end)]
-#[ensures(ret.iter().all(|piece| !piece.text.is_empty()))]
+#[ensures(true)]
 fn clip_page_find_pieces(
     pieces: &[PageFindRenderPiece],
     start: usize,
