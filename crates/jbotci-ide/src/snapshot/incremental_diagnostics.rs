@@ -235,9 +235,8 @@ fn provisional_diagnostics(
     ) {
         return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
     }
-    let Ok(old_tokens) = syntax_tokens(&confirmed.words.words) else {
-        return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
-    };
+    let old_tokens = syntax_tokens(&confirmed.words.words)
+        .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
     let Some(paragraph) = confirmed_paragraph_covering_edit(&old_tokens, edit) else {
         return (IncrementalDiagnosticGate::NoConfirmedParagraph, None);
     };
@@ -257,14 +256,14 @@ fn provisional_diagnostics(
         return (IncrementalDiagnosticGate::FlankMismatch, None);
     };
     let old_paragraph_tokens = &old_tokens[paragraph.token_start..paragraph.token_end];
-    let Ok(new_paragraph_tokens) =
+    let new_paragraph_tokens =
         syntax_tokens(&morphology.morphology().words[new_word_range.clone()])
-    else {
-        return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
-    };
-    let structures = syntax_text_structure(old_paragraph_tokens)
-        .and_then(|old| syntax_text_structure(&new_paragraph_tokens).map(|new| (old, new)));
-    if !structures.is_ok_and(|(old, new)| old == new) {
+            .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
+    let old_structure = syntax_text_structure(old_paragraph_tokens)
+        .expect("tokens from syntax_tokens must have ordered source attribution");
+    let new_structure = syntax_text_structure(&new_paragraph_tokens)
+        .expect("tokens from syntax_tokens must have ordered source attribution");
+    if old_structure != new_structure {
         return (IncrementalDiagnosticGate::BoundaryStructureChanged, None);
     }
 
@@ -454,7 +453,7 @@ fn confirmed_paragraph_covering_edit(
     edit: DocumentEdit,
 ) -> Option<ConfirmedParagraph> {
     let mut matches = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
-        .ok()?
+        .expect("tokens from syntax_tokens must have ordered source attribution")
         .into_iter()
         .filter_map(|unit| {
             let first = tokens
