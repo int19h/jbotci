@@ -185,15 +185,7 @@ pub(super) fn critical_startup_css() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn AppShell() -> Element {
-    let active_tooltip = use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
-    // Tests capture the real card-data signal through a root
-    // slot, as with the navigator and interaction state above.
-    #[cfg(test)]
-    if let Some(slot) = try_consume_context::<
-        std::rc::Rc<std::cell::Cell<Option<Signal<Option<ActiveReferenceTooltip>>>>>,
-    >() {
-        slot.set(Some(active_tooltip));
-    }
+    use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]
     if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<Option<Navigator>>>>() {
@@ -318,14 +310,22 @@ pub(super) fn AppShell() -> Element {
         slot.set(Some(reference_hover));
     }
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
-    use_effect(move || {
-        let _ = gentufa_page.read();
-        let _ = view_mode.read();
-        let _ = route.read();
-        // A new page, view, or route can unmount the labels, so
-        // this is a full reset, not a card dismissal.
-        reset_reference_interaction(reference_hover);
-    });
+    // Snapshot the three reset inputs by value, without tracking
+    // them, so the reset depends on the page, the view mode, and
+    // the route changing value - not on `reference_hover`, whose
+    // every write would otherwise re-trigger the reset and wipe
+    // the interaction it just recorded (R4-H1).
+    let reset_page_value = gentufa_page.peek().clone();
+    let reset_view_mode_value = *view_mode.peek();
+    let reset_route_value = *route.peek();
+    use_effect(use_reactive(
+        (&reset_page_value, &reset_view_mode_value, &reset_route_value),
+        move |_| {
+            // A new page, view, or route can unmount the labels, so
+            // this is a full reset, not a card dismissal.
+            reset_reference_interaction(reference_hover);
+        },
+    ));
     let gentufa_page_task = use_signal(|| None::<LatestAsyncTask>);
     let gentufa_diagnostics_open = use_signal(|| true);
     let gentufa_active_diagnostic = use_signal(|| None::<ActiveDiagnosticTarget>);
@@ -452,11 +452,11 @@ pub(super) fn AppShell() -> Element {
     use_effect(use_reactive(
         (&scroll_route_location,),
         move |(location,)| {
-            let previous = last_route_for_scroll.read().clone();
+            let previous = last_route_for_scroll.peek().clone();
             if previous == location {
                 return;
             }
-            let scroll_already_pending = pending_cukta_scroll.read().is_some();
+            let scroll_already_pending = pending_cukta_scroll.peek().is_some();
             if !scroll_already_pending {
                 if let Some(scroll) =
                     cukta_pending_scroll_for_route_change(&scroll_base_path, &location)
@@ -504,9 +504,8 @@ pub(super) fn AppShell() -> Element {
             gentufa_display,
         );
     }));
-    use_effect(move || {
-        let current = *route.read();
-        let previous = *last_page_find_route.read();
+    use_effect(use_reactive((&route_value,), move |(current,)| {
+        let previous = *last_page_find_route.peek();
         if previous == current {
             return;
         }
@@ -515,7 +514,7 @@ pub(super) fn AppShell() -> Element {
             reset_page_find_active(state.route_state_mut(current));
         });
         last_page_find_route.set(current);
-    });
+    }));
     let page_find_signature = page_find_index.signature;
     let page_find_match_count = page_find_index.matches.len();
     use_effect(use_reactive(

@@ -23,7 +23,7 @@ pub(super) fn vlacku_jvozba_available() -> bool {
 #[ensures(true)]
 pub(super) fn update_vlacku_jvozba_availability(mut available: Signal<bool>) {
     let next = vlacku_jvozba_available();
-    if *available.read() != next {
+    if *available.peek() != next {
         available.set(next);
     }
 }
@@ -50,7 +50,7 @@ pub(super) fn cukta_toc_forced_autohide_active() -> bool {
 #[ensures(true)]
 pub(super) fn update_cukta_toc_forced_autohide(mut forced_autohide: Signal<bool>) {
     let next = cukta_toc_forced_autohide_active();
-    if *forced_autohide.read() != next {
+    if *forced_autohide.peek() != next {
         forced_autohide.set(next);
     }
 }
@@ -743,13 +743,13 @@ pub(super) fn update_topbar_layout(
     mut nav_layout: Signal<TopbarNavLayout>,
     next_layout: TopbarLayout,
 ) {
-    if *settings_layout.read() != next_layout.settings {
+    if *settings_layout.peek() != next_layout.settings {
         settings_layout.set(next_layout.settings);
     }
-    if *nav_layout.read() != next_layout.nav {
+    if *nav_layout.peek() != next_layout.nav {
         nav_layout.set(next_layout.nav);
     }
-    if next_layout.settings == TopbarSettingsLayout::BothInline && *settings_open.read() {
+    if next_layout.settings == TopbarSettingsLayout::BothInline && *settings_open.peek() {
         settings_open.set(false);
     }
 }
@@ -2356,11 +2356,11 @@ pub(super) fn configure_compute_worker_url(worker_url: &str) {
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn refresh_embedding_settings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     match embedding_status_json().await {
         Ok(json) => settings.set(embedding_settings_from_json(&json, "Embeddings are ready.")),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(
                 &previous,
                 "unavailable",
@@ -2373,11 +2373,11 @@ pub(super) async fn refresh_embedding_settings(mut settings: Signal<EmbeddingSet
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn setup_embeddings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     let corpus_json = match embedding_setup_corpus_json().await {
         Ok(json) => json,
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
             return;
         }
@@ -2385,7 +2385,7 @@ pub(super) async fn setup_embeddings(mut settings: Signal<EmbeddingSettingsState
     match embedding_setup_json(&corpus_json).await {
         Ok(json) => settings.set(embedding_settings_from_json(&json, "Embeddings are ready.")),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
         }
     }
@@ -2494,7 +2494,7 @@ pub(super) async fn poll_embedding_settings_while_busy(
 ) {
     loop {
         platform::sleep_ms(350).await;
-        if !settings.read().busy {
+        if !settings.peek().busy {
             break;
         }
         if let Ok(json) = embedding_status_json().await {
@@ -2508,14 +2508,14 @@ pub(super) async fn poll_embedding_settings_while_busy(
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn remove_embeddings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     match embedding_remove_json().await {
         Ok(json) => settings.set(embedding_settings_from_json(
             &json,
             "Embeddings were removed.",
         )),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
         }
     }

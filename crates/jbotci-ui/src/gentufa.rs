@@ -2118,7 +2118,7 @@ pub(super) fn commit_reference_interaction(
     pointer_hovered: Option<HoveredReference>,
     cards_open: ReferenceCardsOpen,
 ) {
-    let current = state.read().clone();
+    let current = state.peek().clone();
     let target = cards_open.marker().or(pointer_hovered.as_ref()).cloned();
     let measurement_id = next_reference_hover_measurement_id(&current);
     let overlay = match &target {
@@ -2155,7 +2155,7 @@ pub(super) fn set_reference_pointer_hover(
         role,
         label: label.clone(),
     };
-    let cards_open = state.read().cards_open.clone();
+    let cards_open = state.peek().cards_open.clone();
     commit_reference_interaction(state, Some(hovered), cards_open);
 }
 
@@ -2168,7 +2168,7 @@ pub(super) fn clear_reference_pointer_hover(
     if state.peek().pointer_hovered.as_ref() != Some(marker) {
         return;
     }
-    let cards_open = state.read().cards_open.clone();
+    let cards_open = state.peek().cards_open.clone();
     commit_reference_interaction(state, None, cards_open);
 }
 
@@ -2184,7 +2184,7 @@ pub(super) fn refresh_reference_hover(
     ) {
         return;
     }
-    let current = state.read().clone();
+    let current = state.peek().clone();
     if current.arrow_target().is_none() {
         return;
     }
@@ -2256,7 +2256,7 @@ pub(super) fn schedule_reference_overlay_measure(
 ) {
     spawn(async move {
         let overlay = measure_reference_overlay_desktop(&hovered).await;
-        let current = reference_hover.read().clone();
+        let current = reference_hover.peek().clone();
         if current.measurement_id == measurement_id && current.arrow_target() == Some(&hovered) {
             let measurement_id = current.measurement_id;
             reference_hover.set(new!(ReferenceInteractionState {

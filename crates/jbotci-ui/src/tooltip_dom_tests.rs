@@ -1,4 +1,3 @@
-use bityzba::expensive_requires;
 use dioxus::core::{ElementId, Mutation};
 use dioxus::html::PlatformEventData;
 
@@ -1214,17 +1213,13 @@ fn gentufa_app_dom(initial_path: &str) -> AppTestDom {
     let interaction_slot = Rc::new(std::cell::Cell::new(
         None::<Signal<ReferenceInteractionState>>,
     ));
-    let tooltip_slot = Rc::new(std::cell::Cell::new(
-        None::<Signal<Option<ActiveReferenceTooltip>>>,
-    ));
     let history: Rc<dyn dioxus::history::History> = Rc::new(
         dioxus::history::MemoryHistory::with_initial_path(initial_path),
     );
     let mut dom = VirtualDom::new(App)
         .with_root_context(history)
         .with_root_context(navigator_slot.clone())
-        .with_root_context(interaction_slot.clone())
-        .with_root_context(tooltip_slot);
+        .with_root_context(interaction_slot.clone());
     dom.rebuild_in_place();
     for _ in 0..8 {
         dom.render_immediate_to_vec();
@@ -1291,88 +1286,114 @@ fn arrow_marker() -> HoveredReference {
     }
 }
 
+/// Collect the label hosts that the latest renders created,
+/// as recorded in the mutations. Each host is paired with the
+/// click target of its button, which the mutations list right
+/// after the host's own listeners.
 #[requires(true)]
 #[ensures(true)]
-fn arrow_tooltip() -> Rc<ReferenceTooltip> {
-    let fixture = jbotci_web_core::parse_gentufa_for_web(&GentufaWebRequest {
-        text: "lo prenu cu klama".to_owned(),
-        options: GentufaWebOptions::default(),
-    });
-    let GentufaWebResult::Success(success) = fixture else {
-        panic!("the arrow fixture parses");
-    };
-    let marker = success
-        .blocks_layout
-        .blocks
-        .iter()
-        .flat_map(|block| block.ref_markers.iter())
-        .find(|marker| {
-            marker.role == ReferenceMarkerRole::Reference
-                && marker.label == ReferenceLabel::new("k", None, None)
-        })
-        .expect("a ->k marker");
-    Rc::new(marker.tooltip.clone().expect("->k carries a tooltip"))
+fn record_label_hosts(app: &mut AppTestDom) -> Vec<(ElementId, ElementId)> {
+    let mut hosts: Vec<(ElementId, ElementId)> = Vec::new();
+    let mut current_host: Option<ElementId> = None;
+    for _ in 0..12 {
+        let mutations = app.dom.render_immediate_to_vec();
+        for mutation in &mutations.edits {
+            if let Mutation::NewEventListener { name, id } = mutation {
+                if name == "pointerenter" {
+                    current_host = Some(*id);
+                    if !hosts.iter().any(|(host, _)| host == id) {
+                        hosts.push((*id, *id));
+                    }
+                } else if name == "click"
+                    && let Some(host) = current_host
+                    && let Some(pair) = hosts.iter_mut().find(|(known, _)| *known == host)
+                    && pair.0 == pair.1
+                {
+                    pair.1 = *id;
+                }
+            }
+        }
+    }
+    hosts
+}
+
+/// Shared body of the shell reset cases. Start on `mi klama`,
+/// push `lo prenu cu klama`, then hover its rendered `->k`
+/// label with a real mouse `pointerenter`. With
+/// `hover_and_click`, also click that label. Each event and
+/// each navigation is flushed. Then go back in history to
+/// `mi klama` and assert that nothing of the label remains:
+/// no arrow target, no open cards, no overlay.
+#[requires(true)]
+#[ensures(true)]
+fn shell_reset_case(hover_and_click: bool) {
+    let mut app = gentufa_app_dom("/gentufa?text=mi+klama");
+    let navigator = app.navigator();
+    let state = app.state();
+    let marker = arrow_marker();
+    assert!(app.html().contains("klama"), "{}", app.html());
+
+    let target = gentufa_route("/gentufa?text=lo+prenu+cu+klama");
+    app.dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+    let hosts = record_label_hosts(&mut app);
+    assert!(app.html().contains("prenu"), "{}", app.html());
+    assert!(!hosts.is_empty(), "the pushed page rendered labels");
+
+    let mut arrow_host = None;
+    for (host, click_target) in &hosts {
+        fire_label_event(
+            &mut app.dom,
+            "pointerenter",
+            pointer_event("mouse"),
+            *host,
+        );
+        app.flush();
+        if state.peek().pointer_hovered.as_ref() == Some(&marker) {
+            arrow_host = Some((*host, *click_target));
+            break;
+        }
+    }
+    let (_, click_target) = arrow_host.expect("the ->k label took the mouse hover");
+    assert_eq!(state.peek().arrow_target(), Some(&marker));
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert!(state.peek().overlay.is_none());
+
+    if hover_and_click {
+        fire_label_event(&mut app.dom, "click", mouse_click_event(), click_target);
+        app.flush();
+        assert!(state.peek().cards_open.is_label_click_for(&marker));
+        assert_eq!(state.peek().arrow_target(), Some(&marker));
+        let html = app.html();
+        assert!(html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+        assert!(
+            html.contains("data-reference-tooltip-mode=\"label-click\""),
+            "{html}"
+        );
+    }
+
+    assert!(app.dom.in_scope(ScopeId::ROOT, || navigator.can_go_back()));
+    app.dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    app.flush();
+    assert!(app.html().contains("klama"), "{}", app.html());
+    assert_eq!(state.peek().arrow_target(), None);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert!(state.peek().pointer_hovered.is_none());
+    assert!(state.peek().overlay.is_none());
+    let html = app.html();
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
 }
 
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn shell_reset_after_mouse_hover_and_click_clears_stale_arrows() {
-    let mut app = gentufa_app_dom("/gentufa?text=lo+prenu+cu+klama");
-    let navigator = app.navigator();
-    let state = app.state();
-    let marker = arrow_marker();
+fn shell_reset_after_mouse_hover_clears_stale_arrows() {
+    shell_reset_case(false);
+}
 
-    // Subcase 1: mouse pointerenter on the label, then a
-    // history navigation to other text. The label unmounts.
-    app.dom.in_scope(ScopeId::ROOT, || {
-        reference_label_pointer_enter(state, &marker, "mouse");
-    });
-    assert_eq!(state.peek().arrow_target(), Some(&marker));
-    let target = gentufa_route("/gentufa?text=lo+nanmu+cu+klama&view=tree");
-    app.dom.in_scope(ScopeId::ROOT, || navigator.push(target));
-    app.flush();
-    assert!(app.html().contains("nanmu"));
-    assert_eq!(state.peek().arrow_target(), None);
-    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
-    assert!(state.peek().overlay.is_none());
-
-    // Subcase 2: go back, mouse pointerenter, mouse click, then
-    // go back in history. After that navigation, no cards and
-    // no arrows remain.
-    app.dom.in_scope(ScopeId::ROOT, || navigator.go_back());
-    app.flush();
-    assert_eq!(state.peek().arrow_target(), None);
-    app.dom.in_scope(ScopeId::ROOT, || {
-        reference_label_pointer_enter(state, &marker, "mouse");
-    });
-    // The card-data context lives below AppShell's provider,
-    // so the toggle (which consumes it) has to run in a scope
-    // at or below AppShell. Find one by scanning scope ids.
-    let mut shell_scope = None;
-    for raw in 0..80 {
-        let candidate = ScopeId(raw);
-        let found = app.dom.in_scope(candidate, || {
-            try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>().is_some()
-        });
-        if found {
-            shell_scope = Some(candidate);
-            break;
-        }
-    }
-    let shell_scope = shell_scope.expect("an app shell scope");
-    let opened = app.dom.in_scope(shell_scope, || {
-        toggle_reference_cards_state(state, &marker, arrow_tooltip(), "")
-    });
-    assert!(opened);
-    assert!(state.peek().cards_open.is_label_click_for(&marker));
-    assert_eq!(state.peek().arrow_target(), Some(&marker));
-    app.dom.in_scope(ScopeId::ROOT, || navigator.go_back());
-    app.flush();
-    assert_eq!(state.peek().arrow_target(), None);
-    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
-    assert!(state.peek().overlay.is_none());
-    let html = app.html();
-    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
-    assert!(!html.contains("ref-highlight"), "{html}");
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn shell_reset_after_mouse_click_clears_stale_arrows() {
+    shell_reset_case(true);
 }

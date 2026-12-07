@@ -53,7 +53,7 @@ pub(super) fn toggle_reference_cards_state(
         tooltip,
         base_path: base_path.to_owned(),
     }));
-    let pointer_hovered = state.read().pointer_hovered.clone();
+    let pointer_hovered = state.peek().pointer_hovered.clone();
     commit_reference_interaction(
         state,
         pointer_hovered,
@@ -89,7 +89,7 @@ pub(super) fn close_reference_cards(
         active.set(None);
     }
     if was_open {
-        let pointer_hovered = state.read().pointer_hovered.clone();
+        let pointer_hovered = state.peek().pointer_hovered.clone();
         commit_reference_interaction(state, pointer_hovered, ReferenceCardsOpen::Closed);
     }
 }
@@ -105,13 +105,6 @@ pub(super) fn close_reference_cards(
 #[requires(true)]
 #[ensures(state.peek().pointer_hovered.is_none() && state.peek().cards_open == ReferenceCardsOpen::Closed && state.peek().overlay.is_none())]
 pub(super) fn reset_reference_interaction(state: Signal<ReferenceInteractionState>) {
-    #[cfg(test)]
-    if std::env::var("LABEL_PROBE").is_ok() {
-        eprintln!(
-            "RESET_CALLED\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
-    }
     if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
         && active.peek().is_some()
     {
@@ -270,7 +263,7 @@ mod tests {
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active =
             dom.in_runtime(|| Signal::new_in_scope(None::<ActiveReferenceTooltip>, ScopeId::ROOT));
-        let mut state = dom.in_runtime(|| {
+        let state = dom.in_runtime(|| {
             Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
         });
         dom.insert_any_root_context(Box::new(active));
@@ -390,7 +383,7 @@ mod tests {
         };
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active = dom.in_runtime(|| Signal::new_in_scope(Some(presentation), ScopeId::ROOT));
-        let mut state = dom.in_runtime(|| {
+        let state = dom.in_runtime(|| {
             Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
         });
         dom.insert_any_root_context(Box::new(active));
