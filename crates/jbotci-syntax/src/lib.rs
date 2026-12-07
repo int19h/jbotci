@@ -702,7 +702,14 @@ pub struct SyntaxParseAttempt {
 
 #[invariant(errors.windows(2).all(|window| syntax_error_byte_start(&window[0]) <= syntax_error_byte_start(&window[1])))]
 #[expensive_invariant(errors.is_empty() == recovered_syntax_tree_has_no_error_slots(&parse_tree))]
-#[expensive_invariant(recovered_syntax_error_indices_in_range(&parse_tree, errors.len()))]
+#[expensive_invariant({
+    let mut visitor = RecoveredSyntaxErrorIndexVisitor {
+        error_count: errors.len(),
+        indices_in_range: true,
+    };
+    generated_model::recovered::TreeNode::visit_in_order(parse_tree, &mut visitor);
+    visitor.indices_in_range
+})]
 #[derive(Debug, Clone)]
 pub struct RecoveredSyntaxParse {
     pub parse_tree: Box<generated_model::recovered::TextSyntax>,
@@ -790,20 +797,6 @@ fn recovered_syntax_tree_has_no_error_slots(
     parse_tree: &generated_model::recovered::TextSyntax,
 ) -> bool {
     jbotci_tree::RecoveredFieldState::recovery_error_slots(parse_tree) == 0
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn recovered_syntax_error_indices_in_range(
-    parse_tree: &generated_model::recovered::TextSyntax,
-    error_count: usize,
-) -> bool {
-    let mut visitor = RecoveredSyntaxErrorIndexVisitor {
-        error_count,
-        indices_in_range: true,
-    };
-    generated_model::recovered::TreeNode::visit_in_order(parse_tree, &mut visitor);
-    visitor.indices_in_range
 }
 
 #[invariant(true)]
