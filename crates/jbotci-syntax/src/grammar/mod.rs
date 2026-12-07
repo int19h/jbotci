@@ -1706,7 +1706,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.continuation_cut == Some(cut))]
     #[ensures(ret.continuation_time_limit == continuation_time_limit)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
-    pub(super) fn new_for_expected_continuations(
+    pub(in crate::grammar) fn new_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
         cut: CompletionCut,
@@ -1741,7 +1741,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.continuation_cut == continuation_cut)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     #[ensures(ret.recovery_trial.is_some())]
-    pub(super) fn new_with_recovery(
+    pub(in crate::grammar) fn new_with_recovery(
         words: &[Token],
         source: Option<&str>,
         options: &ParseOptions,
@@ -2274,7 +2274,7 @@ impl<'tokens> ParserState<'tokens> {
     /// recorded, once per set of observations.
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
-    pub(super) fn replay_syntax_diagnostic_observations(
+    pub(in crate::grammar) fn replay_syntax_diagnostic_observations(
         &mut self,
         replay: Option<&SyntaxDiagnosticReplay<'tokens>>,
         entry_caller_rules: &SharedStack<SyntaxRuleFrame>,
@@ -2584,7 +2584,7 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(!rule_name.is_empty())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
-    pub(super) fn syntax_memo_failure(
+    pub(in crate::grammar) fn syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
         start_location: TokenLocation,
@@ -2762,7 +2762,7 @@ impl<'tokens> ParserState<'tokens> {
         !ret || self.recovery_enabled()
             || self.syntax_failure_memo.contains_key(&RuleInstance::new(rule_name, start_location))
     )]
-    pub(super) fn store_syntax_memo_failure(
+    pub(in crate::grammar) fn store_syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
         start_location: TokenLocation,
@@ -2911,7 +2911,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(self.warnings.len() == old(self.warnings.len()) + side_effects.warnings.len())]
-    pub(super) fn replay_syntax_memo_side_effects(
+    pub(in crate::grammar) fn replay_syntax_memo_side_effects(
         &mut self,
         side_effects: &SyntaxMemoSideEffects<'tokens>,
     ) {
@@ -2954,7 +2954,10 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(error.site().is_some())]
     #[ensures(true)]
-    pub(super) fn record_diagnostic_candidate(&mut self, error: SyntaxParseError<'tokens>) {
+    pub(in crate::grammar) fn record_diagnostic_candidate(
+        &mut self,
+        error: SyntaxParseError<'tokens>,
+    ) {
         self.record_diagnostic_candidate_as(error, RecordedCandidateKind::Candidate);
     }
 
@@ -3081,7 +3084,9 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(ret.len() == self.diagnostic_candidates.len())]
-    pub(super) fn diagnostic_candidates_snapshot(&self) -> Vec<SyntaxParseError<'tokens>> {
+    pub(in crate::grammar) fn diagnostic_candidates_snapshot(
+        &self,
+    ) -> Vec<SyntaxParseError<'tokens>> {
         self.diagnostic_candidates.clone()
     }
 
@@ -3115,7 +3120,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(start_location <= failure_location)]
     #[ensures(self.continuation_cut.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
-    pub(super) fn record_continuation_rule_failure(
+    pub(in crate::grammar) fn record_continuation_rule_failure(
         &mut self,
         start_location: TokenLocation,
         failure_location: TokenLocation,
@@ -3294,7 +3299,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn diagnostic_candidate(&self) -> Option<SyntaxParseError<'tokens>> {
+    pub(in crate::grammar) fn diagnostic_candidate(&self) -> Option<SyntaxParseError<'tokens>> {
         self.diagnostic_candidates
             .clone()
             .into_iter()
@@ -3326,13 +3331,15 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(ret.len() == self.active_syntax_contexts.len())]
-    pub(super) fn active_syntax_context_stack(&self) -> SharedStack<SyntaxContextFrame> {
+    pub(in crate::grammar) fn active_syntax_context_stack(
+        &self,
+    ) -> SharedStack<SyntaxContextFrame> {
         self.active_syntax_context_stack.clone()
     }
 
     #[requires(true)]
     #[ensures(ret.len() == self.active_syntax_rules.len())]
-    pub(super) fn active_syntax_rule_stack(&self) -> SharedStack<SyntaxRuleFrame> {
+    pub(in crate::grammar) fn active_syntax_rule_stack(&self) -> SharedStack<SyntaxRuleFrame> {
         self.active_syntax_rule_stack.clone()
     }
 
