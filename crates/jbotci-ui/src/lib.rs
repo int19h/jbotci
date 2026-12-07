@@ -491,8 +491,6 @@ impl ReferenceInteractionState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 struct HoveredReference {
