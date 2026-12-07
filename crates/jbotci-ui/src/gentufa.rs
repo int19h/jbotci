@@ -2544,6 +2544,7 @@ pub(super) fn reference_overlay_from_marker_metrics(
     }
 }
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 /// Move a rect into the overlay element's own coordinate space, so
 /// the drawing and the measurement share one space by construction.
 /// Without this, browser chrome that changes the visible viewport
