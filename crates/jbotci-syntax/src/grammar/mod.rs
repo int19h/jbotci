@@ -4303,7 +4303,7 @@ pub(crate) fn expected_continuations(
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
 #[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret.0).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret.0).is_ok())]
 fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
     let cut_byte = words
         .last()
@@ -6387,7 +6387,7 @@ fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
 #[requires(true)]
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 pub(crate) fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
     prepare_syntax_tokens(words.iter().cloned().map(Token::bare).collect())
 }
@@ -6401,9 +6401,9 @@ fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
 }
 
 #[requires(true)]
-#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
+#[expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_bahe(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut pending_bahe = Vec::new();
@@ -6434,9 +6434,9 @@ fn is_bahe_word(word: &Token) -> bool {
 }
 
 #[requires(true)]
-#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
+#[expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
@@ -6825,7 +6825,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "attach_bahe violated: validate_prepared_token_order")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_bahe_rejects_unordered_tokens() {
@@ -6835,7 +6835,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "attach_indicators violated: validate_prepared_token_order")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_indicators_rejects_unordered_tokens() {

@@ -254,7 +254,7 @@ impl std::error::Error for PreparedTokenOrderError {}
 /// Return an error if the supplied words have conflicting source spans.
 #[requires(true)]
 #[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |tokens| grammar::validate_prepared_token_order(tokens).is_ok()))]
+#[expensive_ensures(ret.as_ref().map_or(true, |tokens| grammar::validate_prepared_token_order(tokens).is_ok()))]
 pub fn syntax_tokens(words: &[WordLike]) -> Result<Vec<Token>, PreparedTokenOrderError> {
     grammar::validate_word_source_attribution_order(words)?;
     Ok(grammar::syntax_tokens(words))
