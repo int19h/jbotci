@@ -3137,21 +3137,24 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
     let mut recipients = vec![None; blocks.len()];
     for annotation in annotations {
         let recipient = match annotation.target.as_data() {
-            data!(GentufaAnnotationTarget::Word { range, key, .. }) => {
-                for (index, block) in blocks.iter().enumerate() {
-                    if block.role.is_normal()
+            // One rule for every arm: each block receives at most one
+            // annotation, and each annotation goes to the first matching
+            // leaf that has none yet.
+            data!(GentufaAnnotationTarget::Word { range, key, .. }) => blocks
+                .iter()
+                .enumerate()
+                .find(|(index, block)| {
+                    recipients[*index].is_none()
+                        && block.role.is_normal()
                         && block.is_leaf
                         && block.span == Some(*range)
                         && block.word_key.as_ref() == Some(key)
-                    {
-                        recipients[index].get_or_insert(annotation);
-                    }
-                }
-                None
-            }
+                })
+                .map(|(index, _)| index),
             data!(GentufaAnnotationTarget::Block { block_id, range }) => {
-                blocks.iter().position(|block| {
-                    block.block_id == *block_id
+                blocks.iter().enumerate().position(|(index, block)| {
+                    recipients[index].is_none()
+                        && block.block_id == *block_id
                         && block.is_leaf
                         && ((block.span == Some(*range)
                             && block.role.is_normal()
@@ -3164,15 +3167,20 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
             data!(GentufaAnnotationTarget::SourceRange { range, text }) => {
                 if range.byte_start == range.byte_end {
                     text.as_ref().and_then(|text| {
-                        blocks.iter().position(|block| {
-                            block.role.is_elided()
+                        blocks.iter().enumerate().position(|(index, block)| {
+                            recipients[index].is_none()
+                                && block.is_leaf
+                                && block.role.is_elided()
                                 && block.span == Some(*range)
                                 && block.display_text == *text
                         })
                     })
                 } else {
-                    let mut leaves = blocks.iter().enumerate().filter(|(_, block)| {
-                        block.role.is_normal() && block.is_leaf && block.span == Some(*range)
+                    let mut leaves = blocks.iter().enumerate().filter(|(index, block)| {
+                        recipients[*index].is_none()
+                            && block.role.is_normal()
+                            && block.is_leaf
+                            && block.span == Some(*range)
                     });
                     let first = leaves.next();
                     if first.is_some() && leaves.next().is_none() {
@@ -3181,8 +3189,9 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
                         blocks
                             .iter()
                             .enumerate()
-                            .filter(|(_, block)| {
-                                block.role.is_normal()
+                            .filter(|(index, block)| {
+                                recipients[*index].is_none()
+                                    && block.role.is_normal()
                                     && !block.is_leaf
                                     && block.span == Some(*range)
                             })
@@ -3654,6 +3663,74 @@ mod tests {
         let recipients = block_annotation_recipients(&blocks, &by_id_list);
         assert!(recipients[0].is_some(), "{recipients:?}");
         assert!(recipients[1].is_none(), "{recipients:?}");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn same_range_elided_twins_each_receive_an_annotation() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn ku_block(block_id: &str, span: Option<WebSourceRange>, col: usize) -> GentufaBlock {
+            new!(GentufaBlock {
+                block_id: block_id.to_owned(),
+                parent_block_id: None,
+                node_ids: Vec::new(),
+                label: "ku".to_owned(),
+                is_leaf: true,
+                role: GentufaBlockRole::Elided,
+                error_index: None,
+                token_kind: None,
+                word_key: None,
+                compound_kind: None,
+                ref_markers: Vec::new(),
+                span,
+                node_types: Vec::new(),
+                ancestors: Vec::new(),
+                col,
+                col_span: 1,
+                row: 0,
+                row_span: 1,
+                color: String::new(),
+                raw_text: String::new(),
+                display_text: "ku".to_owned(),
+                glosses: Vec::new(),
+                definition: None,
+                computed_gloss: None,
+                tooltip: None,
+            })
+        }
+        let range = new!(WebSourceRange {
+            byte_start: 20,
+            byte_end: 20,
+            char_start: 20,
+            char_end: 20,
+        });
+        let blocks = vec![
+            ku_block("n0", Some(range), 0),
+            ku_block("n1", Some(range), 1),
+        ];
+        let annotation = |gloss: &str| GentufaBlockAnnotation::<()> {
+            target: new!(GentufaAnnotationTarget::SourceRange {
+                range,
+                text: Some("ku".to_owned()),
+            }),
+            glosses: vec![gloss.to_owned()],
+            definition: None,
+            tooltip: Some(()),
+        };
+        let annotations = [annotation("first"), annotation("second")];
+        let recipients = block_annotation_recipients(&blocks, &annotations);
+        assert_eq!(
+            recipients[0].map(|a| a.glosses[0].as_str()),
+            Some("first"),
+            "{recipients:?}"
+        );
+        assert_eq!(
+            recipients[1].map(|a| a.glosses[0].as_str()),
+            Some("second"),
+            "{recipients:?}"
+        );
     }
 
     #[test]
