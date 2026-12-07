@@ -9,10 +9,10 @@ use jbotci_dictionary::{
 use jbotci_interrupt::CancellationToken;
 use jbotci_morphology::{
     BondingHyphen, GismuShape, LujvoBuildMode, LujvoCandidate, LujvoCandidateSegment,
-    LujvoCandidateSegmentData, LujvoPart, NameHyphenConstraint, RafsiCandidate, RafsiDomain,
-    RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiSpellingSession, RecognizedRafsiPlan, WordData,
-    WordKind, canonicalize_text, ends_with_consonant, is_fuhivla_rafsi_form,
-    normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
+    LujvoCandidateSegmentData, LujvoPart, MorphologyRecognitionCache, NameHyphenConstraint,
+    RafsiCandidate, RafsiDomain, RafsiFormKind, RafsiOrigin, RafsiPlan, RafsiSpellingSession,
+    RecognizedRafsiPlan, Word, WordData, WordKind, canonicalize_text, ends_with_consonant,
+    is_fuhivla_rafsi_form, normalize_lojban_input_text, propose_raw_rafsi, single_bare_word,
 };
 #[cfg(test)]
 use jbotci_morphology::{brivla_rafsi_plan_from_word, find_name_rafsi_plan};
@@ -573,18 +573,56 @@ fn decompose_lujvo_like_with_session<'a>(
     else {
         return Ok(None);
     };
+    decompose_word_with_session(dictionary, &word, &normalized, cancellation, recognition)
+}
+
+/// Decompose a word the caller already parsed, without parsing text again.
+///
+/// `normalized` is the normalized spelling the text path would parse: the
+/// caller parses its query once and hands the parsed word over with that
+/// spelling. The name-plan search and the piece errors read the spelling.
+/// `cache` is the recognition cache the query parse filled, when the parse
+/// kept one: the plan adopts it instead of parsing the text again.
+#[requires(true)]
+#[ensures(true)]
+pub fn decompose_lujvo_word<'a>(
+    dictionary: &Dictionary<'a>,
+    word: &Word,
+    normalized: &str,
+    cache: Option<&MorphologyRecognitionCache>,
+    cancellation: &CancellationToken,
+) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+    let recognition = RafsiSpellingSession::new(cancellation);
+    if let Some(cache) = cache {
+        recognition.adopt_cache(cache);
+    }
+    decompose_word_with_session(dictionary, word, normalized, cancellation, &recognition)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn decompose_word_with_session<'a>(
+    dictionary: &Dictionary<'a>,
+    word: &Word,
+    normalized: &str,
+    cancellation: &CancellationToken,
+    recognition: &RafsiSpellingSession<'_>,
+) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+    if normalized.is_empty() {
+        return Ok(None);
+    }
     if let Some(plan) = recognition
-        .brivla_plan_from_word(&word)
+        .brivla_plan_from_word(word)
         .map_err(|_| JvozbaError::Interrupted)?
     {
         // The first parse already supplies the marked stress and glides.
-        let data!(Word::Lujvo { parts, .. }) = word.into_data() else {
+        let data!(Word::Lujvo { parts, .. }) = word.as_data() else {
             unreachable!("a brivla rafsi plan comes from a parsed lujvo");
         };
         return Ok(decomposition_from_parts(
             dictionary,
             &plan.as_plan(),
-            parts.into_vec(),
+            parts.clone().into_vec(),
             None,
         ));
     }
@@ -593,11 +631,11 @@ fn decompose_lujvo_like_with_session<'a>(
     }
 
     recognition
-        .find_name_plan(&normalized, |plan, final_form| {
+        .find_name_plan(normalized, |plan, final_form| {
             let binding = resolve_name_final_source(final_form, dictionary).ok()?;
             let decomposition =
                 decomposition_from_parts(dictionary, plan, plan.parts()?, Some(binding))?;
-            match decomposition_pieces(dictionary, &normalized, &decomposition, cancellation) {
+            match decomposition_pieces(dictionary, normalized, &decomposition, cancellation) {
                 Ok(_) => Some(Ok(decomposition)),
                 Err(JvozbaError::Interrupted) => Some(Err(JvozbaError::Interrupted)),
                 Err(_) => None,
@@ -2871,6 +2909,40 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{first} {second}: {error}"));
             assert_eq!(result.word, expected, "{first} {second}");
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn decomposed_word_matches_decomposed_text() {
+        // Vlacku parses its query once and hands the parsed word over instead
+        // of parsing the same text again, so the word path must answer what
+        // the text path answers for every spelling below.
+        let dictionary = jbotci_dictionary_data::english();
+        let token = CancellationToken::never();
+        let long = format!("{}klama", "ku'arky".repeat(20));
+        let queries = [
+            "lojbangirzu",
+            "baldakyxa'i",
+            "ci'artai",
+            "datsi'o",
+            "mumymast",
+            "lojban",
+            "klama",
+            "velski'y'esku",
+            "facyborselkaizilkanpyborselkaimau'yraunzu",
+            long.as_str(),
+        ];
+        for query in queries {
+            let word = single_bare_word(query, &token)
+                .expect("clear cancellation")
+                .unwrap_or_else(|| panic!("{query} parses as one word"));
+            assert_eq!(
+                decompose_lujvo_word(dictionary, &word, query, None, &token),
+                decompose_lujvo_like(dictionary, query, &token),
+                "{query}"
+            );
         }
     }
 

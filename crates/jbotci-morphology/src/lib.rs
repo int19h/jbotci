@@ -117,7 +117,8 @@ pub use lujvo::{
     score_rafsi_plan, select_better_candidate, single_bare_word,
 };
 pub use segment::{
-    GLIDE_PARTNER_MARK, LookupStep, LookupStepData, awaits_next_unit, transcribe_lookup_run,
+    GLIDE_PARTNER_MARK, LookupStep, LookupStepData, MorphologyRecognitionCache, awaits_next_unit,
+    transcribe_lookup_run,
 };
 pub use surface::{
     LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause_in_context,
@@ -2724,6 +2725,23 @@ pub fn lex_single_word_shape(
     options: &MorphologyOptions,
 ) -> Result<Option<Word>, MorphologyError> {
     grammar::lex_single_word_shape(input, options)
+}
+
+/// Read one word shape for dictionary lookup or import, and keep the
+/// recognition cache the read filled.
+///
+/// A later lujvo plan adopts the cache instead of parsing the same text
+/// again. `None` means no word region opened, so there is no cache to keep.
+#[requires(true)]
+#[ensures(true)]
+pub fn lex_single_word_shape_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+) -> (
+    Result<Option<Word>, MorphologyError>,
+    Option<MorphologyRecognitionCache>,
+) {
+    grammar::lex_single_word_shape_with_cache(input, options)
 }
 
 /// The lexical words and warnings from one pass over the input.

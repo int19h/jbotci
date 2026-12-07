@@ -76,6 +76,20 @@ impl<'token> RafsiSpellingSession<'token> {
         crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
     }
 
+    /// Adopt a recognition cache a query parse filled, keyed by its spelling.
+    ///
+    /// A later plan over the same spelling reuses the warm tables instead of
+    /// parsing the text again. The cache is shared, not copied: plans fill
+    /// the same tables the parse started.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
+        self.inputs
+            .borrow_mut()
+            .entry(cache.chars().to_vec())
+            .or_insert_with(|| cache.clone());
+    }
+
     #[requires(true)]
     #[ensures(ret.phonemes.len() == phonemes.len())]
     pub fn for_plan<'a>(&self, phonemes: &'a [char]) -> RafsiRecognitionSession<'a, 'token> {

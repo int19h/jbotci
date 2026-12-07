@@ -77,6 +77,29 @@ pub(crate) fn lex_single_word_shape(
     Segmenter::new(input, options, None).lex_one()
 }
 
+/// Read one word shape and keep the recognition cache the read filled.
+///
+/// A later lujvo plan adopts the cache instead of parsing the same text
+/// again. `None` means no word region opened, so there is no cache to keep.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn lex_single_word_shape_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+) -> (
+    Result<Option<Word>, MorphologyError>,
+    Option<MorphologyRecognitionCache>,
+) {
+    let mut segmenter = Segmenter::new(input, options, None);
+    let result = segmenter.lex_one();
+    let cache = segmenter
+        .word_regions
+        .borrow()
+        .last()
+        .map(|region| region.recognition.cache().clone());
+    (result, cache)
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn lex_words_attempt(

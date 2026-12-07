@@ -7,11 +7,12 @@ use jbotci_dictionary::{
     normalize_lookup_query,
 };
 use jbotci_interrupt::CancellationToken;
-use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like};
+use jbotci_jvozba::{JvozbaError, LujvoDecomposition, decompose_lujvo_like, decompose_lujvo_word};
 use jbotci_morphology::{
-    LujvoPart, ModifierSegmentation, MorphologyOptions, Selmaho, Word, WordKey, WordKind, WordLike,
-    WordLikeData, canonicalize_text, is_faho_tail_orthography_character,
-    is_headword_gap_orthography_character, lex_single_word_shape,
+    LujvoPart, ModifierSegmentation, MorphologyOptions, MorphologyRecognitionCache, Selmaho, Word,
+    WordKey, WordKind, WordLike, WordLikeData, canonicalize_text,
+    is_faho_tail_orthography_character, is_headword_gap_orthography_character,
+    lex_single_word_shape, lex_single_word_shape_with_cache,
     segment_words_with_modifiers_and_coverage_with_options_and_source_id,
     segment_words_with_modifiers_with_options_and_source_id,
 };
@@ -421,6 +422,9 @@ pub struct ParsedWordDictionaryMatch {
 struct ParsedWordLookupTarget {
     lookup_text: String,
     word_key: Option<WordKey>,
+    /// The parsed word the lookup text renders, when the target is one word.
+    /// Lookups reuse this parse instead of reading the text again.
+    word: Option<Word>,
     is_lujvo: bool,
     byte_start: usize,
     byte_end: usize,
@@ -781,9 +785,9 @@ fn run_single_request(
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     match request.as_data() {
-        data!(VlackuRequest::Valsi(query)) => cards_for_valsi(dictionary, query, options),
+        data!(VlackuRequest::Valsi(query)) => cards_for_valsi(dictionary, query, None, options),
         data!(VlackuRequest::Rafsi(query)) => Ok(cards_for_rafsi(dictionary, query, options)),
-        data!(VlackuRequest::Lujvo(query)) => cards_for_lujvo(dictionary, query, options),
+        data!(VlackuRequest::Lujvo(query)) => cards_for_lujvo(dictionary, query, None, options),
         data!(VlackuRequest::Sound(query)) => cards_for_sound(dictionary, query, options),
         data!(VlackuRequest::Meaning(_)) => Ok(invalid_output(
             "Semantic vlacku search requires an embedding backend.".to_owned(),
@@ -813,10 +817,22 @@ fn dictionary_cards_for_lookup_target_with_options(
     let exact_definition_found = dictionary
         .lookup_words(&LookupKey::from_stored(&target.lookup_text))
         .any(|entry| !entry.definition.trim().is_empty());
+    // The target already holds the parsed word, so the lookup below reuses
+    // that parse instead of reading the same text again.
     let output = if target.is_lujvo && !exact_definition_found {
-        cards_for_lujvo(dictionary, &target.lookup_text, options)?
+        cards_for_lujvo(
+            dictionary,
+            &target.lookup_text,
+            target.word.as_ref(),
+            options,
+        )?
     } else {
-        cards_for_valsi(dictionary, &target.lookup_text, options)?
+        cards_for_valsi(
+            dictionary,
+            &target.lookup_text,
+            target.word.as_ref(),
+            options,
+        )?
     };
     Ok(match output.outcome {
         VlackuOutcome::Invalid => Vec::new(),
@@ -915,6 +931,7 @@ fn push_word_lookup_target(word: &Word, targets: &mut Vec<ParsedWordLookupTarget
     targets.push(new!(ParsedWordLookupTarget {
         lookup_text: word_lookup_text(word),
         word_key: Some(word.key()),
+        word: Some(word.clone()),
         is_lujvo: word.kind() == WordKind::Lujvo,
         byte_start: word.span().byte_start,
         byte_end: word.span().byte_end,
@@ -942,6 +959,7 @@ fn word_like_lookup_target(word_like: &WordLike) -> Option<ParsedWordLookupTarge
     Some(new!(ParsedWordLookupTarget {
         lookup_text,
         word_key: None,
+        word: None,
         is_lujvo: matches!(word_like.as_data(), data!(WordLike::ZeiCompound { .. })),
         byte_start,
         byte_end,
@@ -1065,6 +1083,7 @@ fn headword_matches_key_word(
 fn cards_for_valsi(
     dictionary: &Dictionary<'_>,
     query: &str,
+    parsed_word: Option<&Word>,
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     let raw_query = query;
@@ -1073,21 +1092,28 @@ fn cards_for_valsi(
     }
 
     // Query validity comes only from the typed text. This scan precedes lookup
-    // so the caller's cancellation flag can stop a long query.
-    let (raw_words, raw_exemption, rejected_query) =
-        match exact_query_analysis(raw_query, &options.cancellation)?.into_data() {
-            data!(ExactQueryAnalysis::SingleWord {
-                segmentation,
-                raw_word,
-            }) => (
-                Some(segmentation),
-                Some(new!(ExactVoteExemption::RawWord(raw_word))),
-                false,
-            ),
-            data!(ExactQueryAnalysis::Segmented(segmentation)) => (Some(segmentation), None, false),
-            data!(ExactQueryAnalysis::EmptyOrTerminated) => (None, None, false),
-            data!(ExactQueryAnalysis::Rejected) => (None, None, true),
-        };
+    // so the caller's cancellation flag can stop a long query. One request
+    // parses the query once: a caller that already parsed the text hands the
+    // word over, otherwise the analysis below is that parse. The cache travels
+    // with the word so the lujvo plan reuses the warm tables instead of
+    // parsing the text again.
+    let (analysis, cache) = match parsed_word {
+        Some(word) => (ExactQueryAnalysis::for_word(word), None),
+        None => exact_query_analysis(raw_query, &options.cancellation)?,
+    };
+    let (raw_words, raw_exemption, rejected_query) = match analysis.as_data() {
+        data!(ExactQueryAnalysis::SingleWord {
+            segmentation,
+            raw_word,
+        }) => (
+            Some(segmentation),
+            Some(new!(ExactVoteExemption::RawWord(raw_word.clone()))),
+            false,
+        ),
+        data!(ExactQueryAnalysis::Segmented(segmentation)) => (Some(segmentation), None, false),
+        data!(ExactQueryAnalysis::EmptyOrTerminated) => (None, None, false),
+        data!(ExactQueryAnalysis::Rejected) => (None, None, true),
+    };
     let (key, rejection) = match LookupKey::from_typed(query) {
         Ok(key) => (key, None),
         Err(error) => {
@@ -1104,10 +1130,13 @@ fn cards_for_valsi(
     let query = key.as_str();
     let lexical_word = match raw_exemption {
         Some(exemption) => Some(exemption),
+        // A rejected query already failed `lex_single_word_shape` on this
+        // same text, so reading it again could only fail the same way.
         None if rejected_query
             && options.min_votes.is_some()
             && rejection.is_none()
-            && !query.contains(' ') =>
+            && !query.contains(' ')
+            && query != raw_query =>
         {
             lexical_word_for_source_expansion(query, &options.cancellation)?
                 .map(|word| new!(ExactVoteExemption::KeyWord(word_identity(&word))))
@@ -1119,7 +1148,11 @@ fn cards_for_valsi(
     } else {
         None
     };
-    let lookup_words = raw_words.as_ref().or(key_words.as_ref());
+    let lookup_words = raw_words.or(key_words.as_ref());
+    let lookup_word = single_segmentation_word(lookup_words);
+    // The cache belongs to the raw parse, so only a lookup from that parse
+    // may hand it to the plan. A lookup from the key parse has no cache.
+    let lookup_cache = raw_words.is_some().then(|| cache.as_ref()).flatten();
     let diagnostic = exact_query_diagnostic(raw_query, rejection.as_ref(), raw_words.is_none());
     let classification = raw_words
         .as_ref()
@@ -1163,6 +1196,8 @@ fn cards_for_valsi(
             options,
             SourceAdmission::WhenShown,
             lexical_word.as_ref(),
+            lookup_word,
+            lookup_cache,
         )?);
         return Ok(with_query_diagnostic(output, diagnostic));
     }
@@ -1185,6 +1220,8 @@ fn cards_for_valsi(
                 options,
                 classification,
                 lexical_word.as_ref(),
+                lookup_word,
+                lookup_cache,
             )?,
             diagnostic,
         ));
@@ -1248,10 +1285,19 @@ fn cards_for_rafsi(
 fn cards_for_lujvo(
     dictionary: &Dictionary<'_>,
     query: &str,
+    parsed_word: Option<&Word>,
     options: &VlackuSearchOptions,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     let raw_query = query;
-    let raw_words = exact_query_words(raw_query, &options.cancellation)?;
+    // One request parses the query once. A caller that already parsed the
+    // text hands the word over; otherwise the analysis below is that parse.
+    // The cache travels with the word so the lujvo plan reuses the warm
+    // tables instead of parsing the text again.
+    let (analysis, cache) = match parsed_word {
+        Some(word) => (ExactQueryAnalysis::for_word(word), None),
+        None => exact_query_analysis(raw_query, &options.cancellation)?,
+    };
+    let raw_words = analysis.words();
     let (key, rejection) = match LookupKey::from_typed(query) {
         Ok(key) => (key, None),
         Err(error) => {
@@ -1300,6 +1346,8 @@ fn cards_for_lujvo(
             &lujvo_options,
             SourceAdmission::Always,
             None,
+            analysis.single_word(),
+            cache.as_ref(),
         )?);
         return Ok(with_query_diagnostic(output, diagnostic));
     }
@@ -1309,7 +1357,14 @@ fn cards_for_lujvo(
         ));
     }
 
-    let decomposition = decompose_query(dictionary, query, &options.cancellation)?;
+    let single_word = analysis.single_word();
+    let decomposition = decompose_query(
+        dictionary,
+        query,
+        single_word,
+        cache.as_ref(),
+        &options.cancellation,
+    )?;
     let Some(classification) = classification else {
         return Ok(with_query_diagnostic(
             found_or_missing(Vec::new()),
@@ -1326,6 +1381,8 @@ fn cards_for_lujvo(
         &lujvo_options,
         SourceAdmission::Always,
         None,
+        single_word,
+        cache.as_ref(),
     )?;
     Ok(with_query_diagnostic(
         VlackuSearchOutput {
@@ -1893,11 +1950,19 @@ fn missing_exact_output(
     options: &VlackuSearchOptions,
     classification: Option<WordClassification>,
     lexical_word: Option<&ExactVoteExemption>,
+    parsed_word: Option<&Word>,
+    parsed_cache: Option<&MorphologyRecognitionCache>,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
     match classification {
         Some(classification) => {
             let decomposition = if options.decompose_lujvo {
-                decompose_query(dictionary, query, &options.cancellation)?
+                decompose_query(
+                    dictionary,
+                    query,
+                    parsed_word,
+                    parsed_cache,
+                    &options.cancellation,
+                )?
             } else {
                 None
             };
@@ -1911,6 +1976,8 @@ fn missing_exact_output(
                 options,
                 SourceAdmission::Always,
                 lexical_word,
+                parsed_word,
+                parsed_cache,
             )?;
             Ok(VlackuSearchOutput {
                 cards,
@@ -1946,6 +2013,8 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
     options: &VlackuSearchOptions,
     admission: SourceAdmission,
     lexical_word: Option<&ExactVoteExemption>,
+    parsed_word: Option<&Word>,
+    parsed_cache: Option<&MorphologyRecognitionCache>,
 ) -> Result<Vec<VlackuCard>, jbotci_interrupt::Interrupted> {
     let exemption = options.min_votes.and(lexical_word);
     let case_b_word = exemption.and_then(ExactVoteExemption::key_word);
@@ -2003,9 +2072,13 @@ fn cards_with_optional_lujvo_sources<'dictionary>(
                 dictionary,
                 options,
             );
-        } else if let Some(decomposition) =
-            decompose_query(dictionary, query, &options.cancellation)?
-        {
+        } else if let Some(decomposition) = decompose_query(
+            dictionary,
+            query,
+            parsed_word,
+            parsed_cache,
+            &options.cancellation,
+        )? {
             extend_unique_candidates(
                 &mut candidates,
                 candidates_for_lujvo_decomposition(dictionary, &decomposition, options)?,
@@ -2181,6 +2254,55 @@ enum ExactVoteExemption {
     KeyWord(WordKey),
 }
 
+impl ExactQueryAnalysis {
+    /// The query words of one parse, without parsing again.
+    #[requires(true)]
+    #[ensures(true)]
+    fn words(&self) -> Option<&ModifierSegmentation> {
+        match self.as_data() {
+            data!(ExactQueryAnalysis::SingleWord { segmentation, .. })
+            | data!(ExactQueryAnalysis::Segmented(segmentation)) => Some(segmentation),
+            data!(ExactQueryAnalysis::EmptyOrTerminated) | data!(ExactQueryAnalysis::Rejected) => {
+                None
+            }
+        }
+    }
+
+    /// The one bare word of one parse, when the query is one word.
+    #[requires(true)]
+    #[ensures(true)]
+    fn single_word(&self) -> Option<&Word> {
+        single_segmentation_word(self.words())
+    }
+
+    /// The analysis of a word a caller already parsed: one bare word with no
+    /// terminator, as `lex_single_word_shape` would report it.
+    #[requires(true)]
+    #[ensures(matches!(ret.as_data(), data!(ExactQueryAnalysis::SingleWord { .. })))]
+    fn for_word(word: &Word) -> Self {
+        let raw_word = word.clone();
+        new!(ExactQueryAnalysis::SingleWord {
+            segmentation: new!(ModifierSegmentation {
+                words: vec![WordLike::bare(raw_word.clone())],
+                source_spans: vec![raw_word.span().clone()],
+                faho_terminator: None,
+            }),
+            raw_word,
+        })
+    }
+}
+
+/// The one bare word of a segmentation, when it holds exactly one word.
+#[requires(true)]
+#[ensures(true)]
+fn single_segmentation_word(words: Option<&ModifierSegmentation>) -> Option<&Word> {
+    let words = words?;
+    let [word_like] = words.words.as_slice() else {
+        return None;
+    };
+    word_like.bare_word()
+}
+
 impl ExactVoteExemption {
     #[requires(true)]
     #[ensures(true)]
@@ -2226,15 +2348,10 @@ fn exact_query_words(
     raw_query: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<ModifierSegmentation>, jbotci_interrupt::Interrupted> {
-    Ok(
-        match exact_query_analysis(raw_query, cancellation)?.into_data() {
-            data!(ExactQueryAnalysis::SingleWord { segmentation, .. })
-            | data!(ExactQueryAnalysis::Segmented(segmentation)) => Some(segmentation),
-            data!(ExactQueryAnalysis::EmptyOrTerminated) | data!(ExactQueryAnalysis::Rejected) => {
-                None
-            }
-        },
-    )
+    Ok(exact_query_analysis(raw_query, cancellation)?
+        .0
+        .words()
+        .cloned())
 }
 
 /// Analyze the raw query once for validity and lookup words.
@@ -2243,30 +2360,36 @@ fn exact_query_words(
 /// valid when full modifier-aware segmentation succeeds and returns at least
 /// one word. A `fa'o` that morphology consumes as a compound operand is not an
 /// end marker. After a real end marker, only separators and syllable commas may
-/// remain. The returned words include every modifier operation.
+/// remain. The returned words include every modifier operation. The returned
+/// cache is the one the single-word read filled, when it kept one: handing it
+/// to a later lujvo plan keeps one request to one parse of the query.
 #[requires(true)]
 #[ensures(true)]
 fn exact_query_analysis(
     raw_query: &str,
     cancellation: &CancellationToken,
-) -> Result<ExactQueryAnalysis, jbotci_interrupt::Interrupted> {
+) -> Result<(ExactQueryAnalysis, Option<MorphologyRecognitionCache>), jbotci_interrupt::Interrupted>
+{
     let morphology = MorphologyOptions::default().with_cancellation(cancellation);
-    match lex_single_word_shape(raw_query, &morphology) {
-        Ok(Some(word)) => {
+    match lex_single_word_shape_with_cache(raw_query, &morphology) {
+        (Ok(Some(word)), cache) => {
             let source_spans = vec![word.span().clone()];
             let raw_word = word.clone();
-            return Ok(new!(ExactQueryAnalysis::SingleWord {
-                segmentation: new!(ModifierSegmentation {
-                    words: vec![WordLike::bare(word)],
-                    source_spans,
-                    faho_terminator: None,
+            return Ok((
+                new!(ExactQueryAnalysis::SingleWord {
+                    segmentation: new!(ModifierSegmentation {
+                        words: vec![WordLike::bare(word)],
+                        source_spans,
+                        faho_terminator: None,
+                    }),
+                    raw_word,
                 }),
-                raw_word,
-            }));
+                cache,
+            ));
         }
-        Ok(None) => {}
-        Err(error) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
-        Err(_) => {}
+        (Ok(None), _) => {}
+        (Err(error), _) if error.is_interrupted() => return Err(jbotci_interrupt::Interrupted),
+        (Err(_), _) => {}
     }
     match segment_words_with_modifiers_and_coverage_with_options_and_source_id(
         raw_query,
@@ -2277,11 +2400,11 @@ fn exact_query_analysis(
             if !segmentation.words.is_empty()
                 && faho_tail_is_orthography(raw_query, segmentation.faho_terminator.as_ref()) =>
         {
-            Ok(new!(ExactQueryAnalysis::Segmented(segmentation)))
+            Ok((new!(ExactQueryAnalysis::Segmented(segmentation)), None))
         }
-        Ok(_) => Ok(new!(ExactQueryAnalysis::EmptyOrTerminated)),
+        Ok(_) => Ok((new!(ExactQueryAnalysis::EmptyOrTerminated), None)),
         Err(error) if error.is_interrupted() => Err(jbotci_interrupt::Interrupted),
-        Err(_) => Ok(new!(ExactQueryAnalysis::Rejected)),
+        Err(_) => Ok((new!(ExactQueryAnalysis::Rejected), None)),
     }
 }
 
@@ -2361,17 +2484,26 @@ fn segment_query(
     }
 }
 
-/// Parts of a query word. `decompose_lujvo_like` already returns `Ok(None)`
-/// when the word has no analysis. Its only error today is the flag. Another
-/// error is not "no parts": that reading would change the cards a lookup shows.
+/// Parts of a query word. The caller hands over the word its one parse found,
+/// so the same text is never parsed again. Without a parsed word the text
+/// path reads the text here, which is then its only parse.
+/// `decompose_lujvo_like` already returns `Ok(None)` when the word has no
+/// analysis. Its only error today is the flag. Another error is not "no
+/// parts": that reading would change the cards a lookup shows.
 #[requires(true)]
 #[ensures(true)]
 fn decompose_query<'a>(
     dictionary: &Dictionary<'a>,
     query: &str,
+    parsed_word: Option<&Word>,
+    parsed_cache: Option<&MorphologyRecognitionCache>,
     cancellation: &CancellationToken,
 ) -> Result<Option<LujvoDecomposition<'a>>, jbotci_interrupt::Interrupted> {
-    match decompose_lujvo_like(dictionary, query, cancellation) {
+    let decomposition = match parsed_word {
+        Some(word) => decompose_lujvo_word(dictionary, word, query, parsed_cache, cancellation),
+        None => decompose_lujvo_like(dictionary, query, cancellation),
+    };
+    match decomposition {
         Ok(decomposition) => Ok(decomposition),
         Err(JvozbaError::Interrupted) => Err(jbotci_interrupt::Interrupted),
         // Named so a new `JvozbaError` variant fails here at compile time.
@@ -4107,6 +4239,7 @@ mod tests {
             assert!(matches!(
                 exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
                     .expect("clear cancellation")
+                    .0
                     .into_data(),
                 data!(ExactQueryAnalysis::EmptyOrTerminated)
             ));
@@ -4115,6 +4248,7 @@ mod tests {
             assert!(matches!(
                 exact_query_analysis(query, &jbotci_interrupt::CancellationToken::never())
                     .expect("clear cancellation")
+                    .0
                     .into_data(),
                 data!(ExactQueryAnalysis::Rejected)
             ));
@@ -6640,9 +6774,14 @@ mod tests {
         let glide_identity = word_identity(&glide_word);
         assert!(glide_identity.phonemes.as_str().contains('ŭ'));
         assert!(!glide_identity.phonemes.as_str().contains('ú'));
+        let query_word = lex_single_word_shape("lengua'ykla", &MorphologyOptions::default())
+            .expect("lujvo morphology")
+            .expect("one word");
         let decomposition = decompose_query(
             dictionary,
             "lengua'ykla",
+            Some(&query_word),
+            None,
             &jbotci_interrupt::CancellationToken::never(),
         )
         .expect("clear cancellation")
@@ -6654,10 +6793,7 @@ mod tests {
         )
         .expect("clear cancellation")
         .expect("lujvo classification");
-        let key_word = lex_single_word_shape("lengua'ykla", &MorphologyOptions::default())
-            .expect("lujvo morphology")
-            .expect("one word");
-        let exemption = new!(ExactVoteExemption::KeyWord(word_identity(&key_word)));
+        let exemption = new!(ExactVoteExemption::KeyWord(word_identity(&query_word)));
         let cards = cards_with_optional_lujvo_sources(
             dictionary,
             "lengua'ykla",
@@ -6672,6 +6808,8 @@ mod tests {
             }),
             SourceAdmission::Always,
             Some(&exemption),
+            None,
+            None,
         )
         .expect("clear cancellation");
         assert_eq!(words(&cards), ["lengua'ykla", "klama"]);
@@ -6733,6 +6871,32 @@ mod tests {
             &VlackuSearchOptions::default().with_data(data! { min_votes: Some(i32::MAX) }),
         );
         assert!(non_morphological.cards.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lujvo_lookup_builds_one_recognition_cache_for_the_query() {
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("{}klama", "ku'arky".repeat(570));
+        let spelling = query.chars().collect::<Vec<_>>();
+        let (output, owners) = jbotci_morphology::with_recognition_cache_constructions(|| {
+            search(
+                dictionary,
+                &[VlackuRequest::lujvo(&query)],
+                &VlackuSearchOptions::default(),
+            )
+        });
+        assert_eq!(output.outcome, VlackuOutcome::ValidMissing);
+        assert!(
+            !output.cards.is_empty(),
+            "the long lujvo decomposes into source cards"
+        );
+        assert_eq!(
+            owners.iter().filter(|owner| *owner == &spelling).count(),
+            1,
+            "one request parses the query once"
+        );
     }
 
     #[test]

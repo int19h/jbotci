@@ -449,14 +449,14 @@ struct StressQuery {
 /// body's own answer.
 #[invariant(true)]
 #[derive(Clone, Debug)]
-pub(crate) struct MorphologyRecognitionCache {
+pub struct MorphologyRecognitionCache {
     state: Rc<RecognitionStorage>,
     cancellation: CancellationToken,
 }
 
 #[invariant(true)]
 #[derive(Debug)]
-pub(crate) struct RecognitionStorage {
+pub struct RecognitionStorage {
     text: RecognitionText,
     pub(super) syllables: super::syllables::SyllableMemo,
     pub(super) heads: super::heads::HeadMemo,

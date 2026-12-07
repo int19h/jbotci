@@ -35,9 +35,10 @@ pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,
     permissible_consonant_pair,
 };
+pub use recognition_cache::MorphologyRecognitionCache;
+pub(crate) use recognition_cache::RecognitionPos;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_cache::with_recognition_cache_constructions;
-pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub use recognition_work::{compound_boundary_allowance, with_recognition_work};
 
