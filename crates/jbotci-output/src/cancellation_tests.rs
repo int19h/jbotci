@@ -282,14 +282,11 @@ fn a_late_trip_stops_inside_each_renderer() {
 fn a_mid_loop_trip_stops_inside_each_renderer() {
     let text = "lo prenu cu broda i ".repeat(24);
     let words = segment_words_with_modifiers(&text).expect("valid morphology");
-    let valsi_units = jbotci_morphology::lex_words(
-        &text,
-        &jbotci_morphology::MorphologyOptions::default(),
-        None,
-    )
-    .into_data()
-    .result
-    .expect("valid lexical segmentation");
+    let valsi_units = jbotci_morphology::analyze_valsi(&text)
+        .into_data()
+        .result
+        .into_data()
+        .words;
     let parse = parse_syntax_tree(&words).expect("valid syntax");
     let limit = ByteLimit::new(2_000_000).expect("positive limit");
 
