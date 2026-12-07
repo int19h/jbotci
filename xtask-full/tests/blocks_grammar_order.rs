@@ -37,6 +37,7 @@ struct LeafKey {
     compound: bool,
     char_start: Option<usize>,
     char_end: Option<usize>,
+    enclosing_start: Option<usize>,
 }
 
 #[invariant(true)]
@@ -64,10 +65,11 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
             let test_case = &fixture.test_case;
             let source = &test_case.lojban;
             let dialect = test_case.dialect_definition().expect("fixture dialect");
-            // Dialect expansion gives every expanded word the source
-            // word's one span, so the tree and the blocks layout do not
-            // have a defined leaf correspondence for those words on main
-            // either; they are out of scope for this ordering check.
+            // Skip reason: these are the dialect-recovery fixtures whose
+            // definition uses `->` expansion. Expansion gives every
+            // expanded word the source word's one span, so the tree and
+            // the blocks layout do not have a defined leaf correspondence
+            // for those words on main either; they are out of scope here.
             if dialect
                 .cmavo_entries
                 .iter()
@@ -200,6 +202,7 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
                 compound: block.compound_kind.is_some(),
                 char_start: block.span.map(|span| span.char_start),
                 char_end: block.span.map(|span| span.char_end),
+                enclosing_start: None,
             })
         })
         .collect()
@@ -220,10 +223,12 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
 }
 
 /// An elided leaf between a compound's members belongs to the compound
-/// as a whole in the layout: the atomic compound leaf cannot contain it,
-/// so it stands immediately after the compound. Move each such elided
-/// leaf in the expected sequence to just after the compound's last
-/// member. Every other leaf keeps its exact position.
+/// as a whole in the layout: the atomic compound leaf cannot contain it.
+/// Placement rule: if the leaf's enclosing tree construct starts before
+/// the compound's first member, the leaf stands immediately before the
+/// compound; otherwise it stands immediately after it. Move each such
+/// elided leaf in the expected sequence to that side of the compound's
+/// members. Every other leaf keeps its exact position.
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Vec<LeafKey> {
@@ -266,15 +271,28 @@ fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Ve
         if internal.is_empty() {
             continue;
         }
-        let mut moved: Vec<LeafKey> = Vec::new();
+        let (before, after): (Vec<LeafKey>, Vec<LeafKey>) = internal
+            .iter()
+            .map(|&index| want[index].clone())
+            .partition(|leaf| {
+                leaf.enclosing_start
+                    .is_some_and(|start| Some(start) < got.char_start)
+            });
         for &index in internal.iter().rev() {
-            moved.push(want.remove(index));
+            want.remove(index);
         }
-        moved.reverse();
-        // After removal, the last member sits at last - internal.len().
-        let insert_at = last - internal.len() + 1;
-        for (offset, leaf) in moved.into_iter().enumerate() {
-            want.insert(insert_at + offset, leaf);
+        // After removal the first member sits at `first`; the last at
+        // last - internal.len(). Insert the before group ahead of the
+        // first member and the after group behind the last member.
+        let mut insert_at = first;
+        for leaf in before {
+            want.insert(insert_at, leaf);
+            insert_at += 1;
+        }
+        let mut insert_at = last - internal.len() + 1 + insert_at - first;
+        for leaf in after {
+            want.insert(insert_at, leaf);
+            insert_at += 1;
         }
     }
     want
@@ -331,11 +349,7 @@ fn leaf_sequences_match_relocated(
     actual: &[LeafKey],
     compare_elided_spans: bool,
 ) -> bool {
-    let mut want_iter = want.iter().peekable();
-    // Elided leaves inside a compound may stand immediately before the
-    // atomic compound leaf instead of after it; defer those and match
-    // them against the expected elided leaves after the members.
-    let mut deferred: Vec<LeafKey> = Vec::new();
+    let mut want_iter = want.iter();
     for (actual_index, got) in actual.iter().enumerate() {
         if got.compound {
             for member in got.text.split(' ') {
@@ -346,27 +360,6 @@ fn leaf_sequences_match_relocated(
                     return false;
                 }
             }
-            for pending in deferred.drain(..) {
-                let Some(want) = want_iter.next() else {
-                    return false;
-                };
-                if want.kind != pending.kind || want.text != pending.text {
-                    return false;
-                }
-            }
-            continue;
-        }
-        if got.kind == LeafKind::Elided
-            && actual[actual_index + 1..]
-                .iter()
-                .skip_while(|next| next.kind == LeafKind::Elided)
-                .next()
-                .is_some_and(|next| next.compound)
-            && want_iter
-                .peek()
-                .is_some_and(|want| want.kind == LeafKind::Normal)
-        {
-            deferred.push(got.clone());
             continue;
         }
         let Some(want) = want_iter.next() else {
@@ -402,14 +395,38 @@ fn leaf_sequences_match_relocated(
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn tree_leaf_keys(tree: &str) -> Vec<LeafKey> {
+    // Track the ancestor path by indentation: each spanned construct
+    // line pushes its char start, and a leaf's enclosing construct is
+    // the nearest spanned ancestor still open at its indentation.
+    let mut ancestors: Vec<(usize, Option<usize>)> = Vec::new();
     let mut leaves = Vec::new();
     for line in tree.lines() {
-        let Some(leaf) = tree_line_leaf(line) else {
+        let indent = line.len() - line.trim_start().len();
+        while ancestors.last().is_some_and(|(level, _)| *level >= indent) {
+            ancestors.pop();
+        }
+        if line.trim_end().ends_with('{') {
+            ancestors.push((indent, tree_line_span_start(line)));
+            continue;
+        }
+        let Some(mut leaf) = tree_line_leaf(line) else {
             continue;
         };
+        let enclosing = ancestors.iter().rev().find_map(|(_, start)| *start);
+        leaf = leaf.with_data(data! { enclosing_start: enclosing });
         leaves.push(leaf);
     }
     leaves
+}
+
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn tree_line_span_start(line: &str) -> Option<usize> {
+    let open = line.find("@[")?;
+    let rest = &line[open + 2..];
+    let close = rest.find(')')?;
+    let (start, _) = rest[..close].split_once('‥')?;
+    start.trim().parse::<usize>().ok()
 }
 
 #[requires(true)]
@@ -460,6 +477,7 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
         compound: false,
         char_start,
         char_end,
+        enclosing_start: None,
     }))
 }
 
