@@ -595,6 +595,10 @@ fn finish_blocks_layout<Tooltip: Clone, const RECOVERED: bool>(
                 .collect(),
         });
     };
+    // Compute the grammar order of the leaves once, from the tree,
+    // before any compound rewriting. Layout and chain decisions below
+    // read only these ordinals, never allocation ids.
+    let root = assign_grammar_ordinals(root, &[]);
     let (root, applied, unapplied) = if specs.is_empty() {
         (root, Vec::new(), Vec::new())
     } else {
@@ -1756,12 +1760,6 @@ fn generated_block_tree_node_from_parts(
         computed_gloss,
         children,
     });
-    // Grammar ordinals are computed for every tree, valid or recovered:
-    // an elided terminator's grammar position is not its source span in
-    // either order (for example elided boi inside a quantifier stands
-    // before the sumti terminator lo'o on valid li ro da broda).
-    let node = assign_grammar_ordinals(node);
-    let node = sort_leaf_parts_by_grammar_ordinal(node);
     Some(node)
 }
 
@@ -1824,14 +1822,6 @@ fn generated_block_source_range_without_elided(
         range = merge_source_ranges(range, part.range);
     }
     range
-}
-
-#[invariant(::Node(..) => true)]
-#[invariant(::Leaf(..) => true)]
-#[derive(Debug, Clone, Copy)]
-enum BlockLeafTask<'a> {
-    Node(&'a BlockTreeNode),
-    Leaf(&'a BlockLeafPart),
 }
 
 #[invariant(range.is_some() || role.is_elided(), "only elided events may lack a range")]
@@ -2003,8 +1993,51 @@ fn split_generated_chain_link_block_node(
     let Some(element_span) = node.children[element_index].span else {
         return vec![node];
     };
-    let element_ordinal =
-        subtree_min_grammar_ordinal(&node.children[element_index]).unwrap_or(vec![usize::MAX]);
+    // Whether each direct leaf part stands before the element, in this
+    // node's own grammar layout order. Computed from the layout items
+    // themselves, never from allocation ids or stored ordinals (the
+    // tree-wide ordinals are assigned only after collection).
+    let part_precedes: Vec<bool> = match sibling_order {
+        BlockSiblingOrder::Source => node
+            .leaf_parts
+            .iter()
+            .map(|part| {
+                part.range.is_some_and(|range| {
+                    range.byte_start < element_span.byte_start
+                        || (range.byte_start == element_span.byte_start
+                            && range.byte_end == element_span.byte_start)
+                })
+            })
+            .collect(),
+        BlockSiblingOrder::Grammar => {
+            let items = grammar_layout_children(&node);
+            let element_item = items.iter().position(|item| {
+                matches!(item, BlockLayoutChild::Node(child) if child.id == node.children[element_index].id)
+            });
+            node.leaf_parts
+                .iter()
+                .map(|part| {
+                    let Some(element_item) = element_item else {
+                        return false;
+                    };
+                    if let Some(index) = items.iter().position(|item| {
+                        matches!(item, BlockLayoutChild::Leaf(it) if it.id == part.id)
+                    }) {
+                        return index < element_item;
+                    }
+                    node.children
+                        .iter()
+                        .find(|child| child_covers_part(child, part))
+                        .is_some_and(|cover| {
+                            cover.id != node.children[element_index].id
+                                && items.iter().position(|item| {
+                                    matches!(item, BlockLayoutChild::Node(child) if child.id == cover.id)
+                                }).is_some_and(|index| index < element_item)
+                        })
+                })
+                .collect()
+        }
+    };
     let node_data = node.into_data();
     let original = new!(GeneratedChainLinkFragmentSource {
         id: node_data.id,
@@ -2035,8 +2068,8 @@ fn split_generated_chain_link_block_node(
 
     let mut prefix_leaf_parts = Vec::new();
     let mut suffix_leaf_parts = Vec::new();
-    for part in node_data.leaf_parts {
-        if leaf_part_precedes_chain_element(&part, element_span, &element_ordinal, sibling_order) {
+    for (part, precedes) in node_data.leaf_parts.into_iter().zip(part_precedes) {
+        if precedes {
             prefix_leaf_parts.push(part);
         } else {
             suffix_leaf_parts.push(part);
@@ -2070,31 +2103,6 @@ fn split_generated_chain_link_block_node(
         fragments.push(suffix);
     }
     fragments
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn leaf_part_precedes_chain_element(
-    part: &BlockLeafPart,
-    element_span: WebSourceRange,
-    element_ordinal: &[usize],
-    sibling_order: BlockSiblingOrder,
-) -> bool {
-    match sibling_order {
-        // Grammar positions are the ordinals computed once at node
-        // construction; allocation ids never serve as positions.
-        BlockSiblingOrder::Grammar => part.grammar_ordinal.as_slice() < element_ordinal,
-        BlockSiblingOrder::Source => {
-            // #197 restored zero-width elided leaves. Non-empty leaves are classified
-            // by start offset; an elided zero-width leaf exactly at the element start
-            // remains attached to the prefix fragment to preserve existing output.
-            part.range.is_some_and(|range| {
-                range.byte_start < element_span.byte_start
-                    || (range.byte_start == element_span.byte_start
-                        && range.byte_end == element_span.byte_start)
-            })
-        }
-    }
 }
 
 #[invariant(!label.is_empty(), "chain link source label must not be empty")]
@@ -2668,7 +2676,7 @@ fn grammar_layout_children(node: &BlockTreeNode) -> Vec<BlockLayoutChild<'_>> {
 /// Children already carry their subtree-relative ordinals.
 #[requires(true)]
 #[ensures(true)]
-fn assign_grammar_ordinals(node: BlockTreeNode) -> BlockTreeNode {
+fn assign_grammar_ordinals(node: BlockTreeNode, prefix: &[usize]) -> BlockTreeNode {
     let items = grammar_layout_children(&node);
     let mut part_ranks: Vec<(RawSyntaxNodeId, usize)> = Vec::new();
     let mut child_ranks: Vec<(RawSyntaxNodeId, usize)> = Vec::new();
@@ -2683,21 +2691,18 @@ fn assign_grammar_ordinals(node: BlockTreeNode) -> BlockTreeNode {
         .leaf_parts
         .into_iter()
         .map(|part| {
-            // A part that already carries an ordinal (a compound leaf
-            // with its first member's ordinal) keeps it; this node's
-            // ranking must not renumber it out of the tree's order.
-            let ordinal = if part.grammar_ordinal.is_empty() {
-                part_ranks
-                    .iter()
-                    .find(|(id, _)| *id == part.id)
-                    .map(|(_, rank)| vec![*rank])
-                    .unwrap_or_else(|| vec![usize::MAX])
-            } else {
-                part.grammar_ordinal.clone()
-            };
+            let rank = part_ranks
+                .iter()
+                .find(|(id, _)| *id == part.id)
+                .map(|(_, rank)| *rank)
+                .unwrap_or(usize::MAX);
+            let mut ordinal = prefix.to_vec();
+            ordinal.push(rank);
             part.with_data(data! { grammar_ordinal: ordinal })
         })
         .collect();
+    data.leaf_parts
+        .sort_by(|left, right| left.grammar_ordinal.cmp(&right.grammar_ordinal));
     data.children = data
         .children
         .into_iter()
@@ -2707,39 +2712,11 @@ fn assign_grammar_ordinals(node: BlockTreeNode) -> BlockTreeNode {
                 .find(|(id, _)| *id == child.id)
                 .map(|(_, rank)| *rank)
                 .unwrap_or(usize::MAX);
-            prepend_grammar_ordinal(child, rank)
+            let mut child_prefix = prefix.to_vec();
+            child_prefix.push(rank);
+            assign_grammar_ordinals(child, &child_prefix)
         })
         .collect();
-    BlockTreeNode::from_data(data)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn prepend_grammar_ordinal(node: BlockTreeNode, rank: usize) -> BlockTreeNode {
-    let mut data = node.into_data();
-    data.leaf_parts = data
-        .leaf_parts
-        .into_iter()
-        .map(|part| {
-            let mut ordinal = vec![rank];
-            ordinal.extend(part.grammar_ordinal.iter().copied());
-            part.with_data(data! { grammar_ordinal: ordinal })
-        })
-        .collect();
-    data.children = data
-        .children
-        .into_iter()
-        .map(|child| prepend_grammar_ordinal(child, rank))
-        .collect();
-    BlockTreeNode::from_data(data)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn sort_leaf_parts_by_grammar_ordinal(node: BlockTreeNode) -> BlockTreeNode {
-    let mut data = node.into_data();
-    data.leaf_parts
-        .sort_by(|left, right| left.grammar_ordinal.cmp(&right.grammar_ordinal));
     BlockTreeNode::from_data(data)
 }
 
