@@ -2856,23 +2856,6 @@ fn range_contains(container: WebSourceRange, part: WebSourceRange) -> bool {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn layout_child_sort_key(child: &BlockLayoutChild<'_>) -> (usize, usize) {
-    match child {
-        BlockLayoutChild::Node(node) => node
-            .span
-            .map(|span| (span.byte_start, 1))
-            .unwrap_or((usize::MAX, 1)),
-        BlockLayoutChild::Leaf(part) => (
-            part.range
-                .map(|range| range.byte_start)
-                .unwrap_or(usize::MAX),
-            0,
-        ),
-    }
-}
-
-#[requires(true)]
 #[ensures(ret > col)]
 fn push_split_leaf_blocks<Tooltip>(
     node: &BlockTreeNode,
