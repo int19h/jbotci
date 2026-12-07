@@ -494,7 +494,7 @@ pub fn analyze_generated_references<'tree>(
     cancellation: &CancellationToken,
 ) -> Result<GeneratedReferenceAnalysis<'tree>, ReferenceAnalysisError> {
     // A flag that is already set must not start the index walk.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(ReferenceAnalysisError::Interrupted);
     }
     let syntax_index = {
@@ -548,7 +548,7 @@ impl PlaceAnalysis {
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         let mut builder = GeneratedPlaceAnalysisBuilder::new(index, cancellation);
@@ -1026,7 +1026,7 @@ impl DiscourseReferences {
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         let mut builder = GeneratedDiscourseReferenceBuilder::new(index, places, cancellation);
@@ -4282,7 +4282,7 @@ impl<'tree> GeneratedSyntaxIndex<'tree> {
         root: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         let mut builder = GeneratedSyntaxIndexBuilder::new(cancellation);

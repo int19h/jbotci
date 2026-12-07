@@ -239,9 +239,6 @@ pub fn pretty_generated_model_tree_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-        "output.tree-render",
-    ));
     let reference_analysis = if options.show_refs {
         Some(reference_analysis_for_tree(tree, cancellation)?)
     } else {
@@ -257,10 +254,15 @@ pub fn pretty_generated_model_tree_with_limit(
         &crate::budget::OutputBudget::new(limit),
         syntax_index,
     )?;
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_entry()
+        .map_err(|_| OutputError::Interrupted)?;
     let references = reference_analysis
         .as_ref()
         .map(|analysis| ReferenceDisplayModel::new_generated(analysis, &value, source, options));
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.tree-render",
+    ));
     render_tree_value_with_limit(&value, options, references.as_ref(), limit, cancellation)
 }
 #[doc(hidden)]

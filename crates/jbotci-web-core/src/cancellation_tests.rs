@@ -97,10 +97,10 @@ fn a_stage_trigger_stops_inside_each_web_parse_stage() {
         options: GentufaWebOptions::default(),
     };
     for stage_name in [
-        "web.morphology",
-        "web.syntax",
-        "web.projection",
-        "web.brackets",
+        "morphology.segment",
+        "syntax.parse",
+        "semantics.discourse",
+        "output.document-build",
     ] {
         let stage = jbotci_interrupt::CancellationStage::new(stage_name);
         let source = CancellationSource::new();
@@ -122,7 +122,7 @@ fn a_stage_trigger_stops_inside_each_web_parse_stage() {
         text: "mi klama le ".repeat(24),
         options: GentufaWebOptions::default(),
     };
-    let stage = jbotci_interrupt::CancellationStage::new("web.recovered-brackets");
+    let stage = jbotci_interrupt::CancellationStage::new("output.write");
     let source = CancellationSource::new();
     let token = source.token();
     let observer = jbotci_interrupt::StageObserver::begin();
@@ -146,11 +146,13 @@ fn a_stage_trigger_stops_inside_web_morphology() {
         text: format!("{}y", "zbasu".repeat(400)),
         options: GentufaWebOptions::default(),
     };
-    let stage = jbotci_interrupt::CancellationStage::new("web.morphology");
+    // One word: the first productive poll runs after the entry poll,
+    // so this case uses the after-first-clear trigger.
+    let stage = jbotci_interrupt::CancellationStage::new("morphology.segment");
     let source = CancellationSource::new();
     let token = source.token();
     let observer = jbotci_interrupt::StageObserver::begin();
-    observer.arm_at_first_work(&source, stage);
+    observer.arm_after_first_clear(&source, stage);
     let result = parse_gentufa_for_web_with_limits(&request, None, &token);
     let error = result.expect_err("the morphology case must stop the web parse");
     assert!(observer.trigger_fired(), "the morphology trigger must fire");

@@ -233,7 +233,7 @@ pub(crate) fn render_text_with_limit(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
     cancellation
-        .check()
+        .check_entry()
         .map_err(|_| crate::OutputError::Interrupted)?;
     let document =
         build_document(expr, layout, options, cancellation, Some(limit)).map_err(|error| {

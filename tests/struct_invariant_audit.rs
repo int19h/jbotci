@@ -1346,10 +1346,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "text sizes are produced by usvg bounding boxes and checked by focused renderer tests",
     ),
     (
-        "crates/jbotci-gimfihi/src/lib.rs:RestoreCandidateVisitBudget",
-        "The test guard saves any prior candidate-visit budget and restores it on drop.",
-    ),
-    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiCandidate",
         "gimfihi candidates are generated only after morphology validation and scoring",
     ),
@@ -1394,24 +1390,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The value has no fields. It names one cancelled computation.",
     ),
     (
-        "crates/jbotci-interrupt/src/stage.rs:CancellationStage",
-        "A stage is a static name. Any name is a valid stage label.",
-    ),
-    (
-        "crates/jbotci-interrupt/src/stage.rs:ObserverState",
-        "Test observer state holds a stage stack, recorded events, and an optional armed trigger in any combination.",
-    ),
-    (
-        "crates/jbotci-interrupt/src/stage.rs:StageEvent",
-        "An event records one checkpoint's stage stack, purpose, flag identity, and outcome in any combination.",
-    ),
-    (
         "crates/jbotci-interrupt/src/stage.rs:StageGuard",
-        "The guard restores the previous stage on drop. Its saved stage is an implementation detail of that restore.",
-    ),
-    (
-        "crates/jbotci-interrupt/src/stage.rs:StageObserver",
-        "A test observer handle and the observer it replaced are both valid in any combination.",
+        "The guard holds no state; dropping it pops the entered stage from the observer's stage stack.",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionCancellationToken",

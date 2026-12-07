@@ -465,7 +465,20 @@ fn parse_stop(
     cancellation: &CancellationToken,
     time_limit: Option<ContinuationTimeLimit>,
 ) -> ParseStop {
-    let cancelled = cancellation.is_cancelled();
+    parse_stop_load(cancellation.is_cancelled(), time_limit)
+}
+
+/// The exit form of [`parse_stop`]: the load is an exit poll, so it
+/// never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(true)]
+fn parse_stop_exit(cancellation: &CancellationToken) -> ParseStop {
+    parse_stop_load(cancellation.is_cancelled_exit(), None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_stop_load(cancelled: bool, time_limit: Option<ContinuationTimeLimit>) -> ParseStop {
     // `is_some_and` does not read the clock when no completion limit is armed.
     // A server parse passes None, so this stays one acquire load.
     let timed_out = time_limit.is_some_and(ContinuationTimeLimit::exhausted);
@@ -4405,10 +4418,7 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
     let strict_attempt = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
-    if matches!(
-        parse_stop(&options.cancellation, None),
-        ParseStop::Cancelled
-    ) {
+    if matches!(parse_stop_exit(&options.cancellation), ParseStop::Cancelled) {
         // No retry ran, so interruption keeps the strict attempt report.
         return SyntaxRecoveryParseAttempt {
             result: new!(SyntaxRecoveryParse::Interrupted),
@@ -4430,10 +4440,7 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
             continuation_expectations: _,
         }
     ) = tracked_attempt.into_data();
-    if matches!(
-        parse_stop(&options.cancellation, None),
-        ParseStop::Cancelled
-    ) {
+    if matches!(parse_stop_exit(&options.cancellation), ParseStop::Cancelled) {
         // The tracked retry now owns the report, even when it stops.
         return SyntaxRecoveryParseAttempt {
             result: new!(SyntaxRecoveryParse::Interrupted),

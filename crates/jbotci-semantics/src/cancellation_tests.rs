@@ -71,6 +71,7 @@ fn a_stage_trigger_stops_inside_each_reference_builder() {
         ("semantics.place", false),
         ("semantics.discourse", false),
         ("semantics.index", true),
+        ("semantics.place", true),
         ("semantics.discourse", true),
     ] {
         let stage = jbotci_interrupt::CancellationStage::new(stage);

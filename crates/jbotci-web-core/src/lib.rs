@@ -908,8 +908,6 @@ fn valid_gentufa_result_for_web(
         }
     };
     let bracket_options = bracket_render_options(&render_options);
-    let _brackets_stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.brackets"));
     let brackets_text = match jbotci_output::pretty_generated_model_brackets_with_limit(
         &generated_model,
         source,
@@ -996,9 +994,6 @@ fn recovered_gentufa_success_for_web(
     )
     .unwrap_or_else(|_| source.to_owned());
     let bracket_options = bracket_render_options(&render_options);
-    let _brackets_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-        "web.recovered-brackets",
-    ));
     let brackets_text = match jbotci_output::pretty_recovered_syntax_brackets_with_limit(
         parse,
         source,
@@ -1161,8 +1156,6 @@ pub fn generated_model_gentufa_blocks_projection(
     options: &GentufaBlocksProjectionOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaBlocksProjection, OutputError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.projection"));
     let reference_display = generated_reference_display(
         syntax,
         source,
@@ -4038,7 +4031,7 @@ pub fn render_gentufa_blocks_web_export_with_limits(
     limits: Option<jbotci_gentufa::GentufaRenderLimits>,
     cancellation: &CancellationToken,
 ) -> Result<GentufaWebExport, WebComputeError> {
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(WebComputeError::interrupted());
     }
     match format {

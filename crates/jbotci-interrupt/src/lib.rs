@@ -110,19 +110,7 @@ impl CancellationToken {
     pub fn is_cancelled(&self) -> bool {
         #[cfg(feature = "cancellation_test_hook")]
         stage::on_work(self);
-        let cancelled = self.flag.load(Ordering::Acquire);
-        #[cfg(feature = "cancellation_test_hook")]
-        if !cancelled {
-            if let Some(seen) = &self.seen {
-                seen.fetch_add(1, Ordering::Relaxed);
-            }
-            if let Some(remaining) = &self.trip_after {
-                let previous = remaining.fetch_sub(1, Ordering::Relaxed);
-                if previous == 1 {
-                    self.flag.store(true, Ordering::Release);
-                }
-            }
-        }
+        let cancelled = self.load_counted();
         #[cfg(feature = "cancellation_test_hook")]
         stage::record_work(self, cancelled);
         cancelled
@@ -136,6 +124,73 @@ impl CancellationToken {
     #[ensures(ret.is_ok() || self.is_cancelled())]
     pub fn check(&self) -> Result<(), Interrupted> {
         if self.is_cancelled() {
+            Err(Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// One load for a stage's entry poll. Entry polls never fire a work
+    /// trigger and never record work; they only report the flag. They
+    /// still count for the counting and trip test hooks, so a final
+    /// check after them sees the same load total as any other load.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_entry(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_boundary(stage::CheckpointPurpose::Entry, self);
+        self.load_counted()
+    }
+
+    /// One load for a stage's exit poll. Exit polls never fire a work
+    /// trigger and never record work; they only report the flag. They
+    /// still count for the counting and trip test hooks, so a final
+    /// check after them sees the same load total as any other load.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_exit(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_boundary(stage::CheckpointPurpose::Exit, self);
+        self.load_counted()
+    }
+
+    /// The flag load with its counting and trip bookkeeping, shared by
+    /// the work load and the boundary loads.
+    #[requires(true)]
+    #[ensures(true)]
+    fn load_counted(&self) -> bool {
+        let cancelled = self.flag.load(Ordering::Acquire);
+        #[cfg(feature = "cancellation_test_hook")]
+        if !cancelled {
+            if let Some(seen) = &self.seen {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(remaining) = &self.trip_after {
+                let previous = remaining.fetch_sub(1, Ordering::Relaxed);
+                if previous == 1 {
+                    self.flag.store(true, Ordering::Release);
+                }
+            }
+        }
+        cancelled
+    }
+
+    /// The interrupted outcome of an entry poll.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn check_entry(&self) -> Result<(), Interrupted> {
+        if self.is_cancelled_entry() {
+            Err(Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The interrupted outcome of an exit poll.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn check_exit(&self) -> Result<(), Interrupted> {
+        if self.is_cancelled_exit() {
             Err(Interrupted)
         } else {
             Ok(())

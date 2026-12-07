@@ -308,6 +308,32 @@ fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), Gentuf
     }
 }
 
+/// The entry form of [`ensure_diagram_running`]: the load is an entry
+/// poll, so it never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+fn ensure_diagram_running_entry(
+    cancellation: &CancellationToken,
+) -> Result<(), GentufaExportError> {
+    if cancellation.is_cancelled_entry() {
+        Err(GentufaExportError::Interrupted)
+    } else {
+        Ok(())
+    }
+}
+
+/// The exit form of [`ensure_diagram_running`]: the load is an exit
+/// poll, so it never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+fn ensure_diagram_running_exit(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
+    if cancellation.is_cancelled_exit() {
+        Err(GentufaExportError::Interrupted)
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
 pub struct GentufaFontData<'a> {
@@ -416,7 +442,7 @@ fn render_gentufa_blocks_svg_with_options<Tooltip, ReferenceTooltip>(
     byte_limit: Option<ByteLimit>,
     cancellation: &CancellationToken,
 ) -> Result<String, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     let mut measurer = TextMeasurer::with_limit(usvg_options, byte_limit);
     let positioned = PositionedBlocks::new(layout, options, &mut measurer, cancellation)?;
     let document = svg_document(
@@ -481,7 +507,7 @@ pub fn render_gentufa_blocks_svg_with_limits<T, R>(
     limits: GentufaRenderLimits,
     cancellation: &CancellationToken,
 ) -> Result<String, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     limits.check_layout(layout)?;
     let options_usvg = usvg_options(fonts);
     let svg = render_gentufa_blocks_svg_with_options(
@@ -510,7 +536,7 @@ pub fn render_gentufa_blocks_png_with_limits<T, R>(
     limits: GentufaRenderLimits,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     limits.check_layout(layout)?;
     let options_usvg = usvg_options(fonts);
     let svg = render_gentufa_blocks_svg_with_options(
@@ -532,7 +558,7 @@ pub fn render_gentufa_blocks_png_with_limits<T, R>(
         options.scale,
         limits.max_pixels,
     )?;
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_exit(cancellation)?;
     let mut pixmap =
         tiny_skia::Pixmap::new(plan.width, plan.height).ok_or(GentufaExportError::InvalidSize)?;
     resvg::render(
@@ -1366,6 +1392,7 @@ fn svg_document<Tooltip, ReferenceTooltip>(
             budget.clone(),
         )?);
     }
+    drop(_stage);
     if options.show_glosses {
         let _gloss_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "gentufa.gloss",

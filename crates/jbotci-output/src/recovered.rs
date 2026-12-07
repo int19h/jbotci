@@ -848,10 +848,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-        "output.recovered-build",
-    ));
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(OutputError::Interrupted);
     }
     // The conversion takes the tree by value. Each token is a shared pointer.
@@ -872,7 +869,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
         recovered.parse_tree.as_ref(),
         &mut visitor,
     );
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_exit() {
         return Err(OutputError::Interrupted);
     }
     let value = sexpr::flatten(visitor.finish()?);

@@ -861,7 +861,7 @@ pub fn prepare_sound_query(
     let _stage =
         jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("phonetic.prepare"));
     // A flag that is already set must not allocate the tables.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(jbotci_interrupt::Interrupted);
     }
     let query_units = match query.as_data() {

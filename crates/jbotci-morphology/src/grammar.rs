@@ -101,6 +101,9 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     source_id: Option<SourceId>,
     cache: Option<MorphologyRecognitionCache>,
 ) -> MorphologySegmentAttempt {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "morphology.segment",
+    ));
     let mut segmenter = Segmenter::new(input, options, source_id);
     segmenter.recognition_cache = cache;
     segmenter.segment_attempt()
@@ -126,6 +129,9 @@ pub(crate) fn segment_words_with_modifiers_recovered_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> RecoveredMorphologySegmentAttempt {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "morphology.segment",
+    ));
     let strict_attempt = Segmenter::new(input, options, source_id.clone()).segment_attempt();
     let strict_attempt = strict_attempt.into_data();
     // Cancellation is not a reader failure. Do not start recovery, and do not
@@ -182,6 +188,9 @@ pub(crate) fn segment_words_for_display_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "morphology.segment",
+    ));
     let segmenter = Segmenter::new(input, options, source_id);
     segmenter.segment_display_attempt()
 }
@@ -804,13 +813,10 @@ impl<'a> Segmenter<'a> {
     #[ensures(true)]
     #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "morphology.segment",
-        ));
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
             while self.skip_magic_noise(true)? {
-                if self.options.cancellation.is_cancelled() {
+                if self.options.cancellation.is_cancelled_entry() {
                     return Err(MorphologyError::Interrupted);
                 }
                 if self.index == self.chars().len() {
@@ -828,7 +834,7 @@ impl<'a> Segmenter<'a> {
                 // recognizer that only answered "no" because the flag was set
                 // during the last word also arrives here with a normal
                 // accumulator. Match the recovered path and refuse that result.
-                if self.options.cancellation.is_cancelled() {
+                if self.options.cancellation.is_cancelled_exit() {
                     Err(MorphologyError::Interrupted)
                 } else {
                     finish_stream(acc)
@@ -849,14 +855,11 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_words_recovered(&mut self) -> RecoveredMorphologySegmentation {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "morphology.segment",
-        ));
         let mut words = Vec::new();
         let mut errors = Vec::new();
         let mut error_regions = Vec::new();
         loop {
-            if self.options.cancellation.is_cancelled() {
+            if self.options.cancellation.is_cancelled_entry() {
                 return interrupted_segmentation(self.source_id.clone());
             }
             let checkpoint = self.recovery_checkpoint(&words);
@@ -1017,9 +1020,6 @@ impl<'a> Segmenter<'a> {
     #[ensures(true)]
     #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "morphology.segment",
-        ));
         let mut acc = Vec::new();
         loop {
             if self.options.cancellation.is_cancelled() {

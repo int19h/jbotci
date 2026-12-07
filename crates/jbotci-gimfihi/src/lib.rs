@@ -813,43 +813,6 @@ pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static CANDIDATE_VISITS_LEFT: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-#[invariant(true)]
-struct RestoreCandidateVisitBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(test)]
-impl Drop for RestoreCandidateVisitBudget {
-    #[requires(true)]
-    #[ensures(CANDIDATE_VISITS_LEFT.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        CANDIDATE_VISITS_LEFT.with(|remaining| remaining.set(self.previous));
-    }
-}
-
-/// Run one test with a limit on candidate visits.
-/// Return the result and the number of visits.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(ret.1 <= limit)]
-#[ensures(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get) == old(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get)))]
-pub(crate) fn with_candidate_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = CANDIDATE_VISITS_LEFT.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreCandidateVisitBudget { previous };
-    let result = run();
-    let remaining = CANDIDATE_VISITS_LEFT
-        .with(|remaining| remaining.get())
-        .expect("the candidate visit budget is set for the test");
-    (result, limit - remaining)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn compose_gismu(
@@ -893,20 +856,6 @@ pub fn compose_gismu(
         &shapes,
         request.all_letters || request.scorer == GimfihiScorer::Phonetic,
     ) {
-        // `valid_gismu_candidate` loads this token. A load before that call
-        // only skips one segmentation after the flag is already set.
-        // Count that call. The test budget fails when the call receives a
-        // token that stays clear.
-        #[cfg(test)]
-        CANDIDATE_VISITS_LEFT.with(|budget| {
-            if let Some(remaining) = budget.get() {
-                budget.set(Some(
-                    remaining.checked_sub(1).expect(
-                        "candidate visit budget exceeded. A token that stays clear walks the full shape set",
-                    ),
-                ));
-            }
-        });
         if !valid_gismu_candidate(&word, cancellation) {
             // A rejected shape is "not a gismu" only while the flag is clear.
             // Segmentation reports a set flag the same way it reports a bad word.
@@ -3310,20 +3259,6 @@ mod tests {
         }
         assert!(uncovered.is_empty(), "uncovered letters: {uncovered:?}");
     }
-
-    /// Clear loads the trip allows before the next load reports cancellation.
-    const SLOW_LOOP_TRIP: usize = 1_000;
-
-    /// Candidate visits allowed for this trip.
-    ///
-    /// Each candidate calls `valid_gismu_candidate` once.
-    /// That call loads the token once for each morphology check.
-    /// A recorded run stopped after 37 visits, so those 1,000 loads were
-    /// about 27 checks per candidate.
-    /// The budget is one visit above the trip.
-    /// One check per candidate still stops at this budget.
-    /// A token that stays clear walks the full shape set and goes past this budget.
-    const CANDIDATE_VISIT_BUDGET: usize = SLOW_LOOP_TRIP + 1;
 
     #[requires(true)]
     #[ensures(true)]

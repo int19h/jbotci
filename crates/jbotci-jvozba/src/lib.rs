@@ -347,7 +347,7 @@ fn build_best_jvozba_with_evaluator(
     for input in raw_inputs {
         // One piece can be long enough that morphology, not the piece cap,
         // is the work. Stop before that segmentation when the flag is already set.
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(JvozbaError::Interrupted);
         }
         let plan = match plan_expansion_with_session(
@@ -382,6 +382,7 @@ fn build_best_jvozba_with_evaluator(
             plans.push(plan);
         }
     }
+    drop(_plan_stage);
     let Some(count) = count.filter(|count| *count <= limits.max_pieces) else {
         return Err(JvozbaError::TooMuchWork {
             measure: JvozbaWorkMeasure::Pieces,
@@ -418,7 +419,7 @@ fn build_best_jvozba_with_evaluator(
     }
     // The piece loop already loaded the flag. This load covers the search
     // that scores every spelling, which is the work the piece cap does not bound.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(JvozbaError::Interrupted);
     }
     let candidate = evaluate(
@@ -5926,10 +5927,8 @@ mod tests {
     ///
     /// 500 copies plus `y` are 2,501 letters. Each letter is one word end.
     /// Decomposition scans those ends before it can ask for a second piece.
-    /// A missing poll visits every end. 2,501 ends exceed `SLOW_LOOP_TRIP`,
-    /// so the visit budget fails.
+    /// A missing poll visits every end: 2,501 ends in all.
     const SLOW_ZBASU_COPIES: usize = 500;
-    const SLOW_LOOP_TRIP: usize = 1_000;
 
     #[test]
     #[requires(true)]
@@ -6029,20 +6028,28 @@ mod tests {
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
-        let source = jbotci_interrupt::CancellationSource::new();
-        let token = source.token();
-        let observer = jbotci_interrupt::StageObserver::begin();
-        observer.arm_at_first_work(&source, stage);
-        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
-        assert!(observer.trigger_fired(), "the plan trigger must fire");
-        assert!(
-            observer.work_saw(stage, &token),
-            "plan work must see the root flag"
-        );
-        assert!(
-            matches!(result, Err(JvozbaError::Interrupted)),
-            "the stage trip must be an interrupt, not a finished refusal"
-        );
+        // The plan loop's first productive poll runs on iteration zero
+        // behind an entry poll, so both trigger kinds are exercised.
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(observer.trigger_fired(), "the plan trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "plan work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(JvozbaError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished refusal"
+            );
+        }
     }
 }

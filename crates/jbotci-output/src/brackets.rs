@@ -99,18 +99,21 @@ fn render_word_brackets<T>(
     cancellation: &jbotci_interrupt::CancellationToken,
     render_word: impl Fn(&T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
 ) -> Result<String, OutputError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("output.word-loop"));
     let leaves = crate::budget::OutputBudget::new(limit);
     let context = BracketContext {
         options,
         leaf_budget: leaves,
     };
     let mut children = Vec::with_capacity(words.len());
-    for word in words {
-        // One load per word. A cancelled segmentation render is not a bracket string.
-        cancellation.check().map_err(|_| OutputError::Interrupted)?;
-        children.push(render_word(word, &context)?);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.word-loop",
+        ));
+        for word in words {
+            // One load per word. A cancelled segmentation render is not a bracket string.
+            cancellation.check().map_err(|_| OutputError::Interrupted)?;
+            children.push(render_word(word, &context)?);
+        }
     }
     let sexpr = sexpr::node(children);
     sexpr::render_text_with_limit(

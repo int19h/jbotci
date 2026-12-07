@@ -16,13 +16,8 @@ use super::{
     parse_syntax_tree_with_recovery_with_source_and_options_attempt,
 };
 
-/// Copies of unspaced `lo` in the mid-loop test.
-///
-/// The recovered parse of this text performs more than `SLOW_LOOP_TRIP`
-/// continuation checks. The only parser cancellation poll is that check.
-/// A missing poll continues past the check budget.
+/// Copies of unspaced `lo` in the stage-trigger test.
 const SLOW_LO_COPIES: usize = 320;
-const SLOW_LOOP_TRIP: usize = 1_000;
 
 #[test]
 #[requires(true)]
