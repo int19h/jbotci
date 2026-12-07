@@ -1492,3 +1492,29 @@ fn gimfihi_plain_source_does_not_stay_stuck_on_loading() {
         "the plain case is stuck loading"
     );
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn reference_refresh_after_dom_drop_does_not_panic_and_stops() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // Show the arrows, so a frame of the loop is conceptually
+    // pending, then drop the whole VirtualDom under it.
+    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), host);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    drop(dom);
+
+    // The next frame's step reads the dropped state: it must end
+    // the refresh quietly instead of panicking on the box, and
+    // the loop's continuation condition must read as stopped.
+    refresh_reference_hover(state);
+    assert!(state.try_peek().is_err());
+}

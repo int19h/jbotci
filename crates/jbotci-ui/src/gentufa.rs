@@ -2168,19 +2168,34 @@ pub(super) fn clear_reference_pointer_hover(
     commit_reference_interaction(state, None, cards_open);
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) {
-    let current = state.peek().clone();
+pub(super) fn refresh_reference_hover(mut state: Signal<ReferenceInteractionState>) {
+    // A dropped owning scope (unmounted page, dropped VirtualDom)
+    // ends the refresh quietly instead of panicking on the box.
+    let Ok(current) = state.try_peek().map(|peeked| peeked.clone()) else {
+        return;
+    };
     let Some(target) = current.arrow_target().cloned() else {
         return;
     };
-    if !reference_overlay_measurement_is_async()
-        && measure_reference_overlay(&target) == current.overlay
-    {
-        // Nothing moved since the arrows on screen were measured,
-        // so there is nothing to redraw.
+    if !reference_overlay_measurement_is_async() {
+        let measured = measure_reference_overlay(&target);
+        if measured == current.overlay {
+            // Nothing moved since the arrows on screen were
+            // measured, so there is nothing to redraw.
+            return;
+        }
+        // Reuse the measurement just taken instead of measuring
+        // a second time inside the commit.
+        let measurement_id = next_reference_hover_measurement_id(&current);
+        state.set(new!(ReferenceInteractionState {
+            pointer_hovered: current.pointer_hovered.clone(),
+            cards_open: current.cards_open.clone(),
+            overlay: measured,
+            measurement_id: measurement_id,
+        }));
         return;
     }
     commit_reference_interaction(
@@ -2194,15 +2209,15 @@ pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) 
 /// the flag when the loop task ends for any reason (the arrows
 /// went away, or the page dropped), so the loop can never be left
 /// wedged on by a dropped task.
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(target_arch = "wasm32")]
 static REFERENCE_OVERLAY_FRAME_LOOP_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(target_arch = "wasm32")]
 #[invariant(true)]
 struct ReferenceOverlayFrameLoopGuard;
 
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[cfg(target_arch = "wasm32")]
 impl Drop for ReferenceOverlayFrameLoopGuard {
     #[requires(true)]
     #[ensures(true)]
@@ -2223,11 +2238,22 @@ fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) 
     if REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    wasm_bindgen_futures::spawn_local(async move {
+    // Registered in the owning component's scope, so an unmount
+    // or a VirtualDom drop cancels the task instead of leaving
+    // it on the JS queue to run against dropped state.
+    spawn(async move {
         let _guard = ReferenceOverlayFrameLoopGuard;
         loop {
             platform::wait_animation_frame().await;
-            if state.peek().arrow_target().is_none() {
+            // A dropped box ends the loop quietly rather than
+            // panicking on the next frame.
+            let Ok(visible) = state
+                .try_peek()
+                .map(|peeked| peeked.arrow_target().is_some())
+            else {
+                break;
+            };
+            if !visible {
                 break;
             }
             refresh_reference_hover(state);
@@ -2253,6 +2279,19 @@ pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractio
 pub(super) fn use_reference_overlay_frame_loop(_state: Signal<ReferenceInteractionState>) {}
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[invariant(true)]
+struct ReferenceOverlayPendingGuard;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+impl Drop for ReferenceOverlayPendingGuard {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -2272,8 +2311,11 @@ pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceIntera
     if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    // The guard owns the clear, so a scope drop that cancels the
+    // scheduled task cannot wedge the flag at `true`.
+    let guard = ReferenceOverlayPendingGuard;
     platform::schedule_visual_measure_task(move || async move {
-        REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _guard = guard;
         refresh_reference_hover(state);
     });
 }
@@ -2331,7 +2373,10 @@ pub(super) fn schedule_reference_overlay_measure(
     spawn(async move {
         let overlay = measure_reference_overlay_desktop(&hovered).await;
         let current = reference_hover.peek().clone();
-        if current.measurement_id == measurement_id && current.arrow_target() == Some(&hovered) {
+        if current.measurement_id == measurement_id
+            && current.arrow_target() == Some(&hovered)
+            && overlay != current.overlay
+        {
             let measurement_id = current.measurement_id;
             reference_hover.set(new!(ReferenceInteractionState {
                 pointer_hovered: current.pointer_hovered.clone(),
@@ -2456,11 +2501,11 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         }
         let role = element.get_attribute("data-ref-role");
         let label = element.get_attribute("data-ref-label");
-        let Some(rect) = reference_rect_relative_to(
-            reference_rect_from_element(&element),
-            origin_left,
-            origin_top,
-        ) else {
+        let Some(element_rect) = reference_rect_from_element(&element) else {
+            continue;
+        };
+        let Some(rect) = reference_rect_relative_to(element_rect, origin_left, origin_top)
+        else {
             continue;
         };
         if role.as_deref() == Some("reference") {
@@ -2623,14 +2668,15 @@ pub(super) fn reference_rect_relative_to(
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn reference_rect_from_element(element: &web_sys::Element) -> ReferenceRect {
+pub(super) fn reference_rect_from_element(element: &web_sys::Element) -> Option<ReferenceRect> {
     let rect = element.get_bounding_client_rect();
-    new!(ReferenceRect {
+    try_new!(ReferenceRect {
         left: rect.left(),
         top: rect.top(),
         right: rect.right(),
         bottom: rect.bottom(),
     })
+    .ok()
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop"))]

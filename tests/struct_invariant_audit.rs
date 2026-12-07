@@ -2646,6 +2646,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi page snapshots group memoized source-word render inputs with no invalid field combinations",
     ),
     (
+        "crates/jbotci-ui/src/gentufa.rs:ReferenceOverlayPendingGuard",
+        "the desktop re-measure guard carries no data; it only clears the pending flag on drop",
+    ),
+    (
         "crates/jbotci-ui/src/gentufa.rs:ReferenceOverlayFrameLoopGuard",
         "the frame loop guard carries no data; it only clears the loop running flag on drop",
     ),
