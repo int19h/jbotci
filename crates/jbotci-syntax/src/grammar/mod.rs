@@ -6807,6 +6807,7 @@ mod tests {
         TokenLocation::eof(index)
     }
 
+    #[cfg(feature = "expensive_contracts")]
     #[requires(true)]
     #[ensures(true)]
     fn bare_token(text: &str, byte_start: usize, byte_end: usize) -> Token {
