@@ -2428,7 +2428,6 @@ impl<'a> Segmenter<'a> {
             quote_end == closing_bound.max(quote_start).min(close_start)
         })()
     }))]
-
     fn zoi_quote(
         &mut self,
         zoi_word_with_modifiers: WordLike,
@@ -4559,8 +4558,15 @@ struct ZoiQuoteEdge {
             return false;
         }
         let Some(separator) = edge.separator else {
-            return edge.quote_bound == origin
-                && !quote_break_follows_commas(chars, origin, forward, permissive);
+            // A word break stands after the commas on this side.
+            let mut cursor = origin;
+            let breaks = loop {
+                match quote_edge_char(chars, cursor, forward) {
+                    Some(',') => cursor = step_quote_edge(cursor, forward),
+                    other => break other.is_some_and(|value| is_quote_word_break(value, permissive)),
+                }
+            };
+            return edge.quote_bound == origin && !breaks;
         };
         if separator >= chars.len() || !is_quote_word_break(chars[separator].value, permissive) {
             return false;
@@ -4657,28 +4663,6 @@ fn adjacent_zoi_quote_edge(forward: bool, origin: usize) -> ZoiQuoteEdge {
         separator: None,
         quote_bound: origin,
     })
-}
-
-/// True when a word break stands after the commas on this side.
-#[requires(origin <= chars.len())]
-#[ensures(true)]
-fn quote_break_follows_commas(
-    chars: &[SourceChar],
-    origin: usize,
-    forward: bool,
-    permissive: bool,
-) -> bool {
-    let mut cursor = origin;
-    loop {
-        let Some(value) = quote_edge_char(chars, cursor, forward) else {
-            return false;
-        };
-        if value == ',' {
-            cursor = step_quote_edge(cursor, forward);
-            continue;
-        }
-        return is_quote_word_break(value, permissive);
-    }
 }
 
 /// True when the quote spans sit in order and do not keep edge whitespace.

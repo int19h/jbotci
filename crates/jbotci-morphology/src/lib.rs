@@ -364,7 +364,7 @@ pub struct MorphologySegmentAttempt {
             span.char_end <= region.char_start || region.char_end <= span.char_start
         })
     })
-}))]
+}), "recovered morphology words are disjoint from error regions")]
 // Every producer of a recovered segmentation must emit words with ordered
 // source attribution. This invariant is the contract for those producers.
 // Consumers that turn the words into syntax tokens can rely on it. A
@@ -3232,7 +3232,7 @@ impl<'a> DialectApplication<'a> {
     }
 
     #[requires(self.dialect.entries.is_empty() || match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()),
+        data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()) && word.dialect_origin().is_none(),
         _ => true,
     })]
     // The recovered segmenter appends every surviving word here, in stream

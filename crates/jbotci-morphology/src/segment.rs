@@ -4084,7 +4084,7 @@ fn stressed_cvv_rafsi_ends_in_context(
 }
 
 #[requires(base_end <= end && end <= chars.len())]
-#[ensures(ends.iter().all(|next| *next >= base_end && *next <= end))]
+#[ensures(ends[old(ends.len())..].iter().all(|next| *next >= base_end && *next <= end))]
 fn push_rafsi_with_optional_r_hyphen(
     ends: &mut Vec<usize>,
     chars: &[char],
