@@ -75,7 +75,46 @@ impl<'token> RafsiSpellingSession<'token> {
         drop(inputs);
         crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
     }
+}
 
+/// Where a rafsi helper gets its token and its recognition session.
+///
+/// A helper takes one source, not a token and a session side by side.
+/// With a session, the token comes from that session. Without a
+/// session, the token comes from the caller. The helper therefore
+/// cannot take a token that it then ignores.
+#[invariant(::Token(_) => true)]
+#[invariant(::Session(_) => true)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RafsiTokenSource<'a> {
+    Token(&'a CancellationToken),
+    Session(&'a RafsiSpellingSession<'a>),
+}
+
+impl<'a> RafsiTokenSource<'a> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn cancellation(&self) -> &'a CancellationToken {
+        match self {
+            Self::Token(token) => token,
+            Self::Session(session) => session.cancellation,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.phonemes().len() == phonemes.len())]
+    pub(super) fn recognition_session<'p>(
+        &self,
+        phonemes: &'p [char],
+    ) -> RafsiRecognitionSession<'p, 'a> {
+        match self {
+            Self::Token(token) => RafsiRecognitionSession::new(phonemes, token),
+            Self::Session(session) => session.for_plan(phonemes),
+        }
+    }
+}
+
+impl<'token> RafsiSpellingSession<'token> {
     #[requires(true)]
     #[ensures(ret.phonemes.len() == phonemes.len())]
     pub fn for_plan<'a>(&self, phonemes: &'a [char]) -> RafsiRecognitionSession<'a, 'token> {
