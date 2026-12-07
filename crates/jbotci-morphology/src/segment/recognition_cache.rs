@@ -453,19 +453,22 @@ struct StressQuery {
 ///   keys, the `LookaheadPoint` keys, the syllable query (a point and
 ///   a kind), the head eligibility query (a point and a kind), and
 ///   the shape scan query (a start, a view end, and a kind).
-/// - `lujvo_from` adds the initial-rafsi state. `fuhivla_shape_y`
-///   adds the `y` rule. `fuhivla_head_policy` adds the head rule.
-///   Each flag has a fixed small number of values, so these maps
-///   still take `O(m^2)` space.
-/// - Three-index keys take `O(m^3)` space. They are
-///   `rafsi_string_from`, `rafsi_string_ending`, and
-///   `stressed_extended_rafsi`, each with a span and a lookahead end;
-///   the stress queries `nucleus_is_stressed`,
-///   `y_less_rafsi_unstressed`, and `cvv_rafsi_unstressed`, each with
-///   a span and a context end; the chain query and the head fold
-///   query, each with a point, an end, and a lookahead end; and the
-///   word candidate query, with an origin, a next end, and a context
-///   end. A fu'ivla rafsi lookahead reads past its `y`.
+/// - `lujvo_from` and the `lujvo_paths` parse add the initial-rafsi
+///   state. `fuhivla_shape_y` adds the `y` rule. `fuhivla_head_policy`
+///   adds the head rule. The syllable stress tails add a terminal to
+///   a point. The `word_continuations` prefix queries add a word mode
+///   to a start and a context end. Each flag has a fixed small number
+///   of values, so these keys still take `O(m^2)` space.
+/// - Three-index keys take `O(m^3)` space. They are `cmavo_form`,
+///   `cmavo_tail`, the `rafsi_prefix` landings, `rafsi_string_from`,
+///   `rafsi_string_ending`, and `stressed_extended_rafsi`, each with
+///   a span and a lookahead end; the stress queries
+///   `nucleus_is_stressed`, `y_less_rafsi_unstressed`, and
+///   `cvv_rafsi_unstressed`, each with a span and a context end; the
+///   chain query and the head fold query, each with a point, an end,
+///   and a lookahead end; and the word candidate query, with an
+///   origin, a next end, and a context end. A fu'ivla rafsi lookahead
+///   reads past its `y`.
 ///
 /// These sizes are the key domains. A domain lists every index
 /// combination that a map can store. A run stores only the keys that
