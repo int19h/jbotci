@@ -38,6 +38,7 @@ struct LeafKey {
     char_start: Option<usize>,
     char_end: Option<usize>,
     ancestors: Vec<ConstructId>,
+    owner_lca_len: Option<usize>,
 }
 
 /// Identity of one construct node in a rendered tree, assigned in
@@ -220,6 +221,7 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
                 char_start: block.span.map(|span| span.char_start),
                 char_end: block.span.map(|span| span.char_end),
                 ancestors: Vec::new(),
+                owner_lca_len: None,
             })
         })
         .collect()
@@ -232,11 +234,75 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    let expected = move_compound_internal_elided(expected, actual);
+    let mut tagged = expected.to_vec();
+    tag_compound_members(&mut tagged, actual);
+    let expected = move_compound_internal_elided(&tagged, actual);
     let Some(want) = relocate_compound_members(&expected, actual) else {
         return false;
     };
     leaf_sequences_match_relocated(&want, actual, true)
+}
+
+/// Locate a compound's members in the expected sequence, in order.
+/// The first member is pinned by its char start, which keeps an earlier
+/// compound's already relocated members (different spans) and an
+/// earlier same word (different span) from being consumed.
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn find_compound_members(want: &[LeafKey], got: &LeafKey) -> Option<Vec<usize>> {
+    let members: Vec<&str> = got.text.split(' ').collect();
+    let mut indices = Vec::new();
+    let mut search_from = 0usize;
+    for (member_index, member) in members.iter().enumerate() {
+        let found = want[search_from..]
+            .iter()
+            .position(|leaf| {
+                leaf.kind == LeafKind::Normal
+                    && !leaf.compound
+                    && leaf.text == *member
+                    && (member_index > 0 || leaf.char_start == got.char_start)
+            })
+            .map(|offset| search_from + offset)?;
+        indices.push(found);
+        search_from = found + 1;
+    }
+    Some(indices)
+}
+
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn compound_lca_len(want: &[LeafKey], indices: &[usize]) -> usize {
+    let mut len = want[indices[0]].ancestors.len();
+    for &index in &indices[1..] {
+        len = want[indices[0]]
+            .ancestors
+            .iter()
+            .zip(want[index].ancestors.iter())
+            .take_while(|(a, b)| a == b)
+            .count()
+            .min(len);
+    }
+    len
+}
+
+/// Tag each compound member with its owning compound's LCA depth, in
+/// the order the product applies compounds. The tag travels with the
+/// leaf through every later oracle step, so a placement decision made
+/// after an earlier compound reads the state that compound left.
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn tag_compound_members(want: &mut [LeafKey], actual: &[LeafKey]) {
+    for got in actual.iter().filter(|leaf| leaf.compound) {
+        let Some(indices) = find_compound_members(want, got) else {
+            continue;
+        };
+        let len = compound_lca_len(want, &indices);
+        for index in indices {
+            want[index] = want[index]
+                .clone()
+                .with_data(data! { owner_lca_len: Some(len) });
+        }
+    }
 }
 
 /// An elided leaf between a compound's members belongs to the compound
@@ -255,34 +321,9 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
 fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Vec<LeafKey> {
     let mut want: Vec<LeafKey> = expected.to_vec();
     for got in actual.iter().filter(|leaf| leaf.compound) {
-        let members: Vec<&str> = got.text.split(' ').collect();
-        let mut indices = Vec::new();
-        let mut search_from = 0usize;
-        let mut found_all = true;
-        for (member_index, member) in members.iter().enumerate() {
-            let found = want[search_from..]
-                .iter()
-                .position(|leaf| {
-                    leaf.kind == LeafKind::Normal
-                        && !leaf.compound
-                        && leaf.text == *member
-                        && (member_index > 0 || leaf.char_start == got.char_start)
-                })
-                .map(|offset| search_from + offset);
-            match found {
-                Some(index) => {
-                    indices.push(index);
-                    search_from = index + 1;
-                }
-                None => {
-                    found_all = false;
-                    break;
-                }
-            }
-        }
-        if !found_all {
+        let Some(indices) = find_compound_members(&want, got) else {
             continue;
-        }
+        };
         let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
             continue;
         };
@@ -296,21 +337,11 @@ fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Ve
         // An internal elided leaf moves with the direct child D of that
         // ancestor that holds it: before the compound when D retains a
         // leaf before the first member, otherwise after it. A leaf that
-        // sits directly on the ancestor has no D and goes after.
-        let common_len = {
-            let mut len = want[indices[0]].ancestors.len();
-            for &index in &indices[1..] {
-                let path = &want[index].ancestors;
-                len = want[indices[0]]
-                    .ancestors
-                    .iter()
-                    .zip(path.iter())
-                    .take_while(|(a, b)| a == b)
-                    .count()
-                    .min(len);
-            }
-            len
-        };
+        // sits directly on the ancestor has no D and goes after. Only a
+        // leaf that an earlier compound anchored at or above this
+        // ancestor extracted out of D no longer counts for D; a leaf
+        // held by a deeper compound (or no compound) still counts.
+        let common_len = compound_lca_len(&want, &indices);
         let (before, after): (Vec<LeafKey>, Vec<LeafKey>) = internal
             .iter()
             .map(|&index| want[index].clone())
@@ -318,9 +349,10 @@ fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Ve
                 let Some(direct) = leaf.ancestors.get(common_len) else {
                     return false;
                 };
-                want[..first]
-                    .iter()
-                    .any(|earlier| earlier.ancestors.get(common_len) == Some(direct))
+                want[..first].iter().any(|earlier| {
+                    earlier.ancestors.get(common_len) == Some(direct)
+                        && earlier.owner_lca_len.is_none_or(|len| len > common_len)
+                })
             });
         for &index in internal.iter().rev() {
             want.remove(index);
@@ -351,24 +383,7 @@ fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Ve
 fn relocate_compound_members(expected: &[LeafKey], actual: &[LeafKey]) -> Option<Vec<LeafKey>> {
     let mut want: Vec<LeafKey> = expected.to_vec();
     for got in actual.iter().filter(|leaf| leaf.compound) {
-        let members: Vec<&str> = got.text.split(' ').collect();
-        let mut indices = Vec::new();
-        let mut search_from = 0usize;
-        for (member_index, member) in members.iter().enumerate() {
-            // The compound span starts at its first member, which pins
-            // that member when the same word also occurs earlier.
-            let found = want[search_from..]
-                .iter()
-                .position(|leaf| {
-                    leaf.kind == LeafKind::Normal
-                        && !leaf.compound
-                        && leaf.text == *member
-                        && (member_index > 0 || leaf.char_start == got.char_start)
-                })
-                .map(|offset| search_from + offset)?;
-            indices.push(found);
-            search_from = found + 1;
-        }
+        let indices = find_compound_members(&want, got)?;
         let (&first, &last) = (indices.first()?, indices.last()?);
         if got.char_start != want[first].char_start || got.char_end != want[last].char_end {
             return None;
@@ -524,6 +539,7 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
         char_start,
         char_end,
         ancestors: Vec::new(),
+        owner_lca_len: None,
     }))
 }
 
@@ -613,4 +629,11 @@ fn leaf_order_matches_tree_on_li_ro_da_example() {
 #[bityzba::ensures(true)]
 fn leaf_order_matches_tree_on_re_mai_example() {
     assert_leaf_order_matches_tree("mi broda na'e bo re mai .i ku");
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_bi_pihi_teha_example() {
+    assert_leaf_order_matches_tree("li bi pi'i xa vo te'a re .i ku");
 }
