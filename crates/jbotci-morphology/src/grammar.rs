@@ -3938,9 +3938,11 @@ mod candidate {
             cancellation: &jbotci_interrupt::CancellationToken,
         ) -> Self {
             let chars = normalized.stripped_chars();
+            // A shared cache keeps its stored results. It must still poll
+            // the token of this request, so reuse always rebinds the token.
             let cache = shared
                 .filter(|cache| cache.chars() == chars)
-                .cloned()
+                .map(|cache| cache.with_cancellation_of(cancellation.clone()))
                 .unwrap_or_else(|| {
                     MorphologyRecognitionCache::with_cancellation(chars, cancellation.clone())
                 });
@@ -5129,6 +5131,38 @@ mod tests {
             assert_eq!(word.phonemes().as_str(), "samkláma");
         });
         assert_eq!(owners, ["losamklama".chars().collect::<Vec<_>>()]);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_reused_cache_polls_the_token_of_the_current_request() {
+        let letters: Vec<char> = "klama".chars().collect();
+        // The first request is already cancelled. A cache that it built
+        // holds no result for the word.
+        let first = jbotci_interrupt::CancellationSource::new();
+        first.cancel();
+        let shared = MorphologyRecognitionCache::with_cancellation(&letters, first.token());
+        // The second request stays live. Reuse must not poll the first
+        // token, so the same cache still finds the word.
+        let second = jbotci_interrupt::CancellationSource::new();
+        let options = MorphologyOptions::default().with_cancellation(&second.token());
+        let words =
+            segment_words_with_modifiers_attempt("klama", &options, None, Some(shared.clone()))
+                .into_data()
+                .result
+                .expect("a live request reads the reused cache");
+        assert_eq!(words.len(), 1);
+        // Only the third token trips. The segmenter must stop. It must
+        // not report the word as invalid.
+        let third = jbotci_interrupt::CancellationSource::new();
+        third.cancel();
+        let options = MorphologyOptions::default().with_cancellation(&third.token());
+        let error = segment_words_with_modifiers_attempt("klama", &options, None, Some(shared))
+            .into_data()
+            .result
+            .expect_err("a cancelled request stops");
+        assert!(error.is_interrupted());
     }
 
     #[requires(true)]

@@ -120,6 +120,9 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         cancellation: &'token CancellationToken,
         cache: MorphologyRecognitionCache,
     ) -> Self {
+        // The cache may come from a spelling session of an earlier step.
+        // Rebind it so its lookups poll this session's token.
+        let cache = cache.with_cancellation_of(cancellation.clone());
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,
