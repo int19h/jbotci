@@ -1,7 +1,6 @@
 //! Structural name plans. Dictionary source qualification follows this stage.
 
 use super::name::NameJointConvention;
-use super::session::RafsiTokenSource;
 use super::*;
 
 #[cfg(test)]
@@ -46,14 +45,15 @@ pub fn brivla_rafsi_plan_from_word(
     word: &crate::Word,
     cancellation: &CancellationToken,
 ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
-    brivla_plan_from_word(word, RafsiTokenSource::Token(cancellation))
+    let session = RafsiSpellingSession::new(cancellation);
+    brivla_plan_from_word(word, &session)
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn brivla_plan_from_word(
     word: &crate::Word,
-    source: RafsiTokenSource<'_>,
+    spelling: &RafsiSpellingSession<'_>,
 ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
     let Some(parts) = word.lujvo_parts() else {
         return Ok(None);
@@ -131,7 +131,7 @@ fn brivla_plan_from_word(
     // The word parser already proved these joint boundaries. Its input
     // relaxations, such as experimental mz, do not change construction rules.
     let view = plan.as_plan();
-    let session = source.recognition_session(view.phonemes);
+    let session = spelling.for_plan(view.phonemes);
     for (index, piece) in plan.pieces.iter().enumerate() {
         if session
             .recognize(&view.context(index), piece.kind)?
@@ -179,7 +179,8 @@ pub fn find_name_rafsi_plan<T>(
     cancellation: &CancellationToken,
     accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
 ) -> Result<Option<T>, crate::MorphologyError> {
-    find_name_plan(text, RafsiTokenSource::Token(cancellation), accept)
+    let session = RafsiSpellingSession::new(cancellation);
+    find_name_plan(text, &session, accept)
 }
 
 impl RafsiSpellingSession<'_> {
@@ -189,7 +190,7 @@ impl RafsiSpellingSession<'_> {
         &self,
         word: &crate::Word,
     ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
-        brivla_plan_from_word(word, RafsiTokenSource::Session(self))
+        brivla_plan_from_word(word, self)
     }
 
     #[requires(!text.is_empty())]
@@ -200,7 +201,7 @@ impl RafsiSpellingSession<'_> {
         text: &str,
         accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
     ) -> Result<Option<T>, crate::MorphologyError> {
-        find_name_plan(text, RafsiTokenSource::Session(self), accept)
+        find_name_plan(text, self, accept)
     }
 }
 
@@ -208,11 +209,11 @@ impl RafsiSpellingSession<'_> {
 #[ensures(true)]
 fn find_name_plan<T>(
     text: &str,
-    source: RafsiTokenSource<'_>,
+    spelling: &RafsiSpellingSession<'_>,
     mut accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
 ) -> Result<Option<T>, crate::MorphologyError> {
     let chars = text_chars(text);
-    let session = source.recognition_session(&chars);
+    let session = spelling.for_plan(&chars);
     let search = NamePlanSearch::new(session);
     collect_name_plans(&search, 0, &mut Vec::new(), &mut accept)
 }

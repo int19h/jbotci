@@ -1,7 +1,6 @@
 //! Immutable intended boundaries for construction and local joint diagnosis.
 
 use super::name::NameJointConvention;
-use super::session::RafsiTokenSource;
 use super::*;
 
 #[invariant(true)]
@@ -154,11 +153,8 @@ pub fn recognize_rafsi_plan<'a>(
     plan: &RafsiPlan<'a>,
     cancellation: &CancellationToken,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-    recognize_plan_with_name_convention(
-        plan,
-        NameJointConvention::Construction,
-        RafsiTokenSource::Token(cancellation),
-    )
+    let session = RafsiSpellingSession::new(cancellation);
+    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, &session)
 }
 
 impl RafsiSpellingSession<'_> {
@@ -168,11 +164,7 @@ impl RafsiSpellingSession<'_> {
         &self,
         plan: &RafsiPlan<'a>,
     ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-        recognize_plan_with_name_convention(
-            plan,
-            NameJointConvention::Construction,
-            RafsiTokenSource::Session(self),
-        )
+        recognize_plan_with_name_convention(plan, NameJointConvention::Construction, self)
     }
 }
 
@@ -181,7 +173,7 @@ impl RafsiSpellingSession<'_> {
 fn recognize_plan_with_name_convention<'a>(
     plan: &RafsiPlan<'a>,
     convention: NameJointConvention,
-    source: RafsiTokenSource<'_>,
+    spelling: &RafsiSpellingSession<'_>,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
     if !matches!(
         plan.pieces.last().unwrap().constraint,
@@ -189,8 +181,8 @@ fn recognize_plan_with_name_convention<'a>(
     ) {
         return Ok(None);
     }
-    let cancellation = source.cancellation();
-    let session = source.recognition_session(plan.phonemes);
+    let cancellation = spelling.cancellation();
+    let session = spelling.for_plan(plan.phonemes);
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
         let decision = plan.diagnose_joint_with_name_convention(index, convention, &session)?;
@@ -385,7 +377,7 @@ mod tests {
                 recognize_plan_with_name_convention(
                     &plan,
                     NameJointConvention::Reading,
-                    RafsiTokenSource::Token(&CancellationToken::never()),
+                    &RafsiSpellingSession::new(&CancellationToken::never()),
                 )
                 .unwrap()
                 .is_some(),

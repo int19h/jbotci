@@ -75,46 +75,15 @@ impl<'token> RafsiSpellingSession<'token> {
         drop(inputs);
         crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
     }
-}
 
-/// Where a rafsi helper gets its token and its recognition session.
-///
-/// A helper takes one source, not a token and a session side by side.
-/// With a session, the token comes from that session. Without a
-/// session, the token comes from the caller. The helper therefore
-/// cannot take a token that it then ignores.
-#[invariant(::Token(_) => true)]
-#[invariant(::Session(_) => true)]
-#[derive(Debug, Clone, Copy)]
-pub(super) enum RafsiTokenSource<'a> {
-    Token(&'a CancellationToken),
-    Session(&'a RafsiSpellingSession<'a>),
-}
-
-impl<'a> RafsiTokenSource<'a> {
+    /// The token of this session. Each helper takes the session, so
+    /// this is the one token that its work polls.
     #[requires(true)]
-    #[ensures(true)]
-    pub(super) fn cancellation(&self) -> &'a CancellationToken {
-        match self {
-            Self::Token(token) => token,
-            Self::Session(session) => session.cancellation,
-        }
+    #[ensures(std::ptr::eq(ret, self.cancellation))]
+    pub fn cancellation(&self) -> &'token CancellationToken {
+        self.cancellation
     }
 
-    #[requires(true)]
-    #[ensures(ret.phonemes().len() == phonemes.len())]
-    pub(super) fn recognition_session<'p>(
-        &self,
-        phonemes: &'p [char],
-    ) -> RafsiRecognitionSession<'p, 'a> {
-        match self {
-            Self::Token(token) => RafsiRecognitionSession::new(phonemes, token),
-            Self::Session(session) => session.for_plan(phonemes),
-        }
-    }
-}
-
-impl<'token> RafsiSpellingSession<'token> {
     #[requires(true)]
     #[ensures(ret.phonemes.len() == phonemes.len())]
     pub fn for_plan<'a>(&self, phonemes: &'a [char]) -> RafsiRecognitionSession<'a, 'token> {
@@ -133,6 +102,7 @@ impl<'token> RafsiSpellingSession<'token> {
 }
 
 #[invariant(cache.char_count() == phonemes.len())]
+#[invariant(cache.polls(cancellation))]
 #[bityzba::expensive_invariant(cache.chars() == *phonemes)]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
@@ -251,5 +221,31 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         };
         self.joints.borrow_mut().insert(key, result.clone());
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bityzba::requires;
+
+    /// A cache from an earlier token must poll the token of this
+    /// session after `with_cache`. Without the rebind, the cache
+    /// keeps the first token and this test fails.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_cache_rebinds_the_cache_to_the_session_token() {
+        let phonemes: Vec<char> = "klama".chars().collect();
+        let cache =
+            MorphologyRecognitionCache::with_cancellation(&phonemes, CancellationToken::never());
+        let request = jbotci_interrupt::CancellationSource::new();
+        let token = request.token();
+        let session = RafsiRecognitionSession::with_cache(&phonemes, &token, cache);
+        request.cancel();
+        assert!(
+            session.cache().is_cancelled(),
+            "the session cache must poll the token of its session"
+        );
     }
 }

@@ -10,14 +10,6 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
-        "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiTokenSource::Token",
-        "The variant holds one token reference. A reference is valid by construction, and the token has no further constraint.",
-    ),
-    (
-        "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiTokenSource::Session",
-        "The variant holds one spelling session reference. A reference is valid by construction, and the session has no further constraint.",
-    ),
-    (
         "crates/jbotci-morphology/src/segment/rafsi/name.rs:NameRight::Indexed",
         "The view binds the index and the spelling.",
     ),

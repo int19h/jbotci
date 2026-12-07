@@ -3932,6 +3932,7 @@ mod candidate {
     impl RegionRecognition {
         #[requires(true)]
         #[ensures(ret.normalized().same_view(normalized))]
+        #[ensures(ret.cache().polls(cancellation))]
         pub(super) fn new(
             normalized: &NormalizedCandidate,
             shared: Option<&MorphologyRecognitionCache>,
