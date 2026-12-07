@@ -8786,6 +8786,48 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn elided_twins_each_keep_glosses_on_me_lo_me_example() {
+        let success = parse_success_with_options(
+            "le me lo me mi moi cu broda .i ku",
+            GentufaWebOptions {
+                show_elided: true,
+                show_glosses: true,
+                ..GentufaWebOptions::default()
+            },
+        );
+        let elided: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf && block.role.is_elided())
+            .collect();
+        let me_u: Vec<_> = elided
+            .iter()
+            .filter(|block| block.display_text.contains("me'u"))
+            .collect();
+        assert_eq!(me_u.len(), 2, "{elided:#?}");
+        assert!(
+            me_u.iter().all(|block| block
+                .glosses
+                .iter()
+                .any(|gloss| gloss.contains("end sumti"))
+                && block.tooltip.is_some()),
+            "{me_u:#?}"
+        );
+        let ku: Vec<_> = elided
+            .iter()
+            .filter(|block| block.display_text == "ku")
+            .collect();
+        assert!(
+            ku.iter()
+                .all(|block| !block.glosses.is_empty() && block.tooltip.is_some()),
+            "{elided:#?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn recovered_web_blocks_with_compounds_keep_fi_and_assign_elided_ranges() {
         let success = parse_success_with_options(
             "mi klama fi lo pa moi .i ku",
