@@ -277,9 +277,7 @@ pub(super) fn AppShell() -> Element {
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
     #[cfg(test)]
-    if let Some(slot) =
-        try_consume_context::<std::rc::Rc<std::cell::Cell<GimfihiTestSlot>>>()
-    {
+    if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<GimfihiTestSlot>>>() {
         slot.set(GimfihiTestSlot {
             committed: Some(gimfihi_committed_state),
             result: Some(gimfihi_result),

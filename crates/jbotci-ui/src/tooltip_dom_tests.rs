@@ -1540,7 +1540,7 @@ fn label_pointermove_restores_hover_that_a_reset_cleared() {
 
     // A reset clears the hover while the pointer still rests on
     // the label: no arrows, and no event will re-enter it.
-    dom.in_runtime(|| reset_reference_interaction(state));
+    dom.in_scope(ScopeId::ROOT, || reset_reference_interaction(state));
     assert_eq!(state.peek().arrow_target(), None);
     assert!(state.peek().pointer_hovered.is_none());
 
@@ -1551,7 +1551,7 @@ fn label_pointermove_restores_hover_that_a_reset_cleared() {
 
     // Reset again, then move over the OTHER label: the move
     // states that label's hover, not the first one's arrows.
-    dom.in_runtime(|| reset_reference_interaction(state));
+    dom.in_scope(ScopeId::ROOT, || reset_reference_interaction(state));
     assert_eq!(state.peek().arrow_target(), None);
     fire_label_event(&mut dom, "pointermove", pointer_event("mouse"), second_host);
     assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&second));
