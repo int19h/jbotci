@@ -11,9 +11,8 @@
 
 use std::path::Path;
 
-#[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, new, requires};
-use jbotci_dialect::{CmavoDialectEntry, CmavoDialectEntryData};
+use bityzba::{data, invariant, new, requires};
+use jbotci_dialect::CmavoDialectEntryData;
 use jbotci_gentufa::{
     GentufaBlockOptions, GentufaBlockRole, recovered_generated_model_blocks_layout,
 };
@@ -51,7 +50,7 @@ enum LeafKind {
 #[test]
 #[ignore = "release corpus gate, run explicitly"]
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
     run_on_normal_stack(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
@@ -174,7 +173,7 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
 /// word itself. Strip those pause dots on both sides so a dropped or
 /// renamed word still fails, but a pause mark does not.
 #[requires(true)]
-#[ensures(!ret.starts_with('.') && !ret.ends_with('.'))]
+#[bityzba::ensures(!ret.starts_with('.') && !ret.ends_with('.'))]
 fn normalize_leaf_text(text: &str) -> String {
     text.trim_start_matches('.')
         .trim_end_matches('.')
@@ -182,7 +181,7 @@ fn normalize_leaf_text(text: &str) -> String {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
     blocks: &[jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>],
 ) -> Vec<LeafKey> {
@@ -211,49 +210,74 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
 /// one span. A compound leaf matches the consecutive expected leaves its
 /// space-joined text names, bounded by the first and last member spans.
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    let Some(want) = relocate_compound_members(expected, actual) else {
+    let expected = move_compound_internal_elided(expected, actual);
+    let Some(want) = relocate_compound_members(&expected, actual) else {
         return false;
     };
-    if leaf_sequences_match_relocated(&want, actual, true) {
-        return true;
+    leaf_sequences_match_relocated(&want, actual, true)
+}
+
+/// An elided leaf between a compound's members belongs to the compound
+/// as a whole in the layout: the atomic compound leaf cannot contain it,
+/// so it stands immediately after the compound. Move each such elided
+/// leaf in the expected sequence to just after the compound's last
+/// member. Every other leaf keeps its exact position.
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Vec<LeafKey> {
+    let mut want: Vec<LeafKey> = expected.to_vec();
+    for got in actual.iter().filter(|leaf| leaf.compound) {
+        let members: Vec<&str> = got.text.split(' ').collect();
+        let mut indices = Vec::new();
+        let mut search_from = 0usize;
+        let mut found_all = true;
+        for (member_index, member) in members.iter().enumerate() {
+            let found = want[search_from..]
+                .iter()
+                .position(|leaf| {
+                    leaf.kind == LeafKind::Normal
+                        && !leaf.compound
+                        && leaf.text == *member
+                        && (member_index > 0 || leaf.char_start == got.char_start)
+                })
+                .map(|offset| search_from + offset);
+            match found {
+                Some(index) => {
+                    indices.push(index);
+                    search_from = index + 1;
+                }
+                None => {
+                    found_all = false;
+                    break;
+                }
+            }
+        }
+        if !found_all {
+            continue;
+        }
+        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
+            continue;
+        };
+        let internal: Vec<usize> = (first + 1..last)
+            .filter(|&index| want[index].kind == LeafKind::Elided && !indices.contains(&index))
+            .collect();
+        if internal.is_empty() {
+            continue;
+        }
+        let mut moved: Vec<LeafKey> = Vec::new();
+        for &index in internal.iter().rev() {
+            moved.push(want.remove(index));
+        }
+        moved.reverse();
+        // After removal, the last member sits at last - internal.len().
+        let insert_at = last - internal.len() + 1;
+        for (offset, leaf) in moved.into_iter().enumerate() {
+            want.insert(insert_at + offset, leaf);
+        }
     }
-    if !actual.iter().any(|leaf| leaf.compound) {
-        return false;
-    }
-    // A compound is one atomic leaf, so an elided terminator inside its
-    // span can stand on either side of it in the layout, while the tree
-    // keeps it between the members. When the strict order fails only on
-    // such leaves, keep every non-elided leaf strict and compare the
-    // elided leaves as a text multiset. Bare mode never takes this path,
-    // so a swapped or dropped elided terminator still fails there.
-    let want_non_elided: Vec<LeafKey> = want
-        .iter()
-        .filter(|leaf| leaf.kind != LeafKind::Elided)
-        .cloned()
-        .collect();
-    let mut got_elided: Vec<&str> = actual
-        .iter()
-        .filter(|leaf| leaf.kind == LeafKind::Elided)
-        .map(|leaf| leaf.text.as_str())
-        .collect();
-    let mut want_elided: Vec<&str> = expected
-        .iter()
-        .filter(|leaf| leaf.kind == LeafKind::Elided)
-        .map(|leaf| leaf.text.as_str())
-        .collect();
-    got_elided.sort_unstable();
-    want_elided.sort_unstable();
-    if got_elided != want_elided {
-        return false;
-    }
-    let actual_non_elided: Vec<LeafKey> = actual
-        .iter()
-        .filter(|leaf| leaf.kind != LeafKind::Elided)
-        .cloned()
-        .collect();
-    leaf_sequences_match_relocated(&want_non_elided, &actual_non_elided, false)
+    want
 }
 
 /// Move each compound's members in the expected sequence into one block
@@ -261,7 +285,7 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
 /// first and last members. Returns None when a member is missing, which
 /// is exactly the dropped-word failure this check exists to catch.
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn relocate_compound_members(expected: &[LeafKey], actual: &[LeafKey]) -> Option<Vec<LeafKey>> {
     let mut want: Vec<LeafKey> = expected.to_vec();
     for got in actual.iter().filter(|leaf| leaf.compound) {
@@ -301,14 +325,18 @@ fn relocate_compound_members(expected: &[LeafKey], actual: &[LeafKey]) -> Option
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn leaf_sequences_match_relocated(
     want: &[LeafKey],
     actual: &[LeafKey],
     compare_elided_spans: bool,
 ) -> bool {
-    let mut want_iter = want.iter();
-    for got in actual {
+    let mut want_iter = want.iter().peekable();
+    // Elided leaves inside a compound may stand immediately before the
+    // atomic compound leaf instead of after it; defer those and match
+    // them against the expected elided leaves after the members.
+    let mut deferred: Vec<LeafKey> = Vec::new();
+    for (actual_index, got) in actual.iter().enumerate() {
         if got.compound {
             for member in got.text.split(' ') {
                 let Some(want) = want_iter.next() else {
@@ -318,19 +346,44 @@ fn leaf_sequences_match_relocated(
                     return false;
                 }
             }
+            for pending in deferred.drain(..) {
+                let Some(want) = want_iter.next() else {
+                    return false;
+                };
+                if want.kind != pending.kind || want.text != pending.text {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if got.kind == LeafKind::Elided
+            && actual[actual_index + 1..]
+                .iter()
+                .skip_while(|next| next.kind == LeafKind::Elided)
+                .next()
+                .is_some_and(|next| next.compound)
+            && want_iter
+                .peek()
+                .is_some_and(|want| want.kind == LeafKind::Normal)
+        {
+            deferred.push(got.clone());
             continue;
         }
         let Some(want) = want_iter.next() else {
             return false;
         };
-        // In compounds mode an elided leaf between compound members takes
-        // its display range from the atomic compound leaf, not from the
-        // member the tree places before it, so only its kind, text, and
-        // order are comparable there. Bare mode keeps the span check.
+        // An elided leaf next to a compound takes its display range from
+        // the atomic compound leaf, not from the member the tree places
+        // before it, so its span is not comparable there; its kind, text,
+        // and exact position still are. Every other elided span is strict.
+        let compound_adjacent = actual_index > 0 && actual[actual_index - 1].compound
+            || actual
+                .get(actual_index + 1)
+                .is_some_and(|next| next.compound);
         let spans_match = match want.kind {
             LeafKind::Elided => {
                 !compare_elided_spans
-                    || want.char_start.is_none()
+                    || compound_adjacent
                     || (want.char_start == got.char_start && want.char_end == got.char_end)
             }
             LeafKind::Normal | LeafKind::Error => {
@@ -347,7 +400,7 @@ fn leaf_sequences_match_relocated(
 /// Read the leaf sequence out of a rendered recovered tree. A word leaf with
 /// a zero-width span is an elided word; an `Error` leaf is a recovery item.
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn tree_leaf_keys(tree: &str) -> Vec<LeafKey> {
     let mut leaves = Vec::new();
     for line in tree.lines() {
@@ -360,7 +413,7 @@ fn tree_leaf_keys(tree: &str) -> Vec<LeafKey> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn tree_line_leaf(line: &str) -> Option<LeafKey> {
     let constructors = [
         "Cmavo", "Gismu", "Lujvo", "Fuhivla", "Cmevla", "Verbatim", "Error",
@@ -411,7 +464,7 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[bityzba::ensures(true)]
 fn run_on_normal_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
