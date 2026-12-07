@@ -3166,7 +3166,7 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
                     text.as_ref().and_then(|text| {
                         blocks.iter().position(|block| {
                             block.role.is_elided()
-                                && (block.span.is_none() || block.span == Some(*range))
+                                && block.span == Some(*range)
                                 && block.display_text == *text
                         })
                     })
@@ -3583,6 +3583,77 @@ mod tests {
         display_text: &'static str,
         byte_start: usize,
         byte_end: usize,
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn spanless_elided_block_matches_only_by_block_id() {
+        #[requires(true)]
+        #[ensures(true)]
+        fn ku_block(block_id: &str, span: Option<WebSourceRange>, col: usize) -> GentufaBlock {
+            new!(GentufaBlock {
+                block_id: block_id.to_owned(),
+                parent_block_id: None,
+                node_ids: Vec::new(),
+                label: "ku".to_owned(),
+                is_leaf: true,
+                role: GentufaBlockRole::Elided,
+                error_index: None,
+                token_kind: None,
+                word_key: None,
+                compound_kind: None,
+                ref_markers: Vec::new(),
+                span,
+                node_types: Vec::new(),
+                ancestors: Vec::new(),
+                col,
+                col_span: 1,
+                row: 0,
+                row_span: 1,
+                color: String::new(),
+                raw_text: String::new(),
+                display_text: "ku".to_owned(),
+                glosses: Vec::new(),
+                definition: None,
+                computed_gloss: None,
+                tooltip: None,
+            })
+        }
+        let range = new!(WebSourceRange {
+            byte_start: 20,
+            byte_end: 20,
+            char_start: 20,
+            char_end: 20,
+        });
+        let blocks = vec![ku_block("n0", None, 0), ku_block("n1", Some(range), 1)];
+        let ranged = GentufaBlockAnnotation::<()> {
+            target: new!(GentufaAnnotationTarget::SourceRange {
+                range,
+                text: Some("ku".to_owned()),
+            }),
+            glosses: vec!["ranged".to_owned()],
+            definition: None,
+            tooltip: Some(()),
+        };
+        let ranged_list = [ranged];
+        let recipients = block_annotation_recipients(&blocks, &ranged_list);
+        // The spanless ku must not steal the ranged ku's annotation.
+        assert!(recipients[0].is_none(), "{recipients:?}");
+        assert!(recipients[1].is_some(), "{recipients:?}");
+        let by_id = GentufaBlockAnnotation::<()> {
+            target: new!(GentufaAnnotationTarget::Block {
+                block_id: "n0".to_owned(),
+                range,
+            }),
+            glosses: vec!["spanless".to_owned()],
+            definition: None,
+            tooltip: Some(()),
+        };
+        let by_id_list = [by_id];
+        let recipients = block_annotation_recipients(&blocks, &by_id_list);
+        assert!(recipients[0].is_some(), "{recipients:?}");
+        assert!(recipients[1].is_none(), "{recipients:?}");
     }
 
     #[test]
