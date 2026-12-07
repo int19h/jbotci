@@ -256,6 +256,19 @@ impl StreamUnit {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn stream_word_items_have_ordered_source_attribution(units: &[StreamUnit]) -> bool {
+    let mut order = crate::SourceAttributionOrder::new();
+    for unit in units {
+        if let StreamUnit::Word(word) = unit {
+            order.observe_word(word);
+        }
+    }
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || stream_word_items_have_ordered_source_attribution(&units))]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {
@@ -5338,16 +5351,34 @@ mod tests {
             "zo mi",
             "ma'oi zo",
             "lo'u mi le'u",
-            "la'o gy. hello .gy",
+            "la'oi mi",
             "a bu",
             "mi zei do",
         ] {
             let words = crate::segment_words_with_modifiers(source).expect("words");
+            if source == "la'oi mi" {
+                assert!(
+                    matches!(
+                        words[0].as_data(),
+                        data!(WordLike::DelimitedWordQuote { .. })
+                    ),
+                    "{source} must build a DelimitedWordQuote: {:?}",
+                    words[0]
+                );
+            }
             let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(collapsed.clone()));
             assert!(
                 matches!(result, Err(ref message) if !message.is_empty()),
                 "{source}: {result:?}"
             );
+            if source == "la'oi mi" {
+                // The verbatim is 2 characters, so the collapsed span passes
+                // the length check and the word reaches the final order check.
+                assert!(
+                    matches!(result, Err(ref message) if message == "Source spans in the mapped word are out of order."),
+                    "{source}: {result:?}"
+                );
+            }
         }
     }
 
