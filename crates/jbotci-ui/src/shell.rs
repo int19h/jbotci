@@ -319,7 +319,11 @@ pub(super) fn AppShell() -> Element {
     let reset_view_mode_value = *view_mode.peek();
     let reset_route_value = *route.peek();
     use_effect(use_reactive(
-        (&reset_page_value, &reset_view_mode_value, &reset_route_value),
+        (
+            &reset_page_value,
+            &reset_view_mode_value,
+            &reset_route_value,
+        ),
         move |_| {
             // A new page, view, or route can unmount the labels, so
             // this is a full reset, not a card dismissal.

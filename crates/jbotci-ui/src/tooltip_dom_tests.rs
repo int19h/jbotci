@@ -1341,12 +1341,7 @@ fn shell_reset_case(hover_and_click: bool) {
 
     let mut arrow_host = None;
     for (host, click_target) in &hosts {
-        fire_label_event(
-            &mut app.dom,
-            "pointerenter",
-            pointer_event("mouse"),
-            *host,
-        );
+        fire_label_event(&mut app.dom, "pointerenter", pointer_event("mouse"), *host);
         app.flush();
         if state.peek().pointer_hovered.as_ref() == Some(&marker) {
             arrow_host = Some((*host, *click_target));
