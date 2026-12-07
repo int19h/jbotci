@@ -1255,9 +1255,10 @@ fn gentufa_blocks_projection_with(
         &[GentufaBlockAnnotation<DictionaryTooltipCard>],
     ) -> GentufaBlocksLayout,
 ) -> GentufaBlocksProjection {
-    let mut annotations =
+    let word_annotations =
         dictionary_annotations_for_words(jbotci_dictionary_data::english(), words, "");
-    let bare = bare_layout(&annotations);
+    let bare = bare_layout(&word_annotations);
+    let mut annotations = word_annotations.clone();
     annotations.extend(dictionary_annotations_for_elided_blocks(&bare.blocks, ""));
     let coalesced = options
         .show_compounds
@@ -1271,8 +1272,15 @@ fn gentufa_blocks_projection_with(
             if projection.applied.is_empty() {
                 return None;
             }
-            let compound_annotations =
-                compound_projection_annotations(&annotations, &matches, &projection.applied);
+            // Elided ranges are assigned separately in each layout, so
+            // the coalesced layout's annotations must come from its own
+            // blocks, not from the bare layout's.
+            let mut compound_annotations =
+                compound_projection_annotations(&word_annotations, &matches, &projection.applied);
+            compound_annotations.extend(dictionary_annotations_for_elided_blocks(
+                &projection.layout.blocks,
+                "",
+            ));
             Some(attach_tooltips(projection.layout, &compound_annotations))
         })
         .flatten();
@@ -6390,13 +6398,27 @@ fn dictionary_annotations_for_elided_blocks(
         .iter()
         .filter(|block| block.is_leaf && block.role.is_elided())
         .filter_map(|block| {
-            let range = block.span?;
             let card = dictionary_tooltip_for_word(base_path, &block.display_text)?;
-            Some(GentufaBlockAnnotation {
-                target: new!(jbotci_gentufa::GentufaAnnotationTarget::SourceRange {
+            // An elided leaf with no source range is identified by its
+            // block id; the zero range in the target is never compared
+            // for such a block (see block_annotation_recipients).
+            let target = match block.span {
+                Some(range) => new!(jbotci_gentufa::GentufaAnnotationTarget::SourceRange {
                     range,
                     text: Some(block.display_text.clone()),
                 }),
+                None => new!(jbotci_gentufa::GentufaAnnotationTarget::Block {
+                    block_id: block.block_id.clone(),
+                    range: new!(WebSourceRange {
+                        byte_start: 0,
+                        byte_end: 0,
+                        char_start: 0,
+                        char_end: 0,
+                    }),
+                }),
+            };
+            Some(GentufaBlockAnnotation {
+                target,
                 glosses: card.glosses.clone(),
                 definition: tooltip_definition_text(&card),
                 tooltip: Some(card),
@@ -8691,6 +8713,73 @@ mod tests {
         assert_eq!(
             diagnostic_primary_byte_range(&success.diagnostics[0]),
             (11, 11)
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_glosses_survive_compounds_on_me_moi_example() {
+        let success = parse_success_with_options(
+            "le me mi moi cu broda .i ku",
+            GentufaWebOptions {
+                show_elided: true,
+                show_glosses: true,
+                ..GentufaWebOptions::default()
+            },
+        );
+        let elided: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf && block.role.is_elided())
+            .collect();
+        assert!(
+            elided
+                .iter()
+                .any(|block| block.display_text.contains("me'u")
+                    && block
+                        .glosses
+                        .iter()
+                        .any(|gloss| gloss.contains("end sumti"))
+                    && block.tooltip.is_some()),
+            "{elided:#?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn elided_glosses_survive_compounds_on_mai_example() {
+        let success = parse_success_with_options(
+            "mi broda na'e bo pa vu'u re mai",
+            GentufaWebOptions {
+                show_elided: true,
+                show_glosses: true,
+                ..GentufaWebOptions::default()
+            },
+        );
+        let elided: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf && block.role.is_elided())
+            .collect();
+        assert!(
+            elided.iter().any(|block| block
+                .glosses
+                .iter()
+                .any(|gloss| gloss.contains("end number or lerfu"))
+                && block.tooltip.is_some()),
+            "{elided:#?}"
+        );
+        assert!(
+            elided.iter().any(|block| block
+                .glosses
+                .iter()
+                .any(|gloss| gloss.contains("end sumti"))
+                && block.tooltip.is_some()),
+            "{elided:#?}"
         );
     }
 
