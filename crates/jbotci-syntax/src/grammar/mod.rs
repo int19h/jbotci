@@ -1706,7 +1706,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.continuation_cut == Some(cut))]
     #[ensures(ret.continuation_time_limit == continuation_time_limit)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
-    pub(super) fn new_for_expected_continuations(
+    pub(in crate::grammar) fn new_for_expected_continuations(
         words: &[Token],
         options: &ParseOptions,
         cut: CompletionCut,
@@ -1741,7 +1741,7 @@ impl<'tokens> ParserState<'tokens> {
     #[ensures(ret.continuation_cut == continuation_cut)]
     #[ensures(ret.recovery_checkpoint_collection.is_some())]
     #[ensures(ret.recovery_trial.is_some())]
-    pub(super) fn new_with_recovery(
+    pub(in crate::grammar) fn new_with_recovery(
         words: &[Token],
         source: Option<&str>,
         options: &ParseOptions,
@@ -2274,7 +2274,7 @@ impl<'tokens> ParserState<'tokens> {
     /// recorded, once per set of observations.
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
-    pub(super) fn replay_syntax_diagnostic_observations(
+    pub(in crate::grammar) fn replay_syntax_diagnostic_observations(
         &mut self,
         replay: Option<&SyntaxDiagnosticReplay<'tokens>>,
         entry_caller_rules: &SharedStack<SyntaxRuleFrame>,
@@ -2584,7 +2584,7 @@ impl<'tokens> ParserState<'tokens> {
     #[requires(!rule_name.is_empty())]
     #[requires(!self.syntax_memo_rule_frames.is_empty())]
     #[ensures(true)]
-    pub(super) fn syntax_memo_failure(
+    pub(in crate::grammar) fn syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
         start_location: TokenLocation,
@@ -2762,7 +2762,7 @@ impl<'tokens> ParserState<'tokens> {
         !ret || self.recovery_enabled()
             || self.syntax_failure_memo.contains_key(&RuleInstance::new(rule_name, start_location))
     )]
-    pub(super) fn store_syntax_memo_failure(
+    pub(in crate::grammar) fn store_syntax_memo_failure(
         &mut self,
         rule_name: &'static str,
         start_location: TokenLocation,
@@ -2911,7 +2911,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(self.warnings.len() == old(self.warnings.len()) + side_effects.warnings.len())]
-    pub(super) fn replay_syntax_memo_side_effects(
+    pub(in crate::grammar) fn replay_syntax_memo_side_effects(
         &mut self,
         side_effects: &SyntaxMemoSideEffects<'tokens>,
     ) {
@@ -2954,7 +2954,10 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(error.site().is_some())]
     #[ensures(true)]
-    pub(super) fn record_diagnostic_candidate(&mut self, error: SyntaxParseError<'tokens>) {
+    pub(in crate::grammar) fn record_diagnostic_candidate(
+        &mut self,
+        error: SyntaxParseError<'tokens>,
+    ) {
         self.record_diagnostic_candidate_as(error, RecordedCandidateKind::Candidate);
     }
 
@@ -3081,7 +3084,9 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(ret.len() == self.diagnostic_candidates.len())]
-    pub(super) fn diagnostic_candidates_snapshot(&self) -> Vec<SyntaxParseError<'tokens>> {
+    pub(in crate::grammar) fn diagnostic_candidates_snapshot(
+        &self,
+    ) -> Vec<SyntaxParseError<'tokens>> {
         self.diagnostic_candidates.clone()
     }
 
@@ -3115,7 +3120,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(start_location <= failure_location)]
     #[ensures(self.continuation_cut.is_none() -> self.continuation_diagnostic_candidates.is_empty())]
-    pub(super) fn record_continuation_rule_failure(
+    pub(in crate::grammar) fn record_continuation_rule_failure(
         &mut self,
         start_location: TokenLocation,
         failure_location: TokenLocation,
@@ -3294,7 +3299,7 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn diagnostic_candidate(&self) -> Option<SyntaxParseError<'tokens>> {
+    pub(in crate::grammar) fn diagnostic_candidate(&self) -> Option<SyntaxParseError<'tokens>> {
         self.diagnostic_candidates
             .clone()
             .into_iter()
@@ -3326,13 +3331,15 @@ impl<'tokens> ParserState<'tokens> {
 
     #[requires(true)]
     #[ensures(ret.len() == self.active_syntax_contexts.len())]
-    pub(super) fn active_syntax_context_stack(&self) -> SharedStack<SyntaxContextFrame> {
+    pub(in crate::grammar) fn active_syntax_context_stack(
+        &self,
+    ) -> SharedStack<SyntaxContextFrame> {
         self.active_syntax_context_stack.clone()
     }
 
     #[requires(true)]
     #[ensures(ret.len() == self.active_syntax_rules.len())]
-    pub(super) fn active_syntax_rule_stack(&self) -> SharedStack<SyntaxRuleFrame> {
+    pub(in crate::grammar) fn active_syntax_rule_stack(&self) -> SharedStack<SyntaxRuleFrame> {
         self.active_syntax_rule_stack.clone()
     }
 
@@ -4296,6 +4303,7 @@ pub(crate) fn expected_continuations(
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
 #[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret.0).is_ok())]
 fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
     let cut_byte = words
         .last()
@@ -6379,6 +6387,7 @@ fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
 #[requires(true)]
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 pub(crate) fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
     prepare_syntax_tokens(words.iter().cloned().map(Token::bare).collect())
 }
@@ -6392,7 +6401,9 @@ fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_bahe(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut pending_bahe = Vec::new();
@@ -6423,7 +6434,9 @@ fn is_bahe_word(word: &Token) -> bool {
 }
 
 #[requires(true)]
+#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
+#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
@@ -6792,6 +6805,42 @@ mod tests {
     #[ensures(ret.as_index() == index)]
     fn synthetic_location(index: usize) -> TokenLocation {
         TokenLocation::eof(index)
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[requires(true)]
+    #[ensures(true)]
+    fn bare_token(text: &str, byte_start: usize, byte_end: usize) -> Token {
+        use jbotci_morphology::{Phonemes, Word, WordKind};
+        use jbotci_source::SourceSpan;
+        let span = SourceSpan::new(None, byte_start, byte_end, byte_start, byte_end)
+            .expect("ordered span");
+        let phonemes = Phonemes::from_canonical(text.to_owned()).expect("cmavo phonemes");
+        Token::bare(WordLike::bare(Word::from_kind(
+            WordKind::Cmavo,
+            phonemes,
+            span,
+        )))
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn attach_bahe_rejects_unordered_tokens() {
+        let tokens = vec![bare_token("do", 3, 5), bare_token("mi", 0, 2)];
+        let _ = attach_bahe(tokens);
+    }
+
+    #[cfg(feature = "expensive_contracts")]
+    #[test]
+    #[should_panic]
+    #[requires(true)]
+    #[ensures(true)]
+    fn attach_indicators_rejects_unordered_tokens() {
+        let tokens = vec![bare_token("do", 3, 5), bare_token("mi", 0, 2)];
+        let _ = attach_indicators(tokens);
     }
 
     #[requires(true)]

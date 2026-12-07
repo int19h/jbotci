@@ -371,6 +371,13 @@ impl Default for TreeRenderOptions {
 }
 
 /// Serialize a projection before its JSON buffer can exceed the limit.
+///
+/// The limit counts the bytes that the serializer writes, before
+/// `compact_json_shape` removes fields such as `dialect_origin`. That is
+/// the buffer this function allocates, so it is the resource the limit must
+/// bound, and the serializer can stop as soon as the limit is reached. The
+/// rendered text has its own smaller limit at the call site. Counting only
+/// the smaller projected output would let this buffer grow past the limit.
 #[requires(true)]
 #[ensures(true)]
 pub fn compact_json_value_with_limit<T: Serialize>(
@@ -1784,6 +1791,41 @@ mod bounded_output_tests {
             "visited {visits} of {}",
             recovered.words.len()
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn projection_limit_counts_bytes_before_compact_shape() {
+        let span = serde_json::json!({
+            "source_id": null,
+            "byte_start": 0,
+            "byte_end": 2,
+            "char_start": 0,
+            "char_end": 2,
+        });
+        let value = serde_json::json!({
+            "phonemes": "mi",
+            "span": span,
+            "dialect_origin": span,
+        });
+        let projected = compact_json_value(&value).expect("compact value");
+        let raw_len = serde_json::to_vec(&value).expect("raw json").len();
+        let projected_len = serde_json::to_vec(&projected)
+            .expect("projected json")
+            .len();
+        assert!(projected_len < raw_len, "shape must remove bytes");
+        // The limit counts the serializer buffer before the shape runs.
+        // A limit that would hold the projected output still rejects it.
+        let at_projected = ByteLimit::new(projected_len).unwrap();
+        let rejected = compact_json_value_with_limit(&value, at_projected);
+        assert!(
+            matches!(rejected, Err(OutputError::Limit { .. })),
+            "{rejected:?}"
+        );
+        let at_raw = ByteLimit::new(raw_len).unwrap();
+        let accepted = compact_json_value_with_limit(&value, at_raw).expect("raw limit");
+        assert_eq!(accepted, projected);
     }
 
     #[test]
