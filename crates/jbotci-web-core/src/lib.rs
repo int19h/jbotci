@@ -1258,8 +1258,6 @@ fn gentufa_blocks_projection_with(
     let word_annotations =
         dictionary_annotations_for_words(jbotci_dictionary_data::english(), words, "");
     let bare = bare_layout(&word_annotations);
-    let mut annotations = word_annotations.clone();
-    annotations.extend(dictionary_annotations_for_elided_blocks(&bare.blocks, ""));
     let coalesced = options
         .show_compounds
         .then(|| {
@@ -1284,6 +1282,8 @@ fn gentufa_blocks_projection_with(
             Some(attach_tooltips(projection.layout, &compound_annotations))
         })
         .flatten();
+    let mut annotations = word_annotations;
+    annotations.extend(dictionary_annotations_for_elided_blocks(&bare.blocks, ""));
     let bare = attach_tooltips(bare, &annotations);
     new!(GentufaBlocksProjection {
         annotations,
@@ -6352,12 +6352,12 @@ fn compound_projection_annotations(
         .iter()
         .filter(|annotation| {
             !applied.iter().any(|item| {
-                item.spec.range == annotation.range()
+                annotation.range() == Some(item.spec.range)
                     || item
                         .spec
                         .members
                         .iter()
-                        .any(|member| member.range == annotation.range())
+                        .any(|member| annotation.range() == Some(member.range))
             })
         })
         .cloned()
@@ -6378,7 +6378,7 @@ fn compound_projection_annotations(
         annotations.push(GentufaBlockAnnotation {
             target: new!(jbotci_gentufa::GentufaAnnotationTarget::Block {
                 block_id: applied.block_id.clone(),
-                range: applied.spec.range
+                range: Some(applied.spec.range)
             }),
             glosses: card.glosses.clone(),
             definition: tooltip_definition_text(&card),
@@ -6400,8 +6400,7 @@ fn dictionary_annotations_for_elided_blocks(
         .filter_map(|block| {
             let card = dictionary_tooltip_for_word(base_path, &block.display_text)?;
             // An elided leaf with no source range is identified by its
-            // block id; the zero range in the target is never compared
-            // for such a block (see block_annotation_recipients).
+            // block id alone (see block_annotation_recipients).
             let target = match block.span {
                 Some(range) => new!(jbotci_gentufa::GentufaAnnotationTarget::SourceRange {
                     range,
@@ -6409,12 +6408,7 @@ fn dictionary_annotations_for_elided_blocks(
                 }),
                 None => new!(jbotci_gentufa::GentufaAnnotationTarget::Block {
                     block_id: block.block_id.clone(),
-                    range: new!(WebSourceRange {
-                        byte_start: 0,
-                        byte_end: 0,
-                        char_start: 0,
-                        char_end: 0,
-                    }),
+                    range: None,
                 }),
             };
             Some(GentufaBlockAnnotation {
@@ -6429,7 +6423,7 @@ fn dictionary_annotations_for_elided_blocks(
 
 #[requires(parsed_match.byte_start <= parsed_match.byte_end)]
 #[requires(parsed_match.char_start <= parsed_match.char_end)]
-#[ensures(ret.range().byte_start == old(parsed_match.byte_start))]
+#[ensures(ret.range().is_some_and(|range| range.byte_start == old(parsed_match.byte_start)))]
 fn dictionary_annotation_from_match(
     parsed_match: ParsedWordDictionaryMatch,
     base_path: &str,
@@ -6846,21 +6840,28 @@ fn annotation_for_range_and_text<'a>(
     let Some(range) = range else {
         let text = text?;
         return dictionary_annotations.iter().find(|annotation| {
-            annotation.range().byte_start == annotation.range().byte_end
+            annotation
+                .range()
+                .is_some_and(|range| range.byte_start == range.byte_end)
                 && annotation.text() == Some(text)
         });
     };
     if let Some(text) = text {
         let exact = dictionary_annotations.iter().find(|annotation| {
-            same_byte_range(annotation.range(), range) && annotation.text() == Some(text)
+            annotation
+                .range()
+                .is_some_and(|it| same_byte_range(it, range))
+                && annotation.text() == Some(text)
         });
         if exact.is_some() || range.byte_start == range.byte_end {
             return exact;
         }
     }
-    dictionary_annotations
-        .iter()
-        .find(|annotation| same_byte_range(annotation.range(), range))
+    dictionary_annotations.iter().find(|annotation| {
+        annotation
+            .range()
+            .is_some_and(|it| same_byte_range(it, range))
+    })
 }
 
 #[requires(true)]
@@ -8780,6 +8781,33 @@ mod tests {
                 .any(|gloss| gloss.contains("end sumti"))
                 && block.tooltip.is_some()),
             "{elided:#?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn valid_text_elided_twins_each_get_a_gloss() {
+        let success = parse_success_with_options(
+            "mi djuno le nu do djuno le nu mi klama",
+            GentufaWebOptions {
+                show_elided: true,
+                show_glosses: true,
+                ..GentufaWebOptions::default()
+            },
+        );
+        let twins: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf && block.role.is_elided() && block.display_text == "ku")
+            .collect();
+        assert!(twins.len() >= 2, "{twins:#?}");
+        assert!(
+            twins
+                .iter()
+                .all(|block| !block.glosses.is_empty() && block.tooltip.is_some()),
+            "{twins:#?}"
         );
     }
 
