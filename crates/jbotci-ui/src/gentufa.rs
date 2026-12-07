@@ -2562,11 +2562,9 @@ pub(super) fn reference_overlay_from_marker_metrics(
         if marker.base != base_key {
             continue;
         }
-        let Some(rect) = reference_rect_relative_to(
-            marker.rect,
-            metrics.overlay_left,
-            metrics.overlay_top,
-        ) else {
+        let Some(rect) =
+            reference_rect_relative_to(marker.rect, metrics.overlay_left, metrics.overlay_top)
+        else {
             continue;
         };
         if marker.role == "reference" {
