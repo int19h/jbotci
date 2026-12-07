@@ -516,6 +516,12 @@ fn finish_rewrite_node(
             (group.spec.kind == GentufaCompoundKind::CmavoSequence).then_some(WordKind::Cmavo);
         let part = new!(BlockLeafPart {
             id: group.id,
+            // A compound takes the grammar ordinal of its first member.
+            grammar_ordinal: group
+                .parts
+                .first()
+                .map(|part| part.grammar_ordinal.clone())
+                .unwrap_or_default(),
             field_key: None,
             own_entry: false,
             range: Some(group.spec.range),
@@ -933,6 +939,7 @@ mod tests {
             let word = word.bare_word().unwrap();
             new!(BlockLeafPart {
                 id: RawSyntaxNodeId(index),
+                grammar_ordinal: Vec::new(),
                 field_key: None,
                 own_entry: false,
                 range: Some(range_from_span(word.span())),
