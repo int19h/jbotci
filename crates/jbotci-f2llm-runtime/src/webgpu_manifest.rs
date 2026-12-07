@@ -58,10 +58,11 @@ pub(super) struct ModelConfig {
 #[invariant(!url.trim().is_empty())]
 #[invariant(*byte_length > 0)]
 #[invariant(
-    canonical_json_sha256.len() == 64
-        && canonical_json_sha256
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
+    jbotci_hex::decode_hex_array::<32>(
+        canonical_json_sha256.as_bytes(),
+        jbotci_hex::HexAlphabet::Lower
+    )
+    .is_ok()
 )]
 #[derive(Debug, Deserialize)]
 pub(super) struct TokenizerSpec {
@@ -98,7 +99,7 @@ pub(super) struct ChunkedSpec {
 
 #[invariant(!url.is_empty())]
 #[invariant(*byte_length > 0)]
-#[invariant(sha256.len() == 64 && sha256.chars().all(|character| character.is_ascii_hexdigit()))]
+#[invariant(jbotci_hex::decode_hex_array::<32>(sha256.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok())]
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ChunkSpec {
     pub(super) url: String,

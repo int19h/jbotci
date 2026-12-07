@@ -22,12 +22,6 @@ crate::define_string_enum_metadata! {
 
 #[requires(true)]
 #[ensures(true)]
-pub fn word_needs_leading_pause(word: &Word, mode: LeadingPauseVowelMode) -> bool {
-    word_needs_leading_pause_in_context(word, mode, LeadingPauseContext::IndependentWord)
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub fn word_needs_leading_pause_in_context(
     word: &Word,
     mode: LeadingPauseVowelMode,

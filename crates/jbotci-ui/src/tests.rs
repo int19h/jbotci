@@ -1095,7 +1095,11 @@ fn cll_role_render_probe(script: GentufaScript) -> Element {
 #[requires(true)]
 #[ensures(true)]
 fn cll_reader_renders_phrase_role_classes() {
-    for script in [GentufaScript::Latin, GentufaScript::Cyrillic] {
+    for script in [
+        GentufaScript::Latin,
+        GentufaScript::Cyrillic,
+        GentufaScript::Zbalermorna,
+    ] {
         let mut dom = VirtualDom::new_with_props(cll_role_render_probe, script);
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
@@ -1346,6 +1350,36 @@ fn cll_find_does_not_match_inside_inline_math() {
         "L",
     );
     assert!(html.contains("data-match-count=\"0\""), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_find_does_not_match_a_lone_inline_math() {
+    let html = cll_find_probe(
+        vec![CllInline::InlineMath {
+            text: "L".to_owned(),
+            latex: "L".to_owned(),
+            markup: "<math><mi>L</mi></math>".to_owned(),
+        }],
+        "L",
+    );
+    assert!(html.contains("data-match-count=\"0\""), "{html}");
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn cll_span_uses_lojban_script_keeps_zbalermorna_role_text() {
+    let zbalermorna = CllLanguageSpanKind::ForeignPhrase {
+        role: Some(CllPhraseRole::Zbalermorna),
+    };
+    assert!(!cll_span_uses_lojban_script(zbalermorna, Some("jbo"), true));
+    assert!(cll_span_uses_lojban_script(
+        CllLanguageSpanKind::JboPhrase,
+        None,
+        false
+    ));
 }
 
 #[test]
