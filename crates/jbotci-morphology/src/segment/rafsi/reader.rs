@@ -45,6 +45,16 @@ pub fn brivla_rafsi_plan_from_word(
     word: &crate::Word,
     cancellation: &CancellationToken,
 ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
+    brivla_plan_from_word(word, cancellation, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn brivla_plan_from_word(
+    word: &crate::Word,
+    cancellation: &CancellationToken,
+    spelling: Option<&RafsiSpellingSession<'_>>,
+) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
     let Some(parts) = word.lujvo_parts() else {
         return Ok(None);
     };
@@ -121,7 +131,10 @@ pub fn brivla_rafsi_plan_from_word(
     // The word parser already proved these joint boundaries. Its input
     // relaxations, such as experimental mz, do not change construction rules.
     let view = plan.as_plan();
-    let session = RafsiRecognitionSession::new(view.phonemes, cancellation);
+    let session = spelling.map_or_else(
+        || RafsiRecognitionSession::new(view.phonemes, cancellation),
+        |spelling| spelling.for_plan(view.phonemes),
+    );
     for (index, piece) in plan.pieces.iter().enumerate() {
         if session
             .recognize(&view.context(index), piece.kind)?
@@ -167,29 +180,86 @@ pub(crate) fn parse_name_rafsi_plans(
 pub fn find_name_rafsi_plan<T>(
     text: &str,
     cancellation: &CancellationToken,
+    accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+) -> Result<Option<T>, crate::MorphologyError> {
+    find_name_plan(text, cancellation, None, accept)
+}
+
+impl RafsiSpellingSession<'_> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn brivla_plan_from_word(
+        &self,
+        word: &crate::Word,
+    ) -> Result<Option<OwnedRafsiPlan>, crate::MorphologyError> {
+        brivla_plan_from_word(word, self.cancellation, Some(self))
+    }
+
+    #[requires(!text.is_empty())]
+    #[bityzba::expensive_requires(crate::canonicalize_text(text) == text)]
+    #[ensures(true)]
+    pub fn find_name_plan<T>(
+        &self,
+        text: &str,
+        accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
+    ) -> Result<Option<T>, crate::MorphologyError> {
+        find_name_plan(text, self.cancellation, Some(self), accept)
+    }
+}
+
+#[requires(!text.is_empty())]
+#[ensures(true)]
+fn find_name_plan<T>(
+    text: &str,
+    cancellation: &CancellationToken,
+    spelling: Option<&RafsiSpellingSession<'_>>,
     mut accept: impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
 ) -> Result<Option<T>, crate::MorphologyError> {
     let chars = text_chars(text);
-    let session = RafsiRecognitionSession::new(&chars, cancellation);
-    let mut proposals = vec![None; chars.len()];
-    let mut next_y = vec![None; chars.len()];
-    let mut following_y = None;
-    for (index, phoneme) in chars.iter().enumerate().rev() {
-        if is_y(*phoneme) {
-            following_y = Some(index);
+    let session = spelling.map_or_else(
+        || RafsiRecognitionSession::new(&chars, cancellation),
+        |spelling| spelling.for_plan(&chars),
+    );
+    let search = NamePlanSearch::new(session);
+    collect_name_plans(&search, 0, &mut Vec::new(), &mut accept)
+}
+
+#[invariant(proposals.borrow().len() == session.phonemes().len() && next_y.len() == session.phonemes().len())]
+struct NamePlanSearch<'a, 'token> {
+    session: RafsiRecognitionSession<'a, 'token>,
+    proposals: std::cell::RefCell<Vec<Option<Rc<[RafsiLayout]>>>>,
+    next_y: Vec<Option<usize>>,
+}
+
+impl<'a, 'token> NamePlanSearch<'a, 'token> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn new(session: RafsiRecognitionSession<'a, 'token>) -> Self {
+        let chars = session.phonemes();
+        let mut next_y = vec![None; chars.len()];
+        let mut following_y = None;
+        for (index, phoneme) in chars.iter().enumerate().rev() {
+            if is_y(*phoneme) {
+                following_y = Some(index);
+            }
+            next_y[index] = following_y;
         }
-        next_y[index] = following_y;
+        new!(NamePlanSearch {
+            session,
+            proposals: std::cell::RefCell::new(vec![None; chars.len()]),
+            next_y,
+        })
     }
-    collect_name_plans(
-        &chars,
-        0,
-        &mut Vec::new(),
-        &mut proposals,
-        &next_y,
-        &session,
-        cancellation,
-        &mut accept,
-    )
+
+    #[requires(start < self.session.phonemes().len())]
+    #[ensures(true)]
+    fn proposals_at(&self, start: usize) -> Rc<[RafsiLayout]> {
+        let mut proposals = self.proposals.borrow_mut();
+        let result = proposals[start].get_or_insert_with(|| {
+            name_proposals(self.session.nuclei(), start, self.next_y[start])
+        });
+        Rc::clone(result)
+    }
 }
 
 #[requires(start < nuclei.chars.len())]
@@ -308,27 +378,46 @@ fn name_proposals(
     proposals.into()
 }
 
-#[requires(start < chars.len() && proposals.len() == chars.len() && next_y.len() == chars.len())]
+#[invariant(true)]
+struct NamePathGuard<'path> {
+    pieces: &'path mut Vec<RafsiLayout>,
+}
+
+impl<'path> NamePathGuard<'path> {
+    #[requires(true)]
+    #[ensures(ret.pieces.last() == Some(layout))]
+    fn push(pieces: &'path mut Vec<RafsiLayout>, layout: &RafsiLayout) -> Self {
+        pieces.push(layout.clone());
+        Self { pieces }
+    }
+}
+
+impl Drop for NamePathGuard<'_> {
+    #[requires(!self.pieces.is_empty())]
+    #[ensures(self.pieces.len() + 1 == old(self.pieces.len()))]
+    fn drop(&mut self) {
+        self.pieces.pop();
+    }
+}
+
+#[requires(start < search.session.phonemes().len())]
 #[requires(pieces.last().is_none_or(|piece| piece.hyphen_end == start))]
 #[ensures(true)]
 fn collect_name_plans<'a, T>(
-    chars: &'a [char],
+    search: &NamePlanSearch<'a, '_>,
     start: usize,
     pieces: &mut Vec<RafsiLayout>,
-    proposals: &mut [Option<Rc<[RafsiLayout]>>],
-    next_y: &[Option<usize>],
-    session: &RafsiRecognitionSession<'a, '_>,
-    cancellation: &CancellationToken,
     accept: &mut impl FnMut(&RafsiPlan<'_>, &RecognizedRafsi<'_>) -> Option<T>,
 ) -> Result<Option<T>, crate::MorphologyError> {
-    if cancellation.is_cancelled() {
+    let session = &search.session;
+    if session.cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted);
     }
-    let at_start = Rc::clone(proposals[start].get_or_insert_with(|| {
-        let nuclei = session.nucleus_index();
-        name_proposals(nuclei.read(chars), start, next_y[start])
-    }));
+    let chars = session.phonemes();
+    count_recognition_work!(NameDecomposition, Evaluate);
+    let at_start = search.proposals_at(start);
     for proposal in &*at_start {
+        count_recognition_work!(NameDecomposition, VisitCandidate);
         #[cfg(test)]
         NAME_PROPOSAL_WORK.with(|work| work.set(work.get() + 1));
         let final_piece = proposal.hyphen_end == chars.len();
@@ -351,6 +440,7 @@ fn collect_name_plans<'a, T>(
                 hyphen_end: previous.hyphen_end,
                 usage: RafsiUse::NameNonFinal
             });
+            count_recognition_work!(NameDecomposition, Bond);
             let decision = session.join_rafsi_in_context(
                 &left,
                 previous.kind,
@@ -370,27 +460,19 @@ fn collect_name_plans<'a, T>(
             evidence
         };
         let next = proposal.hyphen_end;
-        pieces.push(proposal.clone());
+        let path = NamePathGuard::push(pieces, proposal);
         let result = if final_piece {
+            count_recognition_work!(NameDecomposition, Emit, path.pieces.len() as u64);
             let plan = new!(RafsiPlan {
                 phonemes: chars,
-                pieces: pieces.as_slice(),
+                pieces: path.pieces.as_slice(),
                 domain: RafsiDomain::DirectName
             });
             accept(&plan, &right_evidence)
         } else {
-            collect_name_plans(
-                chars,
-                next,
-                pieces,
-                proposals,
-                next_y,
-                session,
-                cancellation,
-                accept,
-            )?
+            count_recognition_work!(NameDecomposition, Follow);
+            collect_name_plans(search, next, path.pieces, accept)?
         };
-        pieces.pop();
         if result.is_some() {
             return Ok(result);
         }

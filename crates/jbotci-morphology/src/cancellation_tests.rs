@@ -7,7 +7,7 @@
 
 #[allow(unused_imports)]
 use bityzba::{ensures, requires};
-use jbotci_interrupt::assert_exit_check;
+use jbotci_interrupt::{CancellationToken, assert_exit_check};
 
 use super::{
     MorphologyError, MorphologyOptions,
@@ -20,14 +20,18 @@ const SLOW_ZBASU_COPIES: usize = 700;
 /// Clear loads the trip allows before the next load reports cancellation.
 const SLOW_LOOP_TRIP: usize = 1_000;
 
+/// The budget leaves room for changes to the poll count before the scan.
+/// The scan without its poll visits all 3,501 ends.
+const SLOW_LOOP_VISIT_BUDGET: usize = 2 * SLOW_LOOP_TRIP;
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn cancellation_stops_a_long_brivla_and_is_not_an_invalid_word() {
     let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-    let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
+    let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
     let options = MorphologyOptions::default().with_cancellation(&token);
-    let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+    let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_VISIT_BUDGET, || {
         segment_words_with_modifiers_recovered_with_options_and_source_id(&input, &options, None)
     });
     assert!(visits > 0, "the query must reach the boundary scan");
@@ -93,7 +97,7 @@ fn a_late_trip_stops_one_lexical_word_after_recognition() {
 #[ensures(true)]
 fn a_mid_loop_trip_stops_a_long_brivla() {
     let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-    let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
+    let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
     let options = MorphologyOptions::default().with_cancellation(&token);
     let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
         super::segment_words_with_modifiers_with_options_and_source_id(&input, &options, None)
