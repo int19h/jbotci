@@ -2683,11 +2683,18 @@ fn assign_grammar_ordinals(node: BlockTreeNode) -> BlockTreeNode {
         .leaf_parts
         .into_iter()
         .map(|part| {
-            let ordinal = part_ranks
-                .iter()
-                .find(|(id, _)| *id == part.id)
-                .map(|(_, rank)| vec![*rank])
-                .unwrap_or_else(|| vec![usize::MAX]);
+            // A part that already carries an ordinal (a compound leaf
+            // with its first member's ordinal) keeps it; this node's
+            // ranking must not renumber it out of the tree's order.
+            let ordinal = if part.grammar_ordinal.is_empty() {
+                part_ranks
+                    .iter()
+                    .find(|(id, _)| *id == part.id)
+                    .map(|(_, rank)| vec![*rank])
+                    .unwrap_or_else(|| vec![usize::MAX])
+            } else {
+                part.grammar_ordinal.clone()
+            };
             part.with_data(data! { grammar_ordinal: ordinal })
         })
         .collect();
