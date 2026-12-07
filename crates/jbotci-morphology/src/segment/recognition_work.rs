@@ -649,49 +649,53 @@ impl MatrixCapacity {
                 Evaluate | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond => 0,
             },
-            // The body count over all plain maps. Each plain map below has
-            // a bound of 2 * t. Twenty maps give 40 * t, which this bound
-            // covers. The sum stays as its own count because the body cap
-            // in the cache counts each plain-map body once for the
-            // polynomial test guard.
+            // The count over all plain maps. The bounds below give
+            // 17 * p + 6 * t in all, which this bound covers. The count
+            // stays apart from the counts of the single maps. The
+            // polynomial test guard in the cache reads BODY_COUNT, a
+            // separate counter. This count is for the whole-request
+            // totals here.
             MemoizedBody => match operation {
                 Evaluate => 2 * 32 * t,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
-            // Plain maps with a span key, a point key, or a span with one
-            // flag. One store names one reached key. The reached keys of
-            // one map fit in the span bound. Two owners in one request can
-            // store the same key, so the bound is twice the span bound.
-            LujvoFrom
+            // Plain maps with one point or one span. At most one start
+            // exists for each reached end, so these maps fit the
+            // position bound.
+            StressTailReachesBoundary
             | BrivlaWord
             | LujvoSlice
-            | FuhivlaShapeY
             | FuhivlaShape
-            | FuhivlaHeadPolicy
             | ExperimentalCgv
             | SlinkuhiMap
             | InitialRafsiEnds
             | ExtendedRafsiEnds
             | AnyExtendedRafsiStarts
             | FuhivlaRafsiBaseEnds
-            | StressedExtendedRafsiEnds
-            | StressTailReachesBoundary => match operation {
-                Evaluate => 2 * t,
+            | StressedExtendedRafsiEnds => match operation {
+                Evaluate => p,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
-            // Plain maps with a span and one lookahead or context end. The
-            // reached keys name one span inside one window, with the end
-            // in the same window. They fit the span bound with the same
-            // factor of two for two owners.
+            // Plain maps with one span and one flag of two values. They
+            // hold two values for each span, so they fit twice the
+            // position bound.
+            LujvoFrom | FuhivlaShapeY | FuhivlaHeadPolicy => match operation {
+                Evaluate => 2 * p,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            // Plain maps with a span and one lookahead or context end.
+            // The span varies inside its window, so these keys fit the
+            // span bound.
             RafsiStringFrom
             | RafsiStringEnding
             | StressedExtendedRafsi
             | NucleusIsStressed
             | YLessRafsiUnstressed
             | CvvRafsiUnstressed => match operation {
-                Evaluate => 2 * t,
+                Evaluate => t,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },

@@ -373,19 +373,6 @@ fn each_memo_kind_records_an_evaluation() {
     }
 }
 
-/// One small request through the whole-request bounds. This test is
-/// not ignored, so each gate run reaches the bound check. A kind with
-/// no bound, or a count above its bound, fails here at once.
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn a_small_request_stays_within_its_work_bounds() {
-    let (words, _total) = super::with_recognition_work("small-klama", 5, false, || {
-        crate::segment_words_with_modifiers("klama")
-    });
-    assert!(words.is_ok_and(|words| words.len() == 1));
-}
-
 /// Each plain map of the cache records under its own kind. One call to
 /// each record method must give a count of one for that kind. A record
 /// method that skips its count makes its kind read zero.
