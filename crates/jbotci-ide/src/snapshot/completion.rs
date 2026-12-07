@@ -827,6 +827,9 @@ impl CompletionContext<'_, '_, '_, '_> {
         }
         let expectations = match expectations {
             Ok(expectations) => expectations,
+            Err(ContinuationError::InvalidPreparedTokenOrder(error)) => panic!(
+                "RecoveredMorphologySegmentation words must have ordered source attribution: {error}"
+            ),
             Err(_) => {
                 self.add_unfiltered_candidates(
                     new!(SyntaxExpectationReason::ContinueCurrent {
