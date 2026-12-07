@@ -2504,8 +2504,7 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         let Some(element_rect) = reference_rect_from_element(&element) else {
             continue;
         };
-        let Some(rect) = reference_rect_relative_to(element_rect, origin_left, origin_top)
-        else {
+        let Some(rect) = reference_rect_relative_to(element_rect, origin_left, origin_top) else {
             continue;
         };
         if role.as_deref() == Some("reference") {
