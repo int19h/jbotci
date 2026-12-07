@@ -75,10 +75,7 @@ pub(super) fn toggle_reference_cards_state(
 /// function; they run `reset_reference_interaction` instead.
 #[requires(true)]
 #[ensures(state.peek().cards_open == ReferenceCardsOpen::Closed)]
-pub(super) fn close_reference_cards(
-    state: Signal<ReferenceInteractionState>,
-    restore_focus: bool,
-) {
+pub(super) fn close_reference_cards(state: Signal<ReferenceInteractionState>, restore_focus: bool) {
     let was_open = state.peek().cards_open.marker().is_some();
     if restore_focus && was_open {
         focus_reference_tooltip_anchor();

@@ -4506,11 +4506,11 @@ pub(super) fn install_browser_dom_handlers(
         // resize (a font arriving, a pane opening, a sidebar drag)
         // resize the body, so watching it covers them.
         let body_element: web_sys::Element = body.into();
-        if let Some(observer) = ElementResizeObserver::attach(
-            body_element.clone(),
-            &[&body_element],
-            move || schedule_reference_overlay_remeasure(reference_hover),
-        ) {
+        if let Some(observer) =
+            ElementResizeObserver::attach(body_element.clone(), &[&body_element], move || {
+                schedule_reference_overlay_remeasure(reference_hover)
+            })
+        {
             // Kept alive for the life of the page, like the
             // `forget()` closures above: the handlers are installed
             // once per session and never removed.
