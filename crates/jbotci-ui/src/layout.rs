@@ -4599,10 +4599,13 @@ pub(super) fn install_browser_dom_handlers(
             };
             const scheduleLayout = () => requestAnimationFrame(sendLayout);
             let referenceOverlayScheduled = false;
+            const arrowsShowing = () =>
+                document.querySelector(".parse-page .arrow-overlay path.arrow-path") !== null;
             const scheduleReferenceOverlay = () => {
-                // No work while no arrow shows: the message, the
-                // frame, and the task behind it all stay asleep.
-                if (!document.querySelector(".parse-page .arrow-overlay path.arrow-path")) {
+                // While no arrow shows there is no re-measure
+                // message and no frame work; the small query below
+                // on each event is the whole idle cost.
+                if (!arrowsShowing()) {
                     return;
                 }
                 if (referenceOverlayScheduled) {
@@ -4626,10 +4629,12 @@ pub(super) fn install_browser_dom_handlers(
             document.addEventListener("scroll", scheduleReferenceOverlay, true);
             if (window.ResizeObserver && document.body) {
                 const referenceObserver = new ResizeObserver(scheduleReferenceOverlay);
-                const observedReferenceBoxes = new Set();
+                // A WeakSet, so replaced boxes can be collected
+                // instead of being kept for the window's life.
+                const observedReferenceBoxes = new WeakSet();
                 const observeReferenceBoxes = () => {
                     for (const element of document.querySelectorAll(
-                        "main.spa-main, .parse-page .page-container, .blocks-grid, .tree-table",
+                        "main.spa-main, .parse-page .page-container, .blocks-grid, table.parse-table",
                     )) {
                         if (!observedReferenceBoxes.has(element)) {
                             observedReferenceBoxes.add(element);
@@ -4638,7 +4643,14 @@ pub(super) fn install_browser_dom_handlers(
                     }
                 };
                 observeReferenceBoxes();
-                new MutationObserver(observeReferenceBoxes).observe(document.body, {
+                // Looking for new boxes only matters while arrows
+                // show, so the mutation callback does nothing
+                // while none do.
+                new MutationObserver(() => {
+                    if (arrowsShowing()) {
+                        observeReferenceBoxes();
+                    }
+                }).observe(document.body, {
                     childList: true,
                     subtree: true,
                 });

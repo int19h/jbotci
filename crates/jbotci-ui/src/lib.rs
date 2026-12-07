@@ -889,6 +889,14 @@ struct VlackuAsyncResultState {
     error: Option<String>,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+#[invariant(true)]
+struct GimfihiTestSlot {
+    committed: Option<Signal<GimfihiWebState>>,
+    result: Option<Signal<GimfihiAsyncResultState>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[invariant(true)]
 struct GimfihiAsyncResultState {

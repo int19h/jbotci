@@ -1213,10 +1213,7 @@ fn gentufa_app_dom(initial_path: &str) -> AppTestDom {
     let interaction_slot = Rc::new(std::cell::Cell::new(
         None::<Signal<ReferenceInteractionState>>,
     ));
-    let gimfihi_slot = Rc::new(std::cell::Cell::new((
-        None::<Signal<GimfihiWebState>>,
-        None::<Signal<GimfihiAsyncResultState>>,
-    )));
+    let gimfihi_slot = Rc::new(std::cell::Cell::new(GimfihiTestSlot::default()));
     let history: Rc<dyn dioxus::history::History> = Rc::new(
         dioxus::history::MemoryHistory::with_initial_path(initial_path),
     );
@@ -1242,12 +1239,7 @@ struct AppTestDom {
     dom: VirtualDom,
     navigator_slot: Rc<std::cell::Cell<Option<Navigator>>>,
     interaction_slot: Rc<std::cell::Cell<Option<Signal<ReferenceInteractionState>>>>,
-    gimfihi_slot: Rc<
-        std::cell::Cell<(
-            Option<Signal<GimfihiWebState>>,
-            Option<Signal<GimfihiAsyncResultState>>,
-        )>,
-    >,
+    gimfihi_slot: Rc<std::cell::Cell<GimfihiTestSlot>>,
 }
 
 impl AppTestDom {
@@ -1270,11 +1262,16 @@ impl AppTestDom {
     #[requires(true)]
     #[ensures(true)]
     fn gimfihi(&self) -> (Signal<GimfihiWebState>, Signal<GimfihiAsyncResultState>) {
-        let (committed, result) = self.gimfihi_slot.get();
-        (
-            committed.expect("mounted app gimfihi committed state"),
-            result.expect("mounted app gimfihi result state"),
-        )
+        let slot = self.gimfihi_slot.take();
+        let pair = (
+            slot.committed.expect("mounted app gimfihi committed state"),
+            slot.result.expect("mounted app gimfihi result state"),
+        );
+        self.gimfihi_slot.set(GimfihiTestSlot {
+            committed: Some(pair.0),
+            result: Some(pair.1),
+        });
+        pair
     }
 
     #[requires(true)]
@@ -1496,7 +1493,7 @@ fn gimfihi_plain_source_does_not_stay_stuck_on_loading() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn reference_refresh_after_dom_drop_does_not_panic_and_stops() {
+fn reference_refresh_after_dom_drop_does_not_panic() {
     let (first, _second) = label_fixture_markers();
     let (mut dom, state, hosts) = label_cards_dom();
     let identified = identify_label_hosts(&mut dom, state, &hosts);
@@ -1513,8 +1510,54 @@ fn reference_refresh_after_dom_drop_does_not_panic_and_stops() {
     drop(dom);
 
     // The next frame's step reads the dropped state: it must end
-    // the refresh quietly instead of panicking on the box, and
-    // the loop's continuation condition must read as stopped.
+    // the refresh quietly instead of panicking on the box. The
+    // host harness has no frame loop, so the stop itself is not
+    // shown here; it follows from the Dioxus spawn registration.
     refresh_reference_hover(state);
     assert!(state.try_peek().is_err());
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn label_pointermove_restores_hover_that_a_reset_cleared() {
+    let (first, second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host_of = |want: &HoveredReference| {
+        identified
+            .iter()
+            .find(|(_, marker)| marker == want)
+            .map(|(host, _)| *host)
+            .expect("label host")
+    };
+    let first_host = host_of(&first);
+    let second_host = host_of(&second);
+
+    // Hover the first label: arrows show.
+    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), first_host);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // A reset clears the hover while the pointer still rests on
+    // the label: no arrows, and no event will re-enter it.
+    dom.in_runtime(|| reset_reference_interaction(state));
+    assert_eq!(state.peek().arrow_target(), None);
+    assert!(state.peek().pointer_hovered.is_none());
+
+    // A move on the label restores the hover and its arrows.
+    fire_label_event(&mut dom, "pointermove", pointer_event("mouse"), first_host);
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&first));
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // Reset again, then move over the OTHER label: the move
+    // states that label's hover, not the first one's arrows.
+    dom.in_runtime(|| reset_reference_interaction(state));
+    assert_eq!(state.peek().arrow_target(), None);
+    fire_label_event(&mut dom, "pointermove", pointer_event("mouse"), second_host);
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&second));
+
+    // A second move on the same label writes nothing new: the
+    // hover was already stated.
+    fire_label_event(&mut dom, "pointermove", pointer_event("mouse"), second_host);
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&second));
 }

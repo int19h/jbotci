@@ -193,6 +193,16 @@ test("arrows follow labels through shell scroll and resize", { skip: !baseUrl },
   try {
     await activateLowestReferenceLabel(page, false);
     await assertArrowStartsOnLabelEdges(page, 0.5);
+    // Move the mouse off every label before the scroll, so no
+    // pointerleave re-measurement can make this step pass: only
+    // the arrow-following mechanism can keep the arrows placed.
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(300);
+    assert.equal(
+      await page.locator(".reference-tooltip-host:hover").count(),
+      0,
+      "a label is still hovered before the scroll",
+    );
     // The page scrolls in main.spa-main, whose scroll no
     // element-level handler used to see.
     await page.evaluate(() => {

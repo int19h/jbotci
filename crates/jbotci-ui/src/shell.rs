@@ -277,15 +277,13 @@ pub(super) fn AppShell() -> Element {
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
     #[cfg(test)]
-    if let Some(slot) = try_consume_context::<
-        std::rc::Rc<
-            std::cell::Cell<(
-                Option<Signal<GimfihiWebState>>,
-                Option<Signal<GimfihiAsyncResultState>>,
-            )>,
-        >,
-    >() {
-        slot.set((Some(gimfihi_committed_state), Some(gimfihi_result)));
+    if let Some(slot) =
+        try_consume_context::<std::rc::Rc<std::cell::Cell<GimfihiTestSlot>>>()
+    {
+        slot.set(GimfihiTestSlot {
+            committed: Some(gimfihi_committed_state),
+            result: Some(gimfihi_result),
+        });
     }
     let gimfihi_result_cache = use_signal(BTreeMap::<String, GimfihiAsyncResultState>::new);
     let gimfihi_result_task = use_signal(|| None::<LatestAsyncTask>);

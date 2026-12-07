@@ -1390,6 +1390,7 @@ pub(super) fn render_ref_marker(
         let base_path = router_base_path();
         let enter_hover = reference_hover;
         let leave_hover = reference_hover;
+        let move_hover = reference_hover;
         let click_state = reference_hover;
         let key_state = reference_hover;
         let enter_marker = HoveredReference {
@@ -1397,6 +1398,7 @@ pub(super) fn render_ref_marker(
             label: marker.label.clone(),
         };
         let leave_marker = enter_marker.clone();
+        let move_marker = enter_marker.clone();
         let key_marker = enter_marker.clone();
         let click_marker = enter_marker.clone();
         let click_tooltip = Rc::new(tooltip.clone());
@@ -1409,6 +1411,9 @@ pub(super) fn render_ref_marker(
                 },
                 onpointerleave: move |event| {
                     reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
+                },
+                onpointermove: move |event| {
+                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
                 button {
                     r#type: "button",
@@ -1446,11 +1451,13 @@ pub(super) fn render_ref_marker(
     } else {
         let enter_hover = reference_hover;
         let leave_hover = reference_hover;
+        let move_hover = reference_hover;
         let enter_marker = HoveredReference {
             role: marker.role,
             label: marker.label.clone(),
         };
         let leave_marker = enter_marker.clone();
+        let move_marker = enter_marker.clone();
         rsx! {
             span {
                 class: "{class}",
@@ -1463,6 +1470,9 @@ pub(super) fn render_ref_marker(
                 },
                 onpointerleave: move |event| {
                     reference_label_pointer_leave(leave_hover, &leave_marker, &event.pointer_type());
+                },
+                onpointermove: move |event| {
+                    reference_label_pointer_move(move_hover, &move_marker, &event.pointer_type());
                 },
                 { render_reference_label(&marker.label) }
             }
@@ -2166,6 +2176,28 @@ pub(super) fn clear_reference_pointer_hover(
     }
     let cards_open = state.peek().cards_open.clone();
     commit_reference_interaction(state, None, cards_open);
+}
+
+/// The pointer-move handler for a reference label. A reset can
+/// clear the hover while the pointer still rests on the label
+/// (no `pointerleave` ever fires for it), so a move on the label
+/// restates the hover. A move fires only on the element under the
+/// pointer, so this cannot resurrect arrows for a label the
+/// pointer has left. Only a mouse writes pointer hover.
+#[requires(true)]
+#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() == Some(marker))]
+pub(super) fn reference_label_pointer_move(
+    state: Signal<ReferenceInteractionState>,
+    marker: &HoveredReference,
+    pointer_type: &str,
+) {
+    if pointer_type != "mouse" {
+        return;
+    }
+    if state.peek().pointer_hovered.as_ref() == Some(marker) {
+        return;
+    }
+    set_reference_pointer_hover(state, marker.role, marker.label.clone());
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "desktop", test))]
