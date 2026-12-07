@@ -3523,7 +3523,31 @@ fn cvcy_lujvo_from_stressed_cvc(
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
 #[bityzba::expensive_ensures(cache.cvcy_core_before.check_once(cache, recognition_cache::LookaheadPoint::new(index, context_end), ||
-    ret == fresh_cvcy_initial_rafsi_star_core_before_end(index, context_end, cache)
+    ret == (|| {
+        // Walk the reference alternatives with a local stack. The result only
+        // asks whether any path succeeds, so a repeated position adds no answer.
+        let mut visited = std::collections::HashSet::new();
+        let mut pending = vec![index];
+        while let Some(at) = pending.pop() {
+            if cache.is_cancelled() {
+                return false;
+            }
+            if at == context_end || !visited.insert(at) {
+                continue;
+            }
+            if cvcy_brivla_core_before_end(at, context_end, cache) {
+                return true;
+            }
+            let ends = initial_rafsi_ends_until_with_cache(at, context_end, cache);
+            pending.extend(
+                ends.iter()
+                    .rev()
+                    .copied()
+                    .filter(|&end| at < end && end < context_end),
+            );
+        }
+        false
+    })()
 ))]
 fn cvcy_initial_rafsi_star_core_before_end(
     index: usize,
@@ -3564,38 +3588,6 @@ fn cvcy_initial_rafsi_star_core_before_end(
     );
     cache.sync_accounted();
     result.unwrap_or(false)
-}
-
-#[requires(index <= context_end && context_end <= cache.char_count())]
-#[ensures(true)]
-fn fresh_cvcy_initial_rafsi_star_core_before_end(
-    index: usize,
-    context_end: usize,
-    cache: &MorphologyRecognitionCache,
-) -> bool {
-    // Walk the reference alternatives with a local stack. The result only
-    // asks whether any path succeeds, so a repeated position adds no answer.
-    let mut visited = std::collections::HashSet::new();
-    let mut pending = vec![index];
-    while let Some(at) = pending.pop() {
-        if cache.is_cancelled() {
-            return false;
-        }
-        if at == context_end || !visited.insert(at) {
-            continue;
-        }
-        if cvcy_brivla_core_before_end(at, context_end, cache) {
-            return true;
-        }
-        let ends = initial_rafsi_ends_until_with_cache(at, context_end, cache);
-        pending.extend(
-            ends.iter()
-                .rev()
-                .copied()
-                .filter(|&end| at < end && end < context_end),
-        );
-    }
-    false
 }
 
 #[invariant(*cursor <= ends.len())]
