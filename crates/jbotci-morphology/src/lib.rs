@@ -43,6 +43,7 @@ mod dialect;
 mod grammar;
 mod lujvo;
 mod segment;
+pub(crate) use segment::rafsi::ordinary_rafsi_form;
 #[cfg(test)]
 use segment::rafsi::parse_name_rafsi_plans;
 pub use segment::rafsi::{
@@ -50,8 +51,8 @@ pub use segment::rafsi::{
     JointDecisionData, JointEvidence, NameBoundaryProof, NameEnding, NameFinalKind,
     NameHyphenConstraint, NameJoint, NameLink, NameLongShape, NameNonFinalKind, NameOrdinaryShape,
     OwnedRafsiPlan, RafsiCandidate, RafsiContext, RafsiFailure, RafsiFormKind, RafsiOnset,
-    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiStressEvidence,
-    RafsiUse, RecognizedRafsi, ordinary_rafsi_form, rafsi_onset, recognize_bonding_hyphen_at,
+    RafsiOrigin, RafsiProof, RafsiRecognitionSession, RafsiSelection, RafsiSpellingSession,
+    RafsiStressEvidence, RafsiUse, RecognizedRafsi,
 };
 pub use segment::rafsi::{
     RafsiDomain, RafsiLayout, RafsiPlan, RecognizedRafsiPlan, brivla_rafsi_plan_from_word,
@@ -65,6 +66,12 @@ pub mod tree;
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[doc(hidden)]
 pub use grammar::with_cmevla_boundary_budget;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[doc(hidden)]
+pub use segment::with_recognition_cache_constructions;
+#[cfg(any(test, feature = "morphology_work_test_hook"))]
+#[doc(hidden)]
+pub use segment::{compound_boundary_allowance, with_recognition_work};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]
@@ -90,11 +97,11 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCateg
 use vec1::Vec1;
 
 pub use cmavo::{Cmavo, Selmaho};
-pub use diacritics::{
-    fold_lojban_diacritic, fold_lojban_diacritics, folded_lojban_diacritics_eq,
-    push_folded_lojban_diacritics_to, push_stripped_diacritics_to,
-    push_stripped_lojban_diacritics_to, strip_diacritics, strip_diacritics_eq,
-    strip_lojban_diacritic, strip_lojban_diacritics, stripped_lojban_diacritics_eq,
+pub(crate) use diacritics::folded_lojban_diacritics_eq;
+pub use diacritics::{fold_lojban_diacritic, fold_lojban_diacritics, strip_lojban_diacritic};
+#[cfg(test)]
+pub(crate) use diacritics::{
+    strip_diacritics, strip_lojban_diacritics, stripped_lojban_diacritics_eq,
 };
 pub use dialect::{
     CompiledDialectDefinition, CompiledDialectEntry, CompiledDialectEntryData, CompiledDialectWord,
@@ -106,18 +113,16 @@ pub use lujvo::{
     ConsonantPairClass, GismuShape, LujvoBuildMode, LujvoBuildPart, LujvoCandidate,
     LujvoCandidateData, LujvoCandidateSegment, LujvoCandidateSegmentData, RafsiShape,
     ShortRafsiForm, ShortRafsiFormData, ShortRafsiShape, consonant_pair_class, ends_with_consonant,
-    ends_with_vowel, is_cmevla, is_consonant, is_vowel, offered_fuhivla_rafsi_kind,
-    permissible_consonant_pair, possible_short_rafsi_forms, propose_raw_rafsi, rafsi_shape,
-    score_rafsi_plan, select_better_candidate, single_bare_word, syllables_pattern,
+    ends_with_vowel, is_consonant, is_vowel, possible_short_rafsi_forms, propose_raw_rafsi,
+    score_rafsi_plan, select_better_candidate, single_bare_word,
 };
 pub use segment::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, awaits_next_unit, transcribe_lookup_run,
 };
 pub use surface::{
-    LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause,
-    word_needs_leading_pause_in_context,
+    LeadingPauseContext, LeadingPauseVowelMode, word_needs_leading_pause_in_context,
 };
-pub use syntax_eq::{word_like_syntax_eq, word_syntax_eq};
+pub use syntax_eq::word_like_syntax_eq;
 use tree::WordSource;
 pub use tree::{
     AtomRef, LujvoPart, NodeRef, ReplacementQuoteRun, ReplacementQuoteRunData,
@@ -226,7 +231,7 @@ pub const PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS: &[char] = &[
 #[requires(true)]
 #[ensures(ret -> !PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS.contains(&value))]
 #[ensures(ret -> !LATIN_APOSTROPHE_CHARACTERS.contains(&value))]
-pub fn is_permissive_ignorable_character(value: char) -> bool {
+pub(crate) fn is_permissive_ignorable_character(value: char) -> bool {
     !LATIN_APOSTROPHE_CHARACTERS.contains(&value)
         && !PERMISSIVE_IGNORABLE_RESERVED_CHARACTERS.contains(&value)
         && (matches!(
@@ -1764,7 +1769,7 @@ where
 
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
-pub fn map_verbatim_span<F>(verbatim: Verbatim, map_span: &F) -> Result<Verbatim, String>
+pub(crate) fn map_verbatim_span<F>(verbatim: Verbatim, map_span: &F) -> Result<Verbatim, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
@@ -2727,7 +2732,7 @@ pub fn lex_single_word_shape(
         && words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start
             && pair[0].span().char_end <= pair[1].span().char_start)) || result.is_err())]
 #[derive(Debug)]
-pub struct LexicalSegmentationAttempt {
+pub(crate) struct LexicalSegmentationAttempt {
     pub result: Result<Vec<ValsiUnit>, MorphologyError>,
     pub warnings: Vec<MorphologyWarning>,
 }
@@ -2745,7 +2750,7 @@ pub struct LexicalSegmentationAttempt {
             && input.is_char_boundary(span.byte_end)
     })
 }) || ret.result.is_err())]
-pub fn lex_words(
+pub(crate) fn lex_words(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
@@ -2830,7 +2835,10 @@ fn failed_valsi_analysis(error: MorphologyError) -> ValsiAnalysisResult {
 
 #[requires(true)]
 #[ensures(true)]
-pub fn analyze_valsi_with_options(input: &str, options: &MorphologyOptions) -> ValsiAnalysis {
+pub(crate) fn analyze_valsi_with_options(
+    input: &str,
+    options: &MorphologyOptions,
+) -> ValsiAnalysis {
     analyze_valsi_with_options_and_source_id(input, options, None)
 }
 
@@ -2976,7 +2984,18 @@ pub fn segment_words_with_modifiers_with_options_and_source_id_attempt(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> MorphologySegmentAttempt {
-    let attempt = grammar::segment_words_with_modifiers_attempt(input, options, source_id);
+    segment_words_attempt_with_cache(input, options, source_id, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn segment_words_attempt_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+    cache: Option<segment::MorphologyRecognitionCache>,
+) -> MorphologySegmentAttempt {
+    let attempt = grammar::segment_words_with_modifiers_attempt(input, options, source_id, cache);
     let data = attempt.into_data();
     let result = data
         .result
@@ -3402,7 +3421,7 @@ fn single_constructor(
 /// with its stress and glide marks, an apostrophe, a comma, or a digit.
 #[requires(true)]
 #[ensures(true)]
-pub fn is_valid_phoneme(value: char) -> bool {
+pub(crate) fn is_valid_phoneme(value: char) -> bool {
     matches!(
         value,
         'a' | 'á'
@@ -3451,7 +3470,10 @@ pub fn is_valid_phoneme(value: char) -> bool {
 /// identifier-style word characters for editor queries.
 #[requires(true)]
 #[ensures(!ret || !value.is_ascii_digit())]
-pub fn is_word_forming_character_with_options(value: char, options: &MorphologyOptions) -> bool {
+pub(crate) fn is_word_forming_character_with_options(
+    value: char,
+    options: &MorphologyOptions,
+) -> bool {
     !value.is_ascii_digit() && segment::converter_can_spell_with(value, options)
 }
 
@@ -3496,7 +3518,7 @@ fn canonical_text_chars(text: &str) -> impl Iterator<Item = char> + '_ {
 /// spelling. The rule reads its canonical letters.
 #[requires(true)]
 #[ensures(ret -> !stem.is_empty())]
-pub fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
+pub(crate) fn is_fuhivla_rafsi_stem(stem: &str) -> bool {
     segment::is_fuhivla_rafsi_stem(stem)
 }
 
@@ -3519,14 +3541,8 @@ pub fn is_fuhivla_rafsi_form(part: &str) -> bool {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|parts| !parts.is_empty()))]
-pub fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
-    let normalized = canonicalize_text(word);
-    let shape = normalized.replace(',', "");
-    let (kind, phonemes) = segment::classify_word(&normalized)?;
-    if kind != WordKind::Lujvo {
-        return None;
-    }
-    segment::parse_lujvo_parts_with_canonical_phonemes(&shape, &phonemes).map(Vec1::into_vec)
+pub(crate) fn parse_lujvo_word_parts(word: &str) -> Option<Vec<LujvoPart>> {
+    segment::parse_canonical_lujvo_parts(&canonicalize_text(word)).map(Vec1::into_vec)
 }
 
 #[requires(true)]
@@ -3537,7 +3553,7 @@ pub fn normalize_lojban_input_text(input: &str) -> Option<String> {
 
 #[requires(true)]
 #[ensures(ret.as_ref().is_none_or(|text| !text.is_empty() || input.is_empty()))]
-pub fn normalize_lojban_input_text_with_options(
+pub(crate) fn normalize_lojban_input_text_with_options(
     input: &str,
     options: &MorphologyOptions,
 ) -> Option<String> {
@@ -3621,7 +3637,7 @@ pub fn canonical_text_eq(left: &str, right: &str) -> bool {
 
 #[requires(true)]
 #[ensures(ret -> !text.is_empty())]
-pub fn canonical_text_is_all(text: &str, expected: char) -> bool {
+pub(crate) fn canonical_text_is_all(text: &str, expected: char) -> bool {
     let mut saw_char = false;
     for value in canonical_text_chars(text) {
         if value != expected {

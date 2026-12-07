@@ -299,7 +299,7 @@ pub fn propose_raw_rafsi<S>(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(choices.iter().flatten().any(|text| text.is_empty()) -> ret.is_none())]
-pub fn choose_best_lujvo_candidate(
+pub(crate) fn choose_best_lujvo_candidate(
     mode: LujvoBuildMode,
     choices: &[Vec<String>],
 ) -> Option<LujvoCandidate> {
@@ -411,7 +411,7 @@ pub fn select_better_candidate(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(rafsis.iter().any(|text| text.is_empty()) -> ret.is_none())]
-pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
+pub(crate) fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
     let parts = rafsis
         .iter()
         .map(|text| {
@@ -464,10 +464,21 @@ pub fn single_bare_word(
     text: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<crate::Word>, crate::MorphologyError> {
+    single_bare_word_with_cache(text, cancellation, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn single_bare_word_with_cache(
+    text: &str,
+    cancellation: &CancellationToken,
+    cache: Option<crate::segment::MorphologyRecognitionCache>,
+) -> Result<Option<crate::Word>, crate::MorphologyError> {
     let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
-        text, &options, None,
-    ) {
+    let words = match crate::segment_words_attempt_with_cache(text, &options, None, cache)
+        .into_data()
+        .result
+    {
         Ok(words) => words,
         Err(error) if error.is_interrupted() => return Err(error),
         Err(_) => return Ok(None),
@@ -481,7 +492,7 @@ pub fn single_bare_word(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(ret -> !word_text.is_empty())]
-pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
+pub(crate) fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
     matches!(
         single_bare_word(word_text, &CancellationToken::never()),
         Ok(Some(word)) if word.kind() == crate::WordKind::Lujvo
@@ -498,12 +509,6 @@ pub fn ends_with_consonant(word_text: &str) -> bool {
 #[ensures(true)]
 pub fn ends_with_vowel(word_text: &str) -> bool {
     word_text.chars().last().is_some_and(is_vowel)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub fn syllables_pattern(text: &str) -> Option<String> {
-    text.chars().map(classify_syllable_char).collect()
 }
 
 #[requires(true)]
@@ -677,22 +682,8 @@ pub fn is_consonant(value: char) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-pub fn is_cmevla(text: &str) -> bool {
-    text.chars()
-        .last()
-        .is_some_and(|value| !matches!(value, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | '\''))
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub fn consonant_pair_class(first: char, second: char) -> Option<ConsonantPairClass> {
     crate::segment::consonant_pair_class(first, second)
-}
-
-#[requires(true)]
-#[ensures(ret == consonant_pair_class(first, second).is_some_and(ConsonantPairClass::is_permissible))]
-pub fn permissible_consonant_pair(first: char, second: char) -> bool {
-    consonant_pair_class(first, second).is_some_and(ConsonantPairClass::is_permissible)
 }
 
 #[requires(true)]

@@ -1,5 +1,3 @@
-use bityzba::expensive_requires;
-
 use super::*;
 
 #[invariant(::TooltipCardsPage => true)]
@@ -760,7 +758,7 @@ fn card_link_html() -> String {
 }
 
 #[requires(true)]
-#[expensive_requires(html.contains(start) && html.contains(end))]
+#[bityzba::expensive_requires(html.contains(start) && html.contains(end))]
 #[ensures(ret.starts_with(start))]
 fn slice_between<'a>(html: &'a str, start: &str, end: &str) -> &'a str {
     let from = html
@@ -775,7 +773,7 @@ fn slice_between<'a>(html: &'a str, start: &str, end: &str) -> &'a str {
 }
 
 #[requires(true)]
-#[expensive_requires(html.contains("<a "))]
+#[bityzba::expensive_requires(html.contains("<a "))]
 #[ensures(ret.starts_with("<a ") && ret.ends_with('>'))]
 fn first_anchor_open(html: &str) -> &str {
     let at = html

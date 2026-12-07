@@ -3533,8 +3533,8 @@ pub fn validate_pack_dir(path: &Path) -> Result<(), EmbeddingError> {
     Ok(())
 }
 
-#[invariant(dictionary_fingerprint.len() == 64 && dictionary_fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))]
-#[invariant(cll_fingerprint.len() == 64 && cll_fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))]
+#[invariant(jbotci_hex::decode_hex_array::<32>(dictionary_fingerprint.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok())]
+#[invariant(jbotci_hex::decode_hex_array::<32>(cll_fingerprint.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_ok())]
 #[derive(Debug, Clone)]
 struct NativeCorpusIdentity {
     dictionary_fingerprint: String,
@@ -3831,9 +3831,11 @@ where
     let mut rows_by_input_hash: HashMap<String, Vec<f32>> = HashMap::new();
     for (row_index, item) in items.iter().enumerate() {
         let hash = input_hash(item);
-        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if jbotci_hex::decode_hex_array::<32>(hash.as_bytes(), jbotci_hex::HexAlphabet::Lower)
+            .is_err()
+        {
             return Err(EmbeddingError::InvalidIndex {
-                message: "reuse row must have a SHA-256 input hash".to_owned(),
+                message: "reuse row must have a lowercase SHA-256 input hash".to_owned(),
             });
         }
         let start = row_index * dimensions;
