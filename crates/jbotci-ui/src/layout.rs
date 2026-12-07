@@ -537,6 +537,10 @@ const DESKTOP_VLACKU_CONTROLS_MESSAGE: &str = "vlacku-controls";
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 const DESKTOP_GENTUFA_TOOLBAR_MESSAGE: &str = "gentufa-toolbar";
 
+/// What the message asking for a fresh arrow measurement is called.
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+const DESKTOP_REFERENCE_OVERLAY_MESSAGE: &str = "reference-overlay";
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -2838,7 +2842,7 @@ pub(super) fn gimfihi_cached_result_for_state(
         errors: cached.result.errors.clone(),
     };
     Some(GimfihiAsyncResultState {
-        state: Some(normalized.clone()),
+        state: Some(state.clone()),
         result,
         meta: Some(build_gimfihi_page_meta_from_output(
             base_path,
@@ -4377,6 +4381,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     let should_install = BROWSER_STATE_HANDLERS_INSTALLED.with(|installed| {
         if installed.get() {
@@ -4437,6 +4442,7 @@ pub(super) fn install_browser_dom_handlers(
     let resize_jvozba_available = jvozba_available;
     let resize_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
     let resize_cukta_edition_release_fits = cukta_edition_release_fits;
+    let resize_reference = reference_hover;
     let resize_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
@@ -4446,6 +4452,7 @@ pub(super) fn install_browser_dom_handlers(
         schedule_cukta_edition_release_fit_measure(resize_cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_sync();
         reposition_active_dictionary_tooltip();
+        schedule_reference_overlay_remeasure(resize_reference);
     }) as Box<dyn FnMut(_)>);
     let _ =
         window.add_event_listener_with_callback("resize", resize_closure.as_ref().unchecked_ref());
@@ -4494,6 +4501,22 @@ pub(super) fn install_browser_dom_handlers(
         true,
     );
     stylesheet_load_closure.forget();
+    if let Some(body) = document.body() {
+        // Layout changes that move labels without a scroll or a
+        // resize (a font arriving, a pane opening, a sidebar drag)
+        // resize the body, so watching it covers them.
+        let body_element: web_sys::Element = body.into();
+        if let Some(observer) = ElementResizeObserver::attach(
+            body_element.clone(),
+            &[&body_element],
+            move || schedule_reference_overlay_remeasure(reference_hover),
+        ) {
+            // Kept alive for the life of the page, like the
+            // `forget()` closures above: the handlers are installed
+            // once per session and never removed.
+            std::mem::forget(observer);
+        }
+    }
     schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
     schedule_gentufa_tree_layout_after_fonts_ready(&document);
     schedule_topbar_settings_layout_after_fonts_ready(
@@ -4505,9 +4528,14 @@ pub(super) fn install_browser_dom_handlers(
     schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
     schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
 
+    // A capturing scroll listener sees the scroll of every element,
+    // including the page container and the blocks viewport, so the
+    // arrow overlay is measured again after any of them.
+    let document_scroll_reference = reference_hover;
     let document_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         reposition_active_dictionary_tooltip();
         save_current_scroll_position();
+        schedule_reference_overlay_remeasure(document_scroll_reference);
     }) as Box<dyn FnMut(_)>);
     let _ = document.add_event_listener_with_callback_and_bool(
         "scroll",
@@ -4538,6 +4566,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     if DESKTOP_DOM_HANDLERS_INSTALLED.set(()).is_err() {
         return;
@@ -4591,6 +4620,27 @@ pub(super) fn install_browser_dom_handlers(
                 }
             };
             const scheduleLayout = () => requestAnimationFrame(sendLayout);
+            let referenceOverlayScheduled = false;
+            const scheduleReferenceOverlay = () => {
+                if (referenceOverlayScheduled) {
+                    return;
+                }
+                referenceOverlayScheduled = true;
+                requestAnimationFrame(() => {
+                    referenceOverlayScheduled = false;
+                    try {
+                        dioxus.send("reference-overlay");
+                    } catch (_error) {
+                    }
+                });
+            };
+            // A capturing scroll listener sees the scroll of every
+            // element; a body resize observer sees layout changes
+            // that neither scroll nor resize.
+            document.addEventListener("scroll", scheduleReferenceOverlay, true);
+            if (document.body && window.ResizeObserver) {
+                new ResizeObserver(scheduleReferenceOverlay).observe(document.body);
+            }
             window.addEventListener("resize", scheduleLayout);
             window.addEventListener("load", sendLayout);
             for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"]'))) {
@@ -4618,7 +4668,12 @@ pub(super) fn install_browser_dom_handlers(
                 schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
                 continue;
             }
+            if message == DESKTOP_REFERENCE_OVERLAY_MESSAGE {
+                schedule_reference_overlay_remeasure(reference_hover);
+                continue;
+            }
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
+            schedule_reference_overlay_remeasure(reference_hover);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
@@ -4649,8 +4704,10 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     let _ = (
+        reference_hover,
         jvozba_available,
         topbar_settings_layout,
         topbar_settings_open,

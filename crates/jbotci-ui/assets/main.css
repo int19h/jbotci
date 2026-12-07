@@ -2295,8 +2295,9 @@ body::-webkit-scrollbar-thumb:hover,
 .parse-page .arrow-overlay {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  /* The box comes from `inset: 0` alone, so that the viewBox can be
+     taken from this element's own rect and the two always describe
+     the same space, whatever the browser chrome does to `vh`. */
   pointer-events: none;
   z-index: 8;
   overflow: visible;

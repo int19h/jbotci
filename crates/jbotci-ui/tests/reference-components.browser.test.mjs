@@ -96,3 +96,130 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
     }
   } finally { await browser.close(); }
 });
+
+// The arrow overlay must follow its labels: a scroll of the page
+// shell, a window resize, and (under iOS-style viewport chrome) a
+// tap with a too-tall overlay box must not leave the arrows behind.
+const PROBE_TEXT =
+  "mi viska lo nanmu .i ri klama lo zarci .i lo zarci cu barda .i ri melbi .i mi nelci ri .i lo nanmu cu citka lo plise .i ri xamgu .i mi djica lo nu ri dunda ri mi";
+
+async function openProbePage(t, options, extraStyle) {
+  const require = createRequire(import.meta.url);
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  const url = new URL("/gentufa", baseUrl);
+  url.search = new URLSearchParams({ text: PROBE_TEXT, dialect: "()", glosses: "true" });
+  await page.goto(url.href);
+  if (extraStyle) await page.addStyleTag({ content: extraStyle });
+  await page.waitForSelector(".parse-page .ref-var[data-ref-role]", { timeout: 120000 });
+  await page.evaluate(() => document.fonts.ready);
+  return { browser, page };
+}
+
+// Click (or tap) the lowest reference label and return the
+// element handle of its rendered marker.
+async function activateLowestReferenceLabel(page, touch) {
+  const elements = await page.$$(".parse-page .ref-var[data-ref-role]");
+  const labels = await page.$$eval(".parse-page .ref-var[data-ref-role]", (els) =>
+    els.map((e, i) => {
+      const r = e.getBoundingClientRect();
+      return { i, role: e.dataset.refRole, top: r.top };
+    }),
+  );
+  const source = labels.filter((l) => l.role === "reference").sort((a, b) => b.top - a.top)[0];
+  assert.ok(source, "the probe text rendered no reference label");
+  const el = elements[source.i];
+  await el.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  const box = await el.boundingBox();
+  assert.ok(box, "the lowest reference label has no box");
+  if (touch) {
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  } else {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  }
+  await page.waitForSelector("#reference-tooltip-overlay", { timeout: 30000 });
+  await page.waitForTimeout(500);
+}
+
+// Assert that every drawn arrow starts on the edge of a
+// highlighted reference label, on screen, not in path text.
+async function assertArrowStartsOnLabelEdges(page, tolerancePx) {
+  const report = await page.evaluate(() => {
+    const highlighted = [
+      ...document.querySelectorAll(".parse-page .ref-var.ref-highlight[data-ref-role=reference]"),
+    ];
+    const starts = [...document.querySelectorAll(".parse-page .arrow-overlay path.arrow-path")].map(
+      (p) => {
+        const pt = p.getPointAtLength(0).matrixTransform(p.getScreenCTM());
+        return { x: pt.x, y: pt.y };
+      },
+    );
+    let worst = 0;
+    for (const r of highlighted) {
+      const rect = r.getBoundingClientRect();
+      for (const s of starts) {
+        const dxOut = Math.max(rect.left - s.x, 0, s.x - rect.right);
+        const dyOut = Math.max(rect.top - s.y, 0, s.y - rect.bottom);
+        const outside = Math.hypot(dxOut, dyOut);
+        const inside = Math.min(s.x - rect.left, rect.right - s.x, s.y - rect.top, rect.bottom - s.y);
+        const edgeDistance = outside > 0 ? outside : Math.max(0, inside);
+        worst = Math.max(worst, edgeDistance);
+      }
+    }
+    return { highlighted: highlighted.length, starts: starts.length, worst };
+  });
+  assert.ok(report.highlighted >= 1, "no highlighted reference label after opening the cards");
+  assert.ok(report.starts >= 1, "the open cards show no arrows");
+  assert.ok(
+    report.worst <= tolerancePx,
+    `an arrow start sits ${report.worst}px from its label edge (allowed ${tolerancePx})`,
+  );
+}
+
+test("arrows follow labels through shell scroll and resize", { skip: !baseUrl }, async () => {
+  const { browser, page } = await openProbePage(null, { viewport: { width: 1200, height: 420 } });
+  try {
+    await activateLowestReferenceLabel(page, false);
+    await assertArrowStartsOnLabelEdges(page, 0.5);
+    // The page scrolls in main.spa-main, whose scroll no
+    // element-level handler used to see.
+    await page.evaluate(() => {
+      const main = document.querySelector("main.spa-main");
+      if (main) main.scrollBy(0, -30);
+    });
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await page.waitForTimeout(300);
+    await assertArrowStartsOnLabelEdges(page, 0.5);
+    await page.setViewportSize({ width: 1000, height: 500 });
+    await page.waitForTimeout(500);
+    await assertArrowStartsOnLabelEdges(page, 0.5);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("arrows stay on labels under iOS-style viewport chrome", { skip: !baseUrl }, async () => {
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const { browser, page } = await openProbePage(
+    null,
+    { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engine === "chromium" },
+    // Force the mismatch the iPad shows: an overlay box taller
+    // than the visible viewport while the toolbar is up.
+    ".parse-page .arrow-overlay { height: calc(100vh + 80px) !important; }",
+  );
+  try {
+    await activateLowestReferenceLabel(page, true);
+    await assertArrowStartsOnLabelEdges(page, 0.5);
+  } finally {
+    await browser.close();
+  }
+});

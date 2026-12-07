@@ -337,8 +337,6 @@ pub(super) fn GentufaPage(
     rsx! {
         section {
             class: "spa-page parse-page spa-gentufa-page",
-            onmousemove: move |_| refresh_reference_hover(reference_hover, ReferenceHoverRefreshReason::PointerMove),
-            onwheel: move |_| refresh_reference_hover(reference_hover, ReferenceHoverRefreshReason::ViewportShift),
             h1 { class: "sr-only", "jbotci gentufa" }
             div { class: "page-container",
                 div { class: "input-form",
@@ -1047,12 +1045,6 @@ pub(super) fn render_blocks(
                 div {
                     class: "blocks-scroll-viewport",
                     "data-jbotci-blocks-scroll-viewport": "1",
-                    onscroll: move |_| {
-                        refresh_reference_hover(
-                            reference_hover,
-                            ReferenceHoverRefreshReason::ViewportShift,
-                        )
-                    },
                     div {
                         class: "{container_class}",
                         "data-elided": "0",
@@ -2041,14 +2033,17 @@ pub(super) fn math_alphanumeric_ascii_char(ch: char) -> Option<char> {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn render_reference_overlay(state: &ReferenceInteractionState) -> Element {
-    let Some(overlay) = state.overlay.as_ref() else {
-        return rsx! {};
+    // The SVG is always in the page, even while no arrow is shown, so
+    // its own box can be measured as the drawing's coordinate space.
+    let (width, height, paths): (f64, f64, &[String]) = match state.overlay.as_ref() {
+        Some(overlay) => (
+            overlay.width.max(1.0),
+            overlay.height.max(1.0),
+            overlay.paths.as_slice(),
+        ),
+        None => (1.0, 1.0, &[]),
     };
-    let view_box = format!(
-        "0 0 {:.2} {:.2}",
-        overlay.width.max(1.0),
-        overlay.height.max(1.0)
-    );
+    let view_box = format!("0 0 {width:.2} {height:.2}");
     rsx! {
         svg {
             class: "arrow-overlay",
@@ -2066,7 +2061,7 @@ pub(super) fn render_reference_overlay(state: &ReferenceInteractionState) -> Ele
                     path { class: "arrow-head", d: "M 0 0 L 7 3.5 L 0 7 z" }
                 }
             }
-            for path_data in overlay.paths.iter() {
+            for path_data in paths.iter() {
                 path {
                     class: "arrow-path",
                     d: "{path_data}",
@@ -2194,6 +2189,31 @@ pub(super) fn refresh_reference_hover(
         current.cards_open.clone(),
     );
 }
+
+static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Ask for the overlay to be measured again on the next animation
+/// frame. Invalidations from every label-moving change (a scroll
+/// of any element, a window resize, a layout change) funnel here,
+/// so the many events of one frame still cause one measurement.
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
+    if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    platform::schedule_visual_measure_task(move || async move {
+        REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        refresh_reference_hover(state, ReferenceHoverRefreshReason::ViewportShift);
+    });
+}
+
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop")))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn schedule_reference_overlay_remeasure(_state: Signal<ReferenceInteractionState>) {}
 
 #[requires(true)]
 #[ensures(ret >= state.measurement_id)]
@@ -2353,6 +2373,18 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
     let full_key = hovered.label.full_key();
     let window = web_sys::window()?;
     let document = window.document()?;
+    // Measure in the overlay element's own box, so that the measured
+    // rects and the viewBox describe the same space even when the
+    // visible viewport and the layout viewport differ.
+    let overlay_element = document
+        .query_selector(".parse-page .arrow-overlay")
+        .ok()
+        .flatten()?;
+    let overlay_rect = overlay_element.get_bounding_client_rect();
+    let overlay_width = (overlay_rect.width()).max(1.0);
+    let overlay_height = (overlay_rect.height()).max(1.0);
+    let origin_left = overlay_rect.left();
+    let origin_top = overlay_rect.top();
     let nodes = document
         .query_selector_all(".parse-page .ref-var[data-ref-role]")
         .ok()?;
@@ -2371,12 +2403,20 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         let role = element.get_attribute("data-ref-role");
         let label = element.get_attribute("data-ref-label");
         if role.as_deref() == Some("reference") {
-            sources.push(reference_rect_from_element(&element));
+            sources.push(reference_rect_relative_to(
+                reference_rect_from_element(&element),
+                origin_left,
+                origin_top,
+            ));
         } else if role.as_deref() == Some("referent")
             && (hovered.role == ReferenceMarkerRole::Reference
                 || label.as_deref() == Some(full_key.as_str()))
         {
-            targets.push(reference_rect_from_element(&element));
+            targets.push(reference_rect_relative_to(
+                reference_rect_from_element(&element),
+                origin_left,
+                origin_top,
+            ));
         }
     }
     let mut paths = reference_arrow_paths(&sources, &targets);
@@ -2386,18 +2426,8 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         return None;
     }
     Some(new!(ArrowOverlay {
-        width: window
-            .inner_width()
-            .ok()
-            .and_then(|width| width.as_f64())
-            .unwrap_or(1.0)
-            .max(1.0),
-        height: window
-            .inner_height()
-            .ok()
-            .and_then(|height| height.as_f64())
-            .unwrap_or(1.0)
-            .max(1.0),
+        width: overlay_width,
+        height: overlay_height,
         paths,
     }))
 }
@@ -2415,6 +2445,8 @@ pub(super) fn measure_reference_overlay(_hovered: &HoveredReference) -> Option<A
 pub(super) struct DesktopReferenceOverlayMetrics {
     width: f64,
     height: f64,
+    overlay_left: f64,
+    overlay_top: f64,
     markers: Vec<DesktopReferenceMarkerMetrics>,
 }
 
@@ -2445,9 +2477,13 @@ pub(super) async fn measure_reference_overlay_desktop(
                 bottom: rect.bottom,
             };
         };
+        const overlay = document.querySelector(".parse-page .arrow-overlay");
+        const overlayRect = overlay ? overlay.getBoundingClientRect() : { width: 1, height: 1, left: 0, top: 0 };
         return {
-            width: Number(window.innerWidth || 1),
-            height: Number(window.innerHeight || 1),
+            width: Math.max(overlayRect.width || 1, 1),
+            height: Math.max(overlayRect.height || 1, 1),
+            overlay_left: overlayRect.left || 0,
+            overlay_top: overlayRect.top || 0,
             markers: Array.from(document.querySelectorAll(".parse-page .ref-var[data-ref-role]")).map((element) => ({
                 role: element.getAttribute("data-ref-role") || "",
                 base: element.getAttribute("data-ref-base") || "",
@@ -2479,11 +2515,19 @@ pub(super) fn reference_overlay_from_marker_metrics(
             continue;
         }
         if marker.role == "reference" {
-            sources.push(marker.rect);
+            sources.push(reference_rect_relative_to(
+                marker.rect,
+                metrics.overlay_left,
+                metrics.overlay_top,
+            ));
         } else if marker.role == "referent"
             && (hovered.role == ReferenceMarkerRole::Reference || marker.label == full_key)
         {
-            targets.push(marker.rect);
+            targets.push(reference_rect_relative_to(
+                marker.rect,
+                metrics.overlay_left,
+                metrics.overlay_top,
+            ));
         }
     }
     let mut paths = reference_arrow_paths(&sources, &targets);
@@ -2498,6 +2542,25 @@ pub(super) fn reference_overlay_from_marker_metrics(
             paths: paths,
         }))
     }
+}
+
+/// Move a rect into the overlay element's own coordinate space, so
+/// the drawing and the measurement share one space by construction.
+/// Without this, browser chrome that changes the visible viewport
+/// (the iOS Safari toolbar) shifts every arrow away from its label.
+#[requires(true)]
+#[ensures(ret.left == rect.left - origin_left && ret.top == rect.top - origin_top && ret.right == rect.right - origin_left && ret.bottom == rect.bottom - origin_top)]
+pub(super) fn reference_rect_relative_to(
+    rect: ReferenceRect,
+    origin_left: f64,
+    origin_top: f64,
+) -> ReferenceRect {
+    new!(ReferenceRect {
+        left: rect.left - origin_left,
+        top: rect.top - origin_top,
+        right: rect.right - origin_left,
+        bottom: rect.bottom - origin_top,
+    })
 }
 
 #[cfg(target_arch = "wasm32")]

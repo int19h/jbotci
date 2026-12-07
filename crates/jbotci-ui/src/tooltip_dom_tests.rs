@@ -1213,13 +1213,18 @@ fn gentufa_app_dom(initial_path: &str) -> AppTestDom {
     let interaction_slot = Rc::new(std::cell::Cell::new(
         None::<Signal<ReferenceInteractionState>>,
     ));
+    let gimfihi_slot = Rc::new(std::cell::Cell::new((
+        None::<Signal<GimfihiWebState>>,
+        None::<Signal<GimfihiAsyncResultState>>,
+    )));
     let history: Rc<dyn dioxus::history::History> = Rc::new(
         dioxus::history::MemoryHistory::with_initial_path(initial_path),
     );
     let mut dom = VirtualDom::new(App)
         .with_root_context(history)
         .with_root_context(navigator_slot.clone())
-        .with_root_context(interaction_slot.clone());
+        .with_root_context(interaction_slot.clone())
+        .with_root_context(gimfihi_slot.clone());
     dom.rebuild_in_place();
     for _ in 0..8 {
         dom.render_immediate_to_vec();
@@ -1228,6 +1233,7 @@ fn gentufa_app_dom(initial_path: &str) -> AppTestDom {
         dom,
         navigator_slot,
         interaction_slot,
+        gimfihi_slot,
     }
 }
 
@@ -1236,6 +1242,12 @@ struct AppTestDom {
     dom: VirtualDom,
     navigator_slot: Rc<std::cell::Cell<Option<Navigator>>>,
     interaction_slot: Rc<std::cell::Cell<Option<Signal<ReferenceInteractionState>>>>,
+    gimfihi_slot: Rc<
+        std::cell::Cell<(
+            Option<Signal<GimfihiWebState>>,
+            Option<Signal<GimfihiAsyncResultState>>,
+        )>,
+    >,
 }
 
 impl AppTestDom {
@@ -1253,6 +1265,16 @@ impl AppTestDom {
         self.interaction_slot
             .get()
             .expect("mounted app interaction state")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn gimfihi(&self) -> (Signal<GimfihiWebState>, Signal<GimfihiAsyncResultState>) {
+        let (committed, result) = self.gimfihi_slot.get();
+        (
+            committed.expect("mounted app gimfihi committed state"),
+            result.expect("mounted app gimfihi result state"),
+        )
     }
 
     #[requires(true)]
@@ -1391,4 +1413,73 @@ fn shell_reset_after_mouse_hover_clears_stale_arrows() {
 #[ensures(true)]
 fn shell_reset_after_mouse_click_clears_stale_arrows() {
     shell_reset_case(true);
+}
+
+/// Drive a gimfihi page through the real `App` and bound the
+/// number of render ticks, so a compute loop or a stuck loading
+/// state fails fast instead of hanging. Return the gimfihi
+/// compute requests that the page made and the final result.
+#[requires(true)]
+#[ensures(true)]
+fn run_gimfihi_page(path: &str) -> (usize, GimfihiAsyncResultState, GimfihiWebState) {
+    const MAX_TICKS: usize = 100;
+    let mut app = gentufa_app_dom(path);
+    start_recording_compute_channels();
+    let mut ticks = 0;
+    loop {
+        ticks += 1;
+        app.dom.render_immediate_to_vec();
+        let (_, result) = app.gimfihi();
+        if result.peek().result.output.is_some() && !result.peek().loading {
+            break;
+        }
+        if ticks >= MAX_TICKS {
+            // Stop here so the caller's assertions fail on the
+            // loop or the stuck state instead of this test
+            // hanging on a page that never settles.
+            break;
+        }
+    }
+    let computes = recorded_compute_channels()
+        .iter()
+        .filter(|channel| channel.as_str() == COMPUTE_CHANNEL_GIMFIHI)
+        .count();
+    stop_recording_compute_channels();
+    let (committed_signal, result_signal) = app.gimfihi();
+    let committed = committed_signal.peek().clone();
+    let result = result_signal.peek().clone();
+    (computes, result, committed)
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_highlight_outside_winner_does_not_loop_the_compute() {
+    let (computes, result, committed) =
+        run_gimfihi_page("/gimfihi?source=en:cat&count=1&highlight=nanpe");
+    assert_eq!(
+        computes, 1,
+        "the highlight case launched {computes} gimfihi computes instead of one"
+    );
+    assert!(result.result.output.is_some());
+    assert!(
+        !gimfihi_result_panel_is_loading(&committed, &result),
+        "the highlight case is stuck loading"
+    );
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn gimfihi_plain_source_does_not_stay_stuck_on_loading() {
+    let (computes, result, committed) = run_gimfihi_page("/gimfihi?source=en:cat");
+    assert_eq!(
+        computes, 1,
+        "the plain case launched {computes} gimfihi computes instead of one"
+    );
+    assert!(result.result.output.is_some());
+    assert!(
+        !gimfihi_result_panel_is_loading(&committed, &result),
+        "the plain case is stuck loading"
+    );
 }

@@ -36,7 +36,7 @@ pub(super) fn toggle_reference_cards(
 #[requires(true)]
 #[ensures(ret == state.peek().cards_open.is_label_click_for(marker))]
 pub(super) fn toggle_reference_cards_state(
-    mut state: Signal<ReferenceInteractionState>,
+    state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: &str,
@@ -76,7 +76,7 @@ pub(super) fn toggle_reference_cards_state(
 #[requires(true)]
 #[ensures(state.peek().cards_open == ReferenceCardsOpen::Closed)]
 pub(super) fn close_reference_cards(
-    mut state: Signal<ReferenceInteractionState>,
+    state: Signal<ReferenceInteractionState>,
     restore_focus: bool,
 ) {
     let was_open = state.peek().cards_open.marker().is_some();

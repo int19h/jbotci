@@ -276,6 +276,17 @@ pub(super) fn AppShell() -> Element {
     let gimfihi_draft_state = use_signal(|| initial_gimfihi.clone());
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<
+        std::rc::Rc<
+            std::cell::Cell<(
+                Option<Signal<GimfihiWebState>>,
+                Option<Signal<GimfihiAsyncResultState>>,
+            )>,
+        >,
+    >() {
+        slot.set((Some(gimfihi_committed_state), Some(gimfihi_result)));
+    }
     let gimfihi_result_cache = use_signal(BTreeMap::<String, GimfihiAsyncResultState>::new);
     let gimfihi_result_task = use_signal(|| None::<LatestAsyncTask>);
     let cukta_semantic_result = use_signal(CuktaSemanticResultState::default);
@@ -310,26 +321,6 @@ pub(super) fn AppShell() -> Element {
         slot.set(Some(reference_hover));
     }
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
-    // Snapshot the three reset inputs by value, without tracking
-    // them, so the reset depends on the page, the view mode, and
-    // the route changing value - not on `reference_hover`, whose
-    // every write would otherwise re-trigger the reset and wipe
-    // the interaction it just recorded (R4-H1).
-    let reset_page_value = gentufa_page.peek().clone();
-    let reset_view_mode_value = *view_mode.peek();
-    let reset_route_value = *route.peek();
-    use_effect(use_reactive(
-        (
-            &reset_page_value,
-            &reset_view_mode_value,
-            &reset_route_value,
-        ),
-        move |_| {
-            // A new page, view, or route can unmount the labels, so
-            // this is a full reset, not a card dismissal.
-            reset_reference_interaction(reference_hover);
-        },
-    ));
     let gentufa_page_task = use_signal(|| None::<LatestAsyncTask>);
     let gentufa_diagnostics_open = use_signal(|| true);
     let gentufa_active_diagnostic = use_signal(|| None::<ActiveDiagnosticTarget>);
@@ -352,6 +343,16 @@ pub(super) fn AppShell() -> Element {
     let parsed_text_explicit_value = *parsed_text_explicit.read();
     let gentufa_url_write_intent_value = *gentufa_url_write_intent.read();
     let gentufa_page_value = gentufa_page.read().clone();
+    use_effect(use_reactive(
+        (&gentufa_page_value, &view_mode_value, &route_value),
+        move |_| {
+            // A new page, view, or route can unmount the labels, so
+            // this is a full reset, not a card dismissal. Depend
+            // only on these three values, so interaction writes do
+            // not re-trigger it.
+            reset_reference_interaction(reference_hover);
+        },
+    ));
     let document_meta_value = document_meta.read().clone();
     let document_title = document_title_from_meta(&document_meta_value);
     let result = gentufa_page_value.result.clone();
@@ -450,6 +451,7 @@ pub(super) fn AppShell() -> Element {
         cukta_edition_release_fits,
         vlacku_controls,
         toolbar_layout,
+        reference_hover,
     );
     let scroll_base_path = base_path.clone();
     let scroll_route_location = current_route_location.clone();
@@ -569,7 +571,7 @@ pub(super) fn AppShell() -> Element {
             visible.set(false);
             return;
         }
-        if *visible.read() || delay_task.read().is_some() {
+        if *visible.peek() || delay_task.peek().is_some() {
             return;
         }
         let activity_for_delay = activity;
@@ -577,7 +579,7 @@ pub(super) fn AppShell() -> Element {
         let mut delay_task_for_delay = delay_task;
         let task = spawn(async move {
             platform::sleep_ms(ASYNC_ACTIVITY_INDICATOR_DELAY_MS).await;
-            if activity_for_delay.read().is_active() {
+            if activity_for_delay.peek().is_active() {
                 visible_for_delay.set(true);
             }
             delay_task_for_delay.set(None);
@@ -776,7 +778,7 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let cache_key = gimfihi_generation_cache_key(&state);
-        if let Some(cached) = gimfihi_result_cache.read().get(&cache_key).cloned()
+        if let Some(cached) = gimfihi_result_cache.peek().get(&cache_key).cloned()
             && let Some(cached_result) =
                 gimfihi_cached_result_for_state(&gimfihi_page_base_path, &state, cached)
         {
@@ -1044,8 +1046,6 @@ pub(super) fn AppShell() -> Element {
             settings.read().theme,
             settings.read().script,
             activity.read().is_active(),
-            *topbar_settings_layout.read(),
-            *topbar_nav_layout.read(),
         );
         schedule_topbar_settings_layout_measure(
             topbar_settings_layout,
