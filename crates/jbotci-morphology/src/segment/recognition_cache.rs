@@ -945,6 +945,7 @@ impl MorphologyRecognitionCache {
         }
         // The endpoint payload counts only a stored value. It sits after
         // the return above, so a cancelled call leaves it unchanged.
+        let _ = endpoints;
         #[cfg(test)]
         if let Some(endpoints) = endpoints {
             self.note_endpoint_payload(endpoints);
