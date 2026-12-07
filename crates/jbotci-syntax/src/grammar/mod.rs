@@ -6825,7 +6825,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic(expected = "attach_bahe violated: validate_prepared_token_order")]
+    #[should_panic(expected = "Pre-condition of attach_bahe violated")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_bahe_rejects_unordered_tokens() {
@@ -6835,7 +6835,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic(expected = "attach_indicators violated: validate_prepared_token_order")]
+    #[should_panic(expected = "Pre-condition of attach_indicators violated")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_indicators_rejects_unordered_tokens() {

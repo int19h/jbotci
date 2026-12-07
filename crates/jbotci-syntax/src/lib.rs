@@ -2680,7 +2680,7 @@ fn merge_expectations_by_reason(expectations: &[SyntaxExpectation]) -> Vec<Synta
     merged
 }
 
-#[requires(true)]
+#[requires(expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
 #[ensures(expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
 fn retain_innermost_continue_expectations(expectations: &mut Vec<SyntaxExpectation>) {
     let keep = expectations

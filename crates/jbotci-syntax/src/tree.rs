@@ -691,11 +691,13 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
 /// contract violation. The syntax entry points validate the word stream
 /// first and return the typed `PreparedTokenOrderError` for that case, so
 /// entry-point callers get the typed error instead of the panic. `WordLike`
-/// has no general attribution invariant: it is the entry points' input type,
-/// and a caller-built word with overlapping spans reaches that typed error
-/// in every build. Two quote variants keep their own older order invariants:
-/// `DelimitedNonLojbanQuote` and `ReplacementQuote`. Building those variants
-/// with overlapping spans panics instead of reaching the typed error.
+/// has no general attribution invariant: it is the entry points' input type.
+/// Two quote variants keep their own older order invariants:
+/// `DelimitedNonLojbanQuote` and `ReplacementQuote`. `DelimitedNonLojbanQuote`
+/// panics in every build. `ReplacementQuote` panics in every build for its
+/// first marker and `lehai`, and in an expensive-contract build for its other
+/// spans. A caller-built word of any other shape with overlapping spans
+/// reaches the typed error in every build.
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
 #[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

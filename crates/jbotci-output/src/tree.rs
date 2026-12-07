@@ -1617,7 +1617,7 @@ struct CollapseFrame {
         }
     }
     true
-})())]
+})(), "singleton nodes retain terminal fields")]
 pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
     let mut next = Some(TreeEntry { field: None, value });
     let mut frames = Vec::<CollapseFrame>::new();
