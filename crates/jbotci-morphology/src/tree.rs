@@ -197,10 +197,6 @@ tree_model! {
         },
         _ => true,
     })]
-    // The spans inside one word must have ordered source attribution. This
-    // invariant makes a word with overlapping parts impossible to construct
-    // in an expensive-contract build, instead of failing later in `Token`.
-    #[bityzba::expensive_invariant(crate::word_like_has_ordered_source_attribution(self))]
     #[invariant(::DelimitedWordQuote => super::is_single_word_quote_marker(marker))]
     #[invariant(::LerfuWord => bu.is_cmavo(Cmavo::Bu))]
     #[invariant(::ZeiCompound => zei.is_cmavo(Cmavo::Zei))]

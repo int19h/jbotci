@@ -684,11 +684,16 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
 }
 
 // Source attribution has two cases. A malformed token is a contract
-// violation by the caller: the `WordLike` invariant covers the spans inside
-// one word, and the `expensive_requires` on the constructors below cover the
-// modifier words around it. A malformed sequence of valid tokens is not a
-// contract violation. The syntax entry points return the typed
-// `PreparedTokenOrderError` for that case instead.
+// violation by the caller: the `expensive_requires` on the constructors
+// below cover the spans inside one word and the modifier words around it,
+// so building a `Token` from overlapping spans panics in an
+// expensive-contract build. A malformed sequence of valid tokens is not a
+// contract violation. The syntax entry points validate the word stream
+// first and return the typed `PreparedTokenOrderError` for that case, so
+// entry-point callers get the typed error instead of the panic. `WordLike`
+// deliberately has no such invariant: it is the entry points' input type,
+// and a caller-built word with overlapping spans must reach that typed
+// error in every build.
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
 #[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
