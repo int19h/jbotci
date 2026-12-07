@@ -1394,6 +1394,26 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The value has no fields. It names one cancelled computation.",
     ),
     (
+        "crates/jbotci-interrupt/src/stage.rs:CancellationStage",
+        "A stage is a static name. Any name is a valid stage label.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:ObserverState",
+        "Test observer state holds a stage stack, recorded events, and an optional armed trigger in any combination.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:StageEvent",
+        "An event records one checkpoint's stage stack, purpose, flag identity, and outcome in any combination.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:StageGuard",
+        "The guard restores the previous stage on drop. Its saved stage is an implementation detail of that restore.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:StageObserver",
+        "A test observer handle and the observer it replaced are both valid in any combination.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionCancellationToken",
         "completion cancellation token is a shared atomic flag whose only valid state transition is enforced by cancel",
     ),
