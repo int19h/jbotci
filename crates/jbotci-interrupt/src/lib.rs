@@ -108,6 +108,8 @@ impl CancellationToken {
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::on_work(self);
         let cancelled = self.flag.load(Ordering::Acquire);
         #[cfg(feature = "cancellation_test_hook")]
         if !cancelled {
@@ -121,6 +123,8 @@ impl CancellationToken {
                 }
             }
         }
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_work(self, cancelled);
         cancelled
     }
 
@@ -234,6 +238,13 @@ pub fn assert_exit_check<T: fmt::Debug, E: fmt::Debug>(
     assert!(interrupted(&error));
     run(&CancellationToken::trip_after_checks(n)).expect("one more clear load finishes the call")
 }
+
+mod stage;
+#[cfg(feature = "cancellation_test_hook")]
+pub use stage::StageObserver;
+pub use stage::{
+    CancellationStage, CheckpointPurpose, StageEvent, StageGuard, enter_stage, note_checkpoint,
+};
 
 mod support;
 pub use support::{panic_message, read_retrying_interrupt};

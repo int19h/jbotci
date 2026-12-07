@@ -90,64 +90,6 @@ fn valsi_unit_brackets(
     })
 }
 
-/// Clear-load counts of the word loop, document build, and write stages
-/// of a word-bracket render, measured one stage at a time. Test code
-/// compares the sum with a full render, so it needs boundaries that a
-/// dropped stage cannot adapt to.
-#[cfg(test)]
-#[requires(!words.is_empty())]
-#[ensures(ret.0 >= 1 && ret.1 >= 1)]
-pub(crate) fn word_bracket_stage_load_counts<T>(
-    words: &[T],
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-    render_word: impl Fn(&T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
-) -> (usize, usize, usize) {
-    use std::sync::atomic::Ordering;
-
-    let leaves = crate::budget::OutputBudget::new(limit);
-    let context = BracketContext {
-        options,
-        leaf_budget: leaves,
-    };
-    let (token, seen) = jbotci_interrupt::CancellationToken::counting();
-    let mut children = Vec::with_capacity(words.len());
-    for word in words {
-        token.check().expect("clear flag checks the word");
-        children.push(render_word(word, &context).expect("clear flag renders the word"));
-    }
-    let word_loads = seen.load(Ordering::Relaxed);
-    let (doc_loads, write_loads) = sexpr::render_stage_load_counts(
-        &sexpr::flatten(sexpr::node(children)),
-        TextLayout::Groups,
-        options,
-        limit,
-    );
-    (word_loads, doc_loads, write_loads)
-}
-
-#[cfg(test)]
-#[requires(!words.is_empty())]
-#[ensures(ret.0 >= 1 && ret.1 >= 1)]
-pub(crate) fn morphology_bracket_stage_load_counts(
-    words: &[WordLike],
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-) -> (usize, usize, usize) {
-    word_bracket_stage_load_counts(words, options, limit, word_like_brackets)
-}
-
-#[cfg(test)]
-#[requires(!words.is_empty())]
-#[ensures(ret.0 >= 1 && ret.1 >= 1)]
-pub(crate) fn valsi_bracket_stage_load_counts(
-    words: &[ValsiUnit],
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-) -> (usize, usize, usize) {
-    word_bracket_stage_load_counts(words, options, limit, valsi_unit_brackets)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn render_word_brackets<T>(
@@ -157,6 +99,8 @@ fn render_word_brackets<T>(
     cancellation: &jbotci_interrupt::CancellationToken,
     render_word: impl Fn(&T, &BracketContext) -> Result<sexpr::SExpr, OutputError>,
 ) -> Result<String, OutputError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("output.word-loop"));
     let leaves = crate::budget::OutputBudget::new(limit);
     let context = BracketContext {
         options,
@@ -309,6 +253,9 @@ pub(crate) fn generated_model_bracket_sexpr(
     leaf_budget: &crate::budget::OutputBudget,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.sexpr-build",
+    ));
     let _ = source;
     let context = BracketContext {
         options,

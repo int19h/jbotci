@@ -246,34 +246,6 @@ pub(crate) fn render_text_with_limit(
     write_document(&document, options.color, limit, cancellation)
 }
 
-/// Clear-load counts of the document build and write stages, measured
-/// one stage at a time. Test code compares the sum with a full render,
-/// so it needs boundaries that a dropped stage cannot adapt to. The
-/// build is measured without a byte limit, so no valid expression can
-/// overflow it.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(ret.0 > 0)]
-pub(crate) fn render_stage_load_counts(
-    expr: &SExpr,
-    layout: TextLayout,
-    options: BracketRenderOptions,
-    limit: ByteLimit,
-) -> (usize, usize) {
-    use std::sync::atomic::Ordering;
-
-    let (token, seen) = jbotci_interrupt::CancellationToken::counting();
-    let document = build_document(expr, layout, options, &token, None)
-        .expect("clear flag builds the document");
-    let build_loads = seen.load(Ordering::Relaxed);
-    let (token, seen) = jbotci_interrupt::CancellationToken::counting();
-    let _ = document
-        .write_limited(options.color, limit, &token)
-        .expect("clear flag writes the document");
-    let write_loads = seen.load(Ordering::Relaxed);
-    (build_loads, write_loads)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
 fn write_document(
@@ -282,6 +254,8 @@ fn write_document(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("output.write"));
     document
         .write_limited(color, limit, cancellation)
         .map_err(|error| crate::OutputError::from_render_io(error, limit))
@@ -385,6 +359,9 @@ fn build_document(
     cancellation: &jbotci_interrupt::CancellationToken,
     budget: Option<ByteLimit>,
 ) -> std::io::Result<StyledText> {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.document-build",
+    ));
     let mut builder = StyledBuilder::new();
     if let Some(limit) = budget {
         builder.set_byte_budget(limit.get(), options.color);

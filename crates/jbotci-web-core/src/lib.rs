@@ -566,6 +566,8 @@ pub fn analyze_gentufa_morphology_source(
     options: &GentufaWebOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaMorphologyAnalysis, GentufaWebError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.morphology"));
     let dialect = dialect_definition(options.dialect.as_deref())?;
     let source_id = Some(SourceId("<web-input>".to_owned()));
     let morphology_options = MorphologyOptions::default()
@@ -617,6 +619,8 @@ pub fn complete_gentufa_source_analysis(
     morphology: GentufaMorphologyAnalysis,
     cancellation: &CancellationToken,
 ) -> GentufaSourceAnalysis {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.syntax"));
     let data!(GentufaMorphologyAnalysis {
         dialect,
         morphology_options,
@@ -904,6 +908,8 @@ fn valid_gentufa_result_for_web(
         }
     };
     let bracket_options = bracket_render_options(&render_options);
+    let _brackets_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.brackets"));
     let brackets_text = match jbotci_output::pretty_generated_model_brackets_with_limit(
         &generated_model,
         source,
@@ -990,6 +996,9 @@ fn recovered_gentufa_success_for_web(
     )
     .unwrap_or_else(|_| source.to_owned());
     let bracket_options = bracket_render_options(&render_options);
+    let _brackets_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "web.recovered-brackets",
+    ));
     let brackets_text = match jbotci_output::pretty_recovered_syntax_brackets_with_limit(
         parse,
         source,
@@ -1152,6 +1161,8 @@ pub fn generated_model_gentufa_blocks_projection(
     options: &GentufaBlocksProjectionOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaBlocksProjection, OutputError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.projection"));
     let reference_display = generated_reference_display(
         syntax,
         source,

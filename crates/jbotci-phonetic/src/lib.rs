@@ -858,6 +858,8 @@ pub fn prepare_sound_query(
     query: &SoundQuerySequence,
     cancellation: &CancellationToken,
 ) -> Result<PreparedAlineQuery, jbotci_interrupt::Interrupted> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("phonetic.prepare"));
     // A flag that is already set must not allocate the tables.
     if cancellation.is_cancelled() {
         return Err(jbotci_interrupt::Interrupted);
@@ -4256,28 +4258,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_prepare_sound_query() {
-        // Floor: the same trip count on a one-phone query finishes, so load
-        // 10 is past every pre-loop load and inside the row loop below.
-        let small = new!(SoundQuerySequence::Concrete(
-            tokenize_ipa_text("a").expect("a is one phone")
-        ));
-        let small_token = CancellationToken::trip_after_checks(10);
-        assert!(
-            prepare_sound_query(&small, &small_token).is_ok(),
-            "a one-phone query must finish under a trip at load 10"
-        );
+    fn a_stage_trigger_stops_prepare_sound_query() {
         let query = new!(SoundQuerySequence::Concrete(
             tokenize_ipa_text(&"a".repeat(200)).expect("a run of a is phones")
         ));
         let prepared = prepare_sound_query(&query, &CancellationToken::never())
             .expect("a clear flag prepares a long query");
         assert!(prepared.query_len > 10);
-        let token = CancellationToken::trip_after_checks(10);
+        let stage = jbotci_interrupt::CancellationStage::new("phonetic.prepare");
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_at_first_work(&source, stage);
         let stopped = prepare_sound_query(&query, &token);
+        assert!(observer.trigger_fired(), "the prepare trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "prepare work must see the root flag"
+        );
         assert!(
             matches!(stopped, Err(jbotci_interrupt::Interrupted)),
-            "the mid-loop trip must be an interrupt, not a finished table"
+            "the stage trip must be an interrupt, not a finished table"
         );
     }
 }

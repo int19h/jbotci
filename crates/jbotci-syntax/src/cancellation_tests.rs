@@ -65,33 +65,41 @@ fn a_late_trip_stops_a_recovered_parse_that_has_errors() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn a_mid_loop_trip_stops_unspaced_lo() {
+fn a_stage_trigger_stops_unspaced_lo() {
     let text = "lo".repeat(SLOW_LO_COPIES);
     let words = jbotci_morphology::segment_words_with_modifiers(&text)
         .expect("repeated lo is a run of cmavo, not an invalid word");
     let worker = thread::Builder::new()
-        .name("syntax-slow-trip".to_owned())
+        .name("syntax-stage-trigger".to_owned())
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
-            let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-            let (attempt, visits) = super::with_parse_stop_budget(SLOW_LOOP_TRIP, || {
-                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
-                    &words,
-                    &text,
-                    &ParseOptions::default().with_cancellation(&token),
-                )
-            });
+            // The observer is thread-local, so the worker installs its own.
+            let stage = jbotci_interrupt::CancellationStage::new("syntax.parse");
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let attempt = parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                &words,
+                &text,
+                &ParseOptions::default().with_cancellation(&token),
+            );
             let interrupted = matches!(
                 attempt.result.as_data(),
                 SyntaxRecoveryParseData::Interrupted
             );
-            (visits, interrupted)
+            (
+                observer.trigger_fired(),
+                observer.work_saw(stage, &token),
+                interrupted,
+            )
         })
-        .expect("syntax slow-trip worker");
-    let (visits, interrupted) = worker.join().expect("syntax slow-trip worker");
-    assert!(visits > 0, "the parse must reach a continuation check");
+        .expect("syntax stage-trigger worker");
+    let (fired, saw, interrupted) = worker.join().expect("syntax stage-trigger worker");
+    assert!(fired, "the parse trigger must fire");
+    assert!(saw, "parse work must see the root flag");
     assert!(
         interrupted,
-        "the early trip must be an interrupt, not a recovered or failed tree"
+        "the stage trip must be an interrupt, not a recovered or failed tree"
     );
 }

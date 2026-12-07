@@ -340,6 +340,8 @@ fn build_best_jvozba_with_evaluator(
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
 ) -> Result<JvozbaBuildResult, JvozbaError> {
     let recognition = RafsiSpellingSession::new(cancellation);
+    let _plan_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.plan"));
     let mut plans = Vec::with_capacity(raw_inputs.len().min(limits.max_pieces));
     let mut count = Some(0usize);
     for input in raw_inputs {
@@ -5945,78 +5947,75 @@ mod tests {
         assert_eq!(result.word, "jbobau");
     }
 
-    /// A trip inside the candidate evaluator, through the public entry.
-    ///
-    /// Measured on this dictionary: a two-word build loads the flag
-    /// 2,134 times in total, and the eight-word build loads it 580,057
-    /// times, almost all in the evaluator. A trip at 4,000 is therefore
-    /// past every plan load and past the whole two-word build, and
-    /// inside the eight-word evaluator. The proof call is the public
-    /// `build_best_jvozba_detailed`, so the handoff inside
+    /// Cancellation inside the candidate evaluator, through the public
+    /// entry. The stage observer cancels the real source inside the
+    /// evaluator stage, so the handoff in
     /// `build_best_jvozba_detailed_within` is the one under test: if it
     /// passed a fresh flag to the evaluator, the search would finish and
     /// return a word instead.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_inside_the_candidate_evaluator() {
+    fn a_stage_trigger_stops_inside_the_candidate_evaluator() {
         let dictionary = jbotci_dictionary_data::english();
-        let control_inputs = vec![JvozbaInput::Word("klama".to_owned()); 2];
-        let control_token = jbotci_interrupt::CancellationToken::trip_after_checks(4_000);
-        let control = build_best_jvozba_detailed(
-            JvozbaMode::Lujvo,
-            dictionary,
-            &control_inputs,
-            &control_token,
-        );
-        assert!(
-            control.is_ok(),
-            "a two-word control must finish under a trip at load 4,000, got {control:?}"
-        );
         let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(4_000);
+        let stage = jbotci_interrupt::CancellationStage::new("jvozba.evaluate");
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_at_first_work(&source, stage);
         let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+        assert!(observer.trigger_fired(), "the evaluate trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "evaluate work must see the root flag"
+        );
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
-            "the mid-loop trip must be an interrupt, not a finished word"
+            "the stage trip must be an interrupt, not a finished word"
         );
     }
 
-    /// Trips inside the blocked-joint diagnosis and the second search
-    /// pass, through the public entry.
+    /// Cancellation inside the blocked-joint diagnosis and the second
+    /// search pass, through the public entry.
     ///
     /// `jbobau` before `onji` fails the first candidate pass, so the
     /// search diagnoses blocked kept joints and searches again with a
-    /// switched joint. Measured on this dictionary, the three stages
-    /// load the flag about 334, 144, and 1,656 times (2,134 in total):
-    /// dropping the diagnosis leaves 1,990 loads and dropping the second
-    /// pass leaves 478, so the floor below catches either one. Trips at
-    /// 100, 400, and 1,000 land one in each stage.
+    /// switched joint. The stage observer cancels the real source inside
+    /// each of those stages in turn.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_inside_blocked_joint_stages() {
+    fn a_stage_trigger_stops_inside_blocked_joint_stages() {
         let dictionary = jbotci_dictionary_data::english();
         let inputs = [
             JvozbaInput::Word("jbobau".to_owned()),
             JvozbaInput::Word("onji".to_owned()),
         ];
-        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
-        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &counting)
-            .expect("clear flag builds the switched word");
-        assert_eq!(result.word, "jbobany'onji");
-        let total = seen.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            total >= 2_090,
-            "all three search stages must load the flag: saw {total}, diagnosis alone is 144"
-        );
-        for trip_at in [100, 400, 1_000] {
-            let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
+        let clear = build_best_jvozba_detailed(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &inputs,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("clear flag builds the switched word");
+        assert_eq!(clear.word, "jbobany'onji");
+        for stage_name in ["jvozba.diagnosis", "jvozba.search"] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
             let stopped =
                 build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{stage_name} work must see the root flag"
+            );
             assert!(
                 matches!(stopped, Err(JvozbaError::Interrupted)),
-                "trip at load {trip_at} of {total} must stop inside a search stage"
+                "{stage_name} must return the interrupted result"
             );
         }
     }
@@ -6024,21 +6023,26 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_long_zbasu_query() {
+    fn a_stage_trigger_stops_a_long_zbasu_query() {
         let dictionary = jbotci_dictionary_data::english();
         let inputs = [JvozbaInput::Word(format!(
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let (result, visits) =
-            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
-                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
-            });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_at_first_work(&source, stage);
+        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+        assert!(observer.trigger_fired(), "the plan trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "plan work must see the root flag"
+        );
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
-            "the early trip must be an interrupt, not a finished refusal"
+            "the stage trip must be an interrupt, not a finished refusal"
         );
     }
 }

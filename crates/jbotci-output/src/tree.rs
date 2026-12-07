@@ -239,6 +239,9 @@ pub fn pretty_generated_model_tree_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.tree-render",
+    ));
     let reference_analysis = if options.show_refs {
         Some(reference_analysis_for_tree(tree, cancellation)?)
     } else {

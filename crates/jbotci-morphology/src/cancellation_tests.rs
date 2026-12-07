@@ -95,16 +95,23 @@ fn a_late_trip_stops_one_lexical_word_after_recognition() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn a_mid_loop_trip_stops_a_long_brivla() {
+fn a_stage_trigger_stops_a_long_brivla() {
     let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
-    let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
+    let stage = jbotci_interrupt::CancellationStage::new("morphology.segment");
+    let source = jbotci_interrupt::CancellationSource::new();
+    let token = source.token();
     let options = MorphologyOptions::default().with_cancellation(&token);
-    let (segmentation, visits) = super::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
-        super::segment_words_with_modifiers_with_options_and_source_id(&input, &options, None)
-    });
-    assert!(visits > 0, "the query must reach the boundary scan");
+    let observer = jbotci_interrupt::StageObserver::begin();
+    observer.arm_at_first_work(&source, stage);
+    let segmentation =
+        super::segment_words_with_modifiers_with_options_and_source_id(&input, &options, None);
+    assert!(observer.trigger_fired(), "the segment trigger must fire");
+    assert!(
+        observer.work_saw(stage, &token),
+        "segment work must see the root flag"
+    );
     assert!(
         segmentation.is_err_and(|error| error.is_interrupted()),
-        "the early trip must be an interrupt, not an invalid word"
+        "the stage trip must be an interrupt, not an invalid word"
     );
 }

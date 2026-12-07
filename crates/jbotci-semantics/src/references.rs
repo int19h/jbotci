@@ -497,43 +497,34 @@ pub fn analyze_generated_references<'tree>(
     if cancellation.is_cancelled() {
         return Err(ReferenceAnalysisError::Interrupted);
     }
-    let syntax_index = GeneratedSyntaxIndex::new(syntax, cancellation)?;
-    let place_analysis = PlaceAnalysis::analyze_generated(&syntax_index, syntax, cancellation)?;
-    let discourse_references = DiscourseReferences::analyze_generated(
-        &syntax_index,
-        &place_analysis,
-        syntax,
-        cancellation,
-    )?;
+    let syntax_index = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "semantics.index",
+        ));
+        GeneratedSyntaxIndex::new(syntax, cancellation)?
+    };
+    let place_analysis = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "semantics.place",
+        ));
+        PlaceAnalysis::analyze_generated(&syntax_index, syntax, cancellation)?
+    };
+    let discourse_references = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "semantics.discourse",
+        ));
+        DiscourseReferences::analyze_generated(
+            &syntax_index,
+            &place_analysis,
+            syntax,
+            cancellation,
+        )?
+    };
     Ok(GeneratedReferenceAnalysis {
         syntax_index,
         place_analysis,
         discourse_references,
     })
-}
-
-/// Clear-load counts of the three builders, measured one stage at a time.
-///
-/// Test code trips the public entry at cumulative counts, so it needs the
-/// stage boundaries without adapting to a stage that dropped the flag.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(ret.0 > 0 && ret.1 > 0 && ret.2 > 0)]
-pub(crate) fn reference_stage_load_counts(syntax: &GeneratedTextSyntax) -> (usize, usize, usize) {
-    use std::sync::atomic::Ordering;
-
-    let (token, seen) = CancellationToken::counting();
-    let index = GeneratedSyntaxIndex::new(syntax, &token).expect("clear flag indexes");
-    let index_loads = seen.load(Ordering::Relaxed);
-    let (token, seen) = CancellationToken::counting();
-    let places =
-        PlaceAnalysis::analyze_generated(&index, syntax, &token).expect("clear flag places");
-    let place_loads = seen.load(Ordering::Relaxed);
-    let (token, seen) = CancellationToken::counting();
-    let _ = DiscourseReferences::analyze_generated(&index, &places, syntax, &token)
-        .expect("clear flag references");
-    let discourse_loads = seen.load(Ordering::Relaxed);
-    (index_loads, place_loads, discourse_loads)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -782,6 +782,9 @@ impl PositionedBlocks {
         measurer: &mut TextMeasurer,
         cancellation: &CancellationToken,
     ) -> Result<Self, GentufaExportError> {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.layout",
+        ));
         let column_count = layout.max_col.max(1);
         let row_count = layout.max_row.max(1);
         let mut column_widths = vec![MIN_COLUMN_WIDTH; column_count];
@@ -1320,6 +1323,8 @@ fn svg_document<Tooltip, ReferenceTooltip>(
     byte_limit: Option<ByteLimit>,
     cancellation: &CancellationToken,
 ) -> Result<SvgDocument, GentufaExportError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("gentufa.document"));
     let budget = byte_limit.map(SvgBudget::new);
     let mut root = SvgElement::new_with_budget(SvgTag::Svg, budget.clone());
     root.attr("xmlns", SVG_NS);
@@ -1362,6 +1367,9 @@ fn svg_document<Tooltip, ReferenceTooltip>(
         )?);
     }
     if options.show_glosses {
+        let _gloss_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.gloss",
+        ));
         for block in layout.blocks.iter().filter(|block| block.is_leaf) {
             ensure_diagram_running(cancellation)?;
             if block_gloss_text(block).is_some() {
@@ -2551,17 +2559,16 @@ mod tests {
         })
     }
 
-    /// A trip inside the render loops, not only at the exit load.
+    /// Cancellation inside each render stage, through the export entries.
     ///
-    /// On 49 blocks the checkpoints run layout first, then the SVG block
-    /// loop, then the SVG gloss loop. A trip at 270 lands inside the gloss
-    /// loop, the last of them. A loop that stops loading the flag walks
-    /// past the budget of 270 and panics, and a loop that drops the flag
-    /// leaves the total below 270 and finishes, so neither passes.
+    /// The stage observer cancels the real source inside a named stage.
+    /// Each case asserts that the trigger fired, that a work checkpoint
+    /// in that stage saw the root flag, and that the render returned its
+    /// interrupted result instead of a finished document.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_inside_svg_and_png_rendering() {
+    fn a_stage_trigger_stops_inside_svg_and_png_rendering() {
         let layout = many_block_layout();
         let limits = new!(GentufaRenderLimits {
             max_blocks: 64,
@@ -2571,31 +2578,43 @@ mod tests {
         });
         let options = GentufaSvgOptions::default();
         let fonts = EmbeddedGentufaFonts::get();
-        let token = CancellationToken::trip_after_checks(270);
-        let (svg, visits) = with_render_poll_budget(270, || {
-            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token)
-        });
-        assert!(
-            visits > 2,
-            "the render must pass entry checkpoints into a loop"
-        );
-        assert!(
-            matches!(svg, Err(GentufaExportError::Interrupted)),
-            "the mid-loop trip must be an interrupt, not a finished document"
-        );
+        for stage_name in ["gentufa.layout", "gentufa.document", "gentufa.gloss"] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let svg =
+                render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token);
+            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{stage_name} work must see the root flag"
+            );
+            assert!(
+                matches!(svg, Err(GentufaExportError::Interrupted)),
+                "{stage_name} must return the interrupted result"
+            );
+        }
         let png_options = GentufaPngOptions::default();
-        let token = CancellationToken::trip_after_checks(270);
-        let (png, visits) = with_render_poll_budget(270, || {
-            render_gentufa_blocks_png_with_limits(&layout, &png_options, fonts, limits, &token)
-        });
-        assert!(
-            visits > 2,
-            "the png render must pass entry checkpoints into a loop"
-        );
-        assert!(
-            matches!(png, Err(GentufaExportError::Interrupted)),
-            "the mid-loop trip must stop the png render before the raster"
-        );
+        for stage_name in ["gentufa.layout", "gentufa.document"] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            observer.arm_at_first_work(&source, stage);
+            let png =
+                render_gentufa_blocks_png_with_limits(&layout, &png_options, fonts, limits, &token);
+            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{stage_name} work must see the root flag"
+            );
+            assert!(
+                matches!(png, Err(GentufaExportError::Interrupted)),
+                "{stage_name} must stop the png render before the raster"
+            );
+        }
     }
 }
 

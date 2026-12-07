@@ -67,6 +67,8 @@ fn find_blocked_kept_joints(
     budget: &mut WorkBudget,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.diagnosis"));
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
         .collect::<Vec<_>>();
@@ -222,6 +224,13 @@ fn search_context(
     visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.evaluate"));
+    // A retry after a blocked-joint switch is its own stage on top of
+    // the evaluator stage.
+    let _search_stage = (!changed.is_empty()).then(|| {
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.search"))
+    });
     // A switch replaces a kept form with a different offered form. The
     // vector therefore also determines which positions have switched.
     if !visited.insert(choices.to_vec()) {

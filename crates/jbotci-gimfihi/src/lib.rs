@@ -857,6 +857,8 @@ pub fn compose_gismu(
     request: &GimfihiRequest,
     cancellation: &CancellationToken,
 ) -> Result<GimfihiOutput, GimfihiError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("gimfihi.compose"));
     let resolved_sources = resolve_sources(request.preset, &request.sources)?;
     if request.shapes.is_empty() {
         return Err(GimfihiError::NoShapes);
@@ -3361,21 +3363,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_the_full_shape_set() {
+    fn a_stage_trigger_stops_the_full_shape_set() {
         let dictionary = jbotci_dictionary_data::english();
         let request = GimfihiRequest {
             shapes: default_shapes(),
             all_letters: true,
             ..small_scoring_request()
         };
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let (result, visits) = with_candidate_visit_budget(CANDIDATE_VISIT_BUDGET, || {
-            compose_gismu(dictionary, &request, &token)
-        });
-        assert!(visits > 0, "the trip must reach a candidate");
+        let stage = jbotci_interrupt::CancellationStage::new("gimfihi.compose");
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_at_first_work(&source, stage);
+        let result = compose_gismu(dictionary, &request, &token);
+        assert!(observer.trigger_fired(), "the compose trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "compose work must see the root flag"
+        );
         assert!(
             matches!(result, Err(GimfihiError::Interrupted)),
-            "the early trip must be an interrupt, not a finished score"
+            "the stage trip must be an interrupt, not a finished score"
         );
     }
 }

@@ -848,6 +848,9 @@ pub fn pretty_recovered_syntax_text_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.recovered-build",
+    ));
     if cancellation.is_cancelled() {
         return Err(OutputError::Interrupted);
     }

@@ -789,6 +789,9 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "morphology.segment",
+        ));
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
             while self.skip_magic_noise(true)? {
@@ -831,6 +834,9 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_words_recovered(&mut self) -> RecoveredMorphologySegmentation {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "morphology.segment",
+        ));
         let mut words = Vec::new();
         let mut errors = Vec::new();
         let mut error_regions = Vec::new();
@@ -995,6 +1001,9 @@ impl<'a> Segmenter<'a> {
     #[requires(true)]
     #[ensures(true)]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "morphology.segment",
+        ));
         let mut acc = Vec::new();
         loop {
             if self.options.cancellation.is_cancelled() {

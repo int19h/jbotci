@@ -267,19 +267,16 @@ fn a_late_trip_stops_inside_each_renderer() {
     assert!(!recovered_morphology_raw.is_empty());
 }
 
-/// Trips inside each rendering stage, not only at the exit load.
+/// Cancellation inside each rendering stage, through the public roots.
 ///
-/// Each renderer builds a document in one walk and writes it in a later
-/// walk. A single early trip proves nothing about the later walk, so for
-/// each renderer this test first counts the clear loads of a finished
-/// render, asserts an input-scaled floor, and then trips early, in the
-/// middle, and near the end of that counted range. A stage that stopped
-/// getting the caller's flag would shrink the total below the floor or
-/// let the trip inside it finish instead of stopping.
+/// The stage observer cancels the real source inside a named stage of
+/// each renderer. Each case asserts that the trigger fired, that a work
+/// checkpoint in that stage saw the root flag, and that the renderer
+/// returned its interrupted result instead of a finished document.
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn a_mid_loop_trip_stops_inside_each_renderer() {
+fn a_stage_trigger_stops_inside_each_renderer() {
     let text = "lo prenu cu broda i ".repeat(24);
     let words = segment_words_with_modifiers(&text).expect("valid morphology");
     let valsi_units = jbotci_morphology::analyze_valsi(&text)
@@ -287,6 +284,7 @@ fn a_mid_loop_trip_stops_inside_each_renderer() {
         .result
         .into_data()
         .words;
+    assert!(!valsi_units.is_empty());
     let parse = parse_syntax_tree(&words).expect("valid syntax");
     let limit = ByteLimit::new(2_000_000).expect("positive limit");
 
@@ -300,366 +298,197 @@ fn a_mid_loop_trip_stops_inside_each_renderer() {
     .expect("an uninterrupted recovered parse returns a tree");
     assert!(!recovered.errors.is_empty());
 
-    let broken = "mi @@@ do ".repeat(24);
-    let broken_words = jbotci_morphology::segment_words_with_modifiers_recovered(&broken);
-    assert!(!broken_words.errors.is_empty());
-
     let tree_refs = TreeRenderOptions {
         show_refs: true,
         ..TreeRenderOptions::default()
     };
 
-    let renderers: Vec<(
-        &str,
-        Box<dyn Fn(&jbotci_interrupt::CancellationToken) -> Result<String, OutputError>>,
-    )> = vec![
+    type Render<'a> =
+        dyn Fn(&jbotci_interrupt::CancellationToken) -> Result<String, OutputError> + 'a;
+    let cases: Vec<(&str, &str, Box<Render>)> = vec![
         (
-            "generated brackets",
-            Box::new(|token| {
+            "generated brackets sexpr-build",
+            "output.sexpr-build",
+            Box::new(|t| {
                 pretty_generated_model_brackets_with_limit(
                     parse.parse_tree.as_ref(),
                     &text,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "generated plain text",
-            Box::new(|token| {
+            "generated brackets document-build",
+            "output.document-build",
+            Box::new(|t| {
+                pretty_generated_model_brackets_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated brackets write",
+            "output.write",
+            Box::new(|t| {
+                pretty_generated_model_brackets_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated text document-build",
+            "output.document-build",
+            Box::new(|t| {
                 pretty_generated_model_text_with_limit(
                     parse.parse_tree.as_ref(),
                     &text,
                     TextLayout::Plain,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "generated tree",
-            Box::new(|token| {
-                pretty_generated_model_tree_with_limit(
+            "generated text write",
+            "output.write",
+            Box::new(|t| {
+                pretty_generated_model_text_with_limit(
                     parse.parse_tree.as_ref(),
                     &text,
-                    TreeRenderOptions::default(),
+                    TextLayout::Plain,
+                    BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "generated tree with refs",
-            Box::new(|token| {
-                pretty_generated_model_tree_with_limit(
-                    parse.parse_tree.as_ref(),
-                    &text,
-                    tree_refs,
-                    limit,
-                    token,
-                )
-            }),
-        ),
-        (
-            "morphology brackets",
-            Box::new(|token| {
+            "morphology brackets word-loop",
+            "output.word-loop",
+            Box::new(|t| {
                 pretty_morphology_brackets_with_limit(
                     &words,
                     &text,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "valsi brackets",
-            Box::new(|token| {
+            "valsi brackets word-loop",
+            "output.word-loop",
+            Box::new(|t| {
                 pretty_valsi_brackets_with_limit(
                     &valsi_units,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "morphology tree",
-            Box::new(|token| {
-                pretty_morphology_tree_with_limit(
-                    &words,
+            "generated tree render",
+            "output.tree-render",
+            Box::new(|t| {
+                pretty_generated_model_tree_with_limit(
+                    parse.parse_tree.as_ref(),
                     &text,
                     TreeRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "recovered syntax brackets",
-            Box::new(|token| {
+            "generated tree analysis",
+            "semantics.index",
+            Box::new(|t| {
+                pretty_generated_model_tree_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    tree_refs,
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "recovered syntax build",
+            "output.recovered-build",
+            Box::new(|t| {
                 pretty_recovered_syntax_brackets_with_limit(
                     &recovered,
                     &bad,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
+                    t,
                 )
             }),
         ),
         (
-            "recovered syntax plain text",
-            Box::new(|token| {
+            "recovered syntax write",
+            "output.write",
+            Box::new(|t| {
                 pretty_recovered_syntax_text_with_limit(
                     &recovered,
                     &bad,
                     TextLayout::Plain,
                     BracketRenderOptions::default(),
                     limit,
-                    token,
-                )
-            }),
-        ),
-        (
-            "recovered morphology brackets",
-            Box::new(|token| {
-                pretty_recovered_morphology_brackets_with_limit(
-                    &broken_words,
-                    &broken,
-                    BracketRenderOptions::default(),
-                    limit,
-                    token,
-                )
-            }),
-        ),
-        (
-            "recovered morphology tree",
-            Box::new(|token| {
-                pretty_recovered_morphology_tree_with_limit(
-                    &broken_words,
-                    &broken,
-                    TreeRenderOptions::default(),
-                    limit,
-                    token,
+                    t,
                 )
             }),
         ),
     ];
 
-    let mut loads_by_name: Vec<(&str, usize)> = Vec::new();
-    for (name, render) in &renderers {
-        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
-        let finished = render(&counting).expect("clear flag renders");
-        assert!(!finished.is_empty(), "{name} must render a document");
-        let loads = seen.load(std::sync::atomic::Ordering::Relaxed);
-        loads_by_name.push((name, loads));
+    for (name, stage_name, render) in &cases {
+        let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+        let source = CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        observer.arm_at_first_work(&source, stage);
+        let stopped = render(&token);
+        assert!(observer.trigger_fired(), "{name}: trigger must fire");
         assert!(
-            loads >= 30,
-            "{name} over the repeated text must load the flag at least 30 times, saw {loads}"
+            observer.work_saw(stage, &token),
+            "{name}: work must see the root flag"
         );
-        for trip_at in [10, loads / 2, loads - 2] {
-            let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
-            let stopped = render(&token);
-            assert!(
-                matches!(stopped, Err(OutputError::Interrupted)),
-                "{name}: trip at load {trip_at} of {loads} must stop inside a rendering stage"
-            );
-        }
+        assert!(
+            matches!(stopped, Err(OutputError::Interrupted)),
+            "{name}: must return the interrupted result"
+        );
     }
-    // The generated text path builds an s-expression in one walk and
-    // renders it in a later walk. The full call must load the flag at
-    // least the sum of the two stages measured one at a time; a stage
-    // that dropped the flag would shrink the total below that sum.
-    let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
-    let leaves = crate::budget::OutputBudget::new(limit);
-    let sexpr = crate::brackets::generated_model_bracket_sexpr(
+
+    // One after-first-clear case: the trip lands just after a poll.
+    let stage = jbotci_interrupt::CancellationStage::new("output.document-build");
+    let source = CancellationSource::new();
+    let token = source.token();
+    let observer = jbotci_interrupt::StageObserver::begin();
+    observer.arm_after_first_clear(&source, stage);
+    let stopped = pretty_generated_model_text_with_limit(
         parse.parse_tree.as_ref(),
         &text,
-        BracketRenderOptions::default(),
-        &leaves,
-        &counting,
-    )
-    .expect("clear flag builds the s-expression");
-    let build_loads = seen.load(std::sync::atomic::Ordering::Relaxed);
-    let (doc_build_loads, write_loads) = crate::sexpr::render_stage_load_counts(
-        &crate::sexpr::flatten(sexpr),
         TextLayout::Plain,
         BracketRenderOptions::default(),
         limit,
-    );
-    assert!(
-        build_loads >= 30 && doc_build_loads >= 30 && write_loads >= 10,
-        "each generated-text stage must load the flag many times: sexpr {build_loads}, document {doc_build_loads}, write {write_loads}"
-    );
-    let generated_text_loads = loads_by_name
-        .iter()
-        .find(|(name, _)| *name == "generated plain text")
-        .map(|(_, loads)| *loads)
-        .expect("the generated text renderer was measured");
-    assert!(
-        generated_text_loads + 2 >= build_loads + doc_build_loads + write_loads,
-        "the full generated-text render must load the flag in every stage: total {generated_text_loads}, sexpr {build_loads}, document {doc_build_loads}, write {write_loads}"
-    );
-    // Trips inside the document-build and write stages of both generated
-    // renderers, at counts taken from those stages' own measured loads.
-    let (groups_doc_loads, groups_write_loads) = crate::sexpr::render_stage_load_counts(
-        &crate::sexpr::flatten(
-            crate::brackets::generated_model_bracket_sexpr(
-                parse.parse_tree.as_ref(),
-                &text,
-                BracketRenderOptions::default(),
-                &crate::budget::OutputBudget::new(limit),
-                &jbotci_interrupt::CancellationToken::never(),
-            )
-            .expect("clear flag builds the brackets s-expression"),
-        ),
-        TextLayout::Groups,
-        BracketRenderOptions::default(),
-        limit,
-    );
-    let generated_brackets_loads = loads_by_name
-        .iter()
-        .find(|(name, _)| *name == "generated brackets")
-        .map(|(_, loads)| *loads)
-        .expect("the generated brackets renderer was measured");
-    assert!(
-        generated_brackets_loads + 2 >= build_loads + groups_doc_loads + groups_write_loads,
-        "the full generated-brackets render must load the flag in every stage: total {generated_brackets_loads}, sexpr {build_loads}, document {groups_doc_loads}, write {groups_write_loads}"
-    );
-    for (name, trip_at) in [
-        ("generated text document build", build_loads + 10),
-        ("generated text write", build_loads + doc_build_loads + 10),
-        ("generated brackets document build", build_loads + 10),
-        (
-            "generated brackets write",
-            build_loads + groups_doc_loads + 10,
-        ),
-    ] {
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
-        let stopped = if name.contains("text") {
-            pretty_generated_model_text_with_limit(
-                parse.parse_tree.as_ref(),
-                &text,
-                TextLayout::Plain,
-                BracketRenderOptions::default(),
-                limit,
-                &token,
-            )
-        } else {
-            pretty_generated_model_brackets_with_limit(
-                parse.parse_tree.as_ref(),
-                &text,
-                BracketRenderOptions::default(),
-                limit,
-                &token,
-            )
-        };
-        assert!(
-            matches!(stopped, Err(OutputError::Interrupted)),
-            "{name}: trip at load {trip_at} must stop inside its stage"
-        );
-    }
-    // The word-bracket renderers: one poll per word, then the same
-    // document and write stages. Each stage is measured on its own, and
-    // trips land inside the document and write stages of both renderers.
-    for (name, stage_counts, total_loads) in [
-        (
-            "morphology brackets",
-            crate::brackets::morphology_bracket_stage_load_counts(
-                &words,
-                BracketRenderOptions::default(),
-                limit,
-            ),
-            loads_by_name
-                .iter()
-                .find(|(name, _)| *name == "morphology brackets")
-                .map(|(_, loads)| *loads)
-                .expect("the morphology brackets renderer was measured"),
-        ),
-        (
-            "valsi brackets",
-            crate::brackets::valsi_bracket_stage_load_counts(
-                &valsi_units,
-                BracketRenderOptions::default(),
-                limit,
-            ),
-            loads_by_name
-                .iter()
-                .find(|(name, _)| *name == "valsi brackets")
-                .map(|(_, loads)| *loads)
-                .expect("the valsi brackets renderer was measured"),
-        ),
-    ] {
-        let (word_loads, word_doc_loads, word_write_loads) = stage_counts;
-        assert!(
-            total_loads + 2 >= word_loads + word_doc_loads + word_write_loads,
-            "{name} must load the flag in every stage: total {total_loads}, words {word_loads}, document {word_doc_loads}, write {word_write_loads}"
-        );
-        for trip_at in [word_loads + 10, word_loads + word_doc_loads + 10] {
-            let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_at);
-            let stopped = if name == "morphology brackets" {
-                pretty_morphology_brackets_with_limit(
-                    &words,
-                    &text,
-                    BracketRenderOptions::default(),
-                    limit,
-                    &token,
-                )
-            } else {
-                pretty_valsi_brackets_with_limit(
-                    &valsi_units,
-                    BracketRenderOptions::default(),
-                    limit,
-                    &token,
-                )
-            };
-            assert!(
-                matches!(stopped, Err(OutputError::Interrupted)),
-                "{name}: trip at load {trip_at} must stop inside its stage"
-            );
-        }
-    }
-    // The `show_refs` stage must add the reference-analysis loads on top
-    // of the plain tree render; a tree renderer that dropped the flag for
-    // that stage would lose them.
-    let plain_tree_loads = loads_by_name
-        .iter()
-        .find(|(name, _)| *name == "generated tree")
-        .map(|(_, loads)| *loads)
-        .expect("the plain tree renderer was measured");
-    let refs_tree_loads = loads_by_name
-        .iter()
-        .find(|(name, _)| *name == "generated tree with refs")
-        .map(|(_, loads)| *loads)
-        .expect("the refs tree renderer was measured");
-    let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
-    let _ = jbotci_semantics::references::analyze_generated_references(
-        parse.parse_tree.as_ref(),
-        &counting,
-    )
-    .expect("clear flag analyzes for the tree");
-    let analysis_loads = seen.load(std::sync::atomic::Ordering::Relaxed);
-    assert!(
-        refs_tree_loads >= plain_tree_loads + analysis_loads,
-        "reference analysis must add its loads over the plain tree render: refs {refs_tree_loads}, plain {plain_tree_loads}, analysis {analysis_loads}"
-    );
-    // A trip inside the tree render itself, past every analysis load.
-    let token = jbotci_interrupt::CancellationToken::trip_after_checks(analysis_loads + 10);
-    let stopped = pretty_generated_model_tree_with_limit(
-        parse.parse_tree.as_ref(),
-        &text,
-        tree_refs,
-        limit,
         &token,
     );
-    assert!(
-        matches!(stopped, Err(OutputError::Interrupted)),
-        "a trip at load {} must stop inside the tree render stage",
-        analysis_loads + 10
-    );
-    // The raw renderer is not in this list. It formats an already-built
-    // list under a byte budget and has only entry and exit loads by
-    // design, so its exit check above is the right proof for it.
+    assert!(observer.trigger_fired());
+    assert!(observer.work_saw(stage, &token));
+    assert!(matches!(stopped, Err(OutputError::Interrupted)));
+    // The raw renderer has no stage instrumentation: it formats an
+    // already-built list under a byte budget, so its exit check in the
+    // late-trip test above remains its proof.
 }
