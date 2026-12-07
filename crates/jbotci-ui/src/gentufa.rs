@@ -2169,16 +2169,7 @@ pub(super) fn clear_reference_pointer_hover(
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn refresh_reference_hover(
-    state: Signal<ReferenceInteractionState>,
-    reason: ReferenceHoverRefreshReason,
-) {
-    if !reference_hover_refresh_requires_measurement(
-        reason,
-        reference_overlay_measurement_is_async(),
-    ) {
-        return;
-    }
+pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) {
     let current = state.peek().clone();
     if current.arrow_target().is_none() {
         return;
@@ -2207,7 +2198,7 @@ pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceIntera
     }
     platform::schedule_visual_measure_task(move || async move {
         REFERENCE_OVERLAY_REMEASURE_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-        refresh_reference_hover(state, ReferenceHoverRefreshReason::ViewportShift);
+        refresh_reference_hover(state);
     });
 }
 
@@ -2215,15 +2206,6 @@ pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceIntera
 #[ensures(ret >= state.measurement_id)]
 pub(super) fn next_reference_hover_measurement_id(state: &ReferenceInteractionState) -> u64 {
     state.measurement_id.saturating_add(1)
-}
-
-#[requires(true)]
-#[ensures(!async_measurement || !matches!(reason, ReferenceHoverRefreshReason::PointerMove) || !ret)]
-pub(super) fn reference_hover_refresh_requires_measurement(
-    reason: ReferenceHoverRefreshReason,
-    async_measurement: bool,
-) -> bool {
-    !(async_measurement && matches!(reason, ReferenceHoverRefreshReason::PointerMove))
 }
 
 #[requires(true)]

@@ -2435,24 +2435,6 @@ fn reference_hover_measurement_id_is_monotonic_and_saturating() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn reference_hover_pointer_moves_do_not_request_async_measurement() {
-    assert!(!reference_hover_refresh_requires_measurement(
-        ReferenceHoverRefreshReason::PointerMove,
-        true
-    ));
-    assert!(reference_hover_refresh_requires_measurement(
-        ReferenceHoverRefreshReason::ViewportShift,
-        true
-    ));
-    assert!(reference_hover_refresh_requires_measurement(
-        ReferenceHoverRefreshReason::PointerMove,
-        false
-    ));
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn reference_hover_keeps_overlay_during_same_target_async_measurement() {
     let hovered = HoveredReference {
         role: ReferenceMarkerRole::Reference,

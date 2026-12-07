@@ -493,11 +493,6 @@ impl ReferenceInteractionState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[invariant(true)]
-enum ReferenceHoverRefreshReason {
-    PointerMove,
-    ViewportShift,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[invariant(true)]
 struct HoveredReference {
