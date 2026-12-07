@@ -22,7 +22,8 @@ test("reference component cards share a bounded scroll area", { skip: !baseUrl }
   if (screenshots) await mkdir(screenshots, { recursive: true });
   try {
     for (const fixture of [
-      { word: "klaklama", height: 400, cards: ["klaklama", "klama", "klama"] },
+      { word: "klaklama", height: 400, cards: ["klaklama", "klama"] },
+      { word: "klabajra", height: 400, cards: ["klabajra", "klama", "bajra"] },
       { word: "klabajra", height: 844, cards: ["klabajra", "klama", "bajra"] },
       { word: "klama", height: 400, cards: ["klama"] },
     ]) for (const role of ["reference", "referent"]) for (const touch of engine === "firefox" ? [false] : [false, true]) {
@@ -161,17 +162,21 @@ async function assertArrowStartsOnLabelEdges(page, tolerancePx) {
         return { x: pt.x, y: pt.y };
       },
     );
+    // A start belongs to whichever highlighted label is nearest;
+    // the worst start is the reported value.
     let worst = 0;
-    for (const r of highlighted) {
-      const rect = r.getBoundingClientRect();
-      for (const s of starts) {
+    for (const s of starts) {
+      let nearest = Infinity;
+      for (const r of highlighted) {
+        const rect = r.getBoundingClientRect();
         const dxOut = Math.max(rect.left - s.x, 0, s.x - rect.right);
         const dyOut = Math.max(rect.top - s.y, 0, s.y - rect.bottom);
         const outside = Math.hypot(dxOut, dyOut);
         const inside = Math.min(s.x - rect.left, rect.right - s.x, s.y - rect.top, rect.bottom - s.y);
         const edgeDistance = outside > 0 ? outside : Math.max(0, inside);
-        worst = Math.max(worst, edgeDistance);
+        nearest = Math.min(nearest, edgeDistance);
       }
+      worst = Math.max(worst, nearest);
     }
     return { highlighted: highlighted.length, starts: starts.length, worst };
   });

@@ -334,6 +334,7 @@ pub(super) fn GentufaPage(
         observe_toolbar();
         schedule_gentufa_toolbar_layout_measure(toolbar_layout);
     });
+    use_reference_overlay_frame_loop(reference_hover);
     rsx! {
         section {
             class: "spa-page parse-page spa-gentufa-page",
@@ -2171,7 +2172,14 @@ pub(super) fn clear_reference_pointer_hover(
 #[ensures(true)]
 pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) {
     let current = state.peek().clone();
-    if current.arrow_target().is_none() {
+    let Some(target) = current.arrow_target().cloned() else {
+        return;
+    };
+    if !reference_overlay_measurement_is_async()
+        && measure_reference_overlay(&target) == current.overlay
+    {
+        // Nothing moved since the arrows on screen were measured,
+        // so there is nothing to redraw.
         return;
     }
     commit_reference_interaction(
@@ -2180,6 +2188,65 @@ pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) 
         current.cards_open.clone(),
     );
 }
+
+/// Whether the per-frame arrow loop is running. The guard clears
+/// the flag when the loop task ends for any reason (the arrows
+/// went away, or the page dropped), so the loop can never be left
+/// wedged on by a dropped task.
+static REFERENCE_OVERLAY_FRAME_LOOP_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[invariant(true)]
+struct ReferenceOverlayFrameLoopGuard;
+
+impl Drop for ReferenceOverlayFrameLoopGuard {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// While arrows show, re-measure them on every animation frame,
+/// so a label moved by any means - a scroll of any ancestor, a
+/// resize, block layout passes, the find bar, late fonts, visual
+/// viewport changes - is followed within one frame without
+/// naming its cause. While no arrow shows, no loop runs.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+fn start_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
+    if REFERENCE_OVERLAY_FRAME_LOOP_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let _guard = ReferenceOverlayFrameLoopGuard;
+        loop {
+            platform::wait_animation_frame().await;
+            if state.peek().arrow_target().is_none() {
+                break;
+            }
+            refresh_reference_hover(state);
+        }
+    });
+}
+
+/// Start the per-frame arrow loop whenever arrows show.
+#[cfg(target_arch = "wasm32")]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractionState>) {
+    use_effect(move || {
+        if state.read().arrow_target().is_some() {
+            start_reference_overlay_frame_loop(state);
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[requires(true)]
+#[ensures(true)]
+pub(super) fn use_reference_overlay_frame_loop(_state: Signal<ReferenceInteractionState>) {}
 
 static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -2191,8 +2258,11 @@ static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
-    // On non-browser targets the scheduled task lands in a page that
-    // has no boxes to measure and simply finds no arrow target.
+    // While no arrow shows there is nothing to re-measure, so no
+    // task, message, or thread is started for it.
+    if state.peek().arrow_target().is_none() {
+        return;
+    }
     if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -2380,21 +2450,20 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
         }
         let role = element.get_attribute("data-ref-role");
         let label = element.get_attribute("data-ref-label");
+        let Some(rect) = reference_rect_relative_to(
+            reference_rect_from_element(&element),
+            origin_left,
+            origin_top,
+        ) else {
+            continue;
+        };
         if role.as_deref() == Some("reference") {
-            sources.push(reference_rect_relative_to(
-                reference_rect_from_element(&element),
-                origin_left,
-                origin_top,
-            ));
+            sources.push(rect);
         } else if role.as_deref() == Some("referent")
             && (hovered.role == ReferenceMarkerRole::Reference
                 || label.as_deref() == Some(full_key.as_str()))
         {
-            targets.push(reference_rect_relative_to(
-                reference_rect_from_element(&element),
-                origin_left,
-                origin_top,
-            ));
+            targets.push(rect);
         }
     }
     let mut paths = reference_arrow_paths(&sources, &targets);
@@ -2403,11 +2472,12 @@ pub(super) fn measure_reference_overlay(hovered: &HoveredReference) -> Option<Ar
     if paths.is_empty() {
         return None;
     }
-    Some(new!(ArrowOverlay {
+    try_new!(ArrowOverlay {
         width: overlay_width,
         height: overlay_height,
         paths,
-    }))
+    })
+    .ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2492,20 +2562,19 @@ pub(super) fn reference_overlay_from_marker_metrics(
         if marker.base != base_key {
             continue;
         }
+        let Some(rect) = reference_rect_relative_to(
+            marker.rect,
+            metrics.overlay_left,
+            metrics.overlay_top,
+        ) else {
+            continue;
+        };
         if marker.role == "reference" {
-            sources.push(reference_rect_relative_to(
-                marker.rect,
-                metrics.overlay_left,
-                metrics.overlay_top,
-            ));
+            sources.push(rect);
         } else if marker.role == "referent"
             && (hovered.role == ReferenceMarkerRole::Reference || marker.label == full_key)
         {
-            targets.push(reference_rect_relative_to(
-                marker.rect,
-                metrics.overlay_left,
-                metrics.overlay_top,
-            ));
+            targets.push(rect);
         }
     }
     let mut paths = reference_arrow_paths(&sources, &targets);
@@ -2514,11 +2583,12 @@ pub(super) fn reference_overlay_from_marker_metrics(
     if paths.is_empty() {
         None
     } else {
-        Some(new!(ArrowOverlay {
-            width: metrics.width.max(1.0),
-            height: metrics.height.max(1.0),
+        try_new!(ArrowOverlay {
+            width: metrics.width,
+            height: metrics.height,
             paths: paths,
-        }))
+        })
+        .ok()
     }
 }
 
@@ -2527,19 +2597,23 @@ pub(super) fn reference_overlay_from_marker_metrics(
 /// the drawing and the measurement share one space by construction.
 /// Without this, browser chrome that changes the visible viewport
 /// (the iOS Safari toolbar) shifts every arrow away from its label.
+/// A non-finite input or an overflowing subtraction has no rect in
+/// that space, so it is rejected instead of panicking.
 #[requires(true)]
-#[ensures(ret.left == rect.left - origin_left && ret.top == rect.top - origin_top && ret.right == rect.right - origin_left && ret.bottom == rect.bottom - origin_top)]
+#[ensures(ret.is_some() -> ret.unwrap().left == rect.left - origin_left && ret.unwrap().top == rect.top - origin_top && ret.unwrap().right == rect.right - origin_left && ret.unwrap().bottom == rect.bottom - origin_top)]
+#[ensures(ret.is_none() -> !(rect.left - origin_left).is_finite() || !(rect.top - origin_top).is_finite() || !(rect.right - origin_left).is_finite() || !(rect.bottom - origin_top).is_finite())]
 pub(super) fn reference_rect_relative_to(
     rect: ReferenceRect,
     origin_left: f64,
     origin_top: f64,
-) -> ReferenceRect {
-    new!(ReferenceRect {
+) -> Option<ReferenceRect> {
+    try_new!(ReferenceRect {
         left: rect.left - origin_left,
         top: rect.top - origin_top,
         right: rect.right - origin_left,
         bottom: rect.bottom - origin_top,
     })
+    .ok()
 }
 
 #[cfg(target_arch = "wasm32")]

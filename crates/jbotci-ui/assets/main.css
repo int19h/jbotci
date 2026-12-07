@@ -2295,9 +2295,14 @@ body::-webkit-scrollbar-thumb:hover,
 .parse-page .arrow-overlay {
   position: fixed;
   inset: 0;
-  /* The box comes from `inset: 0` alone, so that the viewBox can be
-     taken from this element's own rect and the two always describe
-     the same space, whatever the browser chrome does to `vh`. */
+  /* An explicit size, as percentages of the fixed containing
+     block: an <svg> is a replaced element, so without one its box
+     would shrink to its viewBox aspect ratio instead of filling
+     the viewport. The viewBox is taken from this element's own
+     rect, so the two always describe the same space, whatever the
+     browser chrome does to `vh`. */
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   z-index: 8;
   overflow: visible;

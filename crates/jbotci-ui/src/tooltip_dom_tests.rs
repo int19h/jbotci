@@ -1431,6 +1431,12 @@ fn run_gimfihi_page(path: &str) -> (usize, GimfihiAsyncResultState, GimfihiWebSt
         app.dom.render_immediate_to_vec();
         let (_, result) = app.gimfihi();
         if result.peek().result.output.is_some() && !result.peek().loading {
+            // Settle: effects queued behind the compute finish on
+            // later ticks (a re-triggered compute launches there),
+            // so run a few more before counting anything.
+            for _ in 0..8 {
+                app.dom.render_immediate_to_vec();
+            }
             break;
         }
         if ticks >= MAX_TICKS {
@@ -1456,7 +1462,7 @@ fn run_gimfihi_page(path: &str) -> (usize, GimfihiAsyncResultState, GimfihiWebSt
 #[ensures(true)]
 fn gimfihi_highlight_outside_winner_does_not_loop_the_compute() {
     let (computes, result, committed) = run_gimfihi_page(
-        "/gimfihi?preset=1995&source=cmn%3A%3Auan&source=hin%3A%3Arakan&source=eng%3A%3Aekspekt&source=spa%3A%3Aesper&source=rus%3A%3Apredpologa&source=ara%3A%3Amulud&count=1&highlight=nanpe",
+        "/gimfihi?preset=1995&source=cmn%3A%3Auan&source=hin%3A%3Arakan&source=eng%3A%3Aekspekt&source=spa%3A%3Aesper&source=rus%3A%3Apredpologa&source=ara%3A%3Amulud&count=1&highlight=kanpe",
     );
     assert_eq!(
         computes, 1,

@@ -4442,7 +4442,7 @@ pub(super) fn install_browser_dom_handlers(
     let resize_jvozba_available = jvozba_available;
     let resize_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
     let resize_cukta_edition_release_fits = cukta_edition_release_fits;
-    let resize_reference = reference_hover;
+    let _ = reference_hover;
     let resize_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
@@ -4452,7 +4452,6 @@ pub(super) fn install_browser_dom_handlers(
         schedule_cukta_edition_release_fit_measure(resize_cukta_edition_release_fits);
         schedule_vlacku_jvozba_pane_metrics_sync();
         reposition_active_dictionary_tooltip();
-        schedule_reference_overlay_remeasure(resize_reference);
     }) as Box<dyn FnMut(_)>);
     let _ =
         window.add_event_listener_with_callback("resize", resize_closure.as_ref().unchecked_ref());
@@ -4501,22 +4500,6 @@ pub(super) fn install_browser_dom_handlers(
         true,
     );
     stylesheet_load_closure.forget();
-    if let Some(body) = document.body() {
-        // Layout changes that move labels without a scroll or a
-        // resize (a font arriving, a pane opening, a sidebar drag)
-        // resize the body, so watching it covers them.
-        let body_element: web_sys::Element = body.into();
-        if let Some(observer) =
-            ElementResizeObserver::attach(body_element.clone(), &[&body_element], move || {
-                schedule_reference_overlay_remeasure(reference_hover)
-            })
-        {
-            // Kept alive for the life of the page, like the
-            // `forget()` closures above: the handlers are installed
-            // once per session and never removed.
-            std::mem::forget(observer);
-        }
-    }
     schedule_gentufa_block_reference_layout_after_fonts_ready(&document);
     schedule_gentufa_tree_layout_after_fonts_ready(&document);
     schedule_topbar_settings_layout_after_fonts_ready(
@@ -4528,14 +4511,9 @@ pub(super) fn install_browser_dom_handlers(
     schedule_cukta_edition_release_fit_after_fonts_ready(&document, cukta_edition_release_fits);
     schedule_vlacku_jvozba_pane_metrics_after_fonts_ready(&document);
 
-    // A capturing scroll listener sees the scroll of every element,
-    // including the page container and the blocks viewport, so the
-    // arrow overlay is measured again after any of them.
-    let document_scroll_reference = reference_hover;
     let document_scroll_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         reposition_active_dictionary_tooltip();
         save_current_scroll_position();
-        schedule_reference_overlay_remeasure(document_scroll_reference);
     }) as Box<dyn FnMut(_)>);
     let _ = document.add_event_listener_with_callback_and_bool(
         "scroll",
@@ -4622,6 +4600,11 @@ pub(super) fn install_browser_dom_handlers(
             const scheduleLayout = () => requestAnimationFrame(sendLayout);
             let referenceOverlayScheduled = false;
             const scheduleReferenceOverlay = () => {
+                // No work while no arrow shows: the message, the
+                // frame, and the task behind it all stay asleep.
+                if (!document.querySelector(".parse-page .arrow-overlay path.arrow-path")) {
+                    return;
+                }
                 if (referenceOverlayScheduled) {
                     return;
                 }
@@ -4635,11 +4618,37 @@ pub(super) fn install_browser_dom_handlers(
                 });
             };
             // A capturing scroll listener sees the scroll of every
-            // element; a body resize observer sees layout changes
-            // that neither scroll nor resize.
+            // element. The resize observer watches the boxes whose
+            // layout actually holds the labels (the body box is
+            // locked to the viewport and never fires for them),
+            // because the block and tree layout passes resize those
+            // boxes after the fact.
             document.addEventListener("scroll", scheduleReferenceOverlay, true);
-            if (document.body && window.ResizeObserver) {
-                new ResizeObserver(scheduleReferenceOverlay).observe(document.body);
+            if (window.ResizeObserver && document.body) {
+                const referenceObserver = new ResizeObserver(scheduleReferenceOverlay);
+                const observedReferenceBoxes = new Set();
+                const observeReferenceBoxes = () => {
+                    for (const element of document.querySelectorAll(
+                        "main.spa-main, .parse-page .page-container, .blocks-grid, .tree-table",
+                    )) {
+                        if (!observedReferenceBoxes.has(element)) {
+                            observedReferenceBoxes.add(element);
+                            referenceObserver.observe(element);
+                        }
+                    }
+                };
+                observeReferenceBoxes();
+                new MutationObserver(observeReferenceBoxes).observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                });
+            }
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener("resize", scheduleReferenceOverlay);
+                window.visualViewport.addEventListener("scroll", scheduleReferenceOverlay);
+            }
+            if (document.fonts && document.fonts.addEventListener) {
+                document.fonts.addEventListener("loadingdone", scheduleReferenceOverlay);
             }
             window.addEventListener("resize", scheduleLayout);
             window.addEventListener("load", sendLayout);
@@ -4706,7 +4715,6 @@ pub(super) fn install_browser_dom_handlers(
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
     reference_hover: Signal<ReferenceInteractionState>,
 ) {
-    schedule_reference_overlay_remeasure(reference_hover);
     let _ = (
         reference_hover,
         jvozba_available,
