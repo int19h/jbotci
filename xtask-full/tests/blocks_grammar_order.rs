@@ -37,7 +37,24 @@ struct LeafKey {
     compound: bool,
     char_start: Option<usize>,
     char_end: Option<usize>,
-    enclosing_start: Option<usize>,
+    ancestors: Vec<ConstructId>,
+}
+
+/// Identity of one construct node in a rendered tree, assigned in
+/// rendering order so that two leaves share a path prefix exactly when
+/// they share those ancestors.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConstructId {
+    node: usize,
+}
+
+/// One open construct on the ancestor path while reading a rendered tree.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy)]
+struct AncestorFrame {
+    indent: usize,
+    construct: ConstructId,
 }
 
 #[invariant(true)]
@@ -202,7 +219,7 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
                 compound: block.compound_kind.is_some(),
                 char_start: block.span.map(|span| span.char_start),
                 char_end: block.span.map(|span| span.char_end),
-                enclosing_start: None,
+                ancestors: Vec::new(),
             })
         })
         .collect()
@@ -224,11 +241,15 @@ fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
 
 /// An elided leaf between a compound's members belongs to the compound
 /// as a whole in the layout: the atomic compound leaf cannot contain it.
-/// Placement rule: if the leaf's enclosing tree construct starts before
-/// the compound's first member, the leaf stands immediately before the
-/// compound; otherwise it stands immediately after it. Move each such
-/// elided leaf in the expected sequence to that side of the compound's
-/// members. Every other leaf keeps its exact position.
+/// Placement rule: the compound sits at its members' lowest common
+/// ancestor. An elided leaf between the members moves with the direct
+/// child of that ancestor that holds it: it stands immediately before
+/// the compound when that child retains a leaf before the first member,
+/// otherwise immediately after it. Move each such elided leaf in the
+/// expected sequence to that side of the compound's members. Every
+/// other leaf keeps its exact position. This is the grammar order
+/// because the layout orders the ancestor's children as units, so a
+/// child that starts before the compound in the tree stays before it.
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Vec<LeafKey> {
@@ -271,12 +292,35 @@ fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Ve
         if internal.is_empty() {
             continue;
         }
+        // The compound sits at the members' lowest common ancestor.
+        // An internal elided leaf moves with the direct child D of that
+        // ancestor that holds it: before the compound when D retains a
+        // leaf before the first member, otherwise after it. A leaf that
+        // sits directly on the ancestor has no D and goes after.
+        let common_len = {
+            let mut len = want[indices[0]].ancestors.len();
+            for &index in &indices[1..] {
+                let path = &want[index].ancestors;
+                len = want[indices[0]]
+                    .ancestors
+                    .iter()
+                    .zip(path.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+                    .min(len);
+            }
+            len
+        };
         let (before, after): (Vec<LeafKey>, Vec<LeafKey>) = internal
             .iter()
             .map(|&index| want[index].clone())
             .partition(|leaf| {
-                leaf.enclosing_start
-                    .is_some_and(|start| Some(start) < got.char_start)
+                let Some(direct) = leaf.ancestors.get(common_len) else {
+                    return false;
+                };
+                want[..first]
+                    .iter()
+                    .any(|earlier| earlier.ancestors.get(common_len) == Some(direct))
             });
         for &index in internal.iter().rev() {
             want.remove(index);
@@ -402,38 +446,33 @@ fn leaf_sequences_match_relocated(
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn tree_leaf_keys(tree: &str) -> Vec<LeafKey> {
-    // Track the ancestor path by indentation: each spanned construct
-    // line pushes its char start, and a leaf's enclosing construct is
-    // the nearest spanned ancestor still open at its indentation.
-    let mut ancestors: Vec<(usize, Option<usize>)> = Vec::new();
+    // Track each leaf's full ancestor path by indentation: every
+    // construct line opens a frame, and a leaf records the constructs
+    // still open at its indentation.
+    let mut ancestors: Vec<AncestorFrame> = Vec::new();
+    let mut next_node = 0usize;
     let mut leaves = Vec::new();
     for line in tree.lines() {
         let indent = line.len() - line.trim_start().len();
-        while ancestors.last().is_some_and(|(level, _)| *level >= indent) {
+        while ancestors.last().is_some_and(|frame| frame.indent >= indent) {
             ancestors.pop();
         }
         if line.trim_end().ends_with('{') {
-            ancestors.push((indent, tree_line_span_start(line)));
+            ancestors.push(AncestorFrame {
+                indent,
+                construct: ConstructId { node: next_node },
+            });
+            next_node += 1;
             continue;
         }
         let Some(mut leaf) = tree_line_leaf(line) else {
             continue;
         };
-        let enclosing = ancestors.iter().rev().find_map(|(_, start)| *start);
-        leaf = leaf.with_data(data! { enclosing_start: enclosing });
+        let path: Vec<ConstructId> = ancestors.iter().map(|frame| frame.construct).collect();
+        leaf = leaf.with_data(data! { ancestors: path });
         leaves.push(leaf);
     }
     leaves
-}
-
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn tree_line_span_start(line: &str) -> Option<usize> {
-    let open = line.find("@[")?;
-    let rest = &line[open + 2..];
-    let close = rest.find(')')?;
-    let (start, _) = rest[..close].split_once('‥')?;
-    start.trim().parse::<usize>().ok()
 }
 
 #[requires(true)]
@@ -484,7 +523,7 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
         compound: false,
         char_start,
         char_end,
-        enclosing_start: None,
+        ancestors: Vec::new(),
     }))
 }
 
@@ -500,4 +539,78 @@ fn run_on_normal_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
             .join()
             .expect("blocks order thread panicked")
     })
+}
+
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn assert_leaf_order_matches_tree(source: &str) {
+    let dialect = jbotci_dialect::DialectDefinition::default();
+    let morphology = fixture_morphology_options("blocks-order-unit", &dialect)
+        .expect("fixture morphology options");
+    let syntax = ParseOptions::default().with_dialect_definition(&dialect);
+    let words = segment_words_with_modifiers_with_options_and_source_id(
+        source,
+        &morphology,
+        Some(SourceId("<fixture>".to_owned())),
+    )
+    .expect("segmented words");
+    let recovered = parse_syntax_tree_recovered_with_source_and_options(&words, source, &syntax)
+        .expect("recovered parse");
+    let options = TreeRenderOptions {
+        show_spans: true,
+        show_elided: true,
+        ..TreeRenderOptions::default()
+    };
+    let tree = pretty_recovered_syntax_tree_with_limit(
+        &recovered,
+        source,
+        options,
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    )
+    .expect("recovered tree");
+    let expected = tree_leaf_keys(&tree);
+    let block_options = GentufaBlockOptions {
+        show_elided: true,
+        ..GentufaBlockOptions::default()
+    };
+    let bare = recovered_generated_model_blocks_layout(
+        recovered.parse_tree.as_ref(),
+        source,
+        recovered.errors.len(),
+        &Vec::<jbotci_gentufa::GentufaBlockAnnotation<()>>::new(),
+        &block_options,
+    );
+    let compounds = recovered_gentufa_blocks_projection(
+        &recovered,
+        source,
+        &words,
+        &GentufaBlocksProjectionOptions {
+            blocks: block_options,
+            show_compounds: true,
+        },
+    )
+    .into_blocks_layout();
+    for (mode, actual) in [
+        ("bare", actual_leaf_keys(&bare.blocks)),
+        ("compounds", actual_leaf_keys(&compounds.blocks)),
+    ] {
+        assert!(
+            leaf_sequences_match(&expected, &actual),
+            "{mode} leaf order mismatch for {source:?}\nexpected={expected:?}\nactual={actual:?}"
+        );
+    }
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_li_ro_da_example() {
+    assert_leaf_order_matches_tree("li ro da broda .i ku");
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_re_mai_example() {
+    assert_leaf_order_matches_tree("mi broda na'e bo re mai .i ku");
 }
