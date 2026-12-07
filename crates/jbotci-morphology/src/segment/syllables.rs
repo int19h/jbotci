@@ -167,12 +167,14 @@ pub(super) fn flags(
         LookaheadPoint::new(at, lookahead_end),
         || cache.is_cancelled(),
         |point| {
-            let at = point.at.0;
-            let end = point.lookahead_end.0;
             recognition_cache::note_syllable_step();
             count_recognition_work!(SyllableFlags, Evaluate);
             #[cfg(any(test, feature = "morphology_work_test_hook"))]
-            cache.note_context(at, end, end);
+            cache.note_context(point.at.0, point.lookahead_end.0, point.lookahead_end.0);
+        },
+        |point| {
+            let at = point.at.0;
+            let end = point.lookahead_end.0;
             let onset = brivla_onset_has_nucleus_end_at_or_before(nuclei, at, end);
             if !is_consonant(chars[at]) || onset || at + 1 == end {
                 Step::Complete(SyllableFlags {
@@ -387,12 +389,14 @@ pub(super) fn chain(
         root,
         || cache.is_cancelled(),
         |query| {
+            count_recognition_work!(ConsonantalChain, Evaluate);
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
+            cache.note_context(query.point.at.0, query.end.0, query.point.lookahead_end.0);
+        },
+        |query| {
             let at = query.point.at.0;
             let end = query.end.0;
             let lookahead_end = query.point.lookahead_end.0;
-            count_recognition_work!(ConsonantalChain, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
-            cache.note_context(at, end, lookahead_end);
             let accepts = match query.terminal {
                 ChainTerminal::FinalSyllable => final_syllable(cache, at, end),
                 ChainTerminal::OnsetAtEnd => {
@@ -523,8 +527,6 @@ pub(super) fn stress_tail(
         root,
         || cache.is_cancelled(),
         |query| {
-            let at = query.point.at.0;
-            let limit = query.point.lookahead_end.0;
             match query.terminal {
                 StressTerminal::WordBoundary => {
                     count_recognition_work!(NucleusStressTail, Evaluate);
@@ -534,7 +536,15 @@ pub(super) fn stress_tail(
                 }
             }
             #[cfg(any(test, feature = "morphology_work_test_hook"))]
-            cache.note_context(at, limit, limit);
+            cache.note_context(
+                query.point.at.0,
+                query.point.lookahead_end.0,
+                query.point.lookahead_end.0,
+            );
+        },
+        |query| {
+            let at = query.point.at.0;
+            let limit = query.point.lookahead_end.0;
             let accepts = match query.terminal {
                 StressTerminal::WordBoundary => {
                     super::stress_tail_reaches_boundary(at, limit, cache)

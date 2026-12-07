@@ -234,8 +234,8 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
                 count_recognition_work!(CmavoTail, Evaluate);
                 #[cfg(any(test, feature = "morphology_work_test_hook"))]
                 cache.note_context(key.span.start.0, key.span.end.0, key.lookahead_end.0);
-                try_diphthong(cache, key)
             },
+            |key| try_diphthong(cache, key),
             |key, previous, tail| {
                 if let Some(tail) = tail {
                     Step::Complete(Some(Tail {

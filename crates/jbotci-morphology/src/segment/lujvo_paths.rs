@@ -142,6 +142,11 @@ pub(super) fn analyze(
     let memo = cache.lujvo_paths.parse.evaluate(
         query,
         || cache.is_cancelled(),
+        |query| {
+            count_recognition_work!(LujvoDecomposition, Evaluate);
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
+            cache.note_context(query.span.start.0, query.span.end.0, query.span.end.0);
+        },
         |query| begin(cache, query),
         |query, continuation, parsed| resume(cache, query, continuation, parsed),
     );
@@ -157,9 +162,6 @@ fn begin(cache: &MorphologyRecognitionCache, query: LujvoQuery) -> ParseStep {
     let index = query.span.start.0;
     let end = query.span.end.0;
     let has_initial = query.initial_state == InitialRafsiState::Present;
-    count_recognition_work!(LujvoDecomposition, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
-    cache.note_context(index, end, end);
     let mut failure = None;
     if index == end {
         record_lujvo_failure(&mut failure, index, has_initial);

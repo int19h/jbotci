@@ -3538,6 +3538,11 @@ fn cvcy_initial_rafsi_star_core_before_end(
         root,
         || cache.is_cancelled(),
         |point| {
+            count_recognition_work!(CvcyCore, Evaluate);
+            #[cfg(any(test, feature = "morphology_work_test_hook"))]
+            cache.note_context(point.at.0, point.lookahead_end.0, point.lookahead_end.0);
+        },
+        |point| {
             let at = point.at.0;
             let limit = point.lookahead_end.0;
             if at == limit {
@@ -3631,7 +3636,6 @@ fn cvcy_brivla_core_before_end(
     context_end: usize,
     cache: &MorphologyRecognitionCache,
 ) -> bool {
-    count_recognition_work!(CvcyCore, Evaluate);
     // brivla_core <- fuhivla / gismu / CVV_final_rafsi
     //              / stressed_initial_rafsi short_final_rafsi
     cvcy_gismu_core_before_end(index, context_end, cache)
@@ -9172,14 +9176,16 @@ mod tests {
         .collect()
     }
 
-    /// 28 two-index slots and 8 three-index maps.
+    /// 26 two-index tables and 12 three-index tables, 38 in all.
     ///
-    /// Twenty of the two-index slots are plain maps. Four maps carry a flag
-    /// with two values (`has_initial_rafsi` on `lujvo_from` and on
-    /// `lujvo_part_ranges`, `allows_y`, and `FuhivlaHeadPolicy`). Those eight
-    /// slots make 28 with the plain maps. `brivla_head_ends` and
-    /// `fuhivla_head_ends` are three-index keys. The extra index is the
-    /// lookahead end. `m = char_count + 1`.
+    /// The two-index tables hold span keys, point keys, and keys with
+    /// one flag of a few values. The flags are the initial-rafsi state
+    /// of `lujvo_from` and of the lujvo parse, the `y` rule, the head
+    /// rule, a syllable kind, a stress terminal, and a word mode. The
+    /// three-index tables hold a span or a point with a lookahead end.
+    /// They are the `BoundedRecognition` tables, the stress queries,
+    /// the chain and head fold queries, and the word candidate query.
+    /// `m = char_count + 1`.
     #[requires(char_count < usize::MAX)]
     #[ensures(ret >= 28)]
     fn recognition_key_space(char_count: usize) -> u64 {
@@ -9188,11 +9194,11 @@ mod tests {
             .saturating_add(1);
         let m2 = m.saturating_mul(m);
         let m3 = m2.saturating_mul(m);
-        m2.saturating_mul(28).saturating_add(m3.saturating_mul(8))
+        m2.saturating_mul(26).saturating_add(m3.saturating_mul(12))
     }
 
     /// Hash capacity is at most about twice the stored keys, plus spare
-    /// buckets across the 32 maps.
+    /// buckets across the 38 tables.
     #[requires(char_count < usize::MAX)]
     #[ensures(ret >= recognition_key_space(char_count))]
     fn recognition_slot_cap(char_count: usize) -> u64 {

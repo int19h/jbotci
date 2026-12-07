@@ -335,6 +335,39 @@ fn request_families_keep_converter_insertions_intact() {
     }
 }
 
+/// Each memo table records an evaluation for its kind. A table that
+/// forgets its work record makes its kind read zero here.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn each_memo_kind_records_an_evaluation() {
+    let work = RequestWorkGuard::begin(1 << 26);
+    segment("mi klama");
+    segment("losamklama");
+    segment("bacyklama");
+    segment("tadyklama");
+    segment("tadyklamami");
+    // The tail after `y` is no lujvo. The CVCy core query must still run.
+    let chars = crate::segment::text_chars("tadyklamax");
+    let cache = MorphologyRecognitionCache::new(&chars);
+    let _ = crate::segment::starts_with_cvcy_lujvo_chars_with_cache(0, chars.len(), &cache);
+    for kind in [
+        RecognizerKind::SyllableEnds,
+        RecognizerKind::ImplicitStress,
+        RecognizerKind::HeadEligibility,
+        RecognizerKind::TwoSyllableLookahead,
+        RecognizerKind::GreedyRafsi,
+        RecognizerKind::CmavoForm,
+        RecognizerKind::CvcyCore,
+        RecognizerKind::MemoizedBody,
+    ] {
+        assert!(
+            work.count(kind, Operation::Evaluate) > 0,
+            "{kind:?} recorded no evaluation"
+        );
+    }
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn segment(input: &str) {
