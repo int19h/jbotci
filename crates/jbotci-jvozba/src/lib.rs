@@ -308,7 +308,7 @@ pub fn build_best_jvozba_detailed_within(
         raw_inputs,
         limits,
         cancellation,
-        |mode, choices, inputs, cancellation, limits, recognition| {
+        |mode, choices, inputs, _cancellation, limits, recognition| {
             kept_joints::search_with_local_switches(
                 mode,
                 dictionary,
@@ -823,7 +823,6 @@ fn first_error_before_failed_plan(
     plan_error: JvozbaError,
     recognition: &RafsiSpellingSession<'_>,
 ) -> JvozbaError {
-    let cancellation = recognition.cancellation();
     let mut expanded = Vec::new();
     for plan in earlier {
         plan.append_to(&mut expanded);
@@ -1342,7 +1341,6 @@ fn build_candidate_lists(
     inputs: &[ExpandedInput<'_>],
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
-    let cancellation = recognition.cancellation();
     let total_count = inputs.len();
     inputs
         .iter()

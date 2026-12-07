@@ -188,7 +188,6 @@ pub(super) fn search_with_local_switches(
     limits: JvozbaBuildLimits,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
-    let cancellation = recognition.cancellation();
     let mut budget = new!(WorkBudget {
         used: 0,
         limit: limits.max_placements,
@@ -220,7 +219,6 @@ fn search_context(
     visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
-    let cancellation = recognition.cancellation();
     // A switch replaces a kept form with a different offered form. The
     // vector therefore also determines which positions have switched.
     if !visited.insert(choices.to_vec()) {
