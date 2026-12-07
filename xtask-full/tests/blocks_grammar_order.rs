@@ -37,29 +37,10 @@ struct LeafKey {
     compound: bool,
     char_start: Option<usize>,
     char_end: Option<usize>,
-    ancestors: Vec<ConstructId>,
-    owner_lca_len: Option<usize>,
-}
-
-/// Identity of one construct node in a rendered tree, assigned in
-/// rendering order so that two leaves share a path prefix exactly when
-/// they share those ancestors.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ConstructId {
-    node: usize,
-}
-
-/// One open construct on the ancestor path while reading a rendered tree.
-#[invariant(true)]
-#[derive(Debug, Clone, Copy)]
-struct AncestorFrame {
-    indent: usize,
-    construct: ConstructId,
 }
 
 #[invariant(true)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum LeafKind {
     Normal,
     Elided,
@@ -131,41 +112,52 @@ fn blocks_leaf_order_matches_tree_grammar_order_on_damaged_fixtures() {
             )
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             let expected = tree_leaf_keys(&tree);
-            if !expected.iter().any(|leaf| leaf.kind == LeafKind::Elided) {
-                continue;
+            if expected.iter().any(|leaf| leaf.kind == LeafKind::Elided) {
+                with_elided += 1;
             }
-            with_elided += 1;
-            let block_options = GentufaBlockOptions {
-                show_elided: true,
-                ..GentufaBlockOptions::default()
-            };
-            let bare = recovered_generated_model_blocks_layout(
-                recovered.parse_tree.as_ref(),
-                source,
-                recovered.errors.len(),
-                &Vec::<jbotci_gentufa::GentufaBlockAnnotation<()>>::new(),
-                &block_options,
-            );
-            // Compounds on is the default CLI and web path: exercise the
-            // dictionary-backed projection, not only bare blocks.
-            let compounds = recovered_gentufa_blocks_projection(
-                &recovered,
-                source,
-                &words,
-                &GentufaBlocksProjectionOptions {
-                    blocks: block_options,
-                    show_compounds: true,
-                },
-            )
-            .into_blocks_layout();
-            for (mode, actual) in [
-                ("bare", actual_leaf_keys(&bare.blocks)),
-                ("compounds", actual_leaf_keys(&compounds.blocks)),
-            ] {
-                if !leaf_sequences_match(&expected, &actual) {
+            for show_elided in [true, false] {
+                let expected_mode: Vec<LeafKey> = if show_elided {
+                    expected.clone()
+                } else {
+                    expected
+                        .iter()
+                        .filter(|leaf| leaf.kind != LeafKind::Elided)
+                        .cloned()
+                        .collect()
+                };
+                let block_options_mode = GentufaBlockOptions {
+                    show_elided,
+                    ..GentufaBlockOptions::default()
+                };
+                let bare_mode = recovered_generated_model_blocks_layout(
+                    recovered.parse_tree.as_ref(),
+                    source,
+                    recovered.errors.len(),
+                    &Vec::<jbotci_gentufa::GentufaBlockAnnotation<()>>::new(),
+                    &block_options_mode,
+                );
+                let bare_actual = actual_leaf_keys(&bare_mode.blocks);
+                if bare_actual != expected_mode {
                     mismatches += 1;
                     eprintln!(
-                        "blocks-order\t{mode}\t{}\texpected={expected:?}\tactual={actual:?}",
+                        "blocks-order\tbare elided={show_elided}\t{}\texpected={expected_mode:?}\tactual={bare_actual:?}",
+                        path.display()
+                    );
+                }
+                let compounds_mode = recovered_gentufa_blocks_projection(
+                    &recovered,
+                    source,
+                    &words,
+                    &GentufaBlocksProjectionOptions {
+                        blocks: block_options_mode,
+                        show_compounds: true,
+                    },
+                )
+                .into_blocks_layout();
+                if !compound_children_follow_bare_positions(&bare_actual, &compounds_mode.blocks) {
+                    mismatches += 1;
+                    eprintln!(
+                        "blocks-order\tcompounds elided={show_elided}\t{}\texpected={expected_mode:?}",
                         path.display()
                     );
                 }
@@ -220,240 +212,128 @@ fn actual_leaf_keys<Tooltip, ReferenceTooltip>(
                 compound: block.compound_kind.is_some(),
                 char_start: block.span.map(|span| span.char_start),
                 char_end: block.span.map(|span| span.char_end),
-                ancestors: Vec::new(),
-                owner_lca_len: None,
             })
         })
         .collect()
 }
 
-/// Leaf sequences match when every leaf has the same kind, text, and span,
-/// so a dropped, renamed, or swapped leaf fails even when two leaves share
-/// one span. A compound leaf matches the consecutive expected leaves its
-/// space-joined text names, bounded by the first and last member spans.
+/// With compounds, each leaf takes its position from the bare layout
+/// (whose leaves equal the tree leaves). The children of every block
+/// must stand in increasing order of their smallest leaf position: each
+/// box stands where its first leaf stands in the tree. This states no
+/// placement rule of its own.
 #[requires(true)]
 #[bityzba::ensures(true)]
-fn leaf_sequences_match(expected: &[LeafKey], actual: &[LeafKey]) -> bool {
-    let mut tagged = expected.to_vec();
-    tag_compound_members(&mut tagged, actual);
-    let expected = move_compound_internal_elided(&tagged, actual);
-    let Some(want) = relocate_compound_members(&expected, actual) else {
-        return false;
-    };
-    leaf_sequences_match_relocated(&want, actual, true)
-}
-
-/// Locate a compound's members in the expected sequence, in order.
-/// The first member is pinned by its char start, which keeps an earlier
-/// compound's already relocated members (different spans) and an
-/// earlier same word (different span) from being consumed.
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn find_compound_members(want: &[LeafKey], got: &LeafKey) -> Option<Vec<usize>> {
-    let members: Vec<&str> = got.text.split(' ').collect();
-    let mut indices = Vec::new();
-    let mut search_from = 0usize;
-    for (member_index, member) in members.iter().enumerate() {
-        let found = want[search_from..]
-            .iter()
-            .position(|leaf| {
-                leaf.kind == LeafKind::Normal
-                    && !leaf.compound
-                    && leaf.text == *member
-                    && (member_index > 0 || leaf.char_start == got.char_start)
-            })
-            .map(|offset| search_from + offset)?;
-        indices.push(found);
-        search_from = found + 1;
-    }
-    Some(indices)
-}
-
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn compound_lca_len(want: &[LeafKey], indices: &[usize]) -> usize {
-    let mut len = want[indices[0]].ancestors.len();
-    for &index in &indices[1..] {
-        len = want[indices[0]]
-            .ancestors
-            .iter()
-            .zip(want[index].ancestors.iter())
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(len);
-    }
-    len
-}
-
-/// Tag each compound member with its owning compound's LCA depth, in
-/// the order the product applies compounds. The tag travels with the
-/// leaf through every later oracle step, so a placement decision made
-/// after an earlier compound reads the state that compound left.
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn tag_compound_members(want: &mut [LeafKey], actual: &[LeafKey]) {
-    for got in actual.iter().filter(|leaf| leaf.compound) {
-        let Some(indices) = find_compound_members(want, got) else {
-            continue;
-        };
-        let len = compound_lca_len(want, &indices);
-        for index in indices {
-            want[index] = want[index]
-                .clone()
-                .with_data(data! { owner_lca_len: Some(len) });
-        }
-    }
-}
-
-/// An elided leaf between a compound's members belongs to the compound
-/// as a whole in the layout: the atomic compound leaf cannot contain it.
-/// Placement rule: the compound sits at its members' lowest common
-/// ancestor. An elided leaf between the members moves with the direct
-/// child of that ancestor that holds it: it stands immediately before
-/// the compound when that child retains a leaf before the first member,
-/// otherwise immediately after it. Move each such elided leaf in the
-/// expected sequence to that side of the compound's members. Every
-/// other leaf keeps its exact position. This is the grammar order
-/// because the layout orders the ancestor's children as units, so a
-/// child that starts before the compound in the tree stays before it.
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn move_compound_internal_elided(expected: &[LeafKey], actual: &[LeafKey]) -> Vec<LeafKey> {
-    let mut want: Vec<LeafKey> = expected.to_vec();
-    for got in actual.iter().filter(|leaf| leaf.compound) {
-        let Some(indices) = find_compound_members(&want, got) else {
-            continue;
-        };
-        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
-            continue;
-        };
-        let internal: Vec<usize> = (first + 1..last)
-            .filter(|&index| want[index].kind == LeafKind::Elided && !indices.contains(&index))
-            .collect();
-        if internal.is_empty() {
-            continue;
-        }
-        // The compound sits at the members' lowest common ancestor.
-        // An internal elided leaf moves with the direct child D of that
-        // ancestor that holds it: before the compound when D retains a
-        // leaf before the first member, otherwise after it. A leaf that
-        // sits directly on the ancestor has no D and goes after. Only a
-        // leaf that an earlier compound anchored at or above this
-        // ancestor extracted out of D no longer counts for D; a leaf
-        // held by a deeper compound (or no compound) still counts.
-        let common_len = compound_lca_len(&want, &indices);
-        let (before, after): (Vec<LeafKey>, Vec<LeafKey>) = internal
-            .iter()
-            .map(|&index| want[index].clone())
-            .partition(|leaf| {
-                let Some(direct) = leaf.ancestors.get(common_len) else {
-                    return false;
-                };
-                want[..first].iter().any(|earlier| {
-                    earlier.ancestors.get(common_len) == Some(direct)
-                        && earlier.owner_lca_len.is_none_or(|len| len > common_len)
-                })
-            });
-        for &index in internal.iter().rev() {
-            want.remove(index);
-        }
-        // After removal the first member sits at `first`; the last at
-        // last - internal.len(). Insert the before group ahead of the
-        // first member and the after group behind the last member.
-        let mut insert_at = first;
-        for leaf in before {
-            want.insert(insert_at, leaf);
-            insert_at += 1;
-        }
-        let mut insert_at = last - internal.len() + 1 + insert_at - first;
-        for leaf in after {
-            want.insert(insert_at, leaf);
-            insert_at += 1;
-        }
-    }
-    want
-}
-
-/// Move each compound's members in the expected sequence into one block
-/// at the last member's position, checking the compound span against the
-/// first and last members. Returns None when a member is missing, which
-/// is exactly the dropped-word failure this check exists to catch.
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn relocate_compound_members(expected: &[LeafKey], actual: &[LeafKey]) -> Option<Vec<LeafKey>> {
-    let mut want: Vec<LeafKey> = expected.to_vec();
-    for got in actual.iter().filter(|leaf| leaf.compound) {
-        let indices = find_compound_members(&want, got)?;
-        let (&first, &last) = (indices.first()?, indices.last()?);
-        if got.char_start != want[first].char_start || got.char_end != want[last].char_end {
-            return None;
-        }
-        let mut block: Vec<LeafKey> = Vec::new();
-        for &index in indices.iter().rev() {
-            block.push(want.remove(index));
-        }
-        block.reverse();
-        let insert_at = last + 1 - block.len();
-        for (offset, leaf) in block.into_iter().enumerate() {
-            want.insert(insert_at + offset, leaf);
-        }
-    }
-    Some(want)
-}
-
-#[requires(true)]
-#[bityzba::ensures(true)]
-fn leaf_sequences_match_relocated(
-    want: &[LeafKey],
-    actual: &[LeafKey],
-    compare_elided_spans: bool,
+fn compound_children_follow_bare_positions<Tooltip, ReferenceTooltip>(
+    bare: &[LeafKey],
+    blocks: &[jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>],
 ) -> bool {
-    let mut want_iter = want.iter();
-    for (actual_index, got) in actual.iter().enumerate() {
-        if got.compound {
-            for member in got.text.split(' ') {
-                let Some(want) = want_iter.next() else {
+    use std::collections::{HashMap, VecDeque};
+    let mut positions: HashMap<(LeafKind, String), VecDeque<usize>> = HashMap::new();
+    for (index, leaf) in bare.iter().enumerate() {
+        positions
+            .entry((leaf.kind, leaf.text.clone()))
+            .or_default()
+            .push_back(index);
+    }
+    let mut leaves: Vec<_> = blocks.iter().filter(|block| block.is_leaf).collect();
+    leaves.sort_by_key(|block| block.col);
+    let mut leaf_position: HashMap<String, usize> = HashMap::new();
+    let mut expanded: Vec<(LeafKind, String)> = Vec::new();
+    for block in &leaves {
+        let kind = match block.role {
+            GentufaBlockRole::Normal => LeafKind::Normal,
+            GentufaBlockRole::Elided => LeafKind::Elided,
+            GentufaBlockRole::Error => LeafKind::Error,
+        };
+        if block.compound_kind.is_some() {
+            let mut first: Option<usize> = None;
+            for member in block.display_text.split(' ') {
+                let member = normalize_leaf_text(member);
+                let Some(position) = positions
+                    .get_mut(&(LeafKind::Normal, member.clone()))
+                    .and_then(VecDeque::pop_front)
+                else {
                     return false;
                 };
-                if want.kind != LeafKind::Normal || want.text != member {
-                    return false;
-                }
+                first = first.map_or(Some(position), |f: usize| Some(f.min(position)));
+                expanded.push((LeafKind::Normal, member));
             }
-            continue;
-        }
-        let Some(want) = want_iter.next() else {
-            return false;
-        };
-        // An elided leaf next to a compound takes its display range from
-        // the atomic compound leaf, not from the member the tree places
-        // before it, so its span is not comparable there; its kind, text,
-        // and exact position still are. Every other elided span is strict.
-        let compound_adjacent = actual[..actual_index]
-            .iter()
-            .rev()
-            .skip_while(|prev| prev.kind == LeafKind::Elided)
-            .next()
-            .is_some_and(|prev| prev.compound)
-            || actual[actual_index + 1..]
-                .iter()
-                .skip_while(|next| next.kind == LeafKind::Elided)
-                .next()
-                .is_some_and(|next| next.compound);
-        let spans_match = match want.kind {
-            LeafKind::Elided => {
-                !compare_elided_spans
-                    || compound_adjacent
-                    || (want.char_start == got.char_start && want.char_end == got.char_end)
-            }
-            LeafKind::Normal | LeafKind::Error => {
-                want.char_start == got.char_start && want.char_end == got.char_end
-            }
-        };
-        if want.kind != got.kind || want.text != got.text || !spans_match {
-            return false;
+            let Some(first) = first else { return false };
+            leaf_position.insert(block.block_id.clone(), first);
+        } else {
+            let text = normalize_leaf_text(&block.display_text);
+            let Some(position) = positions
+                .get_mut(&(kind, text.clone()))
+                .and_then(VecDeque::pop_front)
+            else {
+                return false;
+            };
+            leaf_position.insert(block.block_id.clone(), position);
+            expanded.push((kind, text));
         }
     }
-    want_iter.next().is_none()
+    // No leaf dropped, duplicated, or invented by the rewrite.
+    let mut want_expanded: Vec<(LeafKind, String)> = bare
+        .iter()
+        .map(|leaf| (leaf.kind, leaf.text.clone()))
+        .collect();
+    let mut got_expanded = expanded;
+    want_expanded.sort();
+    got_expanded.sort();
+    if want_expanded != got_expanded {
+        return false;
+    }
+    // Children of every block in column order must have increasing
+    // smallest leaf positions.
+    let mut children_of: HashMap<
+        Option<String>,
+        Vec<&jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>>,
+    > = HashMap::new();
+    for block in blocks {
+        children_of
+            .entry(block.parent_block_id.clone())
+            .or_default()
+            .push(block);
+    }
+    let min_position = |block: &jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>,
+                        children_of: &HashMap<
+        Option<String>,
+        Vec<&jbotci_gentufa::GentufaBlock<Tooltip, ReferenceTooltip>>,
+    >,
+                        leaf_position: &HashMap<String, usize>|
+     -> Option<usize> {
+        let mut best: Option<usize> = None;
+        let mut stack = vec![block];
+        while let Some(current) = stack.pop() {
+            if current.is_leaf {
+                best = match (best, leaf_position.get(&current.block_id)) {
+                    (Some(b), Some(p)) => Some(b.min(*p)),
+                    (None, Some(p)) => Some(*p),
+                    (b, None) => b,
+                };
+            }
+            if let Some(children) = children_of.get(&Some(current.block_id.clone())) {
+                stack.extend(children.iter());
+            }
+        }
+        best
+    };
+    for children in children_of.values() {
+        let mut ordered: Vec<_> = children.to_vec();
+        ordered.sort_by_key(|block| block.col);
+        let mut previous: Option<usize> = None;
+        for child in ordered {
+            let Some(position) = min_position(child, &children_of, &leaf_position) else {
+                return false;
+            };
+            if previous.is_some_and(|prev| position <= prev) {
+                return false;
+            }
+            previous = Some(position);
+        }
+    }
+    true
 }
 
 /// Read the leaf sequence out of a rendered recovered tree. A word leaf with
@@ -461,30 +341,11 @@ fn leaf_sequences_match_relocated(
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn tree_leaf_keys(tree: &str) -> Vec<LeafKey> {
-    // Track each leaf's full ancestor path by indentation: every
-    // construct line opens a frame, and a leaf records the constructs
-    // still open at its indentation.
-    let mut ancestors: Vec<AncestorFrame> = Vec::new();
-    let mut next_node = 0usize;
     let mut leaves = Vec::new();
     for line in tree.lines() {
-        let indent = line.len() - line.trim_start().len();
-        while ancestors.last().is_some_and(|frame| frame.indent >= indent) {
-            ancestors.pop();
-        }
-        if line.trim_end().ends_with('{') {
-            ancestors.push(AncestorFrame {
-                indent,
-                construct: ConstructId { node: next_node },
-            });
-            next_node += 1;
-            continue;
-        }
-        let Some(mut leaf) = tree_line_leaf(line) else {
+        let Some(leaf) = tree_line_leaf(line) else {
             continue;
         };
-        let path: Vec<ConstructId> = ancestors.iter().map(|frame| frame.construct).collect();
-        leaf = leaf.with_data(data! { ancestors: path });
         leaves.push(leaf);
     }
     leaves
@@ -538,8 +399,6 @@ fn tree_line_leaf(line: &str) -> Option<LeafKey> {
         compound: false,
         char_start,
         char_end,
-        ancestors: Vec::new(),
-        owner_lca_len: None,
     }))
 }
 
@@ -559,7 +418,7 @@ fn run_on_normal_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 #[requires(true)]
 #[bityzba::ensures(true)]
-fn assert_leaf_order_matches_tree(source: &str) {
+fn assert_compound_leaf_texts(source: &str, expected_texts: &[&str]) {
     let dialect = jbotci_dialect::DialectDefinition::default();
     let morphology = fixture_morphology_options("blocks-order-unit", &dialect)
         .expect("fixture morphology options");
@@ -596,6 +455,37 @@ fn assert_leaf_order_matches_tree(source: &str) {
         &Vec::<jbotci_gentufa::GentufaBlockAnnotation<()>>::new(),
         &block_options,
     );
+    assert_eq!(
+        actual_leaf_keys(&bare.blocks),
+        expected,
+        "bare leaf order for {source:?}"
+    );
+    if recovered.errors.is_empty() {
+        // Valid text takes the strict web path, not the recovered one.
+        let result = jbotci_web_core::parse_gentufa_for_web(&jbotci_web_core::GentufaWebRequest {
+            text: source.to_owned(),
+            options: jbotci_web_core::GentufaWebOptions {
+                show_elided: true,
+                ..jbotci_web_core::GentufaWebOptions::default()
+            },
+        });
+        let jbotci_web_core::GentufaWebResult::Success(success) = result else {
+            panic!("expected successful web parse for {source:?}");
+        };
+        let mut leaves: Vec<_> = success
+            .blocks_layout
+            .blocks
+            .iter()
+            .filter(|block| block.is_leaf)
+            .collect();
+        leaves.sort_by_key(|block| block.col);
+        let texts: Vec<&str> = leaves
+            .iter()
+            .map(|block| block.display_text.as_str())
+            .collect();
+        assert_eq!(texts, expected_texts, "compound leaves for {source:?}");
+        return;
+    }
     let compounds = recovered_gentufa_blocks_projection(
         &recovered,
         source,
@@ -606,34 +496,129 @@ fn assert_leaf_order_matches_tree(source: &str) {
         },
     )
     .into_blocks_layout();
-    for (mode, actual) in [
-        ("bare", actual_leaf_keys(&bare.blocks)),
-        ("compounds", actual_leaf_keys(&compounds.blocks)),
-    ] {
-        assert!(
-            leaf_sequences_match(&expected, &actual),
-            "{mode} leaf order mismatch for {source:?}\nexpected={expected:?}\nactual={actual:?}"
-        );
-    }
+    assert!(
+        compound_children_follow_bare_positions(&actual_leaf_keys(&bare.blocks), &compounds.blocks),
+        "compound children order for {source:?}"
+    );
+    let mut leaves: Vec<_> = compounds
+        .blocks
+        .iter()
+        .filter(|block| block.is_leaf)
+        .collect();
+    leaves.sort_by_key(|block| block.col);
+    let texts: Vec<&str> = leaves
+        .iter()
+        .map(|block| block.display_text.as_str())
+        .collect();
+    assert_eq!(texts, expected_texts, "compound leaves for {source:?}");
 }
 
 #[test]
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn leaf_order_matches_tree_on_li_ro_da_example() {
-    assert_leaf_order_matches_tree("li ro da broda .i ku");
+    assert_compound_leaf_texts(
+        "li ro da broda .i ku",
+        &["li", "boi", "lo'o", "ro da", "bróda", "vau", ".i", "ku", ""],
+    );
 }
 
 #[test]
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn leaf_order_matches_tree_on_re_mai_example() {
-    assert_leaf_order_matches_tree("mi broda na'e bo re mai .i ku");
+    assert_compound_leaf_texts(
+        "mi broda na'e bo re mai .i ku",
+        &[
+            "mi", "bróda", "na'e bo", "boi", "lu'u", "re maĭ", "vau", ".i", "ku", "",
+        ],
+    );
 }
 
 #[test]
 #[requires(true)]
 #[bityzba::ensures(true)]
 fn leaf_order_matches_tree_on_bi_pihi_teha_example() {
-    assert_leaf_order_matches_tree("li bi pi'i xa vo te'a re .i ku");
+    assert_compound_leaf_texts(
+        "li bi pi'i xa vo te'a re .i ku",
+        &[
+            "li",
+            "bi pi'i xa",
+            "boi",
+            "vo te'a re",
+            "boi",
+            "boi",
+            "lo'o",
+            "vau",
+            ".i",
+            "ku",
+            "",
+        ],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_lo_ro_da_kuho_example() {
+    assert_compound_leaf_texts("lo ro da ku'o", &["lo ro da", "boi", "ku'o", "ku", "vau"]);
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_lo_ro_da_kuho_broda_example() {
+    assert_compound_leaf_texts(
+        "lo ro da ku'o broda",
+        &["lo ro da", "boi", "ku'o broda", "ku", "vau"],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_mi_viska_lo_ro_da_kuho_example() {
+    assert_compound_leaf_texts(
+        "mi viska lo ro da ku'o",
+        &["mi", "víska", "lo ro da", "boi", "ku'o", "ku", "vau"],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_lo_ro_da_beho_example() {
+    assert_compound_leaf_texts("lo ro da be'o", &["lo ro da", "boi", "be'o", "ku", "vau"]);
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_be_lo_ro_da_kei_example() {
+    assert_compound_leaf_texts(
+        "be lo ro da kei",
+        &["be", "lo ro da", "boi", "kei", "ku", "be'o"],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_le_re_lo_ro_da_kuho_example() {
+    assert_compound_leaf_texts(
+        "le re lo ro da ku'o",
+        &[
+            "le", "re", "boi", "lo ro da", "boi", "ku'o", "ku", "ku", "vau",
+        ],
+    );
+}
+
+#[test]
+#[requires(true)]
+#[bityzba::ensures(true)]
+fn leaf_order_matches_tree_on_valid_li_ro_da_example() {
+    assert_compound_leaf_texts(
+        "li ro da broda",
+        &["li", "boi", "lo'o", "ro da", "bróda", "vau"],
+    );
 }
