@@ -2754,36 +2754,40 @@ fn layout_children(
 }
 
 /// Grammar position of one layout child. Allocation ids increase in
-/// visitor order for a recovered tree. A node's own id comes before
-/// everything inside it, except for a chain fragment node, whose fresh id
-/// follows its parts and children; their original ids still state the
-/// fragment's position, so a node also counts its direct parts and
-/// children.
+/// visitor order for a recovered tree. A node is scored by its earliest
+/// surviving uncovered leaf part (see `subtree_min_uncovered_part_id`),
+/// because a container id can predate compound extraction; only a node
+/// with no such part falls back to its own id.
 #[requires(true)]
 #[ensures(true)]
 fn layout_child_grammar_key(child: &BlockLayoutChild<'_>) -> usize {
     match child {
-        BlockLayoutChild::Node(child) => child
-            .id
-            .0
-            .min(
-                child
-                    .leaf_parts
-                    .iter()
-                    .map(|part| part.id.0)
-                    .min()
-                    .unwrap_or(usize::MAX),
-            )
-            .min(
-                child
-                    .children
-                    .iter()
-                    .map(|grandchild| grandchild.id.0)
-                    .min()
-                    .unwrap_or(usize::MAX),
-            ),
+        // Compound extraction can move a node's first word into a new
+        // compound node, so the container id predates the transformed
+        // tree and must not order the node. The surviving uncovered leaf
+        // parts are still in the transformed tree, so their earliest
+        // allocation id states the node's grammar position; the
+        // container id is only the fallback for a node with none.
+        BlockLayoutChild::Node(child) => subtree_min_uncovered_part_id(child).unwrap_or(child.id.0),
         BlockLayoutChild::Leaf(part) => part.id.0,
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn subtree_min_uncovered_part_id(node: &BlockTreeNode) -> Option<usize> {
+    let own = node
+        .leaf_parts
+        .iter()
+        .filter(|part| leaf_part_is_uncovered_by_children(&node.children, part))
+        .map(|part| part.id.0)
+        .min();
+    let below = node
+        .children
+        .iter()
+        .filter_map(subtree_min_uncovered_part_id)
+        .min();
+    own.into_iter().chain(below).min()
 }
 
 #[requires(true)]
@@ -3148,10 +3152,13 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
             data!(GentufaAnnotationTarget::Block { block_id, range }) => {
                 blocks.iter().position(|block| {
                     block.block_id == *block_id
-                        && block.span == Some(*range)
-                        && block.role.is_normal()
                         && block.is_leaf
-                        && block.compound_kind.is_some()
+                        && ((block.span == Some(*range)
+                            && block.role.is_normal()
+                            && block.compound_kind.is_some())
+                            // An elided leaf with no source range has no
+                            // range to compare; its block id is its identity.
+                            || (block.span.is_none() && block.role.is_elided()))
                 })
             }
             data!(GentufaAnnotationTarget::SourceRange { range, text }) => {
@@ -3159,7 +3166,7 @@ pub fn block_annotation_recipients<'a, Tooltip, ReferenceTooltip>(
                     text.as_ref().and_then(|text| {
                         blocks.iter().position(|block| {
                             block.role.is_elided()
-                                && block.span == Some(*range)
+                                && (block.span.is_none() || block.span == Some(*range))
                                 && block.display_text == *text
                         })
                     })
