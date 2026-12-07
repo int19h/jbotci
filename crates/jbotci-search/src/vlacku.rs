@@ -6983,7 +6983,9 @@ mod tests {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(200));
         let _ = super::take_sound_rank_tables();
-        let stage = jbotci_interrupt::CancellationStage::new("search.prepare");
+        // Preparation's productive stage is phonetic preparation,
+        // reached through the search root.
+        let stage = jbotci_interrupt::CancellationStage::new("phonetic.prepare");
         let source = CancellationSource::new();
         let token = source.token();
         let observer = jbotci_interrupt::StageObserver::begin();
