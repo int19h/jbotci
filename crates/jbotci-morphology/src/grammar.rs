@@ -5153,27 +5153,29 @@ mod tests {
                 .result
                 .expect("a live request reads the reused cache");
         assert_eq!(words.len(), 1);
-        // Only the token of this request trips, and it trips inside
-        // recognition. The shared cache is fresh, so no earlier call
-        // has stored this input. The scan would visit each of the
-        // 3,501 ends without a poll that reads this token.
-        let input = format!("{}y", "zbasu".repeat(700));
-        let letters: Vec<char> = input.chars().collect();
+        // Only the token of this request trips, and it trips after the
+        // region has taken the reused cache. The segmenter stops at
+        // its own poll under both designs, so this block reads the
+        // region cache itself. Without the rebind, that cache still
+        // polls the token that built it and never stops.
         let shared = MorphologyRecognitionCache::with_cancellation(
             &letters,
             jbotci_interrupt::CancellationToken::never(),
         );
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(1_000);
-        let options = MorphologyOptions::default().with_cancellation(&token);
-        let (attempt, visits) = with_cmevla_boundary_budget(1_000, || {
-            segment_words_with_modifiers_attempt(&input, &options, None, Some(shared))
+        let request = jbotci_interrupt::CancellationSource::new();
+        let options = MorphologyOptions::default().with_cancellation(&request.token());
+        let mut segmenter = Segmenter::new("klama", &options, None);
+        segmenter.recognition_cache = Some(shared);
+        let normalized = segmenter.checked_normalized_candidate(0, 5).unwrap();
+        let region = segmenter.open_word_region(0, 5, &normalized);
+        request.cancel();
+        segmenter.with_shared_cache(0, &normalized, |_, cache| {
+            assert!(
+                cache.is_cancelled(),
+                "the reused cache must poll the token of the current request"
+            );
         });
-        assert!(visits > 0, "the query must reach the boundary scan");
-        let error = attempt
-            .into_data()
-            .result
-            .expect_err("a request that trips inside recognition stops");
-        assert!(error.is_interrupted());
+        drop(region);
     }
 
     #[requires(true)]
