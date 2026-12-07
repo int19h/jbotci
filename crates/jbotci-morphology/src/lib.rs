@@ -1678,6 +1678,11 @@ pub(crate) fn replacement_quote_spans_in_source_order(
     byte_end <= lehai.span().byte_start && char_end <= lehai.span().char_start
 }
 
+// The mapper is an opaque closure, so no precondition can state that it
+// keeps spans ordered. This function checks the mapped word instead: a
+// mapper that breaks the order, or that makes a part impossible to build,
+// gets a typed `Err`, never a panic. That check is what makes the
+// postcondition below true in every build.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, word_like_has_ordered_source_attribution))]
@@ -1685,7 +1690,7 @@ pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordL
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
-    Ok(match word_like.into_data() {
+    let mapped = match word_like.into_data() {
         data!(WordLike::PlainWord(word)) => WordLike::bare(map_word_spans(word, map_span)?),
         data!(WordLike::QuotedWord { zo, word }) => WordLike::zo_quote(
             map_word_spans(*zo, map_span)?,
@@ -1700,12 +1705,19 @@ where
             opening_delimiter,
             quoted_text,
             closing_delimiter,
-        }) => WordLike::zoi_quote(
-            map_word_spans(*zoi, map_span)?,
-            map_word_spans(*opening_delimiter, map_span)?,
-            map_verbatim_span(*quoted_text, map_span)?,
-            map_word_spans(*closing_delimiter, map_span)?,
-        ),
+        }) => {
+            let zoi = map_word_spans(*zoi, map_span)?;
+            let opening_delimiter = map_word_spans(*opening_delimiter, map_span)?;
+            let quoted_text = map_verbatim_span(*quoted_text, map_span)?;
+            let closing_delimiter = map_word_spans(*closing_delimiter, map_span)?;
+            try_new!(WordLike::DelimitedNonLojbanQuote {
+                zoi: Box::new(zoi),
+                opening_delimiter: Box::new(opening_delimiter),
+                quoted_text: Box::new(quoted_text),
+                closing_delimiter: Box::new(closing_delimiter),
+            })
+            .map_err(|_| "Source spans in the zoi quote are out of order.".to_owned())?
+        }
         data!(WordLike::QuotedWords {
             lohu,
             quoted_words,
@@ -1759,7 +1771,11 @@ where
             map_word_spans(*zei, map_span)?,
             map_word_spans(*right, map_span)?,
         ),
-    })
+    };
+    if !word_like_has_ordered_source_attribution(&mapped) {
+        return Err("Source spans in the mapped word are out of order.".to_owned());
+    }
+    Ok(mapped)
 }
 
 #[requires(true)]
@@ -1769,6 +1785,9 @@ where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
     let span = map_span(word.span().clone())?;
+    if span.char_len() == 0 {
+        return Err("The mapped word span is empty.".to_owned());
+    }
     let source = word.source().clone().with_span(span);
     Ok(word.with_source(source))
 }
@@ -1780,7 +1799,12 @@ where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
     let data = verbatim.into_data();
-    Ok(Verbatim::new(map_span((*data.span).clone())?, data.text))
+    let span = map_span((*data.span).clone())?;
+    try_new!(Verbatim {
+        span: Arc::new(span),
+        text: data.text,
+    })
+    .map_err(|_| "The mapped verbatim span does not match the quoted text length.".to_owned())
 }
 
 define_string_enum_metadata! {

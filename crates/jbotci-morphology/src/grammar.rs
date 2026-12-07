@@ -5310,6 +5310,86 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn span_mapper_reports_unordered_input_word() {
+        let mi = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("mi".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 0, 2, 0, 2).expect("span"),
+        );
+        let bu = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("bu".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 1, 3, 1, 3).expect("span"),
+        );
+        let letter = WordLike::letter(WordLike::bare(mi), bu);
+        let result = crate::map_word_like_spans(letter, &|span| Ok(span));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_collapsed_spans() {
+        let collapsed = SourceSpan::new(None, 0, 2, 0, 2).expect("span");
+        for source in [
+            "zo mi",
+            "ma'oi zo",
+            "lo'u mi le'u",
+            "la'o gy. hello .gy",
+            "a bu",
+            "mi zei do",
+        ] {
+            let words = crate::segment_words_with_modifiers(source).expect("words");
+            let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(collapsed.clone()));
+            assert!(
+                matches!(result, Err(ref message) if !message.is_empty()),
+                "{source}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_reversed_zoi_delimiters() {
+        let words = crate::segment_words_with_modifiers("zoi gy. foo .gy").expect("quote");
+        let spans = words[0].source_spans();
+        let opening = (*spans[1]).clone();
+        let closing = (*spans[3]).clone();
+        let result = crate::map_word_like_spans(words[0].clone(), &|span| {
+            if span == opening {
+                Ok(closing.clone())
+            } else if span == closing {
+                Ok(opening.clone())
+            } else {
+                Ok(span)
+            }
+        });
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_empty_word_span() {
+        let words = crate::segment_words_with_modifiers("mi").expect("word");
+        let empty = SourceSpan::new(None, 0, 0, 0, 0).expect("span");
+        let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(empty.clone()));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn replacement_quote_json_rejects_wrong_markers_and_nested_quotes() {
         let words = crate::segment_words_with_modifiers("lo'ai mi le'ai").expect("quote");
         let original = serde_json::to_value(&words[0]).expect("serialize");
