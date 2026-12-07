@@ -256,19 +256,15 @@ impl StreamUnit {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn stream_word_items_have_ordered_source_attribution(units: &[StreamUnit]) -> bool {
+#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || {
     let mut order = crate::SourceAttributionOrder::new();
-    for unit in units {
-        if let StreamUnit::Word(word) = unit {
+    for unit in &units {
+        if let Some(word) = unit.word() {
             order.observe_word(word);
         }
     }
     order.conflict().is_none()
-}
-
-#[requires(true)]
-#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || stream_word_items_have_ordered_source_attribution(&units))]
+})]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {

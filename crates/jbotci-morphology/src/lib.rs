@@ -1678,15 +1678,34 @@ pub(crate) fn replacement_quote_spans_in_source_order(
     byte_end <= lehai.span().byte_start && char_end <= lehai.span().char_start
 }
 
-// The mapper is an opaque closure, so no precondition can state that it
-// keeps spans ordered. This function checks the mapped word instead: a
-// mapper that breaks the order, or that makes a part impossible to build,
-// gets a typed `Err`, never a panic. That check is what makes the
-// postcondition below true in every build.
+/// Map every span in a word through a fallible span mapper.
+///
+/// The mapper is an opaque closure, so no precondition can state that it
+/// keeps spans ordered. This function checks the mapped word instead: a
+/// mapper that breaks the order, or that makes a part impossible to build,
+/// gets a typed `Err`, never a panic. That check is what makes the
+/// postcondition below true in every build. The check runs once on the
+/// mapped word; the recursion below does not repeat it.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, word_like_has_ordered_source_attribution))]
 pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
+where
+    F: Fn(SourceSpan) -> Result<SourceSpan, String>,
+{
+    let mapped = map_word_like_spans_inner(word_like, map_span)?;
+    if !word_like_has_ordered_source_attribution(&mapped) {
+        return Err("Source spans in the mapped word are out of order.".to_owned());
+    }
+    Ok(mapped)
+}
+
+/// Map every span in a word without the order check.
+///
+/// The public [`map_word_like_spans`] runs the check once on the mapped word.
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+fn map_word_like_spans_inner<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
@@ -1747,7 +1766,7 @@ where
                         .words
                         .into_iter()
                         .map(|word| {
-                            let word = map_word_like_spans(word.into_data().word, map_span)?;
+                            let word = map_word_like_spans_inner(word.into_data().word, map_span)?;
                             Ok(new!(ReplacementQuoteWord { word }))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -1763,21 +1782,21 @@ where
             .map_err(|_| "Source spans in the replacement quote are out of order.".to_owned())?
         }
         data!(WordLike::LerfuWord { base, bu }) => WordLike::letter(
-            map_word_like_spans(*base, map_span)?,
+            map_word_like_spans_inner(*base, map_span)?,
             map_word_spans(*bu, map_span)?,
         ),
         data!(WordLike::ZeiCompound { left, zei, right }) => WordLike::zei_lujvo(
-            map_word_like_spans(*left, map_span)?,
+            map_word_like_spans_inner(*left, map_span)?,
             map_word_spans(*zei, map_span)?,
             map_word_spans(*right, map_span)?,
         ),
     };
-    if !word_like_has_ordered_source_attribution(&mapped) {
-        return Err("Source spans in the mapped word are out of order.".to_owned());
-    }
     Ok(mapped)
 }
 
+/// Map the span of one word through a fallible span mapper.
+///
+/// A mapper that returns an empty span gets a typed `Err`, never a panic.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
@@ -3194,17 +3213,6 @@ pub(crate) fn word_like_has_ordered_source_attribution(word_like: &WordLike) -> 
 
 #[requires(true)]
 #[ensures(true)]
-fn word_append_keeps_ordered_source_attribution(output: &[WordLike], word_like: &WordLike) -> bool {
-    let mut order = SourceAttributionOrder::new();
-    for word in output {
-        order.observe_word(word);
-    }
-    order.observe_word(word_like);
-    order.conflict().is_none()
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn words_have_ordered_source_attribution(words: &[WordLike]) -> bool {
     let mut order = SourceAttributionOrder::new();
     for word in words {
@@ -3236,9 +3244,21 @@ impl<'a> DialectApplication<'a> {
         data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()),
         _ => true,
     })]
-    // Every word stream producer calls this function to append one word.
-    // The caller must keep the stream ordered. The result stays ordered.
-    #[bityzba::expensive_requires(word_append_keeps_ordered_source_attribution(output, &word_like))]
+    // The recovered segmenter appends every surviving word here, in stream
+    // order. The strict paths reach this function only for a dialect with
+    // entries: with no entries, `apply_compiled_dialect_entries` returns the
+    // words unchanged. The caller keeps `output` ordered, so the check looks
+    // only at the last word of `output` against the new word. That gives the
+    // same guarantee by induction, since the order check only compares each
+    // span with the span before it.
+    #[bityzba::expensive_requires({
+        let mut order = SourceAttributionOrder::new();
+        if let Some(previous) = output.last() {
+            order.observe_word(previous);
+        }
+        order.observe_word(&word_like);
+        order.conflict().is_none()
+    })]
     #[ensures(ret.is_err() || (output.len() > old(output.len()) && output.len() - old(output.len()) <= DialectExpansionLimit::default().words))]
     #[ensures(ret.is_ok() || output.len() == old(output.len()))]
     #[bityzba::expensive_ensures(ret.is_err() || words_have_ordered_source_attribution(output))]
