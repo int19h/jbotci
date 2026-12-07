@@ -2168,6 +2168,7 @@ pub(super) fn clear_reference_pointer_hover(
     commit_reference_interaction(state, None, cards_open);
 }
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) {
@@ -2193,12 +2194,15 @@ pub(super) fn refresh_reference_hover(state: Signal<ReferenceInteractionState>) 
 /// the flag when the loop task ends for any reason (the arrows
 /// went away, or the page dropped), so the loop can never be left
 /// wedged on by a dropped task.
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 static REFERENCE_OVERLAY_FRAME_LOOP_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[invariant(true)]
 struct ReferenceOverlayFrameLoopGuard;
 
+#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 impl Drop for ReferenceOverlayFrameLoopGuard {
     #[requires(true)]
     #[ensures(true)]
@@ -2248,6 +2252,7 @@ pub(super) fn use_reference_overlay_frame_loop(state: Signal<ReferenceInteractio
 #[ensures(true)]
 pub(super) fn use_reference_overlay_frame_loop(_state: Signal<ReferenceInteractionState>) {}
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -2255,6 +2260,7 @@ static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
 /// frame. Invalidations from every label-moving change (a scroll
 /// of any element, a window resize, a layout change) funnel here,
 /// so the many events of one frame still cause one measurement.
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
