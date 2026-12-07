@@ -369,9 +369,16 @@ fn leaf_sequences_match_relocated(
         // the atomic compound leaf, not from the member the tree places
         // before it, so its span is not comparable there; its kind, text,
         // and exact position still are. Every other elided span is strict.
-        let compound_adjacent = actual_index > 0 && actual[actual_index - 1].compound
-            || actual
-                .get(actual_index + 1)
+        let compound_adjacent = actual[..actual_index]
+            .iter()
+            .rev()
+            .skip_while(|prev| prev.kind == LeafKind::Elided)
+            .next()
+            .is_some_and(|prev| prev.compound)
+            || actual[actual_index + 1..]
+                .iter()
+                .skip_while(|next| next.kind == LeafKind::Elided)
+                .next()
                 .is_some_and(|next| next.compound);
         let spans_match = match want.kind {
             LeafKind::Elided => {
