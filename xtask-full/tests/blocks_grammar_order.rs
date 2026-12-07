@@ -552,7 +552,6 @@ fn leaf_order_matches_tree_on_bi_pihi_teha_example() {
             "vau",
             ".i",
             "ku",
-            "",
         ],
     );
 }
