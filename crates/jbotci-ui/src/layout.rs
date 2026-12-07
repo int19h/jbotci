@@ -4706,6 +4706,7 @@ pub(super) fn install_browser_dom_handlers(
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
     reference_hover: Signal<ReferenceInteractionState>,
 ) {
+    schedule_reference_overlay_remeasure(reference_hover);
     let _ = (
         reference_hover,
         jvozba_available,

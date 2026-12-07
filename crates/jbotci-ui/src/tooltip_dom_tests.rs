@@ -1423,8 +1423,8 @@ fn shell_reset_after_mouse_click_clears_stale_arrows() {
 #[ensures(true)]
 fn run_gimfihi_page(path: &str) -> (usize, GimfihiAsyncResultState, GimfihiWebState) {
     const MAX_TICKS: usize = 100;
-    let mut app = gentufa_app_dom(path);
     start_recording_compute_channels();
+    let mut app = gentufa_app_dom(path);
     let mut ticks = 0;
     loop {
         ticks += 1;
@@ -1456,7 +1456,7 @@ fn run_gimfihi_page(path: &str) -> (usize, GimfihiAsyncResultState, GimfihiWebSt
 #[ensures(true)]
 fn gimfihi_highlight_outside_winner_does_not_loop_the_compute() {
     let (computes, result, committed) =
-        run_gimfihi_page("/gimfihi?source=en:cat&count=1&highlight=nanpe");
+        run_gimfihi_page("/gimfihi?preset=1995&source=cmn%3A%3Auan&source=hin%3A%3Arakan&source=eng%3A%3Aekspekt&source=spa%3A%3Aesper&source=rus%3A%3Apredpologa&source=ara%3A%3Amulud&count=1&highlight=nanpe");
     assert_eq!(
         computes, 1,
         "the highlight case launched {computes} gimfihi computes instead of one"
@@ -1472,7 +1472,7 @@ fn gimfihi_highlight_outside_winner_does_not_loop_the_compute() {
 #[requires(true)]
 #[ensures(true)]
 fn gimfihi_plain_source_does_not_stay_stuck_on_loading() {
-    let (computes, result, committed) = run_gimfihi_page("/gimfihi?source=en:cat");
+    let (computes, result, committed) = run_gimfihi_page("/gimfihi?preset=1995&source=cmn%3A%3Auan&source=hin%3A%3Arakan&source=eng%3A%3Aekspekt&source=spa%3A%3Aesper&source=rus%3A%3Apredpologa&source=ara%3A%3Amulud&count=1");
     assert_eq!(
         computes, 1,
         "the plain case launched {computes} gimfihi computes instead of one"
@@ -1483,3 +1483,4 @@ fn gimfihi_plain_source_does_not_stay_stuck_on_loading() {
         "the plain case is stuck loading"
     );
 }
+

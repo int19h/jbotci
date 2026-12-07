@@ -2197,10 +2197,11 @@ static REFERENCE_OVERLAY_REMEASURE_PENDING: std::sync::atomic::AtomicBool =
 /// frame. Invalidations from every label-moving change (a scroll
 /// of any element, a window resize, a layout change) funnel here,
 /// so the many events of one frame still cause one measurement.
-#[cfg(any(target_arch = "wasm32", feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceInteractionState>) {
+    // On non-browser targets the scheduled task lands in a page that
+    // has no boxes to measure and simply finds no arrow target.
     if REFERENCE_OVERLAY_REMEASURE_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -2209,11 +2210,6 @@ pub(super) fn schedule_reference_overlay_remeasure(state: Signal<ReferenceIntera
         refresh_reference_hover(state, ReferenceHoverRefreshReason::ViewportShift);
     });
 }
-
-#[cfg(not(any(target_arch = "wasm32", feature = "desktop")))]
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn schedule_reference_overlay_remeasure(_state: Signal<ReferenceInteractionState>) {}
 
 #[requires(true)]
 #[ensures(ret >= state.measurement_id)]
