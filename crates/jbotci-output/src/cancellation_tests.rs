@@ -425,8 +425,8 @@ fn a_stage_trigger_stops_inside_each_renderer() {
             }),
         ),
         (
-            "recovered syntax build",
-            "output.recovered-build",
+            "recovered syntax document-build",
+            "output.document-build",
             Box::new(|t| {
                 pretty_recovered_syntax_brackets_with_limit(
                     &recovered,
