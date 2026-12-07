@@ -13,6 +13,9 @@ use vec1::Vec1;
 use crate::{Cmavo, Phonemes, Selmaho};
 
 /// A word span with the original source span of its dialect expansion, if any.
+///
+/// The crate root exports this type. The generated tree `AtomRef` exposes it
+/// to other crates, so they must be able to name it in their own signatures.
 #[invariant(true)]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WordSource {

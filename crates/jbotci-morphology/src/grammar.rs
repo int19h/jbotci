@@ -256,7 +256,21 @@ impl StreamUnit {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn stream_word_items_have_ordered_source_attribution(units: &[StreamUnit]) -> bool {
+    let mut order = crate::SourceAttributionOrder::new();
+    for unit in units {
+        if let StreamUnit::Word(word) = unit {
+            order.observe_word(word);
+        }
+    }
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || stream_word_items_have_ordered_source_attribution(&units))]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {
     units
         .into_iter()
@@ -788,6 +802,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
@@ -994,6 +1009,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         loop {
@@ -5302,6 +5318,104 @@ mod tests {
                 if reorder_bytes { "byte" } else { "character" },
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_unordered_input_word() {
+        let mi = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("mi".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 0, 2, 0, 2).expect("span"),
+        );
+        let bu = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("bu".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 1, 3, 1, 3).expect("span"),
+        );
+        let letter = WordLike::letter(WordLike::bare(mi), bu);
+        let result = crate::map_word_like_spans(letter, &|span| Ok(span));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_collapsed_spans() {
+        let collapsed = SourceSpan::new(None, 0, 2, 0, 2).expect("span");
+        for source in [
+            "zo mi",
+            "ma'oi zo",
+            "lo'u mi le'u",
+            "la'oi mi",
+            "a bu",
+            "mi zei do",
+        ] {
+            let words = crate::segment_words_with_modifiers(source).expect("words");
+            if source == "la'oi mi" {
+                assert!(
+                    matches!(
+                        words[0].as_data(),
+                        data!(WordLike::DelimitedWordQuote { .. })
+                    ),
+                    "{source} must build a DelimitedWordQuote: {:?}",
+                    words[0]
+                );
+            }
+            let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(collapsed.clone()));
+            assert!(
+                matches!(result, Err(ref message) if !message.is_empty()),
+                "{source}: {result:?}"
+            );
+            if source == "la'oi mi" {
+                // The verbatim is 2 characters, so the collapsed span passes
+                // the length check and the word reaches the final order check.
+                assert!(
+                    matches!(result, Err(ref message) if message == "Source spans in the mapped word are out of order."),
+                    "{source}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_reversed_zoi_delimiters() {
+        let words = crate::segment_words_with_modifiers("zoi gy. foo .gy").expect("quote");
+        let spans = words[0].source_spans();
+        let opening = (*spans[1]).clone();
+        let closing = (*spans[3]).clone();
+        let result = crate::map_word_like_spans(words[0].clone(), &|span| {
+            if span == opening {
+                Ok(closing.clone())
+            } else if span == closing {
+                Ok(opening.clone())
+            } else {
+                Ok(span)
+            }
+        });
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_empty_word_span() {
+        let words = crate::segment_words_with_modifiers("mi").expect("word");
+        let empty = SourceSpan::new(None, 0, 0, 0, 0).expect("span");
+        let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(empty.clone()));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
     }
 
     #[test]
