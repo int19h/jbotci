@@ -64,12 +64,15 @@ pub(super) fn toggle_reference_cards_state(
     true
 }
 
-/// The one close function for the reference cards. Every close
-/// path uses it: a second click, Enter, Space, or tap, a click
-/// elsewhere, Escape, a link in the card, a view switch, a text or
-/// parse change, and route or history changes. It closes the
-/// cards and re-derives the arrows from pointer hover, so no
-/// close path can leave arrows that only the cards were keeping.
+/// The one close function for the reference cards, for
+/// dismissals that happen while the labels stay mounted: a second
+/// click, Enter, Space, or tap on the same label, a click
+/// elsewhere in the page, and Escape. It closes the cards and
+/// re-derives the arrows from pointer hover, so no dismissal can
+/// leave arrows that only the cards were keeping. Changes that
+/// can unmount labels (route, view, text, dialect, display, and
+/// parse changes, including history navigation) do not call this
+/// function; they run `reset_reference_interaction` instead.
 #[requires(true)]
 #[ensures(state.peek().cards_open == ReferenceCardsOpen::Closed)]
 pub(super) fn close_reference_cards(
@@ -102,6 +105,13 @@ pub(super) fn close_reference_cards(
 #[requires(true)]
 #[ensures(state.peek().pointer_hovered.is_none() && state.peek().cards_open == ReferenceCardsOpen::Closed && state.peek().overlay.is_none())]
 pub(super) fn reset_reference_interaction(state: Signal<ReferenceInteractionState>) {
+    #[cfg(test)]
+    if std::env::var("LABEL_PROBE").is_ok() {
+        eprintln!(
+            "RESET_CALLED\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
     if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
         && active.peek().is_some()
     {

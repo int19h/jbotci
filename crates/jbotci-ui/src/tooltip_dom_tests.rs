@@ -787,14 +787,6 @@ fn LabelCardsPage() -> Element {
     };
     let hover_state = state.read().clone();
     rsx! {
-        // Stands in for the shell effect: a route, view, or parse
-        // change resets the interaction because labels can unmount.
-        button {
-            id: "unmount-labels",
-            r#type: "button",
-            onclick: move |_| reset_reference_interaction(state),
-            "change text"
-        }
         div { id: "label-blocks",
             { gentufa::render_reference_overlay(&hover_state) }
             { gentufa::render_blocks(&success, false, GentufaScript::Latin, state, activity, export_task, &page_find) }
@@ -885,7 +877,11 @@ fn fire_label_event(
     event: Rc<dyn std::any::Any>,
     element: ElementId,
 ) {
-    dom.handle_event(name, event, element, true);
+    // Match the dispatch other Dioxus runtime tests use:
+    // runtime().handle_event with an Event built from the same
+    // platform event data, not the deprecated VirtualDom shim.
+    let event = dioxus::core::Event::new(event, true);
+    dom.runtime().handle_event(name, event, element);
     dom.render_immediate_to_vec();
 }
 
@@ -1087,51 +1083,6 @@ fn hovering_another_label_keeps_the_open_labels_arrows() {
 #[test]
 #[requires(true)]
 #[ensures(true)]
-fn reset_after_mouse_hover_and_mouse_click_clears_everything() {
-    let (first, _second) = label_fixture_markers();
-    let (mut dom, state, hosts) = label_cards_dom();
-    let identified = identify_label_hosts(&mut dom, state, &hosts);
-    let host = identified
-        .iter()
-        .find(|(_, marker)| *marker == first)
-        .map(|(host, _)| *host)
-        .expect("the first label host");
-
-    // Mouse hover, then the labels go away (the test page's
-    // change button runs the same reset as the shell effect).
-    fire_label_event(&mut dom, "pointerenter", pointer_event("mouse"), host);
-    assert_eq!(state.peek().arrow_target(), Some(&first));
-    for raw in 0..800 {
-        fire_label_event(&mut dom, "click", mouse_click_event(), ElementId(raw));
-        if state.peek().pointer_hovered.is_none() {
-            break;
-        }
-    }
-    assert!(state.peek().pointer_hovered.is_none());
-    assert_eq!(state.peek().arrow_target(), None);
-    assert!(state.peek().overlay.is_none());
-    let html = dioxus::ssr::render(&dom);
-    assert!(!html.contains("ref-highlight"), "{html}");
-    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
-
-    // Mouse click opens the cards, then the labels go away.
-    let button = click_label(&mut dom, state, host, &first);
-    let _ = button;
-    assert_eq!(state.peek().arrow_target(), Some(&first));
-    dom.in_scope(ScopeId::ROOT, || reset_reference_interaction(state));
-    assert!(state.peek().pointer_hovered.is_none());
-    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
-    assert_eq!(state.peek().arrow_target(), None);
-    assert!(state.peek().overlay.is_none());
-    dom.render_immediate_to_vec();
-    let html = dioxus::ssr::render(&dom);
-    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
-    assert!(!html.contains("ref-highlight"), "{html}");
-}
-
-#[test]
-#[requires(true)]
-#[ensures(true)]
 fn second_click_without_pointer_and_touch_leave_no_arrows() {
     let (first, _second) = label_fixture_markers();
     let (mut dom, state, hosts) = label_cards_dom();
@@ -1250,4 +1201,178 @@ fn assert_no_nested_activators(html: &str) {
     }
     assert_eq!(link_depth, 0);
     assert_eq!(button_depth, 0);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_app_dom(initial_path: &str) -> AppTestDom {
+    static CONVERTER: std::sync::Once = std::sync::Once::new();
+    CONVERTER.call_once(|| {
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    });
+    let navigator_slot = Rc::new(std::cell::Cell::new(None::<Navigator>));
+    let interaction_slot = Rc::new(std::cell::Cell::new(
+        None::<Signal<ReferenceInteractionState>>,
+    ));
+    let tooltip_slot = Rc::new(std::cell::Cell::new(
+        None::<Signal<Option<ActiveReferenceTooltip>>>,
+    ));
+    let history: Rc<dyn dioxus::history::History> = Rc::new(
+        dioxus::history::MemoryHistory::with_initial_path(initial_path),
+    );
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(navigator_slot.clone())
+        .with_root_context(interaction_slot.clone())
+        .with_root_context(tooltip_slot);
+    dom.rebuild_in_place();
+    for _ in 0..8 {
+        dom.render_immediate_to_vec();
+    }
+    AppTestDom {
+        dom,
+        navigator_slot,
+        interaction_slot,
+    }
+}
+
+#[invariant(true)]
+struct AppTestDom {
+    dom: VirtualDom,
+    navigator_slot: Rc<std::cell::Cell<Option<Navigator>>>,
+    interaction_slot: Rc<std::cell::Cell<Option<Signal<ReferenceInteractionState>>>>,
+}
+
+impl AppTestDom {
+    #[requires(true)]
+    #[ensures(true)]
+    fn flush(&mut self) {
+        for _ in 0..6 {
+            self.dom.render_immediate_to_vec();
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn state(&self) -> Signal<ReferenceInteractionState> {
+        self.interaction_slot
+            .get()
+            .expect("mounted app interaction state")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn navigator(&self) -> Navigator {
+        self.navigator_slot.get().expect("mounted app navigator")
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn html(&self) -> String {
+        dioxus::ssr::render(&self.dom)
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn gentufa_route(path: &str) -> JbotciRoute {
+    jbotci_route_from_href("", path).expect("test route should parse")
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn arrow_marker() -> HoveredReference {
+    // Fixture text (lo prenu cu klama, and the nanmu variant
+    // below) gives klama's outgoing reference the rendered
+    // label `->k` (role Reference, stem "k", no occurrence).
+    HoveredReference {
+        role: ReferenceMarkerRole::Reference,
+        label: ReferenceLabel::new("k", None, None),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn arrow_tooltip() -> Rc<ReferenceTooltip> {
+    let fixture = jbotci_web_core::parse_gentufa_for_web(&GentufaWebRequest {
+        text: "lo prenu cu klama".to_owned(),
+        options: GentufaWebOptions::default(),
+    });
+    let GentufaWebResult::Success(success) = fixture else {
+        panic!("the arrow fixture parses");
+    };
+    let marker = success
+        .blocks_layout
+        .blocks
+        .iter()
+        .flat_map(|block| block.ref_markers.iter())
+        .find(|marker| {
+            marker.role == ReferenceMarkerRole::Reference
+                && marker.label == ReferenceLabel::new("k", None, None)
+        })
+        .expect("a ->k marker");
+    Rc::new(marker.tooltip.clone().expect("->k carries a tooltip"))
+}
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn shell_reset_after_mouse_hover_and_click_clears_stale_arrows() {
+    let mut app = gentufa_app_dom("/gentufa?text=lo+prenu+cu+klama");
+    let navigator = app.navigator();
+    let state = app.state();
+    let marker = arrow_marker();
+
+    // Subcase 1: mouse pointerenter on the label, then a
+    // history navigation to other text. The label unmounts.
+    app.dom.in_scope(ScopeId::ROOT, || {
+        reference_label_pointer_enter(state, &marker, "mouse");
+    });
+    assert_eq!(state.peek().arrow_target(), Some(&marker));
+    let target = gentufa_route("/gentufa?text=lo+nanmu+cu+klama&view=tree");
+    app.dom.in_scope(ScopeId::ROOT, || navigator.push(target));
+    app.flush();
+    assert!(app.html().contains("nanmu"));
+    assert_eq!(state.peek().arrow_target(), None);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert!(state.peek().overlay.is_none());
+
+    // Subcase 2: go back, mouse pointerenter, mouse click, then
+    // go back in history. After that navigation, no cards and
+    // no arrows remain.
+    app.dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    app.flush();
+    assert_eq!(state.peek().arrow_target(), None);
+    app.dom.in_scope(ScopeId::ROOT, || {
+        reference_label_pointer_enter(state, &marker, "mouse");
+    });
+    // The card-data context lives below AppShell's provider,
+    // so the toggle (which consumes it) has to run in a scope
+    // at or below AppShell. Find one by scanning scope ids.
+    let mut shell_scope = None;
+    for raw in 0..80 {
+        let candidate = ScopeId(raw);
+        let found = app.dom.in_scope(candidate, || {
+            try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>().is_some()
+        });
+        if found {
+            shell_scope = Some(candidate);
+            break;
+        }
+    }
+    let shell_scope = shell_scope.expect("an app shell scope");
+    let opened = app.dom.in_scope(shell_scope, || {
+        toggle_reference_cards_state(state, &marker, arrow_tooltip(), "")
+    });
+    assert!(opened);
+    assert!(state.peek().cards_open.is_label_click_for(&marker));
+    assert_eq!(state.peek().arrow_target(), Some(&marker));
+    app.dom.in_scope(ScopeId::ROOT, || navigator.go_back());
+    app.flush();
+    assert_eq!(state.peek().arrow_target(), None);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert!(state.peek().overlay.is_none());
+    let html = app.html();
+    assert!(!html.contains("id=\"reference-tooltip-overlay\""), "{html}");
+    assert!(!html.contains("ref-highlight"), "{html}");
 }

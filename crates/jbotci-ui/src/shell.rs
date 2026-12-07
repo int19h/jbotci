@@ -185,7 +185,15 @@ pub(super) fn critical_startup_css() -> &'static str {
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn AppShell() -> Element {
-    use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
+    let active_tooltip = use_context_provider(|| Signal::new(None::<ActiveReferenceTooltip>));
+    // Tests capture the real card-data signal through a root
+    // slot, as with the navigator and interaction state above.
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<
+        std::rc::Rc<std::cell::Cell<Option<Signal<Option<ActiveReferenceTooltip>>>>>,
+    >() {
+        slot.set(Some(active_tooltip));
+    }
     let current_route_location = use_route::<JbotciRoute>();
     #[cfg(test)]
     if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<Option<Navigator>>>>() {
@@ -300,6 +308,15 @@ pub(super) fn AppShell() -> Element {
     let dialect = use_signal(move || initial_dialect.clone());
     let parsed_dialect = use_signal(move || initial_parsed_dialect.clone());
     let reference_hover = use_signal(ReferenceInteractionState::default);
+    // Tests capture the real shell state through the same slot
+    // pattern as the navigator, so App-level DOM tests can drive
+    // the interaction the shell actually owns.
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<
+        std::rc::Rc<std::cell::Cell<Option<Signal<ReferenceInteractionState>>>>,
+    >() {
+        slot.set(Some(reference_hover));
+    }
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
     use_effect(move || {
         let _ = gentufa_page.read();
