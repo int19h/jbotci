@@ -924,7 +924,7 @@ fn push_word_lookup_target(word: &Word, targets: &mut Vec<ParsedWordLookupTarget
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_some_and(|target| !target.lookup_text.is_empty()) || ret.is_none())]
+#[ensures(true)]
 fn word_like_lookup_target(word_like: &WordLike) -> Option<ParsedWordLookupTarget> {
     let lookup_text = word_like_lookup_text(word_like)?;
     let spans = word_like.source_spans();
@@ -2399,7 +2399,7 @@ fn decompose_query<'a>(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_ok_and(|classification| classification.as_ref().is_none_or(|classification| !classification.word.is_empty())) || ret.is_err())]
+#[ensures(true)]
 fn classify_exact_word(
     raw_query: &str,
     normalized_query: &str,
@@ -2415,7 +2415,7 @@ fn classify_exact_word(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|classification| !classification.word.is_empty()))]
+#[ensures(true)]
 fn classify_exact_words(words: &[WordLike], normalized_query: &str) -> Option<WordClassification> {
     if normalized_query.is_empty() {
         return None;

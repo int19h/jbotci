@@ -2273,12 +2273,11 @@ pub fn run_tool_jvozba_with_limits(
 #[cfg(test)]
 mod cancellation_tests {
     use std::num::NonZeroUsize;
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::Ordering;
 
     #[allow(unused_imports)]
     use bityzba::{ensures, new, requires};
-    use jbotci_interrupt::CancellationSource;
     use jbotci_jvozba::JvozbaBuildLimits;
     use jbotci_output::budget::{ByteLimit, RenderLimits};
 
@@ -2286,20 +2285,58 @@ mod cancellation_tests {
         ToolExecutionLimits, ToolGentufaFormat, ToolGentufaRequest, run_tool_gentufa_with_limits,
     };
 
-    /// Same family as the syntax cancellation test. The tool boundary must
-    /// surface that stop as [`jbotci_interrupt::Interrupted`], which the server
-    /// downcasts. It must not be a rendered syntax error.
-    const LO_COPIES: usize = 700;
-    const CANCEL_AFTER: Duration = Duration::from_millis(200);
-    const MUST_STOP_WITHIN: Duration = Duration::from_secs(4);
+    /// Copies of unspaced `lo` in the parser tool test.
+    const SLOW_LO_COPIES: usize = 320;
 
-    #[test]
+    /// Copies of `zbasu` before the closing `y`.
+    const SLOW_ZBASU_COPIES: usize = 700;
+
+    /// Clear continuation checks the trip allows inside the guarded loop.
+    const LOOP_MARGIN: usize = 1_000;
+
+    /// Extra visits a correct change to the probe window may add.
+    ///
+    /// The normal trip still records `LOOP_MARGIN` visits.
+    /// The in-flight budget is `LOOP_MARGIN` plus this slack.
+    /// A lost token does not trip.
+    /// 700 copies of `zbasu` plus `y` are 3,501 boundary ends, past this budget.
+    /// The parser walk of 320 unspaced `lo` copies also continues past this budget.
+    const LOOP_VISIT_SLACK: usize = 1_000;
+
+    /// In-flight visit budget for the tool trip.
+    const LOOP_BUDGET: usize = LOOP_MARGIN + LOOP_VISIT_SLACK;
+
+    /// Loads in a one-continuation probe besides the loads before the loop.
+    ///
+    /// The constructor load is one. The probe panics on the second continuation.
+    /// That continuation and the one before it are the other two.
+    const PROBE_LOOP_LOADS: usize = 3;
+
+    /// Native stack for the recovered `lo` walk.
+    const PARSE_STACK_BYTES: usize = 64 * 1024 * 1024;
+
     #[requires(true)]
     #[ensures(true)]
-    fn cancellation_is_a_typed_tool_error() {
-        // These request and limit types carry only the audited no-op invariant.
-        let request = ToolGentufaRequest {
-            text: "lo".repeat(LO_COPIES),
+    fn tool_limits() -> ToolExecutionLimits {
+        let bytes = ByteLimit::new(8_000_000).expect("positive limit");
+        ToolExecutionLimits {
+            render: RenderLimits::new(bytes, bytes),
+            entries: NonZeroUsize::new(8).expect("positive count"),
+            jvozba: JvozbaBuildLimits::unlimited(),
+            diagram: new!(jbotci_gentufa::GentufaRenderLimits {
+                max_blocks: 64,
+                max_columns: 64,
+                max_pixels: 4_000_000,
+                max_bytes: 4_000_000,
+            }),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.text.len() == old(text.len()))]
+    fn gentufa_request(text: String) -> ToolGentufaRequest {
+        ToolGentufaRequest {
+            text,
             format: ToolGentufaFormat::Brackets,
             dialect: None,
             show_defs: false,
@@ -2310,39 +2347,123 @@ mod cancellation_tests {
             show_compounds: false,
             decompose_lujvo: false,
             indent: None,
-        };
-        let bytes = ByteLimit::new(8_000_000).expect("positive limit");
-        let limits = ToolExecutionLimits {
-            render: RenderLimits::new(bytes, bytes),
-            entries: NonZeroUsize::new(8).expect("positive count"),
-            jvozba: JvozbaBuildLimits::unlimited(),
-            diagram: new!(jbotci_gentufa::GentufaRenderLimits {
-                max_blocks: 64,
-                max_columns: 64,
-                max_pixels: 4_000_000,
-                max_bytes: 4_000_000,
-            }),
-        };
-        let source = CancellationSource::new();
-        let token = source.token();
-        let canceller = thread::spawn(move || {
-            thread::sleep(CANCEL_AFTER);
-            source.cancel();
+        }
+    }
+
+    /// Count the clear loads before a guarded loop, then trip inside that loop.
+    ///
+    /// The probe uses a budget of one. The second continuation panics.
+    /// `seen` then holds `PROBE_LOOP_LOADS` plus the loads before the loop.
+    /// `trip_after_checks` spends one load in its postcondition.
+    /// The trip allows the loads before the loop, then `LOOP_MARGIN` continuations.
+    /// The next load reports cancellation.
+    /// A missing token keeps returning a continuation. The budget then panics.
+    /// A trip that lands before the loop records no visits.
+    #[requires(true)]
+    #[ensures(true)]
+    fn loads_before_guarded_loop(
+        probe_panic: &str,
+        probe: impl FnOnce(&jbotci_interrupt::CancellationToken),
+    ) -> usize {
+        let (token, seen) = jbotci_interrupt::CancellationToken::counting();
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| probe(&token)));
+        let payload = caught.expect_err("the one-continuation probe panics");
+        let message = jbotci_interrupt::panic_message(payload.as_ref(), "the probe panicked");
+        assert!(message.contains(probe_panic), "{message}");
+        let seen = seen.load(Ordering::Relaxed);
+        if seen < PROBE_LOOP_LOADS {
+            std::panic::resume_unwind(payload);
+        }
+        seen - PROBE_LOOP_LOADS
+    }
+
+    #[requires(loads_before_loop <= usize::MAX - 1 - LOOP_MARGIN)]
+    #[ensures(ret == loads_before_loop + 1 + LOOP_MARGIN)]
+    fn trip_after_prefix(loads_before_loop: usize) -> usize {
+        loads_before_loop + 1 + LOOP_MARGIN
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn caller_token_reaches_the_parser_inside_gentufa() {
+        let request = gentufa_request("lo".repeat(SLOW_LO_COPIES));
+        let limits = tool_limits();
+        let worker = std::thread::Builder::new()
+            .name("gentufa-parse-trip".to_owned())
+            .stack_size(PARSE_STACK_BYTES)
+            .spawn(move || {
+                let loads_before_parse = loads_before_guarded_loop("parse stop budget exceeded", |token| {
+                    let _ = jbotci_syntax::with_parse_stop_budget(1, || {
+                        run_tool_gentufa_with_limits(request.clone(), &limits, token)
+                    });
+                });
+                let token =
+                    jbotci_interrupt::CancellationToken::trip_after_checks(trip_after_prefix(
+                        loads_before_parse,
+                    ));
+                let (result, visits) = jbotci_syntax::with_parse_stop_budget(LOOP_BUDGET, || {
+                    run_tool_gentufa_with_limits(request, &limits, &token)
+                });
+                let error = result.expect_err("the trip stops the parse");
+                assert!(
+                    error
+                        .downcast_ref::<jbotci_interrupt::Interrupted>()
+                        .is_some(),
+                    "{error:?}"
+                );
+                assert!(
+                    visits > 0,
+                    "the trip must land inside the parse, visits {visits}, loads before the parse {loads_before_parse}"
+                );
+                eprintln!(
+                    "PARSE_TRIP loads_before={loads_before_parse} visits={visits} margin={LOOP_MARGIN} slack={LOOP_VISIT_SLACK} budget={LOOP_BUDGET}"
+                );
+            })
+            .expect("the parse trip worker starts");
+        match worker.join() {
+            Ok(()) => {}
+            Err(payload) => panic!(
+                "{}",
+                jbotci_interrupt::panic_message(
+                    payload.as_ref(),
+                    "the gentufa parse worker panicked"
+                )
+            ),
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn caller_token_reaches_the_morphology_scan_inside_gentufa() {
+        let request = gentufa_request(format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES)));
+        let limits = tool_limits();
+        let loads_before_scan =
+            loads_before_guarded_loop("cmevla boundary budget exceeded", |token| {
+                let _ = jbotci_morphology::with_cmevla_boundary_budget(1, || {
+                    run_tool_gentufa_with_limits(request.clone(), &limits, token)
+                });
+            });
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(trip_after_prefix(
+            loads_before_scan,
+        ));
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(LOOP_BUDGET, || {
+            run_tool_gentufa_with_limits(request, &limits, &token)
         });
-        let started = Instant::now();
-        let error = run_tool_gentufa_with_limits(request, &limits, &token)
-            .expect_err("a stopped gentufa call must not return a document");
-        let elapsed = started.elapsed();
-        canceller.join().expect("canceller");
-        assert!(
-            elapsed < MUST_STOP_WITHIN,
-            "gentufa kept running for {elapsed:?} after the flag was set"
-        );
+        let error = result.expect_err("the trip stops the boundary scan");
         assert!(
             error
                 .downcast_ref::<jbotci_interrupt::Interrupted>()
                 .is_some(),
-            "the tool error must be the typed interruption, not a rendered diagnostic: {error}"
+            "{error:?}"
+        );
+        assert!(
+            visits > 0,
+            "the trip must land inside the boundary scan, visits {visits}, loads before the scan {loads_before_scan}"
+        );
+        eprintln!(
+            "MORPHOLOGY_TRIP loads_before={loads_before_scan} visits={visits} margin={LOOP_MARGIN} slack={LOOP_VISIT_SLACK} budget={LOOP_BUDGET}"
         );
     }
 }

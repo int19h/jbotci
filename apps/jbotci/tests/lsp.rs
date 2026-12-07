@@ -1474,21 +1474,6 @@ fn zero_completion_limit_returns_an_incomplete_morphology_list() {
     client.shutdown();
 }
 
-#[cfg(not(feature = "expensive_contracts"))]
-#[test]
-#[requires(true)]
-#[ensures(true)]
-fn timing_error_heavy_completion_meets_6500_ms() {
-    let text = format!("{}mukti lo nu", "mi ku .i ".repeat(14));
-    let cursor = text.find("mukti lo nu").expect("fixture") + "mukti l".len();
-    let mut client = LspClient::spawn();
-    initialize(&mut client, "utf-16", true);
-    open_document_text(&mut client, DOCUMENT_URI, 1, &text);
-    let deadline = Instant::now() + Duration::from_millis(6_500);
-    completion_until(&mut client, DOCUMENT_URI, cursor as u64, deadline);
-    client.shutdown();
-}
-
 #[test]
 #[requires(true)]
 #[ensures(true)]

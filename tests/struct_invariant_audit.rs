@@ -10,8 +10,128 @@ use walkdir::WalkDir;
 
 const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
+        "crates/jbotci-morphology/src/grammar.rs:WordRegionGuard",
+        "The guard closes the frame that it opened when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/grammar.rs:WordStartGuard",
+        "The guard borrows its region and clears the unfinished entry when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/reader.rs:NamePathGuard",
+        "The guard holds the exclusive path borrow and removes its last piece when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/grammar.rs:SuffixMatch",
+        "The match result applies to the stored candidate view.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:IndexedNuclei",
+        "The private constructors own or borrow the text before the table is created.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/reference_checks.rs:ReferenceCheck",
+        "The guard restores the reference check flag when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment.rs:LujvoReference",
+        "The private search owns its failed positions and path and borrows the failure record.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:ReferenceWords",
+        "The scope flag and the separate reference answers can change independently.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_continuations.rs:ReferenceWordScope",
+        "The guard clears the flag that it set when it drops.",
+    ),
+    (
+        "crates/jbotci-morphology/src/grammar.rs:CandidateBacking",
+        "The candidate type validates the text and the test guard tracks its allocation.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_payload.rs:PayloadCounts",
+        "The three measurements are independent counts.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_payload.rs:PayloadAllocation",
+        "The guard owns the counts that it adds and removes.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests/matrix.rs:Family",
+        "The table selects a generator, its optional decorations, and the reader to call.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:OwnerWork",
+        "The tests compare the observed counts with the generator bounds.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkSnapshot",
+        "The snapshot records independent counts from one request.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:MatrixCapacity",
+        "The generator assigns the bounds for source positions and recognition windows.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiSpellingSession",
+        "The session keeps the request token and the cache owners for supplied spellings.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionStorage",
+        "The text fixes the region, and each table checks its query bounds.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:ConstructionScope",
+        "The guard clears the test counter when it drops and stores no data.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Tail",
+        "The cache key and the evaluator keep each nucleus and its continuation inside the word.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Trial",
+        "The caller checks the endpoint against the active tail bounds before using the trial.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Unfinished",
+        "The evaluator associates this continuation with the child key it must read.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:Witness",
+        "The private form constructor supplies the bounds and a completed form from this cache.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/word_shape.rs:ShapeIndex",
+        "Each entry holds a shape query and its completed event inside the cache owner.",
+    ),
+    (
         "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
         "The test guard saves any prior boundary budget and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-morphology/src/lujvo.rs:RestoreLujvoSearchBudget",
+        "The test guard saves any prior lujvo-search budget and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-output/src/styled.rs:LineBreakCharLimitGuard",
+        "The test guard saves any prior line-break visit limit and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParserWorkBudget",
+        "The test guard saves any prior parser-work budget and restores it on drop.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ParserWorkBudget",
+        "Each field is an optional cap. None leaves that counter open, and any combination of caps is a valid budget.",
+    ),
+    (
+        "crates/jbotci-syntax/src/lib.rs:ParserWorkRun",
+        "The closure result has its own type, and ParserWork already checks the three counts. Any pair is a valid run record.",
+    ),
+    (
+        "crates/jbotci-ide/src/snapshot/completion.rs:SeparateBudgetCompletion",
+        "The completion value and the two stage records have no further relation. ParserWork already checks each count.",
     ),
     (
         "crates/jbotci-interrupt/src/clock.rs:SystemClock",
@@ -1354,6 +1474,38 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the segmenter constructor sets each byte position and comma run end",
     ),
     (
+        "crates/jbotci-morphology/src/grammar.rs:SourcePosition",
+        "the source query checks how positions relate to the input and to each other",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/heads.rs:Eligibility",
+        "each validated point accepts either head kind",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/heads.rs:HeadMemo",
+        "the tables store independent head results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:Continuation",
+        "the caller records which endpoint to use when the child returns",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:LujvoPaths",
+        "the arena owns the paths that the parse table can reference",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:ParseMemo",
+        "a subtree records its best failure even if it finds a path",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/lujvo_paths.rs:PathId",
+        "the ID belongs to the arena that creates it",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/rafsi_prefix.rs:RafsiPrefixMemo",
+        "the tables store independent results for the selected edge, landing, and prefix",
+    ),
+    (
         "crates/jbotci-morphology/src/lib.rs:MorphologyOptions",
         "compiled dialect entry validity is enforced by CompiledDialectDefinition and other fields are independent parser options",
     ),
@@ -1390,16 +1542,92 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "slot counter stored beside the recognizer cache, and every u64 is a valid stored count",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:FuhivlaHeadQuery",
+        "each validated span accepts either head policy",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:FuhivlaShapeQuery",
+        "each validated span accepts either y policy",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:LujvoQuery",
+        "each validated span accepts either initial rafsi state",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:MorphologyRecognitionCache",
+        "the text owner fixes the region, and each table validates its query bounds",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionBodyCount",
         "test-only guard stores the previous body-count cap, and every u64 is a valid saved cap",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionPos",
+        "the recognition query checks each position against its text and other bounds",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:SyllableStepCount",
         "test-only guard stores the previous syllable-step cap, and every u64 is a valid saved cap",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Evaluation",
+        "the evaluator uses this local state to record the active key and the waiting parents",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:ForwardMemo",
+        "the table records the state of each key independently",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_eval.rs:Pending",
+        "a suspended frame holds a key and the data for its next step",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_ranges.rs:Counts",
+        "the range index builds the prefix counts from the text in order",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionSlotPeak",
         "test-only guard stores the previous slot-peak watermark, and every u64 is a valid saved peak",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:OwnerId",
+        "the test assigns each cache a sequence number and records its length",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:Reached",
+        "test counters keep independent sets of starts and contexts",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:RequestWorkGuard",
+        "the test guard holds no data",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkKey",
+        "each operation can record work for a recognizer",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:RecognitionResults",
+        "the test records the result of each recognizer before it compares results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:SegmentationCase",
+        "the generator can join any four strings, including empty strings",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:Ends",
+        "the caller can apply any cap to the shared list",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:StressQuery",
+        "each validated point accepts either stress terminal",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:SyllableMemo",
+        "the memo tables store independent recognizer results",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/syllables.rs:SyllableQuery",
+        "each validated point accepts any syllable kind",
     ),
     (
         "crates/jbotci-orthography/src/lib.rs:NormalizedLatinChar",

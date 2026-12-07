@@ -393,8 +393,11 @@ pub(crate) fn validate_chunk_layout(
 #[requires(!name.is_empty())]
 #[ensures(true)]
 pub(crate) fn validate_sha256_hex(value: &str, name: &str) -> Result<(), String> {
-    if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit()) {
-        Err(format!("{name} must be a 64-character SHA-256 hex digest"))
+    if jbotci_hex::decode_hex_array::<32>(value.as_bytes(), jbotci_hex::HexAlphabet::Lower).is_err()
+    {
+        Err(format!(
+            "{name} must be a 64-character lowercase SHA-256 hex digest"
+        ))
     } else {
         Ok(())
     }

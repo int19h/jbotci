@@ -193,7 +193,6 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 #[requires(true)]
-#[ensures(ret.is_err() || ret.as_ref().is_ok_and(|bytes| bytes.len() == N))]
 #[ensures(ret.is_err() || input.len() == N * 2)]
 #[expensive_ensures(ret.is_err() || input.bytes().all(|byte| byte.is_ascii_hexdigit()))]
 fn decode_hex_fixed<const N: usize>(input: &str) -> Result<[u8; N], String> {

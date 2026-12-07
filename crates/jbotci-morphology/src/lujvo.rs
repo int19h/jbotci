@@ -3,6 +3,59 @@ use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_interrupt::CancellationToken;
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+thread_local! {
+    static LUJVO_SEARCHES_LEFT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[invariant(true)]
+struct RestoreLujvoSearchBudget {
+    previous: Option<usize>,
+}
+
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+impl Drop for RestoreLujvoSearchBudget {
+    #[requires(true)]
+    #[ensures(LUJVO_SEARCHES_LEFT.with(|remaining| remaining.get() == self.previous))]
+    fn drop(&mut self) {
+        LUJVO_SEARCHES_LEFT.with(|remaining| remaining.set(self.previous));
+    }
+}
+
+/// Run one test with a limit on completed lujvo spellings.
+/// Return the result and the number of spellings.
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[requires(true)]
+#[ensures(ret.1 <= limit)]
+#[ensures(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get) == old(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get)))]
+pub fn with_lujvo_search_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
+    let previous = LUJVO_SEARCHES_LEFT.with(|remaining| remaining.replace(Some(limit)));
+    let _restore = RestoreLujvoSearchBudget { previous };
+    let result = run();
+    let remaining = LUJVO_SEARCHES_LEFT
+        .with(|remaining| remaining.get())
+        .expect("the lujvo search budget is set for the test");
+    (result, limit - remaining)
+}
+
+#[cfg(any(test, feature = "lujvo_search_counter"))]
+#[requires(true)]
+#[ensures(match old(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get)) {
+    None => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get).is_none(),
+    Some(left) => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get) == left.checked_sub(1),
+})]
+pub(crate) fn charge_lujvo_search() {
+    LUJVO_SEARCHES_LEFT.with(|budget| {
+        if let Some(remaining) = budget.get() {
+            budget.set(Some(remaining.checked_sub(1).expect(
+                "lujvo search budget exceeded. The placement limit must refuse before the spelling search",
+            )));
+        }
+    });
+}
+
 pub use crate::segment::ConsonantPairClass;
 use crate::{BondingHyphen, RafsiDomain, RafsiFormKind};
 
@@ -246,7 +299,7 @@ pub fn propose_raw_rafsi<S>(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(choices.iter().flatten().any(|text| text.is_empty()) -> ret.is_none())]
-pub fn choose_best_lujvo_candidate(
+pub(crate) fn choose_best_lujvo_candidate(
     mode: LujvoBuildMode,
     choices: &[Vec<String>],
 ) -> Option<LujvoCandidate> {
@@ -358,7 +411,7 @@ pub fn select_better_candidate(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(rafsis.iter().any(|text| text.is_empty()) -> ret.is_none())]
-pub fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
+pub(crate) fn bond_rafsis(rafsis: &[String]) -> Option<Vec<String>> {
     let parts = rafsis
         .iter()
         .map(|text| {
@@ -411,10 +464,21 @@ pub fn single_bare_word(
     text: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<crate::Word>, crate::MorphologyError> {
+    single_bare_word_with_cache(text, cancellation, None)
+}
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn single_bare_word_with_cache(
+    text: &str,
+    cancellation: &CancellationToken,
+    cache: Option<crate::segment::MorphologyRecognitionCache>,
+) -> Result<Option<crate::Word>, crate::MorphologyError> {
     let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_with_modifiers_with_options_and_source_id(
-        text, &options, None,
-    ) {
+    let words = match crate::segment_words_attempt_with_cache(text, &options, None, cache)
+        .into_data()
+        .result
+    {
         Ok(words) => words,
         Err(error) if error.is_interrupted() => return Err(error),
         Err(_) => return Ok(None),
@@ -428,7 +492,7 @@ pub fn single_bare_word(
 #[cfg(test)]
 #[requires(true)]
 #[ensures(ret -> !word_text.is_empty())]
-pub fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
+pub(crate) fn is_valid_lujvo_candidate_word(word_text: &str) -> bool {
     matches!(
         single_bare_word(word_text, &CancellationToken::never()),
         Ok(Some(word)) if word.kind() == crate::WordKind::Lujvo
@@ -445,12 +509,6 @@ pub fn ends_with_consonant(word_text: &str) -> bool {
 #[ensures(true)]
 pub fn ends_with_vowel(word_text: &str) -> bool {
     word_text.chars().last().is_some_and(is_vowel)
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub fn syllables_pattern(text: &str) -> Option<String> {
-    text.chars().map(classify_syllable_char).collect()
 }
 
 #[requires(true)]
@@ -624,22 +682,8 @@ pub fn is_consonant(value: char) -> bool {
 
 #[requires(true)]
 #[ensures(true)]
-pub fn is_cmevla(text: &str) -> bool {
-    text.chars()
-        .last()
-        .is_some_and(|value| !matches!(value, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | '\''))
-}
-
-#[requires(true)]
-#[ensures(true)]
 pub fn consonant_pair_class(first: char, second: char) -> Option<ConsonantPairClass> {
     crate::segment::consonant_pair_class(first, second)
-}
-
-#[requires(true)]
-#[ensures(ret == consonant_pair_class(first, second).is_some_and(ConsonantPairClass::is_permissible))]
-pub fn permissible_consonant_pair(first: char, second: char) -> bool {
-    consonant_pair_class(first, second).is_some_and(ConsonantPairClass::is_permissible)
 }
 
 #[requires(true)]
