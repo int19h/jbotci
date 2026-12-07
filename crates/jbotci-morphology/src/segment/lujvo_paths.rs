@@ -144,7 +144,6 @@ pub(super) fn analyze(
         || cache.is_cancelled(),
         |query| {
             count_recognition_work!(LujvoDecomposition, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(query.span.start.0, query.span.end.0, query.span.end.0);
         },
         |query| begin(cache, query),

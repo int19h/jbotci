@@ -54,7 +54,6 @@ fn selected_next(cache: &MorphologyRecognitionCache, at: usize, limit: usize) ->
         return result.map(|next| next.0);
     }
     count_recognition_work!(GreedyRafsi, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, limit, limit);
     let result = greedy_y_less_rafsi_end(at, limit, limit, cache);
     if !cache.is_cancelled() {
@@ -90,7 +89,6 @@ pub(super) fn landing(
         || cache.is_cancelled(),
         |query| {
             count_recognition_work!(GreedyRafsiLanding, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(query.span.start.0, query.span.end.0, query.lookahead_end.0);
         },
         |query| {
@@ -135,7 +133,6 @@ pub(super) fn starts(cache: &MorphologyRecognitionCache, start: usize, limit: us
         || cache.is_cancelled(),
         |point| {
             count_recognition_work!(RafsiPrefix, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(point.at.0, point.lookahead_end.0, point.lookahead_end.0);
         },
         |point| {

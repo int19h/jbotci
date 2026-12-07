@@ -335,8 +335,12 @@ fn request_families_keep_converter_insertions_intact() {
     }
 }
 
-/// Each memo table records an evaluation for its kind. A table that
-/// forgets its work record makes its kind read zero here.
+/// Each forward table and each sub-memo fill records an evaluation for
+/// its kind. Most kinds belong to one table, so a table that forgets
+/// its record makes its kind read zero here. `SyllableEnds` also
+/// counts the direct scan in `segment.rs`. `MemoizedBody` is the sum
+/// over the plain maps of the cache. The plain maps have their own
+/// test below, one kind for each map.
 #[test]
 #[requires(true)]
 #[ensures(true)]
@@ -354,6 +358,7 @@ fn each_memo_kind_records_an_evaluation() {
     for kind in [
         RecognizerKind::SyllableEnds,
         RecognizerKind::ImplicitStress,
+        RecognizerKind::ExplicitStress,
         RecognizerKind::HeadEligibility,
         RecognizerKind::TwoSyllableLookahead,
         RecognizerKind::GreedyRafsi,
@@ -364,6 +369,69 @@ fn each_memo_kind_records_an_evaluation() {
         assert!(
             work.count(kind, Operation::Evaluate) > 0,
             "{kind:?} recorded no evaluation"
+        );
+    }
+}
+
+/// Each plain map of the cache records under its own kind. One call to
+/// each record method must give a count of one for that kind. A record
+/// method that skips its count makes its kind read zero.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn each_plain_map_records_its_own_kind() {
+    use std::rc::Rc;
+
+    let work = RequestWorkGuard::begin(1 << 26);
+    let chars = crate::segment::text_chars("klamaklama");
+    let cache = MorphologyRecognitionCache::new(&chars);
+    let ends: Rc<[usize]> = Rc::from([1usize]);
+    cache.record_lujvo_from(0, 5, false, true);
+    cache.record_brivla_word(0, 5, true);
+    cache.record_lujvo_slice(0, 5, true);
+    cache.record_fuhivla_shape_y(0, 5, false, true);
+    cache.record_fuhivla_shape(0, 5, true);
+    cache.record_fuhivla_head_policy(0, 5, crate::segment::FuhivlaHeadPolicy::Standard, true);
+    cache.record_experimental_cgv(0, 5, true);
+    cache.record_slinkuhi(0, 5, true);
+    cache.record_rafsi_string_from(0, 3, 5, true);
+    cache.record_rafsi_string_ending(0, 3, 5, true);
+    cache.record_initial_rafsi_ends(0, 5, &ends);
+    cache.record_extended_rafsi_ends(0, 5, &ends);
+    cache.record_any_extended_rafsi_starts(0, 5, true);
+    cache.record_fuhivla_rafsi_base_ends(0, 5, &ends);
+    cache.record_stressed_extended_rafsi(0, 3, 5, true);
+    cache.record_stressed_extended_rafsi_ends(0, 5, &ends);
+    cache.record_stress_tail_reaches_boundary(0, 5, true);
+    cache.record_nucleus_is_stressed(0, 3, 5, true);
+    cache.record_y_less_rafsi_unstressed(0, 3, 5, true);
+    cache.record_cvv_rafsi_unstressed(0, 3, 5, true);
+    for kind in [
+        RecognizerKind::LujvoFrom,
+        RecognizerKind::BrivlaWord,
+        RecognizerKind::LujvoSlice,
+        RecognizerKind::FuhivlaShapeY,
+        RecognizerKind::FuhivlaShape,
+        RecognizerKind::FuhivlaHeadPolicy,
+        RecognizerKind::ExperimentalCgv,
+        RecognizerKind::SlinkuhiMap,
+        RecognizerKind::RafsiStringFrom,
+        RecognizerKind::RafsiStringEnding,
+        RecognizerKind::InitialRafsiEnds,
+        RecognizerKind::ExtendedRafsiEnds,
+        RecognizerKind::AnyExtendedRafsiStarts,
+        RecognizerKind::FuhivlaRafsiBaseEnds,
+        RecognizerKind::StressedExtendedRafsi,
+        RecognizerKind::StressedExtendedRafsiEnds,
+        RecognizerKind::StressTailReachesBoundary,
+        RecognizerKind::NucleusIsStressed,
+        RecognizerKind::YLessRafsiUnstressed,
+        RecognizerKind::CvvRafsiUnstressed,
+    ] {
+        assert_eq!(
+            work.count(kind, Operation::Evaluate),
+            1,
+            "{kind:?} must record one evaluation"
         );
     }
 }

@@ -3539,7 +3539,6 @@ fn cvcy_initial_rafsi_star_core_before_end(
         || cache.is_cancelled(),
         |point| {
             count_recognition_work!(CvcyCore, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(point.at.0, point.lookahead_end.0, point.lookahead_end.0);
         },
         |point| {
@@ -9187,7 +9186,7 @@ mod tests {
     /// the chain and head fold queries, and the word candidate query.
     /// `m = char_count + 1`.
     #[requires(char_count < usize::MAX)]
-    #[ensures(ret >= 28)]
+    #[ensures(ret >= 38)]
     fn recognition_key_space(char_count: usize) -> u64 {
         let m = u64::try_from(char_count)
             .unwrap_or(u64::MAX)

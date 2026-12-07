@@ -121,7 +121,6 @@ pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool
                 count_state(cache, query)
             }
             Query::Candidate(query) => {
-                #[cfg(any(test, feature = "morphology_work_test_hook"))]
                 cache.note_context(query.origin.0, query.next_end.0, query.context_end.0);
                 match query.mode {
                     WordMode::Whole => count_recognition_work!(WholeWord, VisitCandidate),
@@ -221,7 +220,6 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
 #[requires(query.context_end.0 <= cache.char_count())]
 #[ensures(true)]
 fn count_state(cache: &MorphologyRecognitionCache, query: PrefixWordQuery) {
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(query.at.0, query.context_end.0, query.context_end.0);
     match query.mode {
         WordMode::Whole => count_recognition_work!(WholeWord, Evaluate),

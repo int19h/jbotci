@@ -169,7 +169,6 @@ pub(super) fn flags(
         |point| {
             recognition_cache::note_syllable_step();
             count_recognition_work!(SyllableFlags, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(point.at.0, point.lookahead_end.0, point.lookahead_end.0);
         },
         |point| {
@@ -295,7 +294,6 @@ pub(super) fn ends(
         };
     }
     count_recognition_work!(SyllableEnds, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, lookahead_end, lookahead_end);
     let all = match kind {
         SyllableKind::Vowel => vowel_ends(cache, at, lookahead_end),
@@ -390,7 +388,6 @@ pub(super) fn chain(
         || cache.is_cancelled(),
         |query| {
             count_recognition_work!(ConsonantalChain, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(query.point.at.0, query.end.0, query.point.lookahead_end.0);
         },
         |query| {
@@ -487,7 +484,6 @@ pub(super) fn implicit_stress(cache: &MorphologyRecognitionCache, at: usize, lim
         return value;
     }
     count_recognition_work!(ImplicitStress, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(at, limit, limit);
     let value = final_syllable(cache, at, limit)
         || consonantal_successor(cache, at, limit, limit)
@@ -535,7 +531,6 @@ pub(super) fn stress_tail(
                     count_recognition_work!(HyphenStressTail, Evaluate);
                 }
             }
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
             cache.note_context(
                 query.point.at.0,
                 query.point.lookahead_end.0,

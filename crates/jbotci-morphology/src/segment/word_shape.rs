@@ -108,7 +108,6 @@ impl ShapeIndex {
                 || cache.is_cancelled(),
                 |key| {
                     count_recognition_work!(WordShape, Evaluate);
-                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
                     cache.note_context(key.at.0, key.view_end.0, cache.char_count());
                 },
                 |key| {
