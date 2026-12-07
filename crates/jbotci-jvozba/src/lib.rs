@@ -308,7 +308,7 @@ pub fn build_best_jvozba_detailed_within(
         raw_inputs,
         limits,
         cancellation,
-        |mode, choices, inputs, _cancellation, limits, recognition| {
+        |mode, choices, inputs, limits, recognition| {
             kept_joints::search_with_local_switches(
                 mode,
                 dictionary,
@@ -333,7 +333,6 @@ fn build_best_jvozba_with_evaluator(
         JvozbaMode,
         &[Vec<LujvoBuildPart>],
         &[ExpandedInput<'_>],
-        &CancellationToken,
         JvozbaBuildLimits,
         &RafsiSpellingSession<'_>,
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
@@ -414,7 +413,6 @@ fn build_best_jvozba_with_evaluator(
         mode,
         &candidate_lists,
         &expanded_inputs,
-        cancellation,
         limits,
         &recognition,
     )?;
@@ -5885,7 +5883,7 @@ mod tests {
                     &inputs,
                     limits,
                     &jbotci_interrupt::CancellationToken::never(),
-                    |_, _, _, _, _, _| {
+                    |_, _, _, _, _| {
                         evaluations.set(evaluations.get() + 1);
                         Ok(None)
                     },

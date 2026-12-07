@@ -933,6 +933,7 @@ impl MorphologyRecognitionCache {
         table: &RefCell<HashMap<K, V>>,
         key: K,
         value: V,
+        endpoints: Option<&Rc<[usize]>>,
         start: usize,
         end: usize,
         limit: usize,
@@ -941,6 +942,12 @@ impl MorphologyRecognitionCache {
     {
         if self.is_cancelled() {
             return;
+        }
+        // The endpoint payload counts only a stored value. It sits after
+        // the return above, so a cancelled call leaves it unchanged.
+        #[cfg(test)]
+        if let Some(endpoints) = endpoints {
+            self.note_endpoint_payload(endpoints);
         }
         note_recognition_body();
         count();
@@ -967,6 +974,7 @@ impl MorphologyRecognitionCache {
             &self.lujvo_from,
             key,
             result,
+            None,
             index,
             end,
             end,
@@ -987,6 +995,7 @@ impl MorphologyRecognitionCache {
             &self.brivla_word,
             RecognitionSpan::new(start, end),
             value,
+            None,
             start,
             end,
             end,
@@ -1007,6 +1016,7 @@ impl MorphologyRecognitionCache {
             &self.lujvo_slice,
             RecognitionSpan::new(start, end),
             value,
+            None,
             start,
             end,
             end,
@@ -1041,6 +1051,7 @@ impl MorphologyRecognitionCache {
             &self.fuhivla_shape_y,
             key,
             value,
+            None,
             start,
             end,
             end,
@@ -1061,6 +1072,7 @@ impl MorphologyRecognitionCache {
             &self.fuhivla_shape,
             RecognitionSpan::new(start, end),
             value,
+            None,
             start,
             end,
             end,
@@ -1100,6 +1112,7 @@ impl MorphologyRecognitionCache {
             &self.fuhivla_head_policy,
             key,
             value,
+            None,
             start,
             end,
             end,
@@ -1120,6 +1133,7 @@ impl MorphologyRecognitionCache {
             &self.experimental_cgv,
             RecognitionSpan::new(start, end),
             value,
+            None,
             start,
             end,
             end,
@@ -1140,6 +1154,7 @@ impl MorphologyRecognitionCache {
             &self.slinkuhi,
             RecognitionSpan::new(start, end),
             value,
+            None,
             start,
             end,
             end,
@@ -1179,6 +1194,7 @@ impl MorphologyRecognitionCache {
             &self.rafsi_string_from,
             key,
             value,
+            None,
             start,
             end,
             lookahead_end,
@@ -1218,6 +1234,7 @@ impl MorphologyRecognitionCache {
             &self.rafsi_string_ending,
             key,
             value,
+            None,
             start,
             end,
             lookahead_end,
@@ -1233,13 +1250,12 @@ impl MorphologyRecognitionCache {
     #[requires(index <= end && end <= self.char_count())]
     #[ensures(self.is_cancelled() || self.initial_rafsi_ends(index, end).is_some_and(|ends| ends.len() == value.len()))]
     pub(crate) fn record_initial_rafsi_ends(&self, index: usize, end: usize, value: &Rc<[usize]>) {
-        #[cfg(test)]
-        self.note_endpoint_payload(value);
         self.record_memo(
             || super::count_recognition_work!(InitialRafsiEnds, Evaluate),
             &self.initial_rafsi_ends,
             RecognitionSpan::new(index, end),
             Rc::clone(value),
+            Some(value),
             index,
             end,
             end,
@@ -1255,13 +1271,12 @@ impl MorphologyRecognitionCache {
     #[requires(index <= end && end <= self.char_count())]
     #[ensures(self.is_cancelled() || self.extended_rafsi_ends(index, end).is_some_and(|ends| ends.len() == value.len()))]
     pub(crate) fn record_extended_rafsi_ends(&self, index: usize, end: usize, value: &Rc<[usize]>) {
-        #[cfg(test)]
-        self.note_endpoint_payload(value);
         self.record_memo(
             || super::count_recognition_work!(ExtendedRafsiEnds, Evaluate),
             &self.extended_rafsi_ends,
             RecognitionSpan::new(index, end),
             Rc::clone(value),
+            Some(value),
             index,
             end,
             end,
@@ -1282,6 +1297,7 @@ impl MorphologyRecognitionCache {
             &self.any_extended_rafsi_starts,
             RecognitionSpan::new(index, end),
             value,
+            None,
             index,
             end,
             end,
@@ -1302,13 +1318,12 @@ impl MorphologyRecognitionCache {
         end: usize,
         value: &Rc<[usize]>,
     ) {
-        #[cfg(test)]
-        self.note_endpoint_payload(value);
         self.record_memo(
             || super::count_recognition_work!(FuhivlaRafsiBaseEnds, Evaluate),
             &self.fuhivla_rafsi_base_ends,
             RecognitionSpan::new(index, end),
             Rc::clone(value),
+            Some(value),
             index,
             end,
             end,
@@ -1348,6 +1363,7 @@ impl MorphologyRecognitionCache {
             &self.stressed_extended_rafsi,
             query,
             value,
+            None,
             start,
             end,
             limit,
@@ -1377,13 +1393,12 @@ impl MorphologyRecognitionCache {
         end: usize,
         value: &Rc<[usize]>,
     ) {
-        #[cfg(test)]
-        self.note_endpoint_payload(value);
         self.record_memo(
             || super::count_recognition_work!(StressedExtendedRafsiEnds, Evaluate),
             &self.stressed_extended_rafsi_ends,
             RecognitionSpan::new(index, end),
             Rc::clone(value),
+            Some(value),
             index,
             end,
             end,
@@ -1414,6 +1429,7 @@ impl MorphologyRecognitionCache {
             &self.stress_tail_reaches_boundary,
             key,
             value,
+            None,
             index,
             end,
             end,
@@ -1449,6 +1465,7 @@ impl MorphologyRecognitionCache {
             &self.nucleus_is_stressed,
             key,
             value,
+            None,
             start,
             end,
             context_end,
@@ -1484,6 +1501,7 @@ impl MorphologyRecognitionCache {
             &self.y_less_rafsi_unstressed,
             key,
             value,
+            None,
             start,
             end,
             context_end,
@@ -1519,6 +1537,7 @@ impl MorphologyRecognitionCache {
             &self.cvv_rafsi_unstressed,
             key,
             value,
+            None,
             start,
             end,
             context_end,

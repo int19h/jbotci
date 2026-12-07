@@ -465,71 +465,236 @@ impl MatrixCapacity {
         let t = self.spans;
         let n = self.source_positions;
         let q = self.source_pairs;
-        match (kind, operation) {
+        // The match names each kind. A new kind cannot compile until it
+        // has a bound here. Each kind then names the operations that it
+        // records. An operation that a kind never records has bound 0.
+        match kind {
             // The nucleus helpers read a bounded number of letters. Charge
             // each of the 29 syllable alternatives, the five head folds, and
             // the exact-end probes, including calls that find a cached state.
-            (Nucleus, Evaluate | Read) => 5 * 29 * 8 * (p + t + q),
-            (RangeFacts, Read) => 2 * p,
-            (ExplicitStress, Evaluate) => 2 * p,
-            // The reference scan to find a mark and the forward scan each
-            // read at most the length from the start to the view end.
-            (ExplicitStress, Read) => 2 * (t + q),
-            (SyllableFlags, Evaluate | Follow) => p,
-            (SyllableFlags, Read) => 4 * p,
-            (SyllableEnds, Evaluate) => 3 * p,
-            (SyllableEnds, VisitCandidate | RetainEndpoint) => 3 * 29 * p,
-            (ImplicitStress | NucleusStressTail | HyphenStressTail, Evaluate) => p,
-            (NucleusStressTail | HyphenStressTail, Follow) => 2 * p,
+            Nucleus => match operation {
+                Evaluate | Read => 5 * 29 * 8 * (p + t + q),
+                Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
+                | Bond | Emit => 0,
+            },
+            RangeFacts => match operation {
+                Read => 2 * p,
+                Evaluate | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            ExplicitStress => match operation {
+                Evaluate => 2 * p,
+                // The reference scan to find a mark and the forward scan each
+                // read at most the length from the start to the view end.
+                Read => 2 * (t + q),
+                Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
+                | Bond | Emit => 0,
+            },
+            SyllableFlags => match operation {
+                Evaluate | Follow => p,
+                Read => 4 * p,
+                VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            SyllableEnds => match operation {
+                Evaluate => 3 * p,
+                VisitCandidate | RetainEndpoint => 3 * 29 * p,
+                Read | Follow | CompareEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            ImplicitStress => match operation {
+                Evaluate => p,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            NucleusStressTail => match operation {
+                Evaluate => p,
+                Follow => 2 * p,
+                Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
+                | Emit => 0,
+            },
+            HyphenStressTail => match operation {
+                Evaluate => p,
+                Follow => 2 * p,
+                Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
+                | Emit => 0,
+            },
             // Each of the two bounded terminals can consume to an E
             // independent of L. The vowel terminal reads to L.
-            (ConsonantalChain, Evaluate | Follow) => p + 2 * t,
-            (HeadEligibility, Evaluate) => 2 * p,
-            (HeadTail, Evaluate) => 5 * t,
-            (HeadTail, Follow) => 5 * 29 * t,
-            (HeadTail, VisitCandidate) => 29 * t,
-            (TwoSyllableLookahead, Evaluate) => p,
-            (TwoSyllableLookahead, Follow) => 28 * p,
+            ConsonantalChain => match operation {
+                Evaluate | Follow => p + 2 * t,
+                Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
+                | Emit => 0,
+            },
+            #[cfg(test)]
+            HeadEndpoints => match operation {
+                Evaluate | Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            HeadEligibility => match operation {
+                Evaluate => 2 * p,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            HeadTail => match operation {
+                Evaluate => 5 * t,
+                Follow => 5 * 29 * t,
+                VisitCandidate => 29 * t,
+                Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            TwoSyllableLookahead => match operation {
+                Evaluate => p,
+                Follow => 28 * p,
+                Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
+                | Emit => 0,
+            },
             // The two extended stem families enumerate each candidate end,
             // and the stressed recognizer has two fixed context policies.
-            (ExtendedRafsi, Evaluate) => p,
-            (ExtendedRafsi, VisitCandidate | RetainEndpoint) => 2 * t,
-            (StressedInitialRafsi, Evaluate | VisitCandidate) => 4 * t,
-            (RafsiPrefix, Evaluate | Follow) => p,
-            (RafsiPrefix, VisitCandidate) => 8 * p,
-            (GreedyRafsi, Evaluate) => p,
-            (GreedyRafsiLanding, Evaluate | Follow) => t,
-            (LujvoDecomposition, Evaluate | AllocatePath) => 2 * t,
-            (LujvoDecomposition, VisitCandidate | Follow | Emit) => 2 * t,
-            (NameDecomposition, Evaluate | VisitCandidate | Follow) => 8 * n,
-            (NameDecomposition, Bond | Emit) => q,
-            (CmavoForm | CmavoTail, Evaluate) => t,
-            (CmavoForm | CmavoTail, Read) => 4 * t,
-            (CmavoTail, Follow) => 2 * t,
+            ExtendedRafsi => match operation {
+                Evaluate => p,
+                VisitCandidate | RetainEndpoint => 2 * t,
+                Read | Follow | CompareEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            StressedInitialRafsi => match operation {
+                Evaluate | VisitCandidate => 4 * t,
+                Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            RafsiPrefix => match operation {
+                Evaluate | Follow => p,
+                VisitCandidate => 8 * p,
+                Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            GreedyRafsi => match operation {
+                Evaluate => p,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            GreedyRafsiLanding => match operation {
+                Evaluate | Follow => t,
+                Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
+                | Emit => 0,
+            },
+            LujvoDecomposition => match operation {
+                Evaluate | AllocatePath => 2 * t,
+                VisitCandidate | Follow | Emit => 2 * t,
+                Read | CompareEndpoint | RetainEndpoint | Bond => 0,
+            },
+            NameDecomposition => match operation {
+                Evaluate | VisitCandidate | Follow => 8 * n,
+                Bond | Emit => q,
+                Read | CompareEndpoint | RetainEndpoint | AllocatePath => 0,
+            },
+            CmavoForm => match operation {
+                Evaluate => t,
+                Read => 4 * t,
+                Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
+                | Bond | Emit => 0,
+            },
+            CmavoTail => match operation {
+                Evaluate => t,
+                Read => 4 * t,
+                Follow => 2 * t,
+                VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
             // Word, cmavo, and post-word each use one scalar family per mode.
-            (WholeWord | PrefixWord, Evaluate) => 3 * p,
-            (WholeWord | PrefixWord, VisitCandidate | Follow) => t,
-            (CvcyCore, Evaluate) => p,
-            (CvcyCore, VisitCandidate) => 3 * t,
-            (WordShape, Evaluate) => 8 * t + n,
-            (WordShape, Follow) => 8 * t,
-            (WordShape, Read) => 8 * t + 16 * q,
-            (SourceCandidate, Evaluate) => 4 * n,
-            // At each source position, the converter, view comparison, and
-            // suffix compatibility each take at most one suffix pass.
-            (SourceCandidate, Read | CompareEndpoint) => 12 * q,
-            // Strict and relaxed scans each try the three word kinds.
-            (WordBoundary, VisitCandidate | Read) => 12 * q,
-            (WordBoundary, Evaluate) => 4 * n,
-            (IndicatorBoundary, Evaluate) => 4 * n,
-            (IndicatorBoundary, VisitCandidate) => 4 * q,
-            (Quote, VisitCandidate) => 4 * n,
-            (Eraser, Follow) => 2 * q,
-            (Emission, Read | Emit) => 8 * q,
-            // The remaining packrat tables have at most two policies each.
-            // Budget two slots per table, with one bounded span per slot.
-            (MemoizedBody, Evaluate) => 2 * 32 * t,
-            _ => 0,
+            WholeWord => match operation {
+                Evaluate => 3 * p,
+                VisitCandidate | Follow => t,
+                Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            PrefixWord => match operation {
+                Evaluate => 3 * p,
+                VisitCandidate | Follow => t,
+                Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            CvcyCore => match operation {
+                Evaluate => p,
+                VisitCandidate => 3 * t,
+                Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            WordShape => match operation {
+                Evaluate => 8 * t + n,
+                Follow => 8 * t,
+                Read => 8 * t + 16 * q,
+                VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            SourceCandidate => match operation {
+                Evaluate => 4 * n,
+                // At each source position, the converter, view comparison, and
+                // suffix compatibility each take at most one suffix pass.
+                Read | CompareEndpoint => 12 * q,
+                Follow | VisitCandidate | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            WordBoundary => match operation {
+                // Strict and relaxed scans each try the three word kinds.
+                VisitCandidate | Read => 12 * q,
+                Evaluate => 4 * n,
+                Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            IndicatorBoundary => match operation {
+                Evaluate => 4 * n,
+                VisitCandidate => 4 * q,
+                Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+            },
+            Quote => match operation {
+                VisitCandidate => 4 * n,
+                Evaluate | Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath
+                | Bond | Emit => 0,
+            },
+            Eraser => match operation {
+                Follow => 2 * q,
+                Evaluate | Read | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            Emission => match operation {
+                Read | Emit => 8 * q,
+                Evaluate | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond => 0,
+            },
+            // The body count over all plain maps. Each plain map below has
+            // a bound of 2 * t. Twenty maps give 40 * t, which this bound
+            // covers. The sum stays as its own count because the body cap
+            // in the cache counts each plain-map body once for the
+            // polynomial test guard.
+            MemoizedBody => match operation {
+                Evaluate => 2 * 32 * t,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            // Plain maps with a span key, a point key, or a span with one
+            // flag. One store names one reached key. The reached keys of
+            // one map fit in the span bound. Two owners in one request can
+            // store the same key, so the bound is twice the span bound.
+            LujvoFrom
+            | BrivlaWord
+            | LujvoSlice
+            | FuhivlaShapeY
+            | FuhivlaShape
+            | FuhivlaHeadPolicy
+            | ExperimentalCgv
+            | SlinkuhiMap
+            | InitialRafsiEnds
+            | ExtendedRafsiEnds
+            | AnyExtendedRafsiStarts
+            | FuhivlaRafsiBaseEnds
+            | StressedExtendedRafsiEnds
+            | StressTailReachesBoundary => match operation {
+                Evaluate => 2 * t,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            // Plain maps with a span and one lookahead or context end. The
+            // reached keys name one span inside one window, with the end
+            // in the same window. They fit the span bound with the same
+            // factor of two for two owners.
+            RafsiStringFrom
+            | RafsiStringEnding
+            | StressedExtendedRafsi
+            | NucleusIsStressed
+            | YLessRafsiUnstressed
+            | CvvRafsiUnstressed => match operation {
+                Evaluate => 2 * t,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
         }
     }
 
