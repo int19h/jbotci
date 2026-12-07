@@ -1756,13 +1756,12 @@ fn generated_block_tree_node_from_parts(
         computed_gloss,
         children,
     });
-    let node = match sibling_order {
-        BlockSiblingOrder::Grammar => {
-            let node = assign_grammar_ordinals(node);
-            sort_leaf_parts_by_grammar_ordinal(node)
-        }
-        BlockSiblingOrder::Source => node,
-    };
+    // Grammar ordinals are computed for every tree, valid or recovered:
+    // an elided terminator's grammar position is not its source span in
+    // either order (for example elided boi inside a quantifier stands
+    // before the sumti terminator lo'o on valid li ro da broda).
+    let node = assign_grammar_ordinals(node);
+    let node = sort_leaf_parts_by_grammar_ordinal(node);
     Some(node)
 }
 
@@ -2763,7 +2762,7 @@ fn layout_child_min_grammar_ordinal(child: &BlockLayoutChild<'_>) -> Vec<usize> 
 
 #[requires(true)]
 #[ensures(ret.len() == node.children.len() + node.leaf_parts.iter().filter(|part| leaf_part_is_uncovered_by_children(&node.children, part)).count())]
-#[expensive_ensures(sibling_order != BlockSiblingOrder::Grammar || ret.windows(2).all(|pair| layout_child_min_grammar_ordinal(&pair[0]) <= layout_child_min_grammar_ordinal(&pair[1])))]
+#[expensive_ensures(ret.windows(2).all(|pair| layout_child_min_grammar_ordinal(&pair[0]) <= layout_child_min_grammar_ordinal(&pair[1])))]
 fn layout_children(
     node: &BlockTreeNode,
     sibling_order: BlockSiblingOrder,
@@ -2779,14 +2778,12 @@ fn layout_children(
             .filter(|part| leaf_part_is_uncovered_by_children(&node.children, part))
             .map(BlockLayoutChild::Leaf),
     );
-    match sibling_order {
-        BlockSiblingOrder::Source => children.sort_by_key(layout_child_sort_key),
-        // Grammar order was computed once at node construction and
-        // stored as each leaf's ordinal. A compound leaf carries its
-        // first member's ordinal, so sorting children by their smallest
-        // leaf ordinal is the placement rule by construction.
-        BlockSiblingOrder::Grammar => children.sort_by_key(layout_child_min_grammar_ordinal),
-    }
+    // Ordinals were computed once at node construction and stored on
+    // each leaf. A compound leaf carries its first member's ordinal, so
+    // sorting children by their smallest leaf ordinal is the placement
+    // rule by construction, in both sibling orders.
+    let _ = sibling_order;
+    children.sort_by_key(layout_child_min_grammar_ordinal);
     children
 }
 
