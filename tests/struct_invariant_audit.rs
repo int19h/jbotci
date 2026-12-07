@@ -1274,10 +1274,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "private block-collapse traversal frame; stack sequencing, not the field tuple itself, enforces traversal balance",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:BlockLeafEvent",
-        "one leaf in the elided-range assignment walk; its range is a WebSourceRange, whose own invariant already guarantees an ordered range, and its id and role are copied from a validated leaf part",
-    ),
-    (
         "crates/jbotci-gentufa/src/lib.rs:BlockTemp",
         "temporary block color state is consumed inside the layout builder before transport output",
     ),
