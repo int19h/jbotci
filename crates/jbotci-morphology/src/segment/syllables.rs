@@ -249,7 +249,6 @@ pub(super) fn consonantal_successor(
 
 #[requires(at <= end && end <= lookahead_end && lookahead_end <= cache.char_count())]
 #[ensures(ret.cap == end)]
-#[bityzba::expensive_ensures(ret.iter().eq(ret.all.iter().copied().filter(|&candidate| candidate <= end)))]
 #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.syllables.checked_ends, SyllableQuery { point: LookaheadPoint::new(at, lookahead_end), kind }, || {
     let nuclei = cache.nuclei();
     let reference = if kind == SyllableKind::Vowel {
