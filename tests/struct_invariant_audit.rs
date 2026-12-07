@@ -2646,6 +2646,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi page snapshots group memoized source-word render inputs with no invalid field combinations",
     ),
     (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:AppTestDom",
+        "the app DOM test harness groups a VirtualDom with root-context slots whose contents the shell owns; no field combination is invalid",
+    ),
+    (
         "crates/jbotci-ui/src/layout.rs:BlockReferenceFitMetrics",
         "block reference fit metrics are measured renderer geometry consumed by fitting effects",
     ),
