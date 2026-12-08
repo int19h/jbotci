@@ -7,13 +7,25 @@ use super::{
 };
 
 /// Absolute source positions. Each separator table belongs to one boundary mode.
-#[invariant(strict.len() == chars.len() + 1 && strict.len() == permissive.len() && strict.len() == trailing_commas.len())]
+#[invariant(strict.len() == chars.len() + 1 && strict.len() == permissive.len() && strict.len() == trailing_commas.len() && strict.len() == digit_run_end.len())]
+#[bityzba::expensive_invariant(
+    digit_run_end.iter().enumerate().all(|(at, end)| {
+        *end == if chars.get(at).is_some_and(|source| is_digit_run_char(source.value)) {
+            digit_run_end[at + 1]
+        } else {
+            SourcePosition(at)
+        }
+    }),
+    "the end of the digit run at each position"
+)]
 #[derive(Debug)]
 pub(super) struct SourceRecognitionIndex {
     chars: Box<[SourceChar]>,
     strict: Box<[SourcePosition]>,
     permissive: Box<[SourcePosition]>,
     trailing_commas: Box<[SourcePosition]>,
+    // The end of the run of digits, periods and commas at each position.
+    digit_run_end: Box<[SourcePosition]>,
     // Store exact converter outcomes, including rejected input. A suffix
     // that starts inside a whole conversion is a view of it.
     normalized: RefCell<HashMap<SourceQuery, Result<NormalizedCandidate, NormalizationError>>>,
@@ -29,6 +41,7 @@ impl SourceRecognitionIndex {
         let last = SourcePosition(chars.len());
         let mut strict = vec![last; chars.len() + 1];
         let mut permissive = vec![last; chars.len() + 1];
+        let mut digit_run_end = vec![last; chars.len() + 1];
         let mut trailing_commas = Vec::with_capacity(chars.len() + 1);
         trailing_commas.push(SourcePosition(0));
         for (at, source) in chars.iter().enumerate() {
@@ -54,12 +67,18 @@ impl SourceRecognitionIndex {
             } else {
                 permissive[at + 1]
             };
+            digit_run_end[at] = if is_digit_run_char(source.value) {
+                digit_run_end[at + 1]
+            } else {
+                SourcePosition(at)
+            };
         }
         bityzba::new!(SourceRecognitionIndex {
             chars,
             strict: strict.into_boxed_slice(),
             permissive: permissive.into_boxed_slice(),
             trailing_commas: trailing_commas.into_boxed_slice(),
+            digit_run_end: digit_run_end.into_boxed_slice(),
             normalized: RefCell::new(HashMap::new()),
             whole: RefCell::new(HashMap::new()),
             diagnostics: RefCell::new(HashMap::new()),
@@ -90,6 +109,16 @@ impl SourceRecognitionIndex {
         } else {
             self.strict[start.0]
         }
+    }
+
+    /// Whether every character of `start..end` is a digit, a period or a
+    /// comma, and the range is not empty.
+    #[requires(start <= end && end.0 <= self.len())]
+    #[ensures(ret -> start < end)]
+    #[bityzba::expensive_ensures(ret == (start < end
+        && self.chars[start.0..end.0].iter().all(|source| is_digit_run_char(source.value))))]
+    pub(super) fn is_digit_run(&self, start: SourcePosition, end: SourcePosition) -> bool {
+        start < end && self.digit_run_end[start.0] >= end
     }
 
     #[requires(start <= end && end.0 <= self.len())]
@@ -178,4 +207,11 @@ impl ConversionEnd {
             mode: query.mode,
         }
     }
+}
+
+/// A character of a digit sequence: an ASCII digit, a period or a comma.
+#[requires(true)]
+#[ensures(true)]
+fn is_digit_run_char(value: char) -> bool {
+    value.is_ascii_digit() || value == '.' || value == ','
 }

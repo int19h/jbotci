@@ -3942,12 +3942,8 @@ impl<'a> Segmenter<'a> {
     #[requires(start <= end && end <= self.chars().len())]
     #[ensures(true)]
     fn is_digit_sequence_candidate(&self, start: usize, end: usize) -> bool {
-        start < end
-            && self.chars()[start..end].iter().all(|source_char| {
-                source_char.value.is_ascii_digit()
-                    || source_char.value == '.'
-                    || source_char.value == ','
-            })
+        self.source_index
+            .is_digit_run(SourcePosition(start), SourcePosition(end))
     }
 
     #[requires(start <= end && end <= self.chars().len())]
