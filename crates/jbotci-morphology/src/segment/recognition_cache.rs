@@ -45,6 +45,7 @@ struct RecognitionText {
     nuclei: super::nucleus::IndexedNuclei<Box<[char]>>,
     ranges: OnceCell<RangeFacts>,
     selected_nuclei: OnceCell<super::nucleus::SelectedNuclei>,
+    stress_window: OnceCell<super::nucleus::StressWindow>,
 }
 
 impl RecognitionText {
@@ -55,6 +56,7 @@ impl RecognitionText {
             nuclei: super::nucleus::IndexedNuclei::owned(chars),
             ranges: OnceCell::new(),
             selected_nuclei: OnceCell::new(),
+            stress_window: OnceCell::new(),
         })
     }
 }
@@ -520,6 +522,7 @@ pub(crate) struct RecognitionStorage {
     pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
     pub(super) rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo,
     explicit_stress: RefCell<HashMap<RecognitionSpan, Rc<super::ExplicitStressPrefixes>>>,
+    stress_memo: super::nucleus::StressMemo,
     pub(super) shape_index: super::word_shape::ShapeIndex,
     pub(super) cmavo_form: RefCell<HashMap<BoundedRecognition, Option<super::cmavo_tail::Form>>>,
     pub(super) checked_cmavo: super::reference_checks::Checked<BoundedRecognition>,
@@ -679,6 +682,49 @@ impl MorphologyRecognitionCache {
         facts
     }
 
+    /// The ends after `start` where a brivla that starts at `start` can end
+    /// before the end of the letters: the stress is penultimate there and the
+    /// last letter is a vocalic nucleus. Only ends in the window after the
+    /// first unexempt mark are listed. Claims K0, K and K2 of #1253 show that
+    /// no other end passes the brivla tests. The contracts of the callers
+    /// compare their results with the walk over every end.
+    #[requires(start <= self.char_count())]
+    #[bityzba::expensive_requires(self.nuclei().is_comma_free(start, self.char_count()))]
+    #[ensures(ret.as_slice().iter().all(|end| *end > start && *end <= self.char_count()))]
+    #[bityzba::expensive_ensures(super::reference_checks::compare(|| {
+        let chars = self.chars();
+        let reference = super::ExplicitStressPrefixes::new(&chars[start..]);
+        let window = self.stress_window();
+        window.first_mark(start).map_or(ret.as_slice().is_empty(), |mark| {
+            (mark + 1..=window.stop(mark)).all(|end| {
+                ret.as_slice().contains(&end)
+                    == (reference.at(end - start) == super::ExplicitStress::Penultimate
+                        && super::ends_with_vocalic_nucleus(chars, start, end))
+            })
+        })
+    }), "the window list is the full walk inside the window")]
+    pub(crate) fn penultimate_stress_ends(&self, start: usize) -> super::nucleus::PenultimateEnds {
+        self.stress_memo
+            .ends(self.chars(), self.stress_window(), start)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn stress_window(&self) -> &super::nucleus::StressWindow {
+        self.text
+            .stress_window
+            .get_or_init(|| super::nucleus::StressWindow::new(self.chars()))
+    }
+
+    /// Whether the scan of nuclei from `start` reaches a stressable nucleus
+    /// that ends at `end` and that is not the first stressable one.
+    #[requires(start < end && end < self.char_count())]
+    #[ensures(true)]
+    pub(super) fn is_later_stressable_end(&self, start: usize, end: usize) -> bool {
+        self.selected_nuclei()
+            .is_later_stressable_end(self.chars(), start, end)
+    }
+
     #[requires(start <= end && end <= self.char_count())]
     #[ensures(true)]
     pub(crate) fn explicit_stress_prefixes(
@@ -733,6 +779,7 @@ impl MorphologyRecognitionCache {
             lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
             rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo::new(),
             explicit_stress: RefCell::new(HashMap::new()),
+            stress_memo: super::nucleus::StressMemo::default(),
             shape_index: super::word_shape::ShapeIndex::new(),
             cmavo_form: RefCell::new(HashMap::new()),
             checked_cmavo: Default::default(),

@@ -3646,7 +3646,9 @@ fn cvcy_brivla_core_before_end(
 }
 
 #[requires(index <= context_end && context_end <= cache.char_count())]
+#[bityzba::expensive_requires(cache.nuclei().is_comma_free(index, cache.char_count()))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(reference_checks::compare(|| ret == fresh_cvcy_fuhivla_core_before_end(index, context_end, cache)), "the stress window keeps every passing end (K0, K, K2)")]
 fn cvcy_fuhivla_core_before_end(
     index: usize,
     context_end: usize,
@@ -3657,7 +3659,37 @@ fn cvcy_fuhivla_core_before_end(
     // The shape checker reads stress to its own end. An early core therefore
     // needs an explicit mark on the penultimate nucleus. Implicit stress from
     // that shorter end does not count. `context_end` still bounds post_word.
-    let prefix_stress = cache.explicit_stress_prefixes(index, context_end);
+    if !cache.ranges().has_stress(index, context_end) {
+        return false;
+    }
+    cache
+        .penultimate_stress_ends(index)
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|&core_end| core_end < context_end)
+        .any(|core_end| {
+            cache.is_later_stressable_end(index, core_end)
+                && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
+                    &chars[index..core_end],
+                    &chars[core_end..context_end],
+                )
+                && is_fuhivla_shape_slice_with_cache(index, core_end, cache)
+                && prefix_post_word_slice_with_cache(core_end, context_end, cache)
+        })
+}
+
+/// The walk over every stressable end that `cvcy_fuhivla_core_before_end`
+/// replaces. Its contract compares the two.
+#[requires(index <= context_end && context_end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_cvcy_fuhivla_core_before_end(
+    index: usize,
+    context_end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    let chars = cache.chars();
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[index..context_end]);
     if !prefix_stress.has_marks() {
         return false;
     }
@@ -3797,7 +3829,9 @@ fn prefix_post_word_slice_with_cache(
 }
 
 #[requires(start <= end && end <= cache.char_count())]
+#[bityzba::expensive_requires(cache.nuclei().is_comma_free(start, cache.char_count()))]
 #[ensures(true)]
+#[bityzba::expensive_ensures(reference_checks::compare(|| ret == fresh_prefix_brivla_word_before_end(start, end, cache)), "the stress window keeps every passing end (K0, K, K2)")]
 fn prefix_brivla_word_before_end(
     start: usize,
     end: usize,
@@ -3813,7 +3847,43 @@ fn prefix_brivla_word_before_end(
     if brivla_word_slice_with_cache(start, end, cache) {
         return true;
     }
-    let prefix_stress = cache.explicit_stress_prefixes(start, end);
+    if !cache.ranges().has_stress(start, end) {
+        return false;
+    }
+    cache
+        .penultimate_stress_ends(start)
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|&brivla_end| brivla_end < end)
+        .any(|brivla_end| {
+            cache.is_later_stressable_end(start, brivla_end)
+                && !crate::grammar::boundary_repeats_diphthong_semivowel_chars(
+                    &chars[start..brivla_end],
+                    &chars[brivla_end..end],
+                )
+                && brivla_word_slice_with_cache(start, brivla_end, cache)
+                && prefix_post_word_slice_with_cache(brivla_end, end, cache)
+        })
+}
+
+/// The walk over every stressable end that `prefix_brivla_word_before_end`
+/// replaces. Its contract compares the two.
+#[requires(start <= end && end <= cache.char_count())]
+#[ensures(true)]
+fn fresh_prefix_brivla_word_before_end(
+    start: usize,
+    end: usize,
+    cache: &MorphologyRecognitionCache,
+) -> bool {
+    let chars = cache.chars();
+    if start >= end {
+        return false;
+    }
+    if brivla_word_slice_with_cache(start, end, cache) {
+        return true;
+    }
+    let prefix_stress = ExplicitStressPrefixes::new(&chars[start..end]);
     if !prefix_stress.has_marks() {
         return false;
     }
