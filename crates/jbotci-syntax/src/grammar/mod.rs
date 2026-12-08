@@ -430,7 +430,7 @@ thread_local! {
 
 /// Run one call with a limit on parser checks that continue.
 /// Return the result and the number of checks that continued.
-/// An unset budget does not count. A normal build leaves this off.
+/// Outside a budget scope the counter is uncapped and unread; a normal build leaves it off.
 #[cfg(any(test, feature = "parse_stop_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
@@ -5195,27 +5195,10 @@ fn note_syntax_memo_store() {
     SYNTAX_MEMO_STORES.with(jbotci_budget::WorkCounter::charge);
 }
 
-/// Return work since the last read and reset the counts to zero.
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[requires(true)]
-#[ensures(ret.trials == old(RECOVERY_TRIALS.with(jbotci_budget::WorkCounter::count)))]
-#[ensures(ret.recovery_memo_stores == old(RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::count)))]
-#[ensures(ret.syntax_memo_stores == old(SYNTAX_MEMO_STORES.with(jbotci_budget::WorkCounter::count)))]
-#[ensures(RECOVERY_TRIALS.with(jbotci_budget::WorkCounter::count) == 0)]
-#[ensures(RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::count) == 0)]
-#[ensures(SYNTAX_MEMO_STORES.with(jbotci_budget::WorkCounter::count) == 0)]
-pub fn take_parser_work() -> crate::ParserWork {
-    new!(crate::ParserWork {
-        trials: RECOVERY_TRIALS.with(jbotci_budget::WorkCounter::take),
-        recovery_memo_stores: RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::take),
-        syntax_memo_stores: SYNTAX_MEMO_STORES.with(jbotci_budget::WorkCounter::take),
-    })
-}
-
 /// Run one test with limits on recovery trials and memo stores.
 /// `None` leaves that counter uncapped.
 /// A count past a set cap panics inside the walk.
-/// Counts from earlier tests are cleared first.
+/// Each counter starts at zero for this scope and restores its previous state on drop.
 /// Return the result and the work this run recorded.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]

@@ -133,8 +133,9 @@ pub(crate) fn note_syllable_step() {
 
 /// Start a test guard for the body-execution counter.
 ///
-/// The cap is restored when the guard drops, including after a panic, so a
-/// later test on the same thread is not held to this test's budget.
+/// The previous count and cap are restored when the guard drops, including
+/// after a panic, so a later test on the same thread is not held to this
+/// test's budget.
 #[cfg(test)]
 #[requires(true)]
 #[ensures(ret.count() == 0)]

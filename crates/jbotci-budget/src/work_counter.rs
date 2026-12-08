@@ -60,24 +60,15 @@ impl WorkCounter {
         }))
     }
 
-    /// Name used in budget-exceeded panic messages.
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    pub fn name(&self) -> &'static str {
-        self.name
-    }
-
-    /// Current recorded work count.
     #[requires(true)]
     #[ensures(self.limit().is_none_or(|cap| ret <= cap))]
-    pub fn count(&self) -> u64 {
+    fn count(&self) -> u64 {
         self.state.get().count
     }
 
-    /// Currently active cap, or `None` when uncapped.
     #[requires(true)]
     #[ensures(true)]
-    pub fn limit(&self) -> Option<u64> {
+    fn limit(&self) -> Option<u64> {
         self.state.get().limit
     }
 
@@ -105,17 +96,6 @@ impl WorkCounter {
             limit: state.limit,
         });
         self.state.set(next);
-    }
-
-    /// Return the current count and reset it to zero, keeping any active cap.
-    #[requires(true)]
-    #[ensures(ret == old(self.count()))]
-    #[ensures(self.count() == 0)]
-    #[ensures(self.limit() == old(self.limit()))]
-    pub fn take(&self) -> u64 {
-        let state = self.state.get();
-        self.state.set(CounterState::fresh(state.limit));
-        state.count
     }
 
     /// Run `run` with a fresh zero count and `limit` installed on `counter`.
@@ -172,25 +152,18 @@ impl WorkCounterGuard {
     #[requires(true)]
     #[ensures(ret.count() == 0)]
     #[ensures(counter.with(WorkCounter::limit) == limit)]
+    #[ensures(ret.previous.count == old(counter.with(WorkCounter::count)))]
+    #[ensures(ret.previous.limit == old(counter.with(WorkCounter::limit)))]
     pub fn begin(counter: &'static LocalKey<WorkCounter>, limit: Option<u64>) -> Self {
         let previous = counter.with(|counter| counter.state.replace(CounterState::fresh(limit)));
         Self { counter, previous }
     }
 
-    /// Work recorded since this guard began (or since the last [`Self::take`]).
+    /// Work recorded since this guard began.
     #[requires(true)]
     #[ensures(self.counter.with(WorkCounter::limit).is_none_or(|cap| ret <= cap))]
     pub fn count(&self) -> u64 {
         self.counter.with(WorkCounter::count)
-    }
-
-    /// Return recorded work and reset the counter to zero while keeping the
-    /// active cap.
-    #[requires(true)]
-    #[ensures(ret == old(self.count()))]
-    #[ensures(self.count() == 0)]
-    pub fn take(&self) -> u64 {
-        self.counter.with(WorkCounter::take)
     }
 }
 
@@ -208,49 +181,47 @@ impl Drop for WorkCounterGuard {
 mod tests {
     use super::*;
 
-    thread_local! {
-        static TEST_COUNTER: WorkCounter = const { WorkCounter::new("sample work") };
-    }
-
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn charge_counts_up_to_cap_and_restores_previous_state() {
-        TEST_COUNTER.with(WorkCounter::take);
-        TEST_COUNTER.with(WorkCounter::charge);
-        TEST_COUNTER.with(WorkCounter::charge);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::count), 2);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::limit), None);
+        thread_local! {
+            static COUNTER: WorkCounter = const { WorkCounter::new("sample work") };
+        }
+        COUNTER.with(WorkCounter::charge);
+        COUNTER.with(WorkCounter::charge);
+        assert_eq!(COUNTER.with(WorkCounter::count), 2);
+        assert_eq!(COUNTER.with(WorkCounter::limit), None);
 
-        let (value, used) = WorkCounter::with_budget(&TEST_COUNTER, Some(3), || {
-            TEST_COUNTER.with(WorkCounter::charge);
-            TEST_COUNTER.with(WorkCounter::charge);
-            TEST_COUNTER.with(WorkCounter::charge);
+        let (value, used) = WorkCounter::with_budget(&COUNTER, Some(3), || {
+            COUNTER.with(WorkCounter::charge);
+            COUNTER.with(WorkCounter::charge);
+            COUNTER.with(WorkCounter::charge);
             42
         });
         assert_eq!(value, 42);
         assert_eq!(used, 3);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::count), 2);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::limit), None);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::take), 2);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::count), 0);
+        assert_eq!(COUNTER.with(WorkCounter::count), 2);
+        assert_eq!(COUNTER.with(WorkCounter::limit), None);
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn crossing_cap_panics_in_flight_with_name_count_and_cap_and_restores_state() {
-        TEST_COUNTER.with(WorkCounter::take);
-        let outer = WorkCounterGuard::begin(&TEST_COUNTER, Some(5));
-        TEST_COUNTER.with(WorkCounter::charge);
+        thread_local! {
+            static COUNTER: WorkCounter = const { WorkCounter::new("sample work") };
+        }
+        let outer = WorkCounterGuard::begin(&COUNTER, Some(5));
+        COUNTER.with(WorkCounter::charge);
         assert_eq!(outer.count(), 1);
 
         let mut reached_after_excess = false;
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = WorkCounter::with_budget(&TEST_COUNTER, Some(2), || {
-                TEST_COUNTER.with(WorkCounter::charge);
-                TEST_COUNTER.with(WorkCounter::charge);
-                TEST_COUNTER.with(WorkCounter::charge);
+            let _ = WorkCounter::with_budget(&COUNTER, Some(2), || {
+                COUNTER.with(WorkCounter::charge);
+                COUNTER.with(WorkCounter::charge);
+                COUNTER.with(WorkCounter::charge);
                 reached_after_excess = true;
             });
         }));
@@ -268,19 +239,22 @@ mod tests {
 
         // Outer state was restored across the unwind.
         assert_eq!(outer.count(), 1);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::limit), Some(5));
+        assert_eq!(COUNTER.with(WorkCounter::limit), Some(5));
         drop(outer);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::count), 0);
-        assert_eq!(TEST_COUNTER.with(WorkCounter::limit), None);
+        assert_eq!(COUNTER.with(WorkCounter::count), 0);
+        assert_eq!(COUNTER.with(WorkCounter::limit), None);
     }
 
     #[test]
     #[requires(true)]
     #[ensures(true)]
     fn zero_cap_panics_on_first_charge() {
+        thread_local! {
+            static COUNTER: WorkCounter = const { WorkCounter::new("sample work") };
+        }
         let caught = std::panic::catch_unwind(|| {
-            let _ = WorkCounter::with_usize_budget(&TEST_COUNTER, 0, || {
-                TEST_COUNTER.with(WorkCounter::charge);
+            let _ = WorkCounter::with_usize_budget(&COUNTER, 0, || {
+                COUNTER.with(WorkCounter::charge);
             });
         });
         let payload = caught.expect_err("first charge must exceed cap of 0");
@@ -296,9 +270,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn uncapped_budget_counts_without_panicking() {
-        let ((), used) = WorkCounter::with_budget(&TEST_COUNTER, None, || {
+        thread_local! {
+            static COUNTER: WorkCounter = const { WorkCounter::new("sample work") };
+        }
+        let ((), used) = WorkCounter::with_budget(&COUNTER, None, || {
             for _ in 0..10 {
-                TEST_COUNTER.with(WorkCounter::charge);
+                COUNTER.with(WorkCounter::charge);
             }
         });
         assert_eq!(used, 10);

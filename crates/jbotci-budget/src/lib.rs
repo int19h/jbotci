@@ -3,7 +3,7 @@ mod bytes;
 mod json_text;
 mod text;
 #[cfg(any(test, feature = "test_work_counter"))]
-pub mod work_counter;
+mod work_counter;
 pub use bytes::*;
 pub use json_text::{bounded_json_with_text_budget, check_json_text_budget};
 pub use text::{TextBuffer, TextScope};
