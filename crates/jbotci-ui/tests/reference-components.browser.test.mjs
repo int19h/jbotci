@@ -238,3 +238,102 @@ test("arrows stay on labels under iOS-style viewport chrome", { skip: !baseUrl }
     await browser.close();
   }
 });
+
+test("pen hover shows arrows and a pen tap opens the cards", { skip: !baseUrl }, async () => {
+  const require = createRequire(import.meta.url);
+  const drivers = require(process.env.JBOTCI_PLAYWRIGHT_MODULE || "playwright-core");
+  const engine = process.env.JBOTCI_TEST_BROWSER || "chromium";
+  const browser = await drivers[engine].launch({
+    headless: true,
+    ...(process.env.JBOTCI_TEST_EXECUTABLE ? { executablePath: process.env.JBOTCI_TEST_EXECUTABLE } : {}),
+  });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 420 } });
+    const page = await context.newPage();
+    const url = new URL("/gentufa", baseUrl);
+    url.search = new URLSearchParams({
+      text: "lo prenu cu klama",
+      dialect: "()",
+      glosses: "true",
+    });
+    await page.goto(url.href);
+    await page.waitForSelector(".blocks-grid .ref-var, .parse-page .ref-var", { timeout: 120000 });
+    // Pick a reference label the same way the arrow tests do.
+    const elements = await page.$$(".parse-page .ref-var[data-ref-role]");
+    const labels = await page.$$eval(".parse-page .ref-var[data-ref-role]", (els) =>
+      els.map((e, i) => {
+        const r = e.getBoundingClientRect();
+        return { i, role: e.dataset.refRole, top: r.top };
+      }),
+    );
+    const source = labels.filter((l) => l.role === "reference").sort((a, b) => b.top - a.top)[0];
+    assert.ok(source, "the page rendered no reference label");
+    const el = elements[source.i];
+    await el.scrollIntoViewIfNeeded();
+    const box = await el.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const cdp = await context.newCDPSession(page);
+    // Hover with the pen: arrows show, cards do not.
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y,
+      pointerType: "pen",
+    });
+    await page.waitForTimeout(500);
+    let state = await page.evaluate(() => ({
+      highlighted: document.querySelectorAll(
+        ".parse-page .ref-var.ref-highlight[data-ref-role=reference]",
+      ).length,
+      arrows: document.querySelectorAll(".parse-page .arrow-overlay path.arrow-path").length,
+      cards: document.querySelectorAll("#reference-tooltip-overlay").length,
+    }));
+    assert.ok(state.highlighted >= 1, "the pen hover highlighted no label");
+    assert.ok(state.arrows >= 1, "the pen hover showed no arrows");
+    assert.equal(state.cards, 0, "the pen hover opened cards");
+    // Tap with the pen: the cards open.
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      pointerType: "pen",
+    });
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+      pointerType: "pen",
+    });
+    await page.waitForSelector("#reference-tooltip-overlay", { timeout: 30000 });
+    // Move the pen away: the open cards keep their arrows, and
+    // closing them leaves nothing behind.
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(500);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: 5,
+      y: 5,
+      pointerType: "pen",
+    });
+    await page.waitForTimeout(500);
+    state = await page.evaluate(() => ({
+      highlighted: document.querySelectorAll(
+        ".parse-page .ref-var.ref-highlight[data-ref-role=reference]",
+      ).length,
+      arrows: document.querySelectorAll(".parse-page .arrow-overlay path.arrow-path").length,
+      cards: document.querySelectorAll("#reference-tooltip-overlay").length,
+    }));
+    assert.equal(state.cards, 0, "the pen cards stayed open after Escape");
+    assert.equal(state.highlighted, 0, "a stuck pen highlight remains");
+    assert.equal(state.arrows, 0, "stuck pen arrows remain");
+  } finally {
+    await browser.close();
+  }
+});

@@ -1561,3 +1561,45 @@ fn label_pointermove_restores_hover_that_a_reset_cleared() {
     fire_label_event(&mut dom, "pointermove", pointer_event("mouse"), second_host);
     assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&second));
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn pen_hover_shows_arrows_tap_opens_cards_and_pen_leave_clears() {
+    let (first, _second) = label_fixture_markers();
+    let (mut dom, state, hosts) = label_cards_dom();
+    let identified = identify_label_hosts(&mut dom, state, &hosts);
+    let host = identified
+        .iter()
+        .find(|(_, marker)| *marker == first)
+        .map(|(host, _)| *host)
+        .expect("the first label host");
+
+    // A hovering pen behaves like a mouse: arrows, no cards.
+    // (A pen that cannot hover sends this enter just before its
+    // contact, so the same sequence is also its tap's start.)
+    fire_label_event(&mut dom, "pointerenter", pointer_event("pen"), host);
+    assert_eq!(state.peek().pointer_hovered.as_ref(), Some(&first));
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+
+    // The pen's tap opens the cards, as a finger tap does, and
+    // the arrows stay while they are open.
+    click_label(&mut dom, state, host, &first);
+    assert!(state.peek().cards_open.is_label_click_for(&first));
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // A second tap closes the cards. The pen is still down (no
+    // leave yet), so its hover alone legitimately shows the
+    // arrows, exactly like a resting mouse would.
+    click_label(&mut dom, state, host, &first);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert_eq!(state.peek().arrow_target(), Some(&first));
+
+    // The pen leaves: no stuck hover and no stuck arrows remain.
+    fire_label_event(&mut dom, "pointerleave", pointer_event("pen"), host);
+    assert!(state.peek().pointer_hovered.is_none());
+    assert_eq!(state.peek().arrow_target(), None);
+    assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+    assert!(state.peek().overlay.is_none());
+}

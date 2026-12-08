@@ -2083,17 +2083,26 @@ pub(super) fn render_reference_overlay(state: &ReferenceInteractionState) -> Ele
     }
 }
 
-/// The pointer-enter handler for a reference label. Only a mouse
-/// writes pointer hover; touch and pen leave it alone, so a tap
+/// Whether a pointer of this type hovers a label: a mouse, and
+/// a hovering pen (the owner's decision of 2026-12-07: a hovering
+/// pen shows arrows like a mouse). Touch never hovers, so a tap
 /// cannot leave a stuck hover or stuck arrows behind.
 #[requires(true)]
-#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() == Some(marker))]
+#[ensures(ret == (pointer_type == "mouse" || pointer_type == "pen"))]
+pub(super) fn reference_pointer_hovers(pointer_type: &str) -> bool {
+    pointer_type == "mouse" || pointer_type == "pen"
+}
+
+/// The pointer-enter handler for a reference label. Only a
+/// hovering pointer writes pointer hover; touch leaves it alone.
+#[requires(true)]
+#[ensures(reference_pointer_hovers(pointer_type) -> state.peek().pointer_hovered.as_ref() == Some(marker))]
 pub(super) fn reference_label_pointer_enter(
     state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     pointer_type: &str,
 ) {
-    if pointer_type == "mouse" {
+    if reference_pointer_hovers(pointer_type) {
         set_reference_pointer_hover(state, marker.role, marker.label.clone());
     }
 }
@@ -2102,13 +2111,13 @@ pub(super) fn reference_label_pointer_enter(
 /// pointer hover. The shown arrows are derived, so leaving a label
 /// while its cards are open keeps that label's arrows.
 #[requires(true)]
-#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() != Some(marker))]
+#[ensures(reference_pointer_hovers(pointer_type) -> state.peek().pointer_hovered.as_ref() != Some(marker))]
 pub(super) fn reference_label_pointer_leave(
     state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     pointer_type: &str,
 ) {
-    if pointer_type == "mouse" {
+    if reference_pointer_hovers(pointer_type) {
         clear_reference_pointer_hover(state, marker);
     }
 }
@@ -2183,15 +2192,15 @@ pub(super) fn clear_reference_pointer_hover(
 /// (no `pointerleave` ever fires for it), so a move on the label
 /// restates the hover. A move fires only on the element under the
 /// pointer, so this cannot resurrect arrows for a label the
-/// pointer has left. Only a mouse writes pointer hover.
+/// pointer has left. Only a hovering pointer writes pointer hover.
 #[requires(true)]
-#[ensures(pointer_type == "mouse" -> state.peek().pointer_hovered.as_ref() == Some(marker))]
+#[ensures(reference_pointer_hovers(pointer_type) -> state.peek().pointer_hovered.as_ref() == Some(marker))]
 pub(super) fn reference_label_pointer_move(
     state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     pointer_type: &str,
 ) {
-    if pointer_type != "mouse" {
+    if !reference_pointer_hovers(pointer_type) {
         return;
     }
     if state.peek().pointer_hovered.as_ref() == Some(marker) {
