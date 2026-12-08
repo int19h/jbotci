@@ -94,7 +94,21 @@ thread_local! {
 #[requires(true)]
 #[ensures(true)]
 fn mutate_state(state: &Rc<RefCell<ObserverState>>, change: impl FnOnce(&mut ObserverStateData)) {
-    let mut data = state.borrow().clone().into_data();
+    // Move the data out instead of cloning it: checkpoints arrive per
+    // flag load, and cloning the event list on every load makes
+    // recording quadratic in the number of checkpoints.
+    let mut data = {
+        let mut guard = state.borrow_mut();
+        let placeholder = ObserverState::from_data(ObserverStateData {
+            stages: Vec::new(),
+            events: Vec::new(),
+            trigger_flag: None,
+            trigger_stage: None,
+            trigger_kind: None,
+            fired: false,
+        });
+        std::mem::replace(&mut *guard, placeholder).into_data()
+    };
     change(&mut data);
     *state.borrow_mut() = ObserverState::from_data(data);
 }
@@ -178,14 +192,17 @@ impl StageObserver {
             .any(|event| event.stage == stage && event.purpose == CheckpointPurpose::Work)
     }
 
-    /// A work checkpoint with `stage` innermost polled `token`'s flag
-    /// and saw it set.
+    /// A work checkpoint inside `stage`'s productive scope polled
+    /// `token`'s flag and saw it set. The scope may delegate to a
+    /// nested stage, so the checkpoint's innermost stage may differ;
+    /// a sequential guard is dropped before the next stage starts,
+    /// so a downstream stage's checkpoint is never in this scope.
     #[requires(true)]
     #[ensures(true)]
     pub fn work_saw(&self, stage: CancellationStage, token: &CancellationToken) -> bool {
         let flag = Arc::as_ptr(&token.flag) as usize;
         self.state.borrow().events.iter().any(|event| {
-            event.stage == stage
+            event.stack.contains(&stage)
                 && event.purpose == CheckpointPurpose::Work
                 && event.flag == flag
                 && event.saw_cancelled
@@ -334,12 +351,18 @@ pub(crate) fn record_boundary(purpose: CheckpointPurpose, token: &CancellationTo
     });
 }
 
-/// Fire the at-first-work trigger when the innermost stage is the
-/// armed stage and the poll loads the armed flag. Called by the flag
-/// load before it reads the flag, so a triggered cancellation is seen
-/// by that same load when it polls the same flag. A poll of any other
-/// flag (an internal `never()` sub-check, say) is not the armed
-/// stage's productive checkpoint and never fires the trigger.
+/// Fire the at-first-work trigger when the armed stage's productive
+/// scope surrounds the poll and the poll loads the armed flag. A
+/// stage's productive work may delegate to a nested stage (the
+/// decomposition behind `jvozba.plan` segments through morphology),
+/// so the armed stage need not be innermost; product code drops a
+/// sequential guard before the next stage starts, so a downstream
+/// stage's poll is never inside an earlier stage's scope. Called by
+/// the flag load before it reads the flag, so a triggered
+/// cancellation is seen by that same load when it polls the same
+/// flag. A poll of any other flag (an internal `never()` sub-check,
+/// say) is not the armed stage's productive checkpoint and never
+/// fires the trigger.
 #[cfg(feature = "cancellation_test_hook")]
 #[requires(true)]
 #[ensures(true)]
@@ -353,7 +376,7 @@ pub(crate) fn on_work(token: &CancellationToken) {
                     && !state.fired
                     && state
                         .trigger_stage
-                        .is_some_and(|stage| state.stages.last() == Some(&stage))
+                        .is_some_and(|stage| state.stages.contains(&stage))
                     && state
                         .trigger_flag
                         .as_ref()
@@ -393,7 +416,9 @@ pub(crate) fn record_work(token: &CancellationToken, saw_cancelled: bool) {
                     }));
                     fire = data.trigger_kind == Some(TriggerKind::AfterFirstClear)
                         && !data.fired
-                        && data.trigger_stage == Some(stage)
+                        && data
+                            .trigger_stage
+                            .is_some_and(|armed| data.stages.contains(&armed))
                         && data
                             .trigger_flag
                             .as_ref()
