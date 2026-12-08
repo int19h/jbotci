@@ -569,7 +569,9 @@ impl FormEndCursor {
             .into_iter()
             .flatten()
             .min()?;
-            count_recognition_work!(CmavoTail, Follow);
+            // One candidate end for each pass. `Follow` stays the count of
+            // the tail memo edges, so a step of the cursor is a visit.
+            count_recognition_work!(CmavoTail, VisitCandidate);
             let found = self.read_end(cache, end, special, onset_step, plain_step);
             if special == Some(end) {
                 special = None;

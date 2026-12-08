@@ -42,7 +42,7 @@ pub use recognition_cache::with_recognition_cache_constructions;
 pub(crate) use recognition_cache::{MorphologyRecognitionCache, RecognitionPos};
 use recognition_ranges::HyphenScan;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
-pub use recognition_work::{compound_boundary_allowance, with_recognition_work};
+pub use recognition_work::{NameSearch, RecognitionWorkCount, with_recognition_work};
 
 macro_rules! count_recognition_work {
     ($recognizer:ident, $operation:ident) => {
