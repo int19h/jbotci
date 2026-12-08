@@ -2933,14 +2933,20 @@ impl<'a> Segmenter<'a> {
         let (start, marker_end) =
             word_like_char_range(&zei_word_with_modifiers).expect("ZEI has a source span");
         let context = word_like_context(&zei_word_with_modifiers, MorphologyContextKind::Zei);
-        let previous = previous_word_skipping_y_index(acc);
+        // Read the next word before the scan of `acc`. A failure then returns
+        // before the scan, so the scan runs only on the path that truncates
+        // the scanned `y` units, and its cost is amortized. The test
+        // `!acc.is_empty()` is the same test as `previous.is_some()` (see the
+        // contract of `previous_word_skipping_y_index`). The order of reads
+        // from the source does not change, because the scan reads only `acc`.
         let next = self.next_plain_word();
-        if previous.is_some()
+        if !acc.is_empty()
             && let Err(error) = &next
             && !is_expected_word_error(error)
         {
             return Err(error_with_fallback_context(next.unwrap_err(), context));
         }
+        let previous = previous_word_skipping_y_index(acc);
         let left = previous.map(|index| {
             acc.truncate(index + 1);
             acc.pop().expect("the previous unit exists")
@@ -5366,7 +5372,8 @@ fn pop_previous_word_skipping_y(acc: &mut Vec<StreamUnit>) -> Option<StreamUnit>
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_some() == !acc.is_empty())]
+#[ensures(ret.is_none_or(|index| index < acc.len() && acc[index + 1..].iter().all(StreamUnit::is_y)))]
 fn previous_word_skipping_y_index(acc: &[StreamUnit]) -> Option<usize> {
     let mut last_y_index = None;
     for (index, token) in acc.iter().enumerate().rev() {
