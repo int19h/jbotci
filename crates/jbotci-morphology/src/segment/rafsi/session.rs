@@ -76,6 +76,14 @@ impl<'token> RafsiSpellingSession<'token> {
         crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
     }
 
+    /// The token of this session. Each helper takes the session, so
+    /// this is the one token that its work polls.
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret, self.cancellation))]
+    pub fn cancellation(&self) -> &'token CancellationToken {
+        self.cancellation
+    }
+
     #[requires(true)]
     #[ensures(ret.phonemes.len() == phonemes.len())]
     pub fn for_plan<'a>(&self, phonemes: &'a [char]) -> RafsiRecognitionSession<'a, 'token> {
@@ -94,6 +102,7 @@ impl<'token> RafsiSpellingSession<'token> {
 }
 
 #[invariant(cache.char_count() == phonemes.len())]
+#[invariant(cache.polls(cancellation))]
 #[bityzba::expensive_invariant(cache.chars() == *phonemes)]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
@@ -120,6 +129,9 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         cancellation: &'token CancellationToken,
         cache: MorphologyRecognitionCache,
     ) -> Self {
+        // The cache may come from a spelling session of an earlier step.
+        // Rebind it so its lookups poll this session's token.
+        let cache = cache.with_cancellation_of(cancellation.clone());
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,
@@ -209,5 +221,31 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         };
         self.joints.borrow_mut().insert(key, result.clone());
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bityzba::requires;
+
+    /// A cache from an earlier token must poll the token of this
+    /// session after `with_cache`. Without the rebind, the cache
+    /// keeps the first token and this test fails.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_cache_rebinds_the_cache_to_the_session_token() {
+        let phonemes: Vec<char> = "klama".chars().collect();
+        let cache =
+            MorphologyRecognitionCache::with_cancellation(&phonemes, CancellationToken::never());
+        let request = jbotci_interrupt::CancellationSource::new();
+        let token = request.token();
+        let session = RafsiRecognitionSession::with_cache(&phonemes, &token, cache);
+        request.cancel();
+        assert!(
+            session.cache().is_cancelled(),
+            "the session cache must poll the token of its session"
+        );
     }
 }

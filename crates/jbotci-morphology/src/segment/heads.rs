@@ -107,7 +107,6 @@ pub(super) fn two_syllables(
         return value;
     }
     count_recognition_work!(TwoSyllableLookahead, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, limit, limit);
     let value = syllables::ends(cache, start, limit, limit, SyllableKind::Vowel)
         .iter()
@@ -152,7 +151,6 @@ pub(super) fn eligible(
         return value;
     }
     count_recognition_work!(HeadEligibility, Evaluate);
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, limit, limit);
     let value = match kind {
         HeadKind::Brivla => {
@@ -264,12 +262,13 @@ fn fold(
         root,
         || cache.is_cancelled(),
         |query| {
+            count_recognition_work!(HeadTail, Evaluate);
+            cache.note_context(query.point.at.0, query.end.0, query.point.lookahead_end.0);
+        },
+        |query| {
             let at = query.point.at.0;
             let end = query.end.0;
             let limit = query.point.lookahead_end.0;
-            count_recognition_work!(HeadTail, Evaluate);
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
-            cache.note_context(at, end, limit);
             if tail_accepts(cache, query) {
                 Step::Complete(true)
             } else {

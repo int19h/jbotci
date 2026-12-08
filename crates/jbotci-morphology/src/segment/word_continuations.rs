@@ -116,6 +116,18 @@ pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool
     let result = cache.word_continuations.evaluate(
         root,
         || cache.is_cancelled(),
+        |query| match query {
+            Query::Word(query) | Query::Cmavo(query) | Query::PostWord(query) => {
+                count_state(cache, query)
+            }
+            Query::Candidate(query) => {
+                cache.note_context(query.origin.0, query.next_end.0, query.context_end.0);
+                match query.mode {
+                    WordMode::Whole => count_recognition_work!(WholeWord, VisitCandidate),
+                    WordMode::Prefix => count_recognition_work!(PrefixWord, VisitCandidate),
+                }
+            }
+        },
         |query| step(cache, query),
         |_, continuation, child| match continuation {
             Continuation::Return => Step::Complete(child),
@@ -149,7 +161,6 @@ pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool
 fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
     match query {
         Query::Word(query) => {
-            count_state(cache, query);
             if query.at == query.context_end {
                 Step::Complete(false)
             } else if is_cmevla_slice(query.at.0, query.context_end.0, cache) {
@@ -162,7 +173,6 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
             }
         }
         Query::Cmavo(query) => {
-            count_state(cache, query);
             if query.at == query.context_end
                 || is_cmevla_slice(query.at.0, query.context_end.0, cache)
                 || starts_with_cvcy_lujvo_chars_with_cache(query.at.0, query.context_end.0, cache)
@@ -180,30 +190,19 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
                 }
             }
         }
-        Query::PostWord(query) => {
-            count_state(cache, query);
-            match cache.nuclei().next(query.at.0) {
-                None => Step::Complete(true),
-                Some(next) if next >= query.context_end.0 => Step::Complete(true),
-                Some(next)
-                    if query.mode == WordMode::Prefix && is_separator(cache.chars()[next]) =>
-                {
-                    Step::Complete(true)
-                }
-                Some(next) if cache.nuclei().starts(next) => Step::Complete(false),
-                Some(next) => Step::Read {
-                    child: Query::word(next, query.context_end.0, query.mode),
-                    continuation: Continuation::Return,
-                },
+        Query::PostWord(query) => match cache.nuclei().next(query.at.0) {
+            None => Step::Complete(true),
+            Some(next) if next >= query.context_end.0 => Step::Complete(true),
+            Some(next) if query.mode == WordMode::Prefix && is_separator(cache.chars()[next]) => {
+                Step::Complete(true)
             }
-        }
+            Some(next) if cache.nuclei().starts(next) => Step::Complete(false),
+            Some(next) => Step::Read {
+                child: Query::word(next, query.context_end.0, query.mode),
+                continuation: Continuation::Return,
+            },
+        },
         Query::Candidate(query) => {
-            #[cfg(any(test, feature = "morphology_work_test_hook"))]
-            cache.note_context(query.origin.0, query.next_end.0, query.context_end.0);
-            match query.mode {
-                WordMode::Whole => count_recognition_work!(WholeWord, VisitCandidate),
-                WordMode::Prefix => count_recognition_work!(PrefixWord, VisitCandidate),
-            }
             if cmavo_tail::form(cache, query.origin.0, query.next_end.0, query.context_end.0)
                 .is_some()
             {
@@ -221,7 +220,6 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
 #[requires(query.context_end.0 <= cache.char_count())]
 #[ensures(true)]
 fn count_state(cache: &MorphologyRecognitionCache, query: PrefixWordQuery) {
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(query.at.0, query.context_end.0, query.context_end.0);
     match query.mode {
         WordMode::Whole => count_recognition_work!(WholeWord, Evaluate),
