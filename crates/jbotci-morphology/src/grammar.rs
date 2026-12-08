@@ -5292,7 +5292,7 @@ mod tests {
         let request = jbotci_interrupt::CancellationSource::new();
         let options = MorphologyOptions::default().with_cancellation(&request.token());
         let mut segmenter = Segmenter::new("klama", &options, None);
-        segmenter.recognition_cache = Some(shared);
+        segmenter.warm_caches = vec![shared];
         let normalized = segmenter.checked_normalized_candidate(0, 5).unwrap();
         let region = segmenter.open_word_region(0, 5, &normalized);
         request.cancel();
