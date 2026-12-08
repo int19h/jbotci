@@ -189,6 +189,15 @@ impl<Text> IndexedNuclei<Text> {
             table.ranks.capacity() + table.letters.capacity() + table.anchors.capacity()
         })
     }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> usize {
+        self.table.get().map_or(0, |table| {
+            table.ranks.len() + table.letters.len() + table.anchors.len()
+        })
+    }
 }
 
 impl<'text> NucleusIndex<'text> {
@@ -1073,6 +1082,14 @@ impl StressMemo {
     pub(super) fn capacity(&self) -> u64 {
         let slots = self.at_mark.borrow().capacity() + self.ends.borrow().capacity();
         u64::try_from(slots).unwrap_or(u64::MAX)
+    }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.at_mark.borrow().len() + self.ends.borrow().len()) as u64
     }
 
     /// The penultimate ends of the words that start at `start`.

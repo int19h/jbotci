@@ -239,9 +239,9 @@ impl Drop for SyllableStepCount {
     }
 }
 
-/// Test guard for the live hash-map capacity of every cache on this thread.
+/// Test guard for the live table entries of every cache on this thread.
 ///
-/// `begin` sets the peak watermark to the capacity already live, and `get`
+/// `begin` sets the peak watermark to the entries already live, and `get`
 /// returns the high-water mark after that. Drop restores the previous
 /// watermark. It does not zero the live total, because a cache created
 /// outside the guard is still alive.
@@ -830,7 +830,7 @@ impl MorphologyRecognitionCache {
         self.accounted
             .index_payload
             .resize(super::recognition_payload::PayloadCounts {
-                index_slots: self.text.nuclei.capacity()
+                index_slots: self.text.nuclei.entries()
                     + self.text.ranges.get().map_or(0, RangeFacts::capacity)
                     + self
                         .text
@@ -842,9 +842,9 @@ impl MorphologyRecognitionCache {
                         .stress_window
                         .get()
                         .map_or(0, super::nucleus::StressWindow::capacity),
-                // Count the allocated slots for cmavo tail records. Lujvo path
-                // records and their range vectors own a separate allocation.
-                witness_slots: self.cmavo_tail.capacity(),
+                // Count the stored cmavo tail records. Lujvo path records and
+                // their range vectors are counted by their own allocation.
+                witness_slots: self.cmavo_tail.entries(),
                 ..Default::default()
             });
     }
@@ -852,13 +852,13 @@ impl MorphologyRecognitionCache {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn sync_accounted(&self) {
-        // Capacity is the number of hash slots, not the number of stored
-        // keys. The live total is what a test compares with the old dense
-        // squares. Production builds do not read it.
+        // The live total counts stored entries, not hash slots. A table
+        // grows its slots in steps, so only the entry count is an exact
+        // function of the work. Production builds do not read it.
         #[cfg(test)]
         {
             self.sync_index_payload();
-            let next = self.total_capacity();
+            let next = self.total_entries();
             let previous = self.accounted.slots.get();
             self.accounted.slots.set(next);
             LIVE_SLOTS.with(|live| {
@@ -913,6 +913,50 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.y_less_rafsi_unstressed))
             .saturating_add(slots(&self.cvv_rafsi_unstressed))
             .saturating_add(self.cvcy_core_before.capacity() as u64)
+    }
+
+    /// The number of stored entries of every table. It mirrors
+    /// `total_capacity`, with entries in place of slots.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.total_capacity())]
+    fn total_entries(&self) -> u64 {
+        #[requires(true)]
+        #[ensures(ret == table.borrow().len() as u64)]
+        fn entries<K, V>(table: &RefCell<HashMap<K, V>>) -> u64 {
+            table.borrow().len() as u64
+        }
+        self.syllables.entries()
+            + self.heads.entries()
+            + entries(&self.lujvo_from)
+            + entries(&self.brivla_word)
+            + entries(&self.lujvo_slice)
+            + entries(&self.fuhivla_shape_y)
+            + entries(&self.fuhivla_shape)
+            + entries(&self.fuhivla_head_policy)
+            + entries(&self.experimental_cgv)
+            + entries(&self.slinkuhi)
+            + entries(&self.rafsi_string_from)
+            + entries(&self.rafsi_string_ending)
+            + entries(&self.initial_rafsi_ends)
+            + entries(&self.extended_rafsi_ends)
+            + entries(&self.any_extended_rafsi_starts)
+            + entries(&self.fuhivla_rafsi_base_ends)
+            + entries(&self.stressed_extended_rafsi_ends)
+            + entries(&self.stressed_extended_rafsi)
+            + entries(&self.stress_tail_reaches_boundary)
+            + self.rafsi_prefix.entries()
+            + self.stress_memo.entries()
+            + self.shape_index.entries() as u64
+            + entries(&self.cmavo_form)
+            + entries(&self.cmavo_chain)
+            + self.word_continuations.entries() as u64
+            + self.cmavo_tail.entries() as u64
+            + self.lujvo_paths.entries()
+            + entries(&self.nucleus_is_stressed)
+            + entries(&self.y_less_rafsi_unstressed)
+            + entries(&self.cvv_rafsi_unstressed)
+            + self.cvcy_core_before.entries() as u64
     }
 
     /// Empty maps have capacity 0. The ensures on `new` evaluates this in

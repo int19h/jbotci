@@ -84,6 +84,15 @@ impl HeadMemo {
             + self.folds.capacity()
             + self.two_syllables.borrow().capacity()) as u64
     }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.eligible.borrow().len() + self.folds.entries() + self.two_syllables.borrow().len())
+            as u64
+    }
 }
 
 #[requires(start <= limit && limit <= cache.char_count())]
