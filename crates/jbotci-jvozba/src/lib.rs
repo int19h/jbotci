@@ -599,13 +599,13 @@ fn decompose_lujvo_like_with_session<'a>(
     .filter(|segment| matches!(segment.segment, LujvoPart::Rafsi(_)))
     .count()
     >= 2)]
-// Quadratic and validation-only, so it is not worth paying for on every
-// decomposition the dictionary build performs.
+// Validation-only and it allocates a set, so it is not worth paying for on
+// every decomposition the dictionary build performs.
 #[expensive_invariant(
-    source_words
-        .iter()
-        .enumerate()
-        .all(|(index, word)| !source_words[..index].contains(word)),
+    {
+        let mut seen = std::collections::HashSet::new();
+        source_words.iter().all(|word| seen.insert(*word))
+    },
     "source words name each word once; per-occurrence work reads the segments"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1846,12 +1846,15 @@ fn decomposition_from_parts<'a>(
         let binding = final_source.filter(|_| role.is_some() && roles.peek().is_none());
         segments.push(segment_with_sources(dictionary, segment, role, binding)?);
     }
-    let source_words = unique_preserving_order(
-        segments
-            .iter()
-            .flat_map(|segment| segment.sources.iter().map(|source| source.word))
-            .collect(),
-    );
+    // A set keeps the first occurrence of each word in input order. A
+    // search of the list for each word would grow with the square of the
+    // number of words.
+    let mut seen = std::collections::HashSet::new();
+    let source_words = segments
+        .iter()
+        .flat_map(|segment| segment.sources.iter().map(|source| source.word))
+        .filter(|word| seen.insert(*word))
+        .collect();
     Some(new!(LujvoDecomposition {
         segments,
         source_words,
