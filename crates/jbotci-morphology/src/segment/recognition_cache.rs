@@ -418,7 +418,7 @@ struct StressQuery {
 /// The cache holds plain maps and forward tables. The module comment
 /// states the difference. The current tables are these.
 ///
-/// Plain maps in this type: `explicit_stress`, `cmavo_form`,
+/// Plain maps in this type: `stress_memo`, `cmavo_form`,
 /// `cmavo_chain`, `lujvo_from`, `brivla_word`, `lujvo_slice`, `fuhivla_shape_y`,
 /// `fuhivla_shape`, `fuhivla_head_policy`, `experimental_cgv`,
 /// `slinkuhi`, `rafsi_string_from`, `rafsi_string_ending`,
@@ -521,7 +521,6 @@ pub(crate) struct RecognitionStorage {
     pub(super) heads: super::heads::HeadMemo,
     pub(super) lujvo_paths: super::lujvo_paths::LujvoPaths,
     pub(super) rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo,
-    explicit_stress: RefCell<HashMap<RecognitionSpan, Rc<super::ExplicitStressPrefixes>>>,
     stress_memo: super::nucleus::StressMemo,
     pub(super) shape_index: super::word_shape::ShapeIndex,
     pub(super) cmavo_form: RefCell<HashMap<BoundedRecognition, Option<super::cmavo_tail::Form>>>,
@@ -726,33 +725,6 @@ impl MorphologyRecognitionCache {
             .is_later_stressable_end(self.chars(), start, end)
     }
 
-    #[requires(start <= end && end <= self.char_count())]
-    #[ensures(true)]
-    pub(crate) fn explicit_stress_prefixes(
-        &self,
-        start: usize,
-        end: usize,
-    ) -> Rc<super::ExplicitStressPrefixes> {
-        let key = RecognitionSpan::new(start, end);
-        if let Some(prefixes) = self.explicit_stress.borrow().get(&key) {
-            return Rc::clone(prefixes);
-        }
-        super::count_recognition_work!(ExplicitStress, Evaluate);
-        self.note_context(start, end, end);
-        let prefixes = Rc::new(super::ExplicitStressPrefixes::new(
-            &self.chars()[start..end],
-        ));
-        #[cfg(test)]
-        self.accounted
-            .stress_slots
-            .set(self.accounted.stress_slots.get() + prefixes.capacity());
-        self.explicit_stress
-            .borrow_mut()
-            .insert(key, Rc::clone(&prefixes));
-        self.sync_accounted();
-        prefixes
-    }
-
     #[requires(true)]
     #[ensures(ret.char_count() == chars.len())]
     #[ensures(!ret.is_cancelled())]
@@ -779,7 +751,6 @@ impl MorphologyRecognitionCache {
             heads: super::heads::HeadMemo::new(),
             lujvo_paths: super::lujvo_paths::LujvoPaths::new(),
             rafsi_prefix: super::rafsi_prefix::RafsiPrefixMemo::new(),
-            explicit_stress: RefCell::new(HashMap::new()),
             stress_memo: super::nucleus::StressMemo::default(),
             shape_index: super::word_shape::ShapeIndex::new(),
             cmavo_chain: RefCell::new(HashMap::new()),
@@ -866,7 +837,11 @@ impl MorphologyRecognitionCache {
                         .selected_nuclei
                         .get()
                         .map_or(0, super::nucleus::SelectedNuclei::capacity)
-                    + self.accounted.stress_slots.get(),
+                    + self
+                        .text
+                        .stress_window
+                        .get()
+                        .map_or(0, super::nucleus::StressWindow::capacity),
                 // Count the allocated slots for cmavo tail records. Lujvo path
                 // records and their range vectors own a separate allocation.
                 witness_slots: self.cmavo_tail.capacity(),
@@ -927,7 +902,7 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.stressed_extended_rafsi))
             .saturating_add(slots(&self.stress_tail_reaches_boundary))
             .saturating_add(self.rafsi_prefix.capacity())
-            .saturating_add(slots(&self.explicit_stress))
+            .saturating_add(self.stress_memo.capacity())
             .saturating_add(self.shape_index.capacity() as u64)
             .saturating_add(slots(&self.cmavo_form))
             .saturating_add(slots(&self.cmavo_chain))
@@ -1604,7 +1579,6 @@ struct CacheSlotAccount {
     slots: Cell<u64>,
     payload: super::recognition_payload::PayloadAllocation,
     index_payload: super::recognition_payload::PayloadAllocation,
-    stress_slots: Cell<usize>,
     endpoints: RefCell<std::collections::HashSet<*const [usize]>>,
 }
 
@@ -1622,7 +1596,6 @@ impl CacheSlotAccount {
                 },
             ),
             index_payload: super::recognition_payload::PayloadAllocation::new(Default::default()),
-            stress_slots: Cell::new(0),
             endpoints: RefCell::new(std::collections::HashSet::new()),
         }
     }

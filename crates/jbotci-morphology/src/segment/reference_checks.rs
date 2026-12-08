@@ -22,7 +22,7 @@ impl Drop for ReferenceCheck {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn checking() -> bool {
+pub(crate) fn checking() -> bool {
     CHECKING.get()
 }
 

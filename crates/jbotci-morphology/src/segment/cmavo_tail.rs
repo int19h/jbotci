@@ -613,8 +613,14 @@ impl FormEndCursor {
 
     /// The form at `end`, as `recognize_form` reads it, from the chain steps
     /// that end at `end`.
+    /// Each letter of a form without a digit is one canonical letter, so
+    /// the canonical length of such a form is its letter count, and it grows
+    /// with the end. A digit form has one letter and ends first. The
+    /// indicator search relies on this order.
     #[requires(end > self.start && end <= self.limit)]
     #[ensures(ret.is_none_or(|found| found.end == end))]
+    #[ensures(ret.is_none_or(|found| found.canonical_len == end - self.start
+        || (end == self.start + 1 && cache.chars()[self.start].is_ascii_digit())))]
     fn read_end(
         &self,
         cache: &MorphologyRecognitionCache,

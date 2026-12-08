@@ -1708,14 +1708,35 @@ impl<'a> Segmenter<'a> {
     }
 
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference = self.relaxed_cmevla_end_over(start, normalized, normalized.word_ends());
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the end is the first end of the walk over every boundary")]
     fn relaxed_cmevla_end(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
-        for boundary in normalized.word_ends() {
+        self.relaxed_cmevla_end_over(
+            start,
+            normalized,
+            self.cmevla_word_end(start, candidate_end, normalized),
+        )
+    }
+
+    /// The first of `boundaries` where the relaxed reader accepts a cmevla.
+    #[requires(true)]
+    #[ensures(true)]
+    fn relaxed_cmevla_end_over(
+        &self,
+        start: usize,
+        normalized: &NormalizedCandidate,
+        boundaries: impl IntoIterator<Item = UnitBoundary>,
+    ) -> Option<usize> {
+        for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
             let end = start + boundary.relative_end();
             if !self.pause_at(end) {
@@ -1729,6 +1750,7 @@ impl<'a> Segmenter<'a> {
     }
 
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
     fn relaxed_cmavo_end(
         &self,
@@ -1741,17 +1763,56 @@ impl<'a> Segmenter<'a> {
             let data!(StreamingWordCandidate { end, .. }) = candidate.into_data();
             return Some(end);
         }
-        let word_start = normalized.start_boundary();
-        for boundary in normalized.word_ends() {
+        self.relaxed_cmavo_splits(start, candidate_end, normalized)
+    }
+
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
+    #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference = self.relaxed_cmavo_splits_over(
+            start,
+            candidate_end,
+            normalized,
+            self.every_cmavo_word_end(start, normalized, normalized.start_boundary()),
+        );
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the end is the first end of the walk over every boundary")]
+    fn relaxed_cmavo_splits(
+        &self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+    ) -> Option<usize> {
+        self.relaxed_cmavo_splits_over(
+            start,
+            candidate_end,
+            normalized,
+            self.cmavo_word_ends(
+                start,
+                candidate_end,
+                normalized,
+                normalized.start_boundary(),
+            )
+            .map(|(boundary, _)| boundary),
+        )
+    }
+
+    /// The first of `boundaries` where the relaxed reader accepts the cmavo
+    /// before it. Each of `boundaries` must end a cmavo form.
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
+    fn relaxed_cmavo_splits_over(
+        &self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+        boundaries: impl Iterator<Item = UnitBoundary>,
+    ) -> Option<usize> {
+        for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
-            }
-            if self
-                .with_stripped_cmavo(start, normalized, word_start, boundary, |_| ())
-                .is_none()
-            {
-                continue;
             }
             let end = start + boundary.relative_end();
             if self.relaxed_cmavo_boundary_ok(start, end, candidate_end, boundary, normalized) {
@@ -1792,17 +1853,37 @@ impl<'a> Segmenter<'a> {
     }
 
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference =
+            self.relaxed_brivla_end_over(start, normalized, every_brivla_word_end(normalized));
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the end is the first end of the walk over every boundary")]
     fn relaxed_brivla_end(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<usize> {
-        let stress = self.with_shared_cache(start, normalized, |offset, cache| {
-            cache.explicit_stress_prefixes(offset, offset + normalized.stripped_chars().len())
-        });
-        for boundary in normalized.word_ends() {
+        self.relaxed_brivla_end_over(
+            start,
+            normalized,
+            self.brivla_word_ends(start, candidate_end, normalized),
+        )
+    }
+
+    /// The first of `ends` where the relaxed reader accepts a brivla. Each
+    /// end comes with the stress status of the letters before it.
+    #[requires(true)]
+    #[ensures(ret.is_none_or(|end| end > start))]
+    fn relaxed_brivla_end_over(
+        &self,
+        start: usize,
+        normalized: &NormalizedCandidate,
+        ends: impl Iterator<Item = (UnitBoundary, ExplicitStress)>,
+    ) -> Option<usize> {
+        for (boundary, stress) in ends {
             count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
@@ -1815,12 +1896,7 @@ impl<'a> Segmenter<'a> {
                 continue;
             }
             let end = start + boundary.relative_end();
-            if !self.relaxed_brivla_boundary_ok(
-                end,
-                boundary,
-                normalized,
-                stress.at(boundary.stripped_end()),
-            ) {
+            if !self.relaxed_brivla_boundary_ok(end, boundary, normalized, stress) {
                 continue;
             }
             let classified = self.with_shared_cache(start, normalized, |offset, cache| {
@@ -2025,17 +2101,40 @@ impl<'a> Segmenter<'a> {
 
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && candidate.end <= candidate_end && !candidate.phonemes.is_empty()))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference = self.streaming_brivla_candidate_over(
+            start,
+            normalized,
+            every_brivla_word_end(normalized),
+        );
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_brivla_candidate(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
-        let stress = self.with_shared_cache(start, normalized, |offset, cache| {
-            cache.explicit_stress_prefixes(offset, offset + normalized.stripped_chars().len())
-        });
-        for boundary in normalized.word_ends() {
+        self.streaming_brivla_candidate_over(
+            start,
+            normalized,
+            self.brivla_word_ends(start, candidate_end, normalized),
+        )
+    }
+
+    /// The first of `ends` where the streaming reader accepts a brivla. Each
+    /// end comes with the stress status of the letters before it.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && !candidate.phonemes.is_empty()))]
+    fn streaming_brivla_candidate_over(
+        &self,
+        start: usize,
+        normalized: &NormalizedCandidate,
+        ends: impl Iterator<Item = (UnitBoundary, ExplicitStress)>,
+    ) -> Option<StreamingWordCandidate> {
+        for (boundary, stress) in ends {
             count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
@@ -2048,12 +2147,7 @@ impl<'a> Segmenter<'a> {
                 continue;
             }
             let end = start + boundary.relative_end();
-            if !self.post_word_ok_for_brivla(
-                end,
-                boundary,
-                normalized,
-                stress.at(boundary.stripped_end()),
-            ) {
+            if !self.post_word_ok_for_brivla(end, boundary, normalized, stress) {
                 continue;
             }
             let Some(kind) = self.with_shared_cache(start, normalized, |offset, cache| {
@@ -2125,20 +2219,46 @@ impl<'a> Segmenter<'a> {
 
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && candidate.end <= candidate_end && !candidate.phonemes.is_empty()))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference =
+            self.streaming_cmevla_candidate_over(start, normalized, normalized.word_ends());
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_cmevla_candidate(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
-        for boundary in normalized.word_ends() {
+        self.streaming_cmevla_candidate_over(
+            start,
+            normalized,
+            self.cmevla_word_end(start, candidate_end, normalized),
+        )
+    }
+
+    /// The first of `boundaries` where the streaming reader accepts a cmevla.
+    #[requires(true)]
+    #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && !candidate.phonemes.is_empty()))]
+    fn streaming_cmevla_candidate_over(
+        &self,
+        start: usize,
+        normalized: &NormalizedCandidate,
+        boundaries: impl IntoIterator<Item = UnitBoundary>,
+    ) -> Option<StreamingWordCandidate> {
+        for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
+            // The walk of a reference check is not a visit of the search.
             #[cfg(any(test, feature = "cmevla_boundary_counter"))]
             CMEVLA_BOUNDARIES_LEFT.with(|budget| {
+                if crate::segment::reference_checks::checking() {
+                    return;
+                }
                 if let Some(remaining) = budget.get() {
                     budget.set(Some(
                         remaining
@@ -2241,26 +2361,55 @@ impl<'a> Segmenter<'a> {
 
     #[inline(never)]
     #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && candidate.end <= candidate_end && !candidate.phonemes.is_empty()))]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference = self.streaming_cmavo_splits_over(
+            start,
+            candidate_end,
+            normalized,
+            self.every_cmavo_word_end(start, normalized, normalized.start_boundary()),
+        );
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_cmavo_splits(
         &self,
         start: usize,
         candidate_end: usize,
         normalized: &NormalizedCandidate,
     ) -> Option<StreamingWordCandidate> {
+        self.streaming_cmavo_splits_over(
+            start,
+            candidate_end,
+            normalized,
+            self.cmavo_word_ends(
+                start,
+                candidate_end,
+                normalized,
+                normalized.start_boundary(),
+            )
+            .map(|(boundary, _)| boundary),
+        )
+    }
+
+    /// The first of `boundaries` where the streaming reader accepts the
+    /// cmavo before it. Each of `boundaries` must end a cmavo form, so the
+    /// loop renders only the form that it accepts.
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[ensures(ret.as_ref().is_none_or(|candidate| candidate.end > start && candidate.end <= candidate_end && !candidate.phonemes.is_empty()))]
+    fn streaming_cmavo_splits_over(
+        &self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+        boundaries: impl Iterator<Item = UnitBoundary>,
+    ) -> Option<StreamingWordCandidate> {
         let word_start = normalized.start_boundary();
-        for boundary in normalized.word_ends() {
+        for boundary in boundaries {
             count_recognition_work!(WordBoundary, VisitCandidate);
             if self.options.cancellation.is_cancelled() {
                 return None;
             }
-            // The cluster after a stressed final nucleus can start in the next word.
-            if self
-                .with_stripped_cmavo(start, normalized, word_start, boundary, |_| ())
-                .is_none()
-            {
-                continue;
-            };
             let end = start + boundary.relative_end();
             if !self.cmavo_boundary_ok(start, word_start, end, boundary, candidate_end, normalized)
             {
@@ -3315,7 +3464,15 @@ impl<'a> Segmenter<'a> {
     /// `start` is the source position of the candidate, the frame of every
     /// boundary of `normalized`.
     #[requires(start <= index && index <= candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let reference = normalized.boundary_at(index - start).is_some_and(|from| {
+            index < candidate_end
+                && self.every_indicator_cmavo_end(start, from, candidate_end, normalized)
+        });
+        self.options.cancellation.is_cancelled() || ret == reference
+    }), "the answer is the walk over every boundary")]
     fn indicator_cmavo_starts_at(
         &self,
         start: usize,
@@ -3341,28 +3498,193 @@ impl<'a> Segmenter<'a> {
             }
         }
         count_recognition_work!(IndicatorBoundary, Evaluate);
-        let answer = normalized.boundaries_after(from).any(|to| {
-            count_recognition_work!(IndicatorBoundary, VisitCandidate);
-            self.with_stripped_cmavo(start, normalized, from, to, |witness| {
-                witness.canonical_len() <= indicator_word_max_length()
-                    && is_indicator_cmavo_text(&witness.render())
-            })
-            .unwrap_or(false)
-                && self.cmavo_boundary_ok(
-                    start,
-                    from,
-                    start + to.relative_end(),
-                    to,
-                    candidate_end,
-                    normalized,
-                )
-        });
+        // The canonical length of a form grows with its end, so the forms
+        // after the first long one are long too.
+        let answer = self
+            .cmavo_word_ends(start, candidate_end, normalized, from)
+            .take_while(|(_, found)| found.canonical_len <= indicator_word_max_length())
+            .any(|(to, _)| {
+                self.indicator_cmavo_ends_at(start, from, to, candidate_end, normalized)
+            });
         if !self.options.cancellation.is_cancelled() {
             let regions = self.word_regions.borrow();
             let region = regions.last().expect("word region");
             region.indicators.borrow_mut().insert(key, answer);
         }
         answer
+    }
+
+    /// The answer of `indicator_cmavo_starts_at` at every boundary after
+    /// `from`, without the memo. The contracts compare with it.
+    #[requires(start <= candidate_end && candidate_end <= self.chars().len())]
+    #[ensures(true)]
+    fn every_indicator_cmavo_end(
+        &self,
+        start: usize,
+        from: UnitBoundary,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+    ) -> bool {
+        normalized.boundaries_after(from).any(|to| {
+            self.with_stripped_cmavo(start, normalized, from, to, |witness| {
+                witness.canonical_len() <= indicator_word_max_length()
+            })
+            .unwrap_or(false)
+                && self.indicator_cmavo_ends_at(start, from, to, candidate_end, normalized)
+        })
+    }
+
+    /// Whether the cmavo form from `from` to `to`, which is short enough, is
+    /// an indicator and ends at a boundary that a cmavo can end at.
+    #[requires(start <= candidate_end && candidate_end <= self.chars().len())]
+    #[ensures(true)]
+    fn indicator_cmavo_ends_at(
+        &self,
+        start: usize,
+        from: UnitBoundary,
+        to: UnitBoundary,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+    ) -> bool {
+        count_recognition_work!(IndicatorBoundary, VisitCandidate);
+        self.with_stripped_cmavo(start, normalized, from, to, |witness| {
+            is_indicator_cmavo_text(&witness.render())
+        })
+        .unwrap_or(false)
+            && self.cmavo_boundary_ok(
+                start,
+                from,
+                start + to.relative_end(),
+                to,
+                candidate_end,
+                normalized,
+            )
+    }
+
+    /// P, the end of the run without its trailing commas, from `start`.
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[ensures(ret <= candidate_end - start)]
+    fn trimmed_relative_end(&self, start: usize, candidate_end: usize) -> usize {
+        self.trim_trailing_commas(start, candidate_end) - start
+    }
+
+    /// The only boundary where a cmevla can end: P, the end of the run
+    /// without its trailing commas. A cmevla needs a pause after it, and
+    /// only the boundaries at or after P have one (claim A0 of #1253). A
+    /// boundary after P ends after a comma, and a cmevla cannot end there
+    /// (claim A1).
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
+    #[ensures(ret.is_none_or(|boundary| boundary.relative_end() > 0))]
+    fn cmevla_word_end(
+        &self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &NormalizedCandidate,
+    ) -> Option<UnitBoundary> {
+        let trimmed = self.trimmed_relative_end(start, candidate_end);
+        (trimmed > 0)
+            .then(|| normalized.boundary_at(trimmed))
+            .flatten()
+    }
+
+    /// The boundaries where a brivla from `start` can end, in source order,
+    /// each with the stress status of the letters before it.
+    ///
+    /// These are the groups of the ends in the list of
+    /// `penultimate_stress_ends`, with status Penultimate. Claims K0, K and
+    /// K2 of #1253 show that no other end with a mark before it passes. If the
+    /// run has no mark, every status is Unmarked (claim S2), and only an end
+    /// with a pause after it passes (claim A2). So the groups at the end of
+    /// the run are the only other ones to visit.
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
+    #[ensures(true)]
+    fn brivla_word_ends<'s>(
+        &'s self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &'s NormalizedCandidate,
+    ) -> impl Iterator<Item = (UnitBoundary, ExplicitStress)> + 's {
+        let len = normalized.stripped_chars().len();
+        let trimmed = self.trimmed_relative_end(start, candidate_end);
+        let (offset, ends, unmarked) =
+            self.with_shared_cache(start, normalized, |offset, cache| {
+                (
+                    offset,
+                    cache.penultimate_stress_ends(offset),
+                    !cache.ranges().has_stress(offset, offset + len),
+                )
+            });
+        ends.into_ends()
+            .map(move |end| (end - offset, ExplicitStress::Penultimate))
+            .chain((unmarked && len > 0).then_some((len, ExplicitStress::Unmarked)))
+            .flat_map(move |(stripped_end, stress)| {
+                normalized
+                    .word_end_group(stripped_end, trimmed)
+                    .into_iter()
+                    .flatten()
+                    .map(move |boundary| (boundary, stress))
+            })
+    }
+
+    /// The boundaries where a cmavo form from `from` ends, in source order,
+    /// with the form end that each one reads. The cursor of the form ends
+    /// reads one memoized chain step at a time, and the loops stop at their
+    /// first accepted end.
+    #[requires(from.relative_end() <= normalized.source_char_count)]
+    #[requires(start < candidate_end && candidate_end <= self.chars().len())]
+    #[requires(normalized.source_char_count == candidate_end - start)]
+    #[ensures(true)]
+    fn cmavo_word_ends<'s>(
+        &'s self,
+        start: usize,
+        candidate_end: usize,
+        normalized: &'s NormalizedCandidate,
+        from: UnitBoundary,
+    ) -> impl Iterator<Item = (UnitBoundary, crate::segment::cmavo_tail::FormEnd)> + 's {
+        let trimmed = self.trimmed_relative_end(start, candidate_end);
+        let (offset, mut cursor) = self.with_shared_cache(start, normalized, |offset, cache| {
+            let form_start = offset + from.stripped_end();
+            let limit = cache.char_count();
+            (
+                offset,
+                (form_start < limit).then(|| {
+                    crate::segment::cmavo_tail::FormEndCursor::new(cache, form_start, limit)
+                }),
+            )
+        });
+        std::iter::from_fn(move || {
+            let (found, next) =
+                self.with_shared_cache(start, normalized, |_, cache| cursor?.next(cache))?;
+            cursor = Some(next);
+            Some(found)
+        })
+        .flat_map(move |found| {
+            normalized
+                .word_end_group(found.end - offset, trimmed)
+                .into_iter()
+                .flatten()
+                .map(move |boundary| (boundary, found))
+        })
+    }
+
+    /// Every boundary after `from` where a cmavo form from `from` ends. The
+    /// contracts compare the loops with a walk over these.
+    #[requires(from.relative_end() <= normalized.source_char_count)]
+    #[ensures(true)]
+    fn every_cmavo_word_end<'s>(
+        &'s self,
+        start: usize,
+        normalized: &'s NormalizedCandidate,
+        from: UnitBoundary,
+    ) -> impl Iterator<Item = UnitBoundary> + 's {
+        // The cluster after a stressed final nucleus can start in the next
+        // word, so the form reads to the end of the letters.
+        normalized.boundaries_after(from).filter(move |to| {
+            self.with_stripped_cmavo(start, normalized, from, *to, |_| ())
+                .is_some()
+        })
     }
 
     #[requires(index <= self.chars().len())]
@@ -3906,6 +4228,20 @@ fn word_like_char_range(word_like: &WordLike) -> Option<(usize, usize)> {
     Some((first.char_start, last.char_end))
 }
 
+/// Every boundary of `normalized` after its start, with the stress status of
+/// the letters before it. The contracts compare the brivla loops with a walk
+/// over these.
+#[requires(true)]
+#[ensures(true)]
+fn every_brivla_word_end(
+    normalized: &NormalizedCandidate,
+) -> impl Iterator<Item = (UnitBoundary, ExplicitStress)> + '_ {
+    let stress = crate::segment::ExplicitStressPrefixes::new(normalized.stripped_chars());
+    normalized
+        .word_ends()
+        .map(move |boundary| (boundary, stress.at(boundary.stripped_end())))
+}
+
 #[invariant(self.end > 0, "streaming word candidates must consume input")]
 #[invariant(!self.phonemes.is_empty(), "streaming word candidates must have phonemes")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4026,6 +4362,24 @@ mod candidate {
             }),
         "the inserted apostrophes are in order and each one is an apostrophe in all three texts"
     )]
+    #[invariant(first_with_stripped.len() == stripped.chars().len() + 1)]
+    #[invariant(next_boundary.len() == boundaries.len())]
+    #[expensive_invariant(
+        boundaries.iter().enumerate().all(|(position, boundary)| boundary.is_none_or(|boundary| {
+            first_with_stripped[boundary.stripped_end()].is_some_and(|first| first <= position)
+        })) && first_with_stripped.iter().enumerate().all(|(stripped_end, first)| {
+            first.is_none_or(|first| {
+                boundaries[first].is_some_and(|boundary| boundary.stripped_end() == stripped_end)
+            })
+        }),
+        "the first boundary with each stripped end"
+    )]
+    #[expensive_invariant(
+        next_boundary.iter().enumerate().all(|(position, next)| {
+            *next == if boundaries[position].is_some() { position } else { next_boundary[position + 1] }
+        }),
+        "the first boundary at or after each position"
+    )]
     #[derive(Debug)]
     struct CandidateText {
         text: String,
@@ -4033,6 +4387,12 @@ mod candidate {
         stripped: IndexedNuclei<Box<[char]>>,
         boundaries: Vec<Option<UnitBoundary>>,
         synthetic_apostrophes: Vec<SyntheticApostrophe>,
+        /// The position of the first boundary with each number of letters
+        /// without commas. The word-end loops visit only this boundary of
+        /// each group (claim G of #1253).
+        first_with_stripped: Box<[Option<usize>]>,
+        /// The first boundary at or after each position.
+        next_boundary: Box<[usize]>,
     }
 
     impl PartialEq for CandidateText {
@@ -4230,6 +4590,22 @@ mod candidate {
                     })
                 })
                 .collect::<Vec<_>>();
+            let mut first_with_stripped = vec![None; stripped_chars.len() + 1];
+            for (position, boundary) in boundaries.iter().enumerate() {
+                if let Some(boundary) = boundary {
+                    first_with_stripped[boundary.stripped_end()].get_or_insert(position);
+                }
+            }
+            // The last position ends the slice, so it is always a boundary.
+            let mut next_boundary = vec![source_char_count; boundaries.len()];
+            for position in (0..boundaries.len()).rev() {
+                count_recognition_work!(SourceCandidate, Read);
+                if boundaries[position].is_none() {
+                    next_boundary[position] = next_boundary[position + 1];
+                } else {
+                    next_boundary[position] = position;
+                }
+            }
             let origin = unit_start_boundary();
             #[cfg(test)]
             let allocation = crate::segment::recognition_payload::PayloadAllocation::new(
@@ -4237,7 +4613,9 @@ mod candidate {
                     normalized_bytes: text.capacity()
                         + (normalized_chars.capacity() + stripped_chars.capacity())
                             * std::mem::size_of::<char>()
-                        + boundaries.capacity() * std::mem::size_of::<Option<UnitBoundary>>(),
+                        + boundaries.capacity() * std::mem::size_of::<Option<UnitBoundary>>()
+                        + first_with_stripped.capacity() * std::mem::size_of::<Option<usize>>()
+                        + next_boundary.capacity() * std::mem::size_of::<usize>(),
                     ..Default::default()
                 },
             );
@@ -4250,6 +4628,8 @@ mod candidate {
                         stripped: IndexedNuclei::from_boxed(stripped_chars.into_boxed_slice()),
                         boundaries: boundaries,
                         synthetic_apostrophes: synthetic_apostrophes,
+                        first_with_stripped: first_with_stripped.into_boxed_slice(),
+                        next_boundary: next_boundary.into_boxed_slice(),
                     }),
                     #[cfg(test)]
                     _allocation: allocation,
@@ -4473,6 +4853,71 @@ mod candidate {
         #[ensures(true)]
         pub(super) fn word_ends(&self) -> impl Iterator<Item = UnitBoundary> + '_ {
             self.boundaries_after(self.start_boundary())
+        }
+
+        /// The first boundary of the view with `stripped_end` letters without
+        /// commas, in source order.
+        ///
+        /// Every boundary of the whole conversion with more letters than the
+        /// shared start of the view lies after the origin, so the first one of
+        /// the whole conversion is also the first one of the view.
+        #[requires(stripped_end >= 1 && stripped_end <= self.stripped_chars().len())]
+        #[ensures(ret.is_none_or(|boundary| boundary.stripped_end() == stripped_end))]
+        #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+            ret == self.word_ends().find(|boundary| boundary.stripped_end() == stripped_end)
+        }))]
+        fn first_boundary_with(&self, stripped_end: usize) -> Option<UnitBoundary> {
+            let position =
+                self.text.first_with_stripped[stripped_end + self.shared_stripped_start()]?;
+            let boundary = self.text.boundaries[position].expect("the table points at a boundary");
+            Some(self.rebase(boundary))
+        }
+
+        /// The first boundary of the view at or after `relative_end`.
+        #[requires(relative_end <= self.source_char_count)]
+        #[ensures(ret.relative_end() >= relative_end)]
+        #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+            Some(ret) == (relative_end..=self.source_char_count).find_map(|at| self.boundary_at(at))
+        }))]
+        fn first_boundary_at_or_after(&self, relative_end: usize) -> UnitBoundary {
+            if relative_end < self.head {
+                return self
+                    .boundary_at(relative_end)
+                    .expect("each position of the head is a boundary");
+            }
+            let position =
+                self.text.next_boundary[self.origin.relative_end() + relative_end - self.head];
+            let boundary = self.text.boundaries[position].expect("the table points at a boundary");
+            self.rebase(boundary)
+        }
+
+        /// The boundaries that a word-end loop visits for the words with
+        /// `stripped_end` letters without commas, in source order.
+        ///
+        /// `trimmed_end` is P, the end of the slice without its trailing
+        /// commas. The boundaries with the same number of letters form one
+        /// group before P and, for the whole view, one more group at or after
+        /// P. Claim G of #1253 shows that the boundaries of one group give the
+        /// same answer in every word-end loop. So the loops visit only the
+        /// first boundary of each group: the first one before P, then the
+        /// first one at or after P. The characters from P to the end are
+        /// commas, so every boundary at or after P has all the letters.
+        #[requires(stripped_end >= 1 && stripped_end <= self.stripped_chars().len())]
+        #[requires(trimmed_end <= self.source_char_count)]
+        #[ensures(ret.iter().flatten().all(|boundary| boundary.stripped_end() == stripped_end))]
+        #[ensures(ret[0].is_none_or(|before| before.relative_end() < trimmed_end))]
+        #[ensures(ret[1].is_none_or(|after| after.relative_end() >= trimmed_end))]
+        pub(super) fn word_end_group(
+            &self,
+            stripped_end: usize,
+            trimmed_end: usize,
+        ) -> [Option<UnitBoundary>; 2] {
+            [
+                self.first_boundary_with(stripped_end)
+                    .filter(|boundary| boundary.relative_end() < trimmed_end),
+                (stripped_end == self.stripped_chars().len())
+                    .then(|| self.first_boundary_at_or_after(trimmed_end)),
+            ]
         }
 
         /// The boundary at the start of the slice.

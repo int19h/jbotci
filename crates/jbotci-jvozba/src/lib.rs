@@ -5903,12 +5903,14 @@ mod tests {
 
     /// Copies of `zbasu` before the closing `y` in the mid-loop test.
     ///
-    /// 500 copies plus `y` are 2,501 letters. Each letter is one word end.
-    /// Decomposition scans those ends before it can ask for a second piece.
-    /// A missing poll visits every end. 2,501 ends exceed `SLOW_LOOP_TRIP`,
-    /// so the visit budget fails.
+    /// 500 copies plus `y` are 2,501 letters, and each letter is one word
+    /// end. The cmevla scan visits only the end of the run (claims A0 and A1
+    /// of #1253), so a scan of every end would exceed the visit budget.
     const SLOW_ZBASU_COPIES: usize = 500;
-    const SLOW_LOOP_TRIP: usize = 1_000;
+
+    /// The cmevla scan visits one end for each word start that it reads,
+    /// and this query has few word starts.
+    const SLOW_LOOP_VISIT_BUDGET: usize = 8;
 
     #[test]
     #[requires(true)]
@@ -5935,9 +5937,15 @@ mod tests {
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
+        // Trip the flag at half of the polls of a query that is not
+        // stopped, so that the trip lands inside the query.
+        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
+        let _ = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &counting);
+        let polls = seen.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(polls > 1, "the query must poll the flag");
+        let token = jbotci_interrupt::CancellationToken::trip_after_checks(polls / 2);
         let (result, visits) =
-            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
+            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_VISIT_BUDGET, || {
                 build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
             });
         assert!(visits > 0, "the query must reach the boundary scan");

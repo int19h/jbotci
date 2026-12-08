@@ -654,13 +654,6 @@ impl ExplicitStressPrefixes {
         !self.statuses.is_empty()
     }
 
-    #[cfg(test)]
-    #[requires(true)]
-    #[ensures(true)]
-    pub(super) fn capacity(&self) -> usize {
-        self.statuses.capacity()
-    }
-
     #[requires(end <= self.len)]
     #[ensures(true)]
     pub(crate) fn at(&self, end: usize) -> ExplicitStress {
@@ -916,6 +909,14 @@ pub(super) struct StressWindow {
 }
 
 impl StressWindow {
+    /// The number of table slots, for the slot accounting of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret == self.next_mark.len() + self.next_y.len())]
+    pub(super) fn capacity(&self) -> usize {
+        self.next_mark.len() + self.next_y.len()
+    }
+
     #[requires(!chars.contains(&','))]
     #[ensures(ret.next_mark.len() == chars.len() + 1)]
     pub(super) fn new(chars: &[char]) -> Self {
@@ -1035,6 +1036,13 @@ impl PenultimateEnds {
     pub(crate) fn as_slice(&self) -> &[usize] {
         &self.ends[..self.len]
     }
+
+    /// The ends in ascending order, without a borrow of the list.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn into_ends(self) -> impl Iterator<Item = usize> {
+        self.ends.into_iter().take(self.len)
+    }
 }
 
 /// A position and the state of the stress walk before the letter there.
@@ -1059,6 +1067,14 @@ pub(super) struct StressMemo {
 }
 
 impl StressMemo {
+    /// The number of hash slots of both tables, for the slot accounting.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> u64 {
+        let slots = self.at_mark.borrow().capacity() + self.ends.borrow().capacity();
+        u64::try_from(slots).unwrap_or(u64::MAX)
+    }
+
     /// The penultimate ends of the words that start at `start`.
     ///
     /// The walk runs on the letters from `start` to the first unexempt mark,

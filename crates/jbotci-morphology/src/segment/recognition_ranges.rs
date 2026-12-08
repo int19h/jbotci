@@ -113,7 +113,7 @@ impl RangeFacts {
 
     #[requires(start <= end && end <= self.len())]
     #[ensures(ret -> start < end)]
-    pub(super) fn has_stress(&self, start: usize, end: usize) -> bool {
+    pub(crate) fn has_stress(&self, start: usize, end: usize) -> bool {
         self.prefix[start].stress != self.prefix[end].stress
     }
 
