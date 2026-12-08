@@ -38,6 +38,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Each named position can carry an acute vowel in a generated test case.",
     ),
     (
+        "crates/jbotci-morphology/src/segment/recognition_work/tests/matrix.rs:Stop::Failed",
+        "The variant carries the validated error of the failed search.",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/recognition_work/tests.rs:Transcription::Breve",
         "Each named position can carry a breve vowel in a generated test case.",
     ),

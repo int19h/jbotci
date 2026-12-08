@@ -493,7 +493,6 @@ fn first_realization(
 
     /// The visitor stops the search with `First`. A failure of the search
     /// itself is `Failed`.
-    #[invariant(::First => true)]
     #[invariant(::Failed(_) => true)]
     #[derive(Debug)]
     enum Stop {
