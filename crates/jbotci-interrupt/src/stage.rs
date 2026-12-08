@@ -5,7 +5,8 @@
 //! [`CancellationSource`] at the first productive work event of a
 //! selected stage, or immediately after that stage's first clear
 //! checkpoint. It never returns [`Interrupted`](crate::Interrupted),
-//! never adds a poll, and lives in a thread-local slot for one test.
+//! never adds a poll, and lives on a thread-local stack while its
+//! handle is alive.
 
 #[cfg(feature = "cancellation_test_hook")]
 use std::cell::RefCell;
@@ -86,8 +87,15 @@ struct ObserverState {
 
 #[cfg(feature = "cancellation_test_hook")]
 thread_local! {
-    static OBSERVER: RefCell<Option<Rc<RefCell<ObserverState>>>> =
-        const { RefCell::new(None) };
+    static OBSERVERS: RefCell<Vec<Rc<RefCell<ObserverState>>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "cancellation_test_hook")]
+#[requires(true)]
+#[ensures(true)]
+fn active_observer() -> Option<Rc<RefCell<ObserverState>>> {
+    OBSERVERS.with(|stack| stack.borrow().last().cloned())
 }
 
 #[cfg(feature = "cancellation_test_hook")]
@@ -113,14 +121,44 @@ fn mutate_state(state: &Rc<RefCell<ObserverState>>, change: impl FnOnce(&mut Obs
     *state.borrow_mut() = ObserverState::from_data(data);
 }
 
-/// A running stage observer for one test. Dropping it restores the
-/// observer that was installed before it, if any.
 #[cfg(feature = "cancellation_test_hook")]
-#[invariant(previous.as_ref().is_none_or(|previous| !Rc::ptr_eq(&state, previous)), "an observer never replaces itself")]
+#[invariant(true)]
+#[derive(Debug)]
+struct ObserverGuard {
+    state: Rc<RefCell<ObserverState>>,
+}
+
+#[cfg(feature = "cancellation_test_hook")]
+impl Drop for ObserverGuard {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        let _ = OBSERVERS.try_with(|stack| {
+            if let Ok(mut stack) = stack.try_borrow_mut()
+                && let Some(index) = stack
+                    .iter()
+                    .rposition(|entry| Rc::ptr_eq(entry, &self.state))
+            {
+                stack.remove(index);
+            }
+        });
+    }
+}
+
+/// A running stage observer for one test. Dropping it restores the
+/// observer that was installed before it, if any, including when the
+/// scope exits by error or panic unwind.
+#[cfg(feature = "cancellation_test_hook")]
+#[invariant(
+    Rc::ptr_eq(state, &guard.state)
+        && previous.as_ref().is_none_or(|previous| !Rc::ptr_eq(state, previous)),
+    "an observer owns its cleanup guard and never replaces itself"
+)]
 #[derive(Debug)]
 pub struct StageObserver {
     state: Rc<RefCell<ObserverState>>,
     previous: Option<Rc<RefCell<ObserverState>>>,
+    guard: ObserverGuard,
 }
 
 #[cfg(feature = "cancellation_test_hook")]
@@ -136,15 +174,24 @@ impl StageObserver {
             trigger_kind: None,
             fired: false,
         })));
-        let previous = OBSERVER.with(|slot| slot.replace(Some(Rc::clone(&state))));
+        let previous = OBSERVERS.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            let previous = stack.last().cloned();
+            stack.push(Rc::clone(&state));
+            previous
+        });
+        let guard = ObserverGuard {
+            state: Rc::clone(&state),
+        };
         new!(StageObserver {
             state: state,
             previous: previous,
+            guard: guard,
         })
     }
 
-    /// Cancel `source` at the first work checkpoint of `stage`.
-    /// Re-arming resets the fired state.
+    /// Cancel `source` at the first work checkpoint of `source`'s flag
+    /// inside `stage`'s productive scope. Re-arming resets the fired state.
     #[requires(true)]
     #[ensures(!self.trigger_fired())]
     pub fn arm_at_first_work(&self, source: &CancellationSource, stage: CancellationStage) {
@@ -156,8 +203,9 @@ impl StageObserver {
         });
     }
 
-    /// Cancel `source` immediately after the first clear work
-    /// checkpoint of `stage`. Re-arming resets the fired state.
+    /// Cancel `source` immediately after the first clear work checkpoint
+    /// of `source`'s flag inside `stage`'s productive scope. Re-arming
+    /// resets the fired state.
     #[requires(true)]
     #[ensures(!self.trigger_fired())]
     pub fn arm_after_first_clear(&self, source: &CancellationSource, stage: CancellationStage) {
@@ -212,15 +260,12 @@ impl StageObserver {
 
 #[cfg(feature = "cancellation_test_hook")]
 impl StageObserver {
-    /// End this observer and restore the one it replaced, if any. A
-    /// test that never calls this leaves its observer installed until
-    /// the next `begin`, which replaces it without reading it.
+    /// End this observer early and restore the one it replaced, if any.
+    /// Dropping the observer performs the same cleanup automatically,
+    /// including during panic unwind.
     #[requires(true)]
     #[ensures(true)]
-    pub fn end(self) {
-        let previous = self.as_data().previous.clone();
-        OBSERVER.with(|slot| *slot.borrow_mut() = previous);
-    }
+    pub fn end(self) {}
 }
 
 /// Guard for one entered stage. Dropping it restores the stage that
@@ -234,21 +279,18 @@ pub struct StageGuard {}
 #[requires(true)]
 #[ensures(true)]
 pub fn enter_stage(stage: CancellationStage) -> StageGuard {
-    OBSERVER.with(|slot| {
-        let slot = slot.borrow();
-        if let Some(state) = &*slot {
-            mutate_state(state, |data| {
-                data.stages.push(stage);
-                data.events.push(new!(StageEvent {
-                    stage: stage,
-                    stack: data.stages.clone(),
-                    purpose: CheckpointPurpose::Entry,
-                    flag: 0,
-                    saw_cancelled: false,
-                }));
-            });
-        }
-    });
+    if let Some(state) = active_observer() {
+        mutate_state(&state, |data| {
+            data.stages.push(stage);
+            data.events.push(new!(StageEvent {
+                stage: stage,
+                stack: data.stages.clone(),
+                purpose: CheckpointPurpose::Entry,
+                flag: 0,
+                saw_cancelled: false,
+            }));
+        });
+    }
     StageGuard {}
 }
 
@@ -267,22 +309,19 @@ impl Drop for StageGuard {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {
-        OBSERVER.with(|slot| {
-            let slot = slot.borrow();
-            if let Some(state) = &*slot {
-                mutate_state(state, |data| {
-                    if let Some(stage) = data.stages.pop() {
-                        data.events.push(new!(StageEvent {
-                            stage: stage,
-                            stack: data.stages.clone(),
-                            purpose: CheckpointPurpose::Exit,
-                            flag: 0,
-                            saw_cancelled: false,
-                        }));
-                    }
-                });
-            }
-        });
+        if let Some(state) = active_observer() {
+            mutate_state(&state, |data| {
+                if let Some(stage) = data.stages.pop() {
+                    data.events.push(new!(StageEvent {
+                        stage: stage,
+                        stack: data.stages.clone(),
+                        purpose: CheckpointPurpose::Exit,
+                        flag: 0,
+                        saw_cancelled: false,
+                    }));
+                }
+            });
+        }
     }
 }
 
@@ -300,22 +339,19 @@ impl Drop for StageGuard {
 #[requires(purpose != CheckpointPurpose::Work)]
 #[ensures(true)]
 pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
-    OBSERVER.with(|slot| {
-        let slot = slot.borrow();
-        if let Some(state) = &*slot {
-            mutate_state(state, |data| {
-                if let Some(stage) = data.stages.last().copied() {
-                    data.events.push(new!(StageEvent {
-                        stage: stage,
-                        stack: data.stages.clone(),
-                        purpose: purpose,
-                        flag: Arc::as_ptr(&token.flag) as usize,
-                        saw_cancelled: false,
-                    }));
-                }
-            });
-        }
-    });
+    if let Some(state) = active_observer() {
+        mutate_state(&state, |data| {
+            if let Some(stage) = data.stages.last().copied() {
+                data.events.push(new!(StageEvent {
+                    stage: stage,
+                    stack: data.stages.clone(),
+                    purpose: purpose,
+                    flag: Arc::as_ptr(&token.flag) as usize,
+                    saw_cancelled: false,
+                }));
+            }
+        });
+    }
 }
 
 /// Record an entry or exit checkpoint. Without the test feature this
@@ -333,22 +369,19 @@ pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
 #[requires(purpose == CheckpointPurpose::Entry || purpose == CheckpointPurpose::Exit)]
 #[ensures(true)]
 pub(crate) fn record_boundary(purpose: CheckpointPurpose, token: &CancellationToken) {
-    OBSERVER.with(|slot| {
-        let slot = slot.borrow();
-        if let Some(state) = &*slot {
-            mutate_state(state, |data| {
-                if let Some(stage) = data.stages.last().copied() {
-                    data.events.push(new!(StageEvent {
-                        stage: stage,
-                        stack: data.stages.clone(),
-                        purpose: purpose,
-                        flag: Arc::as_ptr(&token.flag) as usize,
-                        saw_cancelled: false,
-                    }));
-                }
-            });
-        }
-    });
+    if let Some(state) = active_observer() {
+        mutate_state(&state, |data| {
+            if let Some(stage) = data.stages.last().copied() {
+                data.events.push(new!(StageEvent {
+                    stage: stage,
+                    stack: data.stages.clone(),
+                    purpose: purpose,
+                    flag: Arc::as_ptr(&token.flag) as usize,
+                    saw_cancelled: false,
+                }));
+            }
+        });
+    }
 }
 
 /// Fire the at-first-work trigger when the armed stage's productive
@@ -367,76 +400,71 @@ pub(crate) fn record_boundary(purpose: CheckpointPurpose, token: &CancellationTo
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn on_work(token: &CancellationToken) {
-    OBSERVER.with(|slot| {
-        let slot = slot.borrow();
-        if let Some(state) = &*slot {
-            let armed = {
-                let state = state.borrow();
-                state.trigger_kind == Some(TriggerKind::AtFirstWork)
-                    && !state.fired
-                    && state
-                        .trigger_stage
-                        .is_some_and(|stage| state.stages.contains(&stage))
-                    && state
-                        .trigger_flag
-                        .as_ref()
-                        .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
-            };
-            if armed {
-                mutate_state(state, |data| {
-                    data.fired = true;
-                    if let Some(flag) = &data.trigger_flag {
-                        flag.store(true, Ordering::Release);
-                    }
-                });
-            }
+    if let Some(state) = active_observer() {
+        let armed = {
+            let state = state.borrow();
+            state.trigger_kind == Some(TriggerKind::AtFirstWork)
+                && !state.fired
+                && state
+                    .trigger_stage
+                    .is_some_and(|stage| state.stages.contains(&stage))
+                && state
+                    .trigger_flag
+                    .as_ref()
+                    .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
+        };
+        if armed {
+            mutate_state(&state, |data| {
+                data.fired = true;
+                if let Some(flag) = &data.trigger_flag {
+                    flag.store(true, Ordering::Release);
+                }
+            });
         }
-    });
+    }
 }
 
 /// Record one work checkpoint for `token` and fire the
-/// after-first-clear trigger when this load was clear, in the armed
-/// innermost stage, and loaded the armed flag.
+/// after-first-clear trigger when this load was clear, inside the armed
+/// stage's productive scope (`stages.contains`), and loaded the armed
+/// flag.
 #[cfg(feature = "cancellation_test_hook")]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn record_work(token: &CancellationToken, saw_cancelled: bool) {
-    OBSERVER.with(|slot| {
-        let slot = slot.borrow();
-        if let Some(state) = &*slot {
-            let mut fire = false;
-            mutate_state(state, |data| {
-                if let Some(stage) = data.stages.last().copied() {
-                    data.events.push(new!(StageEvent {
-                        stage: stage,
-                        stack: data.stages.clone(),
-                        purpose: CheckpointPurpose::Work,
-                        flag: Arc::as_ptr(&token.flag) as usize,
-                        saw_cancelled: saw_cancelled,
-                    }));
-                    fire = data.trigger_kind == Some(TriggerKind::AfterFirstClear)
-                        && !data.fired
-                        && data
-                            .trigger_stage
-                            .is_some_and(|armed| data.stages.contains(&armed))
-                        && data
-                            .trigger_flag
-                            .as_ref()
-                            .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
-                        && !saw_cancelled;
-                    if fire {
-                        data.fired = true;
-                    }
-                }
-            });
-            if fire {
-                let flag = state.borrow().trigger_flag.clone();
-                if let Some(flag) = flag {
-                    flag.store(true, Ordering::Release);
+    if let Some(state) = active_observer() {
+        let mut fire = false;
+        mutate_state(&state, |data| {
+            if let Some(stage) = data.stages.last().copied() {
+                data.events.push(new!(StageEvent {
+                    stage: stage,
+                    stack: data.stages.clone(),
+                    purpose: CheckpointPurpose::Work,
+                    flag: Arc::as_ptr(&token.flag) as usize,
+                    saw_cancelled: saw_cancelled,
+                }));
+                fire = data.trigger_kind == Some(TriggerKind::AfterFirstClear)
+                    && !data.fired
+                    && data
+                        .trigger_stage
+                        .is_some_and(|armed| data.stages.contains(&armed))
+                    && data
+                        .trigger_flag
+                        .as_ref()
+                        .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
+                    && !saw_cancelled;
+                if fire {
+                    data.fired = true;
                 }
             }
+        });
+        if fire {
+            let flag = state.borrow().trigger_flag.clone();
+            if let Some(flag) = flag {
+                flag.store(true, Ordering::Release);
+            }
         }
-    });
+    }
 }
 
 #[cfg(all(test, feature = "cancellation_test_hook"))]
@@ -597,6 +625,22 @@ mod tests {
         );
     }
 
+    #[requires(true)]
+    #[ensures(true)]
+    fn installed_observer_count() -> usize {
+        OBSERVERS.with(|stack| stack.borrow().len())
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn work_event_count(observer: &StageObserver) -> usize {
+        observer
+            .events()
+            .into_iter()
+            .filter(|event| event.purpose == CheckpointPurpose::Work)
+            .count()
+    }
+
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -608,30 +652,197 @@ mod tests {
             let _stage = enter_stage(CancellationStage::new("work"));
             let _ = token.is_cancelled();
         }
-        assert_eq!(
-            first
-                .events()
-                .into_iter()
-                .filter(|event| event.purpose == CheckpointPurpose::Work)
-                .count(),
-            1
-        );
-        let second = StageObserver::begin();
-        assert!(second.events().is_empty(), "a new observer starts empty");
-        assert!(!second.trigger_fired());
-        second.end();
+        assert_eq!(work_event_count(&first), 1);
+        {
+            let second = StageObserver::begin();
+            assert!(second.events().is_empty(), "a new observer starts empty");
+            assert!(!second.trigger_fired());
+        }
         {
             let _stage = enter_stage(CancellationStage::new("work"));
             let _ = token.is_cancelled();
         }
         assert_eq!(
-            first
-                .events()
-                .into_iter()
+            work_event_count(&first),
+            2,
+            "dropping the inner observer restores the outer one"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn normal_drop_of_nested_and_outer_observers_restores_the_stack() {
+        assert_eq!(installed_observer_count(), 0);
+        let source = CancellationSource::new();
+        let token = source.token();
+        let outer_state = {
+            let outer = StageObserver::begin();
+            assert_eq!(installed_observer_count(), 1);
+            let outer_state = Rc::clone(&outer.as_data().state);
+            {
+                let _stage = enter_stage(CancellationStage::new("outer"));
+                let _ = token.is_cancelled();
+            }
+            let inner_state = {
+                let inner = StageObserver::begin();
+                assert_eq!(installed_observer_count(), 2);
+                let inner_state = Rc::clone(&inner.as_data().state);
+                {
+                    let _stage = enter_stage(CancellationStage::new("inner"));
+                    let _ = token.is_cancelled();
+                }
+                assert_eq!(work_event_count(&inner), 1);
+                inner_state
+            };
+            assert_eq!(
+                installed_observer_count(),
+                1,
+                "dropping the nested observer must leave the outer observer installed"
+            );
+            {
+                let _stage = enter_stage(CancellationStage::new("outer"));
+                let _ = token.is_cancelled();
+            }
+            assert_eq!(work_event_count(&outer), 2);
+            assert_eq!(
+                inner_state
+                    .borrow()
+                    .events
+                    .iter()
+                    .filter(|event| event.purpose == CheckpointPurpose::Work)
+                    .count(),
+                1,
+                "a dropped nested observer must receive no later events"
+            );
+            outer_state
+        };
+        assert_eq!(
+            installed_observer_count(),
+            0,
+            "dropping the outer observer must clear the thread-local stack"
+        );
+        {
+            let _stage = enter_stage(CancellationStage::new("after"));
+            let _ = token.is_cancelled();
+        }
+        assert_eq!(
+            outer_state
+                .borrow()
+                .events
+                .iter()
                 .filter(|event| event.purpose == CheckpointPurpose::Work)
                 .count(),
             2,
-            "dropping the inner observer restores the outer one"
+            "a dropped outer observer must receive no later events"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn panic_unwind_of_nested_and_outer_observers_restores_the_stack() {
+        assert_eq!(installed_observer_count(), 0);
+        let source = CancellationSource::new();
+        let token = source.token();
+        {
+            let outer = StageObserver::begin();
+            assert_eq!(installed_observer_count(), 1);
+            {
+                let _stage = enter_stage(CancellationStage::new("outer"));
+                let _ = token.is_cancelled();
+            }
+            let mut inner_state = None;
+            let nested_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let inner = StageObserver::begin();
+                assert_eq!(installed_observer_count(), 2);
+                inner_state = Some(Rc::clone(&inner.as_data().state));
+                let _stage = enter_stage(CancellationStage::new("inner"));
+                let _ = token.is_cancelled();
+                panic!("nested observer panic");
+            }));
+            assert!(nested_panic.is_err());
+            assert_eq!(
+                installed_observer_count(),
+                1,
+                "panicking out of a nested observer must restore the outer observer"
+            );
+            {
+                let _stage = enter_stage(CancellationStage::new("outer"));
+                let _ = token.is_cancelled();
+            }
+            assert_eq!(work_event_count(&outer), 2);
+            assert_eq!(
+                inner_state
+                    .expect("inner state captured")
+                    .borrow()
+                    .events
+                    .iter()
+                    .filter(|event| event.purpose == CheckpointPurpose::Work)
+                    .count(),
+                1,
+                "unwound nested observer must receive no later events"
+            );
+        }
+        assert_eq!(installed_observer_count(), 0);
+
+        let mut outer_state = None;
+        let outer_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outer = StageObserver::begin();
+            assert_eq!(installed_observer_count(), 1);
+            outer_state = Some(Rc::clone(&outer.as_data().state));
+            let _stage = enter_stage(CancellationStage::new("outer"));
+            let _ = token.is_cancelled();
+            panic!("outer observer panic");
+        }));
+        assert!(outer_panic.is_err());
+        assert_eq!(
+            installed_observer_count(),
+            0,
+            "panicking out of the outer observer must clear the thread-local stack"
+        );
+        {
+            let _stage = enter_stage(CancellationStage::new("after"));
+            let _ = token.is_cancelled();
+        }
+        assert_eq!(
+            outer_state
+                .expect("outer state captured")
+                .borrow()
+                .events
+                .iter()
+                .filter(|event| event.purpose == CheckpointPurpose::Work)
+                .count(),
+            1,
+            "unwound outer observer must receive no later events"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn postconditions_and_boundary_checks_record_no_work_checkpoints() {
+        let observer = StageObserver::begin();
+        let _stage = enter_stage(CancellationStage::new("work"));
+        let _ = CancellationToken::default();
+        let _ = CancellationToken::never();
+        let _ = CancellationToken::counting();
+        let _ = CancellationToken::trip_after_checks(1);
+        let _ = CancellationToken::trip_after_checks(2);
+        let source = CancellationSource::new();
+        let token = source.token();
+        assert!(token.check_entry().is_ok());
+        assert!(token.check_exit().is_ok());
+        assert_eq!(
+            work_event_count(&observer),
+            0,
+            "token constructors, postconditions, and boundary checks must not record Work"
+        );
+        assert!(token.check().is_ok());
+        assert_eq!(
+            work_event_count(&observer),
+            1,
+            "check() must record only its one productive load, not its postcondition"
         );
     }
 

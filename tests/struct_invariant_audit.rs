@@ -1390,6 +1390,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The value has no fields. It names one cancelled computation.",
     ),
     (
+        "crates/jbotci-interrupt/src/stage.rs:ObserverGuard",
+        "The guard pops its observer from the thread-local observer stack when it drops.",
+    ),
+    (
         "crates/jbotci-interrupt/src/stage.rs:StageGuard",
         "The guard holds no state; dropping it pops the entered stage from the observer's stage stack.",
     ),
