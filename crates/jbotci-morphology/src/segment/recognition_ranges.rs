@@ -141,11 +141,42 @@ impl RangeFacts {
         self.hyphen[start].filter(|&at| at < end)
     }
 
-    #[requires(start <= end && end <= self.len())]
+    /// The hyphen starts in `[start, end)` that `scan` reads, in order.
+    ///
+    /// A hyphen start is a `y` letter, or an apostrophe before one. With
+    /// `HyphenScan::FirstY` the scan stops at the first `y` letter at or after
+    /// `start`, so it reads at most that letter and the apostrophe before it.
+    /// Claim Y of #1253 shows that an extended rafsi from `start` uses that
+    /// letter: a head holds no `y` letter, so a later hyphen ends no rafsi.
+    #[requires(start <= end && end <= self.len() && self.len() == chars.len())]
     #[ensures(true)]
-    pub(super) fn hyphens(&self, start: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn hyphens<'facts>(
+        &'facts self,
+        chars: &'facts [char],
+        start: usize,
+        end: usize,
+        scan: HyphenScan,
+    ) -> impl Iterator<Item = usize> + 'facts {
+        let mut done = false;
         std::iter::successors(self.first_hyphen(start, end), move |&at| {
             self.first_hyphen(at + 1, end)
         })
+        .take_while(move |&at| {
+            if done {
+                return false;
+            }
+            done = scan == HyphenScan::FirstY && is_y(chars[at]);
+            true
+        })
     }
+}
+
+/// Which hyphen starts a rafsi search reads.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HyphenScan {
+    /// The hyphen starts up to the first `y` letter.
+    FirstY,
+    /// Every hyphen start. The contracts compare with this scan.
+    Every,
 }
