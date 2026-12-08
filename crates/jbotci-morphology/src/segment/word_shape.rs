@@ -58,7 +58,7 @@ impl ShapeIndex {
 
     #[requires(start <= end && end <= cache.char_count())]
     #[ensures(ret.as_ref().is_none_or(|range| start <= range.start && range.start < range.end && range.end <= end))]
-    #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.shape_index.checked_first, bityzba::new!(ShapeScanQuery {
+    #[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().shape_index.checked_first, bityzba::new!(ShapeScanQuery {
         at: RecognitionPos(start), view_end: RecognitionPos(end), kind,
     }), || {
         let nuclei = cache.nuclei().slice(start, end);
@@ -101,6 +101,7 @@ impl ShapeIndex {
             kind: kind,
         });
         let result = cache
+            .storage()
             .shape_index
             .first
             .evaluate(
@@ -201,7 +202,7 @@ fn event_at(nuclei: NucleusLookahead<'_>, at: usize, kind: ShapeEventKind) -> Op
 
 #[requires(start <= end && end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.shape_index.checked_blocks, RecognitionSpan::new(start, end), ||
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().shape_index.checked_blocks, RecognitionSpan::new(start, end), ||
     ret == super::blocks_word_shape(cache.nuclei().slice(start, end))
 ))]
 pub(super) fn blocks(cache: &MorphologyRecognitionCache, start: usize, end: usize) -> bool {

@@ -541,11 +541,11 @@ fn pane_candidate_available(
 
 #[requires(true)]
 #[ensures(true)]
-pub fn decompose_lujvo_like<'a>(
-    dictionary: &Dictionary<'a>,
+pub fn decompose_lujvo_like<'borrow, 'dictionary>(
+    dictionary: &'borrow Dictionary<'dictionary>,
     raw_word: &str,
     cancellation: &CancellationToken,
-) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
     decompose_lujvo_like_with_session(
         dictionary,
         raw_word,
@@ -556,12 +556,12 @@ pub fn decompose_lujvo_like<'a>(
 
 #[requires(true)]
 #[ensures(true)]
-fn decompose_lujvo_like_with_session<'a>(
-    dictionary: &Dictionary<'a>,
+fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
+    dictionary: &'borrow Dictionary<'dictionary>,
     raw_word: &str,
     cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
-) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
     let normalized = normalize_lujvo_like_input(raw_word);
     if normalized.is_empty() {
         return Ok(None);
@@ -578,36 +578,58 @@ fn decompose_lujvo_like_with_session<'a>(
 
 /// Decompose a word the caller already parsed, without parsing text again.
 ///
-/// `normalized` is the normalized spelling the text path would parse: the
-/// caller parses its query once and hands the parsed word over with that
-/// spelling. The name-plan search and the piece errors read the spelling.
-/// `cache` is the recognition cache the query parse filled, when the parse
-/// kept one: the plan adopts it instead of parsing the text again.
+/// `spelling` is the query spelling the caller wants decomposed: the caller
+/// parses its query once and hands the parsed word over with that spelling
+/// and the recognition cache the parse filled. This function normalizes the
+/// spelling itself, so callers may pass the raw or key form.
+///
+/// The rafsi plan looks its tables up by exact spelling, and tables depend
+/// on stress marks: a cache keyed by a stressed or decorated spelling cannot
+/// serve the plan over the normalized spelling. The plan therefore adopts
+/// the parse's cache only when the cache holds the word's canonical
+/// spelling; otherwise the normalized spelling gets its own single pass
+/// through the session, exactly as the text path would parse it.
 #[requires(true)]
 #[ensures(true)]
-pub fn decompose_lujvo_word<'a>(
-    dictionary: &Dictionary<'a>,
+pub fn decompose_lujvo_word<'borrow, 'dictionary>(
+    dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,
-    normalized: &str,
+    spelling: &str,
     cache: Option<&MorphologyRecognitionCache>,
     cancellation: &CancellationToken,
-) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
-    let recognition = RafsiSpellingSession::new(cancellation);
-    if let Some(cache) = cache {
-        recognition.adopt_cache(cache);
+) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
+    // Only lujvo carry rafsi parts and only cmevla carry name plans: a word
+    // of any other kind decomposes to nothing without touching the session,
+    // so a known gismu or cmavo costs no second parse however it is spelled.
+    if !matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla) {
+        return Ok(None);
     }
-    decompose_word_with_session(dictionary, word, normalized, cancellation, &recognition)
+    // Canonicalize here so the name plan below always meets its canonical
+    // spelling precondition, whatever spelling the caller parsed.
+    let normalized = canonicalize_text(&normalize_lujvo_like_input(spelling));
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    let recognition = RafsiSpellingSession::new(cancellation);
+    let canonical: Vec<char> = word.canonical_phonemes().chars().collect();
+    match cache {
+        Some(cache) if cache.chars() == canonical.as_slice() => {
+            recognition.adopt_cache(cache);
+            decompose_word_with_session(dictionary, word, &normalized, cancellation, &recognition)
+        }
+        _ => decompose_lujvo_like_with_session(dictionary, &normalized, cancellation, &recognition),
+    }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn decompose_word_with_session<'a>(
-    dictionary: &Dictionary<'a>,
+fn decompose_word_with_session<'borrow, 'dictionary>(
+    dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,
     normalized: &str,
     cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
-) -> Result<Option<LujvoDecomposition<'a>>, JvozbaError> {
+) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
     if normalized.is_empty() {
         return Ok(None);
     }
@@ -2916,11 +2938,14 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn decomposed_word_matches_decomposed_text() {
-        // Vlacku parses its query once and hands the parsed word over instead
-        // of parsing the same text again, so the word path must answer what
-        // the text path answers for every spelling below.
+        // Vlacku parses its query once and hands the parsed word and its
+        // cache over instead of parsing the same text again, so the word
+        // path must answer what the text path answers for every spelling
+        // below, including stressed and decorated spellings that take the
+        // normalized single-word fallback.
         let dictionary = jbotci_dictionary_data::english();
         let token = CancellationToken::never();
+        let options = jbotci_morphology::MorphologyOptions::default();
         let long = format!("{}klama", "ku'arky".repeat(20));
         let queries = [
             "lojbangirzu",
@@ -2931,15 +2956,25 @@ mod tests {
             "lojban",
             "klama",
             "velski'y'esku",
+            "kláma",
+            "lójban",
+            "MUMYMAST",
+            ".mumymast.",
+            "LOJBAN",
             "facyborselkaizilkanpyborselkaimau'yraunzu",
             long.as_str(),
         ];
         for query in queries {
-            let word = single_bare_word(query, &token)
+            let (lexed, regions) =
+                jbotci_morphology::lex_single_word_shape_with_cache(query, &options);
+            let word = lexed
                 .expect("clear cancellation")
                 .unwrap_or_else(|| panic!("{query} parses as one word"));
+            let span = word.span();
+            let cache =
+                jbotci_morphology::warm_cache_for_span(&regions, span.byte_start, span.byte_end);
             assert_eq!(
-                decompose_lujvo_word(dictionary, &word, query, None, &token),
+                decompose_lujvo_word(dictionary, &word, query, cache, &token),
                 decompose_lujvo_like(dictionary, query, &token),
                 "{query}"
             );

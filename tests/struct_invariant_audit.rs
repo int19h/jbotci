@@ -1478,6 +1478,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the source query checks how positions relate to the input and to each other",
     ),
     (
+        "crates/jbotci-morphology/src/grammar.rs:WordRegionCache",
+        "a region hands over its byte span with the cache that read it, and any span with any cache is a valid handoff",
+    ),
+    (
         "crates/jbotci-morphology/src/segment/heads.rs:Eligibility",
         "each validated point accepts either head kind",
     ),

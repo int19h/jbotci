@@ -3523,7 +3523,7 @@ fn cvcy_lujvo_from_stressed_cvc(
 
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(cache.cvcy_core_before.check_once(cache, recognition_cache::LookaheadPoint::new(index, context_end), ||
+#[bityzba::expensive_ensures(cache.storage().cvcy_core_before.check_once(cache, recognition_cache::LookaheadPoint::new(index, context_end), ||
     ret == fresh_cvcy_initial_rafsi_star_core_before_end(index, context_end, cache)
 ))]
 fn cvcy_initial_rafsi_star_core_before_end(
@@ -3535,7 +3535,7 @@ fn cvcy_initial_rafsi_star_core_before_end(
     // `context_end` stays the stress pause and the lookahead. A shorter core
     // end is not a pause.
     let root = recognition_cache::LookaheadPoint::new(index, context_end);
-    let result = cache.cvcy_core_before.evaluate(
+    let result = cache.storage().cvcy_core_before.evaluate(
         root,
         || cache.is_cancelled(),
         |point| {

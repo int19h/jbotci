@@ -116,7 +116,7 @@ type ParseStep = Step<LujvoQuery, ParseMemo, Continuation>;
 #[ensures(ret.as_ref().is_none_or(|ranges| !ranges.is_empty()))]
 #[bityzba::expensive_ensures({
     let query = LujvoQuery { span: RecognitionSpan::new(start, end), initial_state: InitialRafsiState::Absent };
-    let parse = &cache.lujvo_paths.parse;
+    let parse = &cache.storage().lujvo_paths.parse;
     let before = old(*failure);
     let expected_failure = parse.completed(query)
         .and_then(|entry| entry.failure)
@@ -139,7 +139,7 @@ pub(super) fn analyze(
         span: RecognitionSpan::new(start, end),
         initial_state: InitialRafsiState::Absent,
     };
-    let memo = cache.lujvo_paths.parse.evaluate(
+    let memo = cache.storage().lujvo_paths.parse.evaluate(
         query,
         || cache.is_cancelled(),
         |query| begin(cache, query),
@@ -148,7 +148,8 @@ pub(super) fn analyze(
     cache.sync_accounted();
     let memo = memo?;
     merge_lujvo_failure(failure, memo.failure);
-    memo.path.map(|path| cache.lujvo_paths.materialize(path))
+    memo.path
+        .map(|path| cache.storage().lujvo_paths.materialize(path))
 }
 
 #[requires(query.span.end.0 <= cache.char_count())]
@@ -171,7 +172,7 @@ fn begin(cache: &MorphologyRecognitionCache, query: LujvoQuery) -> ParseStep {
     if let Some(ranges) = lujvo_core_part_ranges_until(index, end, &mut failure, cache)
         && (has_initial || ranges.len() > 1)
     {
-        let path = cache.lujvo_paths.prepend(ranges, None);
+        let path = cache.storage().lujvo_paths.prepend(ranges, None);
         return Step::Complete(ParseMemo {
             path: Some(path),
             failure,
@@ -179,6 +180,7 @@ fn begin(cache: &MorphologyRecognitionCache, query: LujvoQuery) -> ParseStep {
     }
     if !has_initial && is_lujvo_final_rafsi_alone_until(cache.nuclei(), index, end) {
         let path = cache
+            .storage()
             .lujvo_paths
             .prepend(vec![LujvoPartRange::rafsi(index, end)], None);
         return Step::Complete(ParseMemo {
@@ -209,7 +211,7 @@ fn resume(
     merge_lujvo_failure(&mut remaining.failure, parsed.failure);
     if let Some(tail) = parsed.path {
         let path = initial_rafsi_ranges(cache, query.span.start.0, continuation.candidate)
-            .map(|ranges| cache.lujvo_paths.prepend(ranges, Some(tail)));
+            .map(|ranges| cache.storage().lujvo_paths.prepend(ranges, Some(tail)));
         Step::Complete(ParseMemo {
             path,
             failure: remaining.failure,

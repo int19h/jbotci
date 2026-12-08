@@ -66,6 +66,7 @@ pub mod tree;
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[doc(hidden)]
 pub use grammar::with_cmevla_boundary_budget;
+pub use grammar::{WordRegionCache, warm_cache_for_span};
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
 pub use segment::with_recognition_cache_constructions;
@@ -2727,20 +2728,25 @@ pub fn lex_single_word_shape(
     grammar::lex_single_word_shape(input, options)
 }
 
-/// Read one word shape for dictionary lookup or import, and keep the
+/// Read one word shape for dictionary lookup or import, and keep every
 /// recognition cache the read filled.
 ///
-/// A later lujvo plan adopts the cache instead of parsing the same text
-/// again. `None` means no word region opened, so there is no cache to keep.
+/// A later pass adopts a matching region's cache instead of parsing the same
+/// text again. An empty vector means no word region opened, so there is no
+/// cache to keep.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    ret.0.as_ref().is_ok()
+        || ret
+            .0
+            .as_ref()
+            .err()
+            .is_some_and(MorphologyError::is_interrupted)
+)]
 pub fn lex_single_word_shape_with_cache(
     input: &str,
     options: &MorphologyOptions,
-) -> (
-    Result<Option<Word>, MorphologyError>,
-    Option<MorphologyRecognitionCache>,
-) {
+) -> (Result<Option<Word>, MorphologyError>, Vec<WordRegionCache>) {
     grammar::lex_single_word_shape_with_cache(input, options)
 }
 
@@ -2984,15 +2990,32 @@ pub fn segment_words_with_modifiers_and_coverage_with_options_and_source_id(
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
 ) -> Result<ModifierSegmentation, MorphologyError> {
-    let segmentation =
-        grammar::segment_words_with_modifiers_and_coverage(input, options, source_id)?;
+    Ok(segment_words_with_modifiers_and_coverage_with_cache(input, options, source_id, &[])?.0)
+}
+
+/// Segment with coverage, reusing the caches a previous read filled wherever
+/// a region's spelling matches.
+#[requires(true)]
+#[ensures(true)]
+pub fn segment_words_with_modifiers_and_coverage_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+    warm: &[WordRegionCache],
+) -> Result<(ModifierSegmentation, Vec<WordRegionCache>), MorphologyError> {
+    let (segmentation, regions) = grammar::segment_words_with_modifiers_and_coverage_with_cache(
+        input, options, source_id, warm,
+    )?;
     let data = segmentation.into_data();
     let words = apply_compiled_dialect_entries(data.words, &options.compiled_dialect, input)?;
-    Ok(new!(ModifierSegmentation {
-        words,
-        source_spans: data.source_spans,
-        faho_terminator: data.faho_terminator,
-    }))
+    Ok((
+        new!(ModifierSegmentation {
+            words,
+            source_spans: data.source_spans,
+            faho_terminator: data.faho_terminator,
+        }),
+        regions,
+    ))
 }
 
 #[requires(true)]

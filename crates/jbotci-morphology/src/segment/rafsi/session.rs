@@ -80,14 +80,16 @@ impl<'token> RafsiSpellingSession<'token> {
     ///
     /// A later plan over the same spelling reuses the warm tables instead of
     /// parsing the text again. The cache is shared, not copied: plans fill
-    /// the same tables the parse started.
+    /// the same tables the parse started. Adoption rebinds the cache to this
+    /// session's cancellation token.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(self.inputs.borrow().contains_key(&cache.chars().to_vec()))]
     pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
+        let cache = cache.with_cancellation_of(self.cancellation.clone());
         self.inputs
             .borrow_mut()
             .entry(cache.chars().to_vec())
-            .or_insert_with(|| cache.clone());
+            .or_insert(cache);
     }
 
     #[requires(true)]

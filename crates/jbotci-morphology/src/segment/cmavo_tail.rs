@@ -145,6 +145,7 @@ impl Witness<'_> {
                     });
                     tail = self
                         .cache
+                        .storage()
                         .cmavo_tail
                         .completed(key)
                         .flatten()
@@ -158,7 +159,7 @@ impl Witness<'_> {
 
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(ret.is_some() -> start < end)]
-#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.checked_cmavo, bityzba::new!(BoundedRecognition {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().checked_cmavo, bityzba::new!(BoundedRecognition {
     span: RecognitionSpan::new(start, end), lookahead_end: RecognitionPos(limit),
 }), ||
     ret.as_ref().map(Witness::render) == super::fresh_cmavo_form(cache, start, end, limit)
@@ -176,13 +177,17 @@ pub(crate) fn form(
         span: RecognitionSpan::new(start, end),
         lookahead_end: RecognitionPos(limit),
     });
-    let stored = cache.cmavo_form.borrow().get(&bounds).copied();
+    let stored = cache.storage().cmavo_form.borrow().get(&bounds).copied();
     let found = if let Some(stored) = stored {
         stored
     } else {
         let found = recognize_form(cache, bounds);
         if !cache.is_cancelled() {
-            cache.cmavo_form.borrow_mut().insert(bounds, found);
+            cache
+                .storage()
+                .cmavo_form
+                .borrow_mut()
+                .insert(bounds, found);
             cache.sync_accounted();
         }
         found
@@ -227,7 +232,7 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
                 (None, start)
             };
         let root = bounds.with_data(bityzba::data! { span: RecognitionSpan::new(first, end) });
-        let tail = cache.cmavo_tail.evaluate(
+        let tail = cache.storage().cmavo_tail.evaluate(
             root,
             || cache.is_cancelled(),
             |key| {

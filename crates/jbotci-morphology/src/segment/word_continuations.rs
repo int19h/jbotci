@@ -104,16 +104,16 @@ impl Query {
 
 #[requires(root.context_end() <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(cache.word_continuations.check_once(cache, root, ||
+#[bityzba::expensive_ensures(cache.storage().word_continuations.check_once(cache, root, ||
     ret == reference(cache, root)
 ))]
 pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool {
     #[cfg(feature = "expensive_contracts")]
-    if cache.reference_words.active.get() {
+    if cache.storage().reference_words.active.get() {
         return reference(cache, root);
     }
 
-    let result = cache.word_continuations.evaluate(
+    let result = cache.storage().word_continuations.evaluate(
         root,
         || cache.is_cancelled(),
         |query| step(cache, query),
@@ -272,7 +272,7 @@ impl Drop for ReferenceWordScope<'_> {
 fn reference(cache: &MorphologyRecognitionCache, query: Query) -> bool {
     #[cfg(feature = "expensive_contracts")]
     {
-        let words = &cache.reference_words;
+        let words = &cache.storage().reference_words;
         let _scope = (!words.active.replace(true)).then(|| ReferenceWordScope(&words.active));
         if let Some(found) = words.answers.borrow().get(&query).copied() {
             return found;
