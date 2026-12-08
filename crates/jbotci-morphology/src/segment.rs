@@ -6137,7 +6137,8 @@ fn parse_experimental_cgv_fuhivla_shape_with_cache(
     if let Some(result) = cache.experimental_cgv(start, end) {
         return result;
     }
-    let result = cgv_range(cache.nuclei().slice(start, end)).is_some()
+    let result = word_shape::ShapeIndex::first(cache, start, end, word_shape::ShapeEventKind::Cgv)
+        .is_some()
         && parse_fuhivla_shape_with_head_policy_with_cache(
             start,
             end,

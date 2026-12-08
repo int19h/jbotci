@@ -6,8 +6,8 @@ use super::recognition_cache::{RecognitionPos, RecognitionSpan};
 use super::recognition_eval::{ForwardMemo, Step};
 use super::{
     MorphologyRecognitionCache, NucleusLookahead, can_precede_apostrophe, count_recognition_work,
-    is_consonant, is_vowel, is_y, mz_pair, nucleus_end_for_span, obstruent_voicing,
-    permissible_consonant_pair, starts_repeated_glide_diphthong_sequence,
+    glide_end_for_span, is_consonant, is_vowel, is_y, mz_pair, nucleus_end_for_span,
+    obstruent_voicing, permissible_consonant_pair, starts_repeated_glide_diphthong_sequence,
 };
 
 #[invariant(true)]
@@ -21,6 +21,9 @@ pub(super) enum ShapeEventKind {
     VoicingMismatch,
     ForbiddenTriple,
     ForbiddenPair,
+    /// A consonant before a glide. The event starts at the consonant, so it
+    /// does not depend on the letters before it.
+    Cgv,
 }
 
 #[invariant(at <= view_end)]
@@ -72,6 +75,7 @@ impl ShapeIndex {
             ShapeEventKind::VoicingMismatch => super::voicing_mismatch_range(chars),
             ShapeEventKind::ForbiddenTriple => super::forbidden_consonant_triple_range(chars),
             ShapeEventKind::ForbiddenPair => super::forbidden_consonant_pair_range(chars),
+            ShapeEventKind::Cgv => super::cgv_range(nuclei),
         };
         ret == reference.map(|range| start + range.start..start + range.end)
     }))]
@@ -187,6 +191,15 @@ fn event_at(nuclei: NucleusLookahead<'_>, at: usize, kind: ShapeEventKind) -> Op
                 ('n', 'd', 'j' | 'z') | ('n', 't', 'c' | 's')
             )
             .then_some(at..last + 1)
+        }
+        ShapeEventKind::Cgv => {
+            // `cgv_range` reads each glide and the letter before it. The
+            // first glide after a consonant is the glide after the first
+            // consonant before a glide, so the scan by consonant finds the
+            // same event first.
+            let next = nuclei.next(at + 1)?;
+            (is_consonant(first) && nuclei.glide(next))
+                .then(|| at..glide_end_for_span(nuclei, next))
         }
         ShapeEventKind::ForbiddenPair => {
             let next = nuclei.next(at + 1)?;
