@@ -71,12 +71,24 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
         quote!()
     };
     let recovered_module = if options.generate_recovered {
-        recovered_module(&items, &node_names, &aliases, options.generate_pretty_debug)?
+        recovered_module(
+            &items,
+            &node_names,
+            &aliases,
+            options.generate_pretty_debug,
+            options.generate_recovered_fields,
+        )?
     } else {
         quote!()
     };
     let view_module = if options.generate_view {
-        view::expand(&items, &node_names, &aliases, &atom_types)?
+        view::expand(
+            &items,
+            &node_names,
+            &aliases,
+            &atom_types,
+            options.generate_recovered_fields,
+        )?
     } else {
         quote!()
     };
@@ -149,6 +161,7 @@ fn expand_tree_model(input: syn::File) -> syn::Result<proc_macro2::TokenStream> 
 #[invariant(true)]
 struct TreeModelOptions {
     generate_recovered: bool,
+    generate_recovered_fields: bool,
     generate_pretty_debug: bool,
     generate_view: bool,
     generate_with_free_modifiers: bool,
@@ -158,6 +171,7 @@ struct TreeModelOptions {
 #[ensures(true)]
 fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     let mut generate_recovered = false;
+    let mut generate_recovered_fields = false;
     let mut generate_pretty_debug = false;
     let mut generate_view = false;
     let mut generate_with_free_modifiers = false;
@@ -170,6 +184,15 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
                 ));
             }
             generate_recovered = true;
+        } else if path_is_ident(attr.path(), "tree_recovered_fields") {
+            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "`tree_recovered_fields` does not take arguments",
+                ));
+            }
+            generate_recovered = true;
+            generate_recovered_fields = true;
         } else if path_is_ident(attr.path(), "tree_pretty_debug") {
             if !matches!(attr.meta, syn::Meta::Path(_)) {
                 return Err(syn::Error::new_spanned(
@@ -197,7 +220,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
         } else {
             return Err(syn::Error::new_spanned(
                 attr,
-                "unrecognized tree_model! inner attribute: expected tree_recovered, tree_pretty_debug, tree_view, or tree_with_free_modifiers",
+                "unrecognized tree_model! inner attribute: expected tree_recovered, tree_recovered_fields, tree_pretty_debug, tree_view, or tree_with_free_modifiers",
             ));
         }
     }
@@ -209,6 +232,7 @@ fn tree_model_options(attrs: &[Attribute]) -> syn::Result<TreeModelOptions> {
     }
     Ok(TreeModelOptions {
         generate_recovered,
+        generate_recovered_fields,
         generate_pretty_debug,
         generate_view,
         generate_with_free_modifiers,
@@ -244,8 +268,9 @@ fn recovered_module(
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
     generate_pretty_debug: bool,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    let mut recovered_items = recovered_items(items, node_names, aliases)?;
+    let mut recovered_items = recovered_items(items, node_names, aliases, use_recovered_fields)?;
     let recovered_aliases = collect_type_aliases(&recovered_items);
     let recovered_atom_types =
         collect_atom_types(&recovered_items, node_names, &recovered_aliases)?;
@@ -261,15 +286,24 @@ fn recovered_module(
     let trait_impls = tree_node_trait_impls(&recovered_items, node_names)?;
     let atom_impls = atom_trait_impls(&recovered_atom_types)?;
     let wrapper_impls = wrapper_trait_impls(true, has_with_free_modifiers);
-    let with_free_modifiers =
-        recovered_with_free_modifiers(has_with_free_modifiers, generate_pretty_debug);
+    let with_free_modifiers = recovered_with_free_modifiers(
+        has_with_free_modifiers,
+        generate_pretty_debug,
+        use_recovered_fields,
+    );
+    let newtype_serde = recovered_newtype_serde_impls(items, use_recovered_fields)?;
     let debug_impls = if generate_pretty_debug {
         pretty_debug::implementations(&recovered_items)?
     } else {
         quote!()
     };
-    let conversion_impls =
-        recovered_conversion_impls(&recovered_items, items, node_names, aliases)?;
+    let conversion_impls = recovered_conversion_impls(
+        &recovered_items,
+        items,
+        node_names,
+        aliases,
+        use_recovered_fields,
+    )?;
     let state_impls = recovered_field_state_impls(
         &recovered_items,
         &recovered_atom_types,
@@ -290,10 +324,15 @@ fn recovered_module(
             // that type for every recovery wrapper.
             pub type Recovered<T> = ::jbotci_tree::Recovered<T, super::RecoveryTreeItem>;
             pub type RecoveryError = ::jbotci_tree::RecoveryError<super::RecoveryTreeItem>;
+            pub type RecoveryConversionError =
+                ::jbotci_tree::RecoveryConversionError<super::RecoveryTreeItem>;
+            pub type RecoveredField<T> = ::jbotci_tree::RecoveredField<T, super::RecoveryTreeItem>;
+            pub type NodeTrailing = ::jbotci_tree::NodeTrailing<super::RecoveryTreeItem>;
 
             #with_free_modifiers
 
             #(#cleaned_items)*
+            #newtype_serde
 
             #node_ref
             #atom_ref
@@ -433,7 +472,7 @@ fn collect_atoms_from_fields(
 ) -> syn::Result<()> {
     for field in fields {
         let flags = tree_child_flags(&field.attrs)?;
-        if flags.skip {
+        if flags.skip || is_internal_trailing_field(&field.attrs) {
             continue;
         }
         collect_atom_type(&field.ty, node_names, aliases, atoms)?;
@@ -553,8 +592,84 @@ const WRAPPER_TYPES: &[&str] = &[
     "SmallVec1",
     "WithFreeModifiers",
     "Recovered",
+    "RecoveredField",
     "Chain",
 ];
+
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn variant_has_recovered_fields(fields: &Fields) -> bool {
+    matches!(fields, Fields::Named(_))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn is_internal_trailing_field(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| path_is_ident(attr.path(), "__jbotci_tree_trailing"))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_field_option_flag(attrs: &[Attribute]) -> Option<bool> {
+    for attr in attrs {
+        if path_is_ident(attr.path(), "__jbotci_tree_recovered_field") {
+            let is_opt = attr
+                .parse_args::<Ident>()
+                .is_ok_and(|ident| unraw(&ident) == "option");
+            return Some(is_opt);
+        }
+    }
+    None
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_tree_field_name_attr(attr: &Attribute) -> syn::Result<String> {
+    let syn::Meta::NameValue(nv) = &attr.meta else {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "`tree_field_name` expects `#[tree_field_name = \"...\"]`",
+        ));
+    };
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(lit),
+        ..
+    }) = &nv.value
+    else {
+        return Err(syn::Error::new_spanned(
+            &nv.value,
+            "`tree_field_name` value must be a string literal",
+        ));
+    };
+    let value = lit.value();
+    if value.is_empty() || matches!(value.as_str(), "trailing" | "prefix" | "Error") {
+        return Err(syn::Error::new_spanned(
+            lit,
+            "`tree_field_name` must be non-empty and cannot be `trailing`, `prefix`, or `Error`",
+        ));
+    }
+    Ok(value)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn newtype_tree_field_name(attrs: &[Attribute]) -> syn::Result<String> {
+    let mut found = None;
+    for attr in attrs {
+        if path_is_ident(attr.path(), "tree_field_name") {
+            if found.is_some() {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "duplicate `tree_field_name` attribute",
+                ));
+            }
+            found = Some(parse_tree_field_name_attr(attr)?);
+        }
+    }
+    Ok(found.unwrap_or_else(|| "value".to_owned()))
+}
 
 #[requires(true)]
 #[ensures(ret.is_none_or(|_| !type_arguments(arguments).is_empty()))]
@@ -667,10 +782,11 @@ fn recovered_items(
     items: &[Item],
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<Vec<Item>> {
     items
         .iter()
-        .map(|item| recovered_item(item, node_names, aliases))
+        .map(|item| recovered_item(item, node_names, aliases, use_recovered_fields))
         .collect()
 }
 
@@ -680,19 +796,73 @@ fn recovered_item(
     item: &Item,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<Item> {
     match item {
         Item::Struct(item) => {
             let mut item = item.clone();
-            item.attrs = recovered_attrs(&item.attrs);
-            transform_fields_for_recovery(&mut item.fields, node_names, aliases)?;
+            if !use_recovered_fields {
+                item.attrs = recovered_attrs(&item.attrs);
+                transform_fields_for_recovery(&mut item.fields, node_names, aliases, false)?;
+                return Ok(Item::Struct(item));
+            }
+            let derives_serialize = attrs_derive_trait(&item.attrs, "Serialize");
+            match &mut item.fields {
+                Fields::Named(_) => {
+                    item.attrs = recovered_attrs(&item.attrs);
+                    transform_fields_for_recovery(&mut item.fields, node_names, aliases, true)?;
+                    append_named_trailing_field(&mut item.fields, true, derives_serialize);
+                }
+                Fields::Unnamed(unnamed) if unnamed.unnamed.len() == 1 => {
+                    let _ = newtype_tree_field_name(&unnamed.unnamed[0].attrs)?;
+                    item.attrs = recovered_newtype_attrs(&item.attrs);
+                    transform_fields_for_recovery(&mut item.fields, node_names, aliases, true)?;
+                    let Fields::Unnamed(unnamed) = &mut item.fields else {
+                        unreachable!();
+                    };
+                    unnamed.unnamed.push(parse_quote! {
+                        #[__jbotci_tree_trailing]
+                        pub NodeTrailing
+                    });
+                }
+                Fields::Unnamed(_) => {
+                    return Err(syn::Error::new_spanned(
+                        &item.fields,
+                        "recovered tree_model! structs with multiple fields must use named fields",
+                    ));
+                }
+                Fields::Unit => {
+                    return Err(syn::Error::new_spanned(
+                        &item,
+                        "recovered tree_model! does not support unit structs; use a named struct or enum unit variant",
+                    ));
+                }
+            }
             Ok(Item::Struct(item))
         }
         Item::Enum(item) => {
             let mut item = item.clone();
+            let derives_serialize = attrs_derive_trait(&item.attrs, "Serialize");
             item.attrs = recovered_attrs(&item.attrs);
             for variant in &mut item.variants {
-                transform_fields_for_recovery(&mut variant.fields, node_names, aliases)?;
+                if !use_recovered_fields {
+                    transform_fields_for_recovery(&mut variant.fields, node_names, aliases, false)?;
+                    continue;
+                }
+                if let Fields::Unnamed(unnamed) = &variant.fields
+                    && unnamed.unnamed.len() >= 2
+                {
+                    return Err(syn::Error::new_spanned(
+                        &variant.fields,
+                        "recovered tree_model! enum variants with multiple fields must use named fields",
+                    ));
+                }
+                if variant_has_recovered_fields(&variant.fields) {
+                    transform_fields_for_recovery(&mut variant.fields, node_names, aliases, true)?;
+                    append_named_trailing_field(&mut variant.fields, false, derives_serialize);
+                } else {
+                    transform_fields_for_recovery(&mut variant.fields, node_names, aliases, false)?;
+                }
             }
             Ok(Item::Enum(item))
         }
@@ -706,6 +876,119 @@ fn recovered_item(
             "tree_model! currently accepts only struct, enum, and type alias items",
         )),
     }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn append_named_trailing_field(fields: &mut Fields, is_pub: bool, derives_serialize: bool) {
+    let Fields::Named(named) = fields else {
+        return;
+    };
+    let serde_attr = if derives_serialize {
+        quote!(#[serde(default, skip_serializing_if = "::jbotci_tree::NodeTrailing::is_empty")])
+    } else {
+        quote!(#[serde(default)])
+    };
+    let field: syn::Field = if is_pub {
+        parse_quote! {
+            #[__jbotci_tree_trailing]
+            #serde_attr
+            pub trailing: NodeTrailing
+        }
+    } else {
+        parse_quote! {
+            #[__jbotci_tree_trailing]
+            #serde_attr
+            trailing: NodeTrailing
+        }
+    };
+    named.named.push(field);
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_newtype_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
+    let mut out = Vec::new();
+    for attr in attrs {
+        if is_type_invariant(attr) || path_is_ident(attr.path(), "serde") {
+            continue;
+        }
+        if path_is_ident(attr.path(), "derive")
+            && let Ok(paths) =
+                attr.parse_args_with(Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
+        {
+            let kept: Vec<_> = paths
+                .into_iter()
+                .filter(|path| {
+                    !path.segments.last().is_some_and(|segment| {
+                        let name = unraw(&segment.ident);
+                        name == "Serialize" || name == "Deserialize"
+                    })
+                })
+                .collect();
+            if !kept.is_empty() {
+                out.push(parse_quote!(#[derive(#(#kept),*)]));
+            }
+            continue;
+        }
+        out.push(attr.clone());
+    }
+    out
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_newtype_serde_impls(
+    valid_items: &[Item],
+    use_recovered_fields: bool,
+) -> syn::Result<proc_macro2::TokenStream> {
+    if !use_recovered_fields {
+        return Ok(quote!());
+    }
+    let mut impls = Vec::new();
+    for item in valid_items {
+        let Item::Struct(item) = item else {
+            continue;
+        };
+        let Fields::Unnamed(unnamed) = &item.fields else {
+            continue;
+        };
+        if unnamed.unnamed.len() != 1 {
+            continue;
+        }
+        let ident = &item.ident;
+        let struct_name = unraw(ident).to_string();
+        let field_name = newtype_tree_field_name(&unnamed.unnamed[0].attrs)?;
+        if attrs_derive_trait(&item.attrs, "Serialize") {
+            impls.push(quote! {
+                impl ::serde::Serialize for #ident {
+                    fn serialize<S: ::serde::Serializer>(
+                        &self,
+                        serializer: S,
+                    ) -> Result<S::Ok, S::Error> {
+                        ::jbotci_tree::serialize_recovered_newtype(
+                            &self.0,
+                            &self.1,
+                            #struct_name,
+                            #field_name,
+                            serializer,
+                        )
+                    }
+                }
+            });
+        }
+        impls.push(quote! {
+            impl<'de> ::serde::Deserialize<'de> for #ident {
+                fn deserialize<D: ::serde::Deserializer<'de>>(
+                    deserializer: D,
+                ) -> Result<Self, D::Error> {
+                    ::jbotci_tree::deserialize_recovered_newtype(#field_name, deserializer)
+                        .map(|(field, trailing)| Self(field, trailing))
+                }
+            }
+        });
+    }
+    Ok(quote!(#(#impls)*))
 }
 
 #[requires(true)]
@@ -747,10 +1030,35 @@ fn transform_fields_for_recovery(
     fields: &mut Fields,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    wrap_in_recovered_field: bool,
 ) -> syn::Result<()> {
     for field in fields {
+        if wrap_in_recovered_field
+            && let Some(ident) = &field.ident
+            && unraw(ident) == "trailing"
+        {
+            return Err(syn::Error::new_spanned(
+                ident,
+                "field name `trailing` is reserved for node-trailing recovery storage",
+            ));
+        }
         reject_reference_tree_type(&field.ty, aliases)?;
-        field.ty = transform_type_for_recovery(&field.ty, node_names, aliases)?;
+        let is_option = field_is_option(&field.ty);
+        let inner = transform_type_for_recovery(&field.ty, node_names, aliases)?;
+        if wrap_in_recovered_field {
+            if is_option {
+                field
+                    .attrs
+                    .push(parse_quote!(#[__jbotci_tree_recovered_field(option)]));
+            } else {
+                field
+                    .attrs
+                    .push(parse_quote!(#[__jbotci_tree_recovered_field]));
+            }
+            field.ty = parse_quote!(RecoveredField<#inner>);
+        } else {
+            field.ty = inner;
+        }
     }
     Ok(())
 }
@@ -871,11 +1179,22 @@ fn is_wrapper_ident(ident: &Ident) -> bool {
 fn recovered_with_free_modifiers(
     emit: bool,
     generate_pretty_debug: bool,
+    use_recovered_fields: bool,
 ) -> proc_macro2::TokenStream {
     if !emit {
         return quote!();
     }
     let pretty_debug = generate_pretty_debug.then(|| quote!(#[derive(::jbotci_tree::PrettyDebug)]));
+    if !use_recovered_fields {
+        return quote! {
+            #pretty_debug
+            #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+            pub struct WithFreeModifiers<T, F = Recovered<FreeModifierSyntax>> {
+                pub value: T,
+                pub free_modifiers: Vec<F>,
+            }
+        };
+    }
     quote! {
         // `WithFreeModifiers` and `FreeModifierSyntax` are jbotci syntax-model
         // conventions used by generated recovered syntax trees.
@@ -886,10 +1205,37 @@ fn recovered_with_free_modifiers(
         // every word in the tree. The default keeps every existing
         // single-argument use compiling unchanged.
         #pretty_debug
-        #[derive(Debug, Clone, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct WithFreeModifiers<T, F = Recovered<FreeModifierSyntax>> {
             pub value: T,
             pub free_modifiers: Vec<F>,
+        }
+
+        impl<T: ::serde::Serialize, F: ::serde::Serialize> ::serde::Serialize
+            for WithFreeModifiers<T, F>
+        {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                ::jbotci_tree::serialize_recovered_with_free_modifiers(
+                    &self.value,
+                    &self.free_modifiers,
+                    serializer,
+                )
+            }
+        }
+
+        impl<'de, T: ::serde::Deserialize<'de>, F: ::serde::Deserialize<'de>>
+            ::serde::Deserialize<'de> for WithFreeModifiers<T, F>
+        {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                ::jbotci_tree::deserialize_recovered_with_free_modifiers(deserializer).map(
+                    |(value, free_modifiers)| Self {
+                        value,
+                        free_modifiers,
+                    },
+                )
+            }
         }
     }
 }
@@ -1233,13 +1579,24 @@ fn recovered_conversion_impls(
     valid_items: &[Item],
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let _ = recovered_items;
     let try_into_impls = valid_items
         .iter()
         .filter_map(|item| match item {
-            Item::Struct(item) => Some(recovered_struct_conversion_impl(item, node_names, aliases)),
-            Item::Enum(item) => Some(recovered_enum_conversion_impl(item, node_names, aliases)),
+            Item::Struct(item) => Some(recovered_struct_conversion_impl(
+                item,
+                node_names,
+                aliases,
+                use_recovered_fields,
+            )),
+            Item::Enum(item) => Some(recovered_enum_conversion_impl(
+                item,
+                node_names,
+                aliases,
+                use_recovered_fields,
+            )),
             Item::Type(_) => None,
             other => Some(Err(syn::Error::new_spanned(
                 other,
@@ -1250,8 +1607,18 @@ fn recovered_conversion_impls(
     let from_valid_impls = valid_items
         .iter()
         .filter_map(|item| match item {
-            Item::Struct(item) => Some(recovered_struct_from_valid_impl(item, node_names, aliases)),
-            Item::Enum(item) => Some(recovered_enum_from_valid_impl(item, node_names, aliases)),
+            Item::Struct(item) => Some(recovered_struct_from_valid_impl(
+                item,
+                node_names,
+                aliases,
+                use_recovered_fields,
+            )),
+            Item::Enum(item) => Some(recovered_enum_from_valid_impl(
+                item,
+                node_names,
+                aliases,
+                use_recovered_fields,
+            )),
             Item::Type(_) => None,
             other => Some(Err(syn::Error::new_spanned(
                 other,
@@ -1268,6 +1635,7 @@ fn recovered_struct_conversion_impl(
     item: &ItemStruct,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
@@ -1279,13 +1647,23 @@ fn recovered_struct_conversion_impl(
         let raw_binding = format_ident!("recovered_field_{index}");
         raw_bindings.push(raw_binding.clone());
         let path_name = field_name_tokens(field);
-        let conversion =
-            convert_value_for_type(&field.ty, quote!(#raw_binding), node_names, aliases)?;
-        field_conversions.push(quote! {
-            path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
-            let #binding = #conversion?;
-            path.pop();
-        });
+        if use_recovered_fields {
+            let inner_conversion =
+                convert_value_for_type(&field.ty, quote!(__payload), node_names, aliases)?;
+            field_conversions.push(quote! {
+                path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
+                let #binding = (#raw_binding).try_into_valid_with(path, |__payload, path| #inner_conversion)?;
+                path.pop();
+            });
+        } else {
+            let conversion =
+                convert_value_for_type(&field.ty, quote!(#raw_binding), node_names, aliases)?;
+            field_conversions.push(quote! {
+                path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
+                let #binding = #conversion?;
+                path.pop();
+            });
+        }
         if let Some(field_ident) = &field.ident {
             field_values.push(quote!(#field_ident: #binding));
         } else {
@@ -1316,10 +1694,16 @@ fn recovered_struct_conversion_impl(
             }
         }
     };
-    let destructure = recovered_struct_conversion_destructure(item, &raw_bindings);
+    let destructure =
+        recovered_struct_conversion_destructure(item, &raw_bindings, use_recovered_fields);
+    let trailing_check = use_recovered_fields.then(|| {
+        quote! {
+            __recovered_trailing.try_into_valid(path)?;
+        }
+    });
     Ok(quote! {
         impl #ident {
-            pub fn try_into_valid(self) -> Result<#valid_ty, RecoveryError> {
+            pub fn try_into_valid(self) -> Result<#valid_ty, RecoveryConversionError> {
                 let mut path = ::jbotci_tree::TreePath::new();
                 Box::new(self).try_into_valid_boxed_at_path(&mut path)
             }
@@ -1327,17 +1711,18 @@ fn recovered_struct_conversion_impl(
             pub(crate) fn try_into_valid_at_path(
                 self,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> Result<#valid_ty, RecoveryError> {
+            ) -> Result<#valid_ty, RecoveryConversionError> {
                 Box::new(self).try_into_valid_boxed_at_path(path)
             }
 
             pub(crate) fn try_into_valid_boxed_at_path(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> Result<#valid_ty, RecoveryError> {
+            ) -> Result<#valid_ty, RecoveryConversionError> {
                 ::jbotci_tree::with_tree_stack(|| {
                     #destructure
                     #(#field_conversions)*
+                    #trailing_check
                     Ok(#construct)
                 })
             }
@@ -1350,6 +1735,7 @@ fn recovered_struct_conversion_impl(
 fn recovered_struct_conversion_destructure(
     item: &ItemStruct,
     bindings: &[Ident],
+    use_recovered_fields: bool,
 ) -> proc_macro2::TokenStream {
     match &item.fields {
         Fields::Named(fields) => {
@@ -1358,9 +1744,19 @@ fn recovered_struct_conversion_destructure(
                 .iter()
                 .map(|field| field.ident.as_ref().unwrap())
                 .collect::<Vec<_>>();
-            quote!(let Self { #(#names: #bindings,)* } = *self;)
+            if use_recovered_fields {
+                quote!(let Self { #(#names: #bindings,)* trailing: __recovered_trailing } = *self;)
+            } else {
+                quote!(let Self { #(#names: #bindings,)* } = *self;)
+            }
         }
-        Fields::Unnamed(_) => quote!(let Self(#(#bindings,)*) = *self;),
+        Fields::Unnamed(_) => {
+            if use_recovered_fields {
+                quote!(let Self(#(#bindings,)* __recovered_trailing) = *self;)
+            } else {
+                quote!(let Self(#(#bindings,)*) = *self;)
+            }
+        }
         Fields::Unit => quote!(let _ = self;),
     }
 }
@@ -1371,6 +1767,7 @@ fn recovered_enum_conversion_impl(
     item: &ItemEnum,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
@@ -1380,6 +1777,8 @@ fn recovered_enum_conversion_impl(
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
+            let has_recovered_fields =
+                use_recovered_fields && variant_has_recovered_fields(&variant.fields);
             match &variant.fields {
                 Fields::Named(fields) => {
                     let bindings = fields
@@ -1393,13 +1792,31 @@ fn recovered_enum_conversion_impl(
                         let field_ident = field.ident.as_ref().unwrap();
                         let binding = format_ident!("converted_{}", unraw(field_ident));
                         let path_name = field_name_tokens(field);
-                        let conversion =
-                            convert_value_for_type(&field.ty, quote!(#field_ident), node_names, aliases)?;
-                        field_conversions.push(quote! {
-                            path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
-                            let #binding = #conversion?;
-                            path.pop();
-                        });
+                        if has_recovered_fields {
+                            let inner_conversion = convert_value_for_type(
+                                &field.ty,
+                                quote!(__payload),
+                                node_names,
+                                aliases,
+                            )?;
+                            field_conversions.push(quote! {
+                                path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
+                                let #binding = (#field_ident).try_into_valid_with(path, |__payload, path| #inner_conversion)?;
+                                path.pop();
+                            });
+                        } else {
+                            let conversion = convert_value_for_type(
+                                &field.ty,
+                                quote!(#field_ident),
+                                node_names,
+                                aliases,
+                            )?;
+                            field_conversions.push(quote! {
+                                path.push(::jbotci_tree::TreePathStep::field(#path_name, #index));
+                                let #binding = #conversion?;
+                                path.pop();
+                            });
+                        }
                         field_values.push(quote!(#field_ident: #binding));
                     }
                     let construct = if needs_new {
@@ -1407,12 +1824,22 @@ fn recovered_enum_conversion_impl(
                     } else {
                         quote!(#valid_ty::#variant_ident { #(#field_values,)* })
                     };
-                    Ok(quote! {
-                        Self::#variant_ident { #(#bindings,)* } => {
-                            #(#field_conversions)*
-                            Ok(#construct)
-                        }
-                    })
+                    if has_recovered_fields {
+                        Ok(quote! {
+                            Self::#variant_ident { #(#bindings,)* trailing: __recovered_trailing } => {
+                                #(#field_conversions)*
+                                __recovered_trailing.try_into_valid(path)?;
+                                Ok(#construct)
+                            }
+                        })
+                    } else {
+                        Ok(quote! {
+                            Self::#variant_ident { #(#bindings,)* } => {
+                                #(#field_conversions)*
+                                Ok(#construct)
+                            }
+                        })
+                    }
                 }
                 Fields::Unnamed(fields) => {
                     let bindings = (0..fields.unnamed.len())
@@ -1460,7 +1887,7 @@ fn recovered_enum_conversion_impl(
         .collect::<syn::Result<Vec<_>>>()?;
     Ok(quote! {
         impl #enum_ident {
-            pub fn try_into_valid(self) -> Result<#valid_ty, RecoveryError> {
+            pub fn try_into_valid(self) -> Result<#valid_ty, RecoveryConversionError> {
                 let mut path = ::jbotci_tree::TreePath::new();
                 Box::new(self).try_into_valid_boxed_at_path(&mut path)
             }
@@ -1468,14 +1895,14 @@ fn recovered_enum_conversion_impl(
             pub(crate) fn try_into_valid_at_path(
                 self,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> Result<#valid_ty, RecoveryError> {
+            ) -> Result<#valid_ty, RecoveryConversionError> {
                 Box::new(self).try_into_valid_boxed_at_path(path)
             }
 
             pub(crate) fn try_into_valid_boxed_at_path(
                 self: Box<Self>,
                 path: &mut ::jbotci_tree::TreePath,
-            ) -> Result<#valid_ty, RecoveryError> {
+            ) -> Result<#valid_ty, RecoveryConversionError> {
                 ::jbotci_tree::with_tree_stack(|| {
                     match *self {
                         #(#arms,)*
@@ -1492,6 +1919,7 @@ fn recovered_struct_from_valid_impl(
     item: &ItemStruct,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let ident = &item.ident;
     let valid_ty = quote!(super::#ident);
@@ -1509,7 +1937,11 @@ fn recovered_struct_from_valid_impl(
             let binding = &bindings[index];
             let converted =
                 convert_valid_value_for_type(&field.ty, quote!(#binding), node_names, aliases)?;
-            Ok(quote!(let #binding = #converted;))
+            if use_recovered_fields {
+                Ok(quote!(let #binding = RecoveredField::clean(#converted);))
+            } else {
+                Ok(quote!(let #binding = #converted;))
+            }
         })
         .collect::<syn::Result<Vec<_>>>()?;
     let field_values = item
@@ -1528,8 +1960,20 @@ fn recovered_struct_from_valid_impl(
     let destructure = struct_from_valid_destructure(item, &bindings);
     let boxed_destructure = struct_from_valid_boxed_destructure(item, &bindings);
     let construct = match &item.fields {
-        Fields::Named(_) => quote!(Self { #(#field_values,)* }),
-        Fields::Unnamed(_) => quote!(Self(#(#field_values,)*)),
+        Fields::Named(_) => {
+            if use_recovered_fields {
+                quote!(Self { #(#field_values,)* trailing: NodeTrailing::empty() })
+            } else {
+                quote!(Self { #(#field_values,)* })
+            }
+        }
+        Fields::Unnamed(_) => {
+            if use_recovered_fields {
+                quote!(Self(#(#field_values,)* NodeTrailing::empty()))
+            } else {
+                quote!(Self(#(#field_values,)*))
+            }
+        }
         Fields::Unit => quote!(Self),
     };
     Ok(quote! {
@@ -1647,6 +2091,7 @@ fn recovered_enum_from_valid_impl(
     item: &ItemEnum,
     node_names: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
+    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let enum_ident = &item.ident;
     let valid_ty = quote!(super::#enum_ident);
@@ -1656,6 +2101,8 @@ fn recovered_enum_from_valid_impl(
         .iter()
         .map(|variant| {
             let variant_ident = &variant.ident;
+            let has_recovered_fields =
+                use_recovered_fields && variant_has_recovered_fields(&variant.fields);
             match &variant.fields {
                 Fields::Named(fields) => {
                     let bindings = fields
@@ -1676,7 +2123,11 @@ fn recovered_enum_from_valid_impl(
                                 node_names,
                                 aliases,
                             )?;
-                            Ok(quote!(let #binding = #converted;))
+                            if has_recovered_fields {
+                                Ok(quote!(let #binding = RecoveredField::clean(#converted);))
+                            } else {
+                                Ok(quote!(let #binding = #converted;))
+                            }
                         })
                         .collect::<syn::Result<Vec<_>>>()?;
                     let field_values = bindings.iter().map(|binding| quote!(#binding: #binding));
@@ -1687,12 +2138,21 @@ fn recovered_enum_from_valid_impl(
                     } else {
                         quote!(#valid_ty::#variant_ident { #(#pattern_bindings,)* })
                     };
-                    Ok(quote! {
-                        #pattern => {
-                            #(#conversions)*
-                            Self::#variant_ident { #(#field_values,)* }
-                        }
-                    })
+                    if has_recovered_fields {
+                        Ok(quote! {
+                            #pattern => {
+                                #(#conversions)*
+                                Self::#variant_ident { #(#field_values,)* trailing: NodeTrailing::empty() }
+                            }
+                        })
+                    } else {
+                        Ok(quote! {
+                            #pattern => {
+                                #(#conversions)*
+                                Self::#variant_ident { #(#field_values,)* }
+                            }
+                        })
+                    }
                 }
                 Fields::Unnamed(fields) => {
                     let bindings = (0..fields.unnamed.len())
@@ -2424,6 +2884,12 @@ fn strip_tree_attrs_from_fields(fields: &mut Fields) -> syn::Result<()> {
         for attr in &field.attrs {
             if path_is_ident(attr.path(), "tree_child") {
                 tree_child_flags(std::slice::from_ref(attr))?;
+            } else if path_is_ident(attr.path(), "tree_field_name") {
+                parse_tree_field_name_attr(attr)?;
+            } else if path_is_ident(attr.path(), "__jbotci_tree_recovered_field")
+                || path_is_ident(attr.path(), "__jbotci_tree_trailing")
+            {
+                // Internal recovered-field markers used by traversal generation.
             } else {
                 checked.push(attr.clone());
             }
@@ -2789,6 +3255,39 @@ fn wrapper_trait_impls(
                             prefix.value.node_at_path_steps(steps)
                         }
                     }
+                }
+            }
+
+            impl<T: TreeNode> TreeNode for RecoveredField<T> {
+                fn as_node_ref<'tree>(&'tree self) -> Option<NodeRef<'tree>> {
+                    self.payload().as_node_ref()
+                }
+
+                fn visit_in_order<'tree, V>(&'tree self, visitor: &mut V)
+                where
+                    V: ::jbotci_tree::TreeVisitor<'tree, Node = NodeRef<'tree>, Atom = AtomRef<'tree>>,
+                {
+                    ::jbotci_tree::with_tree_stack_unit(|| {
+                        for (index, error) in self.prefix().iter().enumerate() {
+                            visitor.visit_field_prefix_error(index, error.item());
+                        }
+                        self.payload().visit_in_order(visitor);
+                    })
+                }
+
+                fn path_to_node_from<'tree>(
+                    &'tree self,
+                    target: NodeRef<'tree>,
+                    path: &mut ::jbotci_tree::TreePath,
+                ) -> bool {
+                    self.payload().path_to_node_from(target, path)
+                }
+
+                fn node_at_path_steps<'tree>(
+                    &'tree self,
+                    steps: &[::jbotci_tree::TreePathStep],
+                ) -> Option<NodeRef<'tree>> {
+                    self.payload().node_at_path_steps(steps)
                 }
             }
         }
@@ -3420,6 +3919,26 @@ fn walk_wrapper_functions(
                     }
                 }
             }
+
+            pub fn recovered_field<'tree, W, T>(walker: &mut W, value: &'tree RecoveredField<T>)
+            where
+                W: TreeWalker<'tree> + ?Sized,
+                T: TreeWalkable<'tree>,
+            {
+                for error in value.prefix() {
+                    walker.walk_recovered_error(error.item());
+                }
+                TreeWalkable::walk_with(value.payload(), walker);
+            }
+
+            pub fn node_trailing<'tree, W>(walker: &mut W, value: &'tree NodeTrailing)
+            where
+                W: TreeWalker<'tree> + ?Sized,
+            {
+                for error in value.as_slice() {
+                    walker.walk_recovered_error(error.item());
+                }
+            }
         }
     });
     let with_free_modifiers_function = include_with_free_modifiers.then(|| {
@@ -3821,6 +4340,27 @@ fn tree_walkable_wrapper_impls(
                     W: TreeWalker<'tree> + ?Sized,
                 {
                     walk::recovered(walker, self);
+                }
+            }
+
+            impl<'tree, T> TreeWalkable<'tree> for RecoveredField<T>
+            where
+                T: TreeWalkable<'tree>,
+            {
+                fn walk_with<W>(&'tree self, walker: &mut W)
+                where
+                    W: TreeWalker<'tree> + ?Sized,
+                {
+                    walk::recovered_field(walker, self);
+                }
+            }
+
+            impl<'tree> TreeWalkable<'tree> for NodeTrailing {
+                fn walk_with<W>(&'tree self, walker: &mut W)
+                where
+                    W: TreeWalker<'tree> + ?Sized,
+                {
+                    walk::node_trailing(walker, self);
                 }
             }
         }
@@ -4388,34 +4928,66 @@ where
     fields
         .iter()
         .enumerate()
-        .filter_map(|(index, field)| match tree_child_flags(&field.attrs) {
-            Ok(flags) if flags.skip => None,
-            Ok(flags) => {
-                let name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
-                let name = match name {
-                    Some(name) => quote!(Some(#name)),
-                    None => quote!(None),
-                };
-                let primary = flags.primary;
+        .filter_map(|(index, field)| {
+            if is_internal_trailing_field(&field.attrs) {
                 let access = access(index, field);
-                let absent_visit = if field_is_option(&field.ty) {
-                    quote! {
-                        if (#access).is_none() {
-                            visitor.visit_absent_optional_field(field_ref);
-                        }
+                return Some(Ok(quote! {
+                    for (__trailing_index, __trailing_err) in (#access).as_slice().iter().enumerate() {
+                        visitor.visit_node_trailing_error(__trailing_index, __trailing_err.item());
                     }
-                } else {
-                    quote!()
-                };
-                Some(Ok(quote! {
-                    let field_ref = ::jbotci_tree::FieldRef::new(#name, #index, #primary);
-                    visitor.enter_field(field_ref);
-                    #absent_visit
-                    TreeNode::visit_in_order(#access, visitor);
-                    visitor.exit_field(field_ref);
-                }))
+                }));
             }
-            Err(error) => Some(Err(error)),
+            match tree_child_flags(&field.attrs) {
+                Ok(flags) if flags.skip => None,
+                Ok(flags) => {
+                    let name = field.ident.as_ref().map(|ident| unraw(ident).to_string());
+                    let name = match name {
+                        Some(name) => quote!(Some(#name)),
+                        None => quote!(None),
+                    };
+                    let primary = flags.primary;
+                    let access = access(index, field);
+                    if let Some(is_option) = recovered_field_option_flag(&field.attrs) {
+                        let absent_visit = if is_option {
+                            quote! {
+                                if (#access).payload().is_none() {
+                                    visitor.visit_absent_optional_field(field_ref);
+                                }
+                            }
+                        } else {
+                            quote!()
+                        };
+                        Some(Ok(quote! {
+                            let field_ref = ::jbotci_tree::FieldRef::new(#name, #index, #primary);
+                            visitor.enter_field(field_ref);
+                            for (__prefix_index, __prefix_err) in (#access).prefix().iter().enumerate() {
+                                visitor.visit_field_prefix_error(__prefix_index, __prefix_err.item());
+                            }
+                            #absent_visit
+                            TreeNode::visit_in_order((#access).payload(), visitor);
+                            visitor.exit_field(field_ref);
+                        }))
+                    } else {
+                        let absent_visit = if field_is_option(&field.ty) {
+                            quote! {
+                                if (#access).is_none() {
+                                    visitor.visit_absent_optional_field(field_ref);
+                                }
+                            }
+                        } else {
+                            quote!()
+                        };
+                        Some(Ok(quote! {
+                            let field_ref = ::jbotci_tree::FieldRef::new(#name, #index, #primary);
+                            visitor.enter_field(field_ref);
+                            #absent_visit
+                            TreeNode::visit_in_order(#access, visitor);
+                            visitor.exit_field(field_ref);
+                        }))
+                    }
+                }
+                Err(error) => Some(Err(error)),
+            }
         })
         .collect()
 }
@@ -4443,20 +5015,25 @@ where
     fields
         .iter()
         .enumerate()
-        .filter_map(|(index, field)| match tree_child_flags(&field.attrs) {
-            Ok(flags) if flags.skip => None,
-            Ok(_) => {
-                let name = field_name_tokens(field);
-                let access = access(index, field);
-                Some(Ok(quote! {
-                    path.push(::jbotci_tree::TreePathStep::field(#name, #index));
-                    if TreeNode::path_to_node_from(#access, target, path) {
-                        return true;
-                    }
-                    path.pop();
-                }))
+        .filter_map(|(index, field)| {
+            if is_internal_trailing_field(&field.attrs) {
+                return None;
             }
-            Err(error) => Some(Err(error)),
+            match tree_child_flags(&field.attrs) {
+                Ok(flags) if flags.skip => None,
+                Ok(_) => {
+                    let name = field_name_tokens(field);
+                    let access = access(index, field);
+                    Some(Ok(quote! {
+                        path.push(::jbotci_tree::TreePathStep::field(#name, #index));
+                        if TreeNode::path_to_node_from(#access, target, path) {
+                            return true;
+                        }
+                        path.pop();
+                    }))
+                }
+                Err(error) => Some(Err(error)),
+            }
         })
         .collect()
 }
@@ -4470,20 +5047,25 @@ where
     fields
         .iter()
         .enumerate()
-        .filter_map(|(index, field)| match tree_child_flags(&field.attrs) {
-            Ok(flags) if flags.skip => None,
-            Ok(_) => {
-                let name = field_name_tokens(field);
-                let access = access(index, field);
-                Some(Ok(quote! {
-                    if let Some((step, rest)) = steps.split_first()
-                        && step.is_field(#name, #index)
-                    {
-                        return TreeNode::node_at_path_steps(#access, rest);
-                    }
-                }))
+        .filter_map(|(index, field)| {
+            if is_internal_trailing_field(&field.attrs) {
+                return None;
             }
-            Err(error) => Some(Err(error)),
+            match tree_child_flags(&field.attrs) {
+                Ok(flags) if flags.skip => None,
+                Ok(_) => {
+                    let name = field_name_tokens(field);
+                    let access = access(index, field);
+                    Some(Ok(quote! {
+                        if let Some((step, rest)) = steps.split_first()
+                            && step.is_field(#name, #index)
+                        {
+                            return TreeNode::node_at_path_steps(#access, rest);
+                        }
+                    }))
+                }
+                Err(error) => Some(Err(error)),
+            }
         })
         .collect()
 }

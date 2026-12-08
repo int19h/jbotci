@@ -21,7 +21,13 @@ use vec1::Vec1;
 
 pub use jbotci_tree_macros::{PrettyDebug, tree_model};
 pub mod pretty_debug;
+mod serde_support;
 pub mod view;
+
+pub use serde_support::{
+    deserialize_recovered_newtype, deserialize_recovered_with_free_modifiers,
+    serialize_recovered_newtype, serialize_recovered_with_free_modifiers,
+};
 
 /// Reserve for one recursive tree edge in debug builds (see [`with_tree_stack`]).
 ///
@@ -272,8 +278,7 @@ fn zero_width_missing_marker(item: &impl RecoveryItemState) -> Option<MissingRec
 #[invariant(::Valid(_) => true)]
 #[invariant(::Error(_) => true)]
 #[invariant(::Prefix(_) => true)]
-#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq)]
 pub enum Recovered<T, E> {
     Valid(Box<T>),
     Error(E),
@@ -652,14 +657,14 @@ impl<T, E> Recovered<T, E> {
     pub fn try_into_valid_with<V>(
         self,
         path: &mut TreePath,
-        convert: impl FnOnce(T, &mut TreePath) -> Result<V, RecoveryError<E>>,
-    ) -> Result<V, RecoveryError<E>> {
+        convert: impl FnOnce(T, &mut TreePath) -> Result<V, RecoveryConversionError<E>>,
+    ) -> Result<V, RecoveryConversionError<E>> {
         match self {
             Self::Valid(value) => convert(*value, path),
-            Self::Error(item) => Err(RecoveryError::new(path.clone(), item)),
+            Self::Error(item) => Err(RecoveryConversionError::new(path.clone(), item)),
             Self::Prefix(prefix) => {
                 let mut errors = prefix.errors.into_vec();
-                Err(RecoveryError::new(path.clone(), errors.remove(0)))
+                Err(RecoveryConversionError::new(path.clone(), errors.remove(0)))
             }
         }
     }
@@ -669,27 +674,452 @@ impl<T, E> Recovered<T, E> {
     pub fn try_into_valid_boxed_with<V>(
         self,
         path: &mut TreePath,
-        convert: impl FnOnce(Box<T>, &mut TreePath) -> Result<V, RecoveryError<E>>,
-    ) -> Result<V, RecoveryError<E>> {
+        convert: impl FnOnce(Box<T>, &mut TreePath) -> Result<V, RecoveryConversionError<E>>,
+    ) -> Result<V, RecoveryConversionError<E>> {
         match self {
             Self::Valid(value) => convert(value, path),
-            Self::Error(item) => Err(RecoveryError::new(path.clone(), item)),
+            Self::Error(item) => Err(RecoveryConversionError::new(path.clone(), item)),
             Self::Prefix(prefix) => {
                 let mut errors = prefix.errors.into_vec();
-                Err(RecoveryError::new(path.clone(), errors.remove(0)))
+                Err(RecoveryConversionError::new(path.clone(), errors.remove(0)))
             }
         }
     }
 }
 
+/// Shared AST error node carrying a single recovery item `E`.
+///
+/// Serializes in model JSON as `{"Error": item}`.
 #[invariant(true)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PrettyDebug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryError<E> {
-    pub path: TreePath,
     pub item: E,
 }
 
 impl<E> RecoveryError<E> {
+    #[requires(true)]
+    #[ensures(true)]
+    pub const fn new(item: E) -> Self {
+        Self { item }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub const fn item(&self) -> &E {
+        &self.item
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn into_item(self) -> E {
+        self.item
+    }
+}
+
+impl<E> From<E> for RecoveryError<E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn from(item: E) -> Self {
+        Self::new(item)
+    }
+}
+
+#[contract_trait]
+impl<E: RecoveryItemState> RecoveredFieldState for RecoveryError<E> {
+    #[requires(true)]
+    #[ensures(ret == 1)]
+    fn recovery_error_slots(&self) -> usize {
+        1
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= 1)]
+    fn missing_error_slots(&self) -> usize {
+        usize::from(self.item.recovery_item_kind() == RecoveryItemKind::Missing)
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
+    fn invalid_error_slots(&self) -> usize {
+        usize::from(self.item.recovery_item_kind() == RecoveryItemKind::Invalid)
+    }
+}
+
+/// Heap-allocated prefix errors paired with a completed field payload.
+///
+/// Non-emptiness of `prefix` is enforced by `Vec1`.
+#[invariant(true)]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixedField<T, E> {
+    pub prefix: Vec1<RecoveryError<E>>,
+    pub value: T,
+}
+
+/// Stored field value in a generated recovered product.
+///
+/// Clean fields add no heap allocation; prefixed fields allocate `prefix` and
+/// `value` together on the heap.
+#[invariant(::Clean(_) => true)]
+#[invariant(::Prefixed(_) => true)]
+#[derive(Debug, PrettyDebug, Clone, PartialEq, Eq)]
+pub enum RecoveredField<T, E> {
+    Clean(T),
+    Prefixed(Box<PrefixedField<T, E>>),
+}
+
+impl<T, E> RecoveredField<T, E> {
+    #[requires(true)]
+    #[ensures(ret.is_clean())]
+    pub fn clean(value: T) -> Self {
+        Self::Clean(value)
+    }
+
+    #[requires(true)]
+    #[ensures(ret.has_prefix())]
+    pub fn prefixed(prefix: Vec1<RecoveryError<E>>, value: T) -> Self {
+        Self::Prefixed(Box::new(PrefixedField { prefix, value }))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.has_prefix() == !old(prefix.is_empty()))]
+    pub fn from_parts(prefix: Vec<RecoveryError<E>>, value: T) -> Self {
+        match Vec1::try_from_vec(prefix) {
+            Ok(prefix) => Self::prefixed(prefix, value),
+            Err(_) => Self::clean(value),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn with_prepended_prefix(self, head: impl IntoIterator<Item = RecoveryError<E>>) -> Self {
+        let mut combined: Vec<RecoveryError<E>> = head.into_iter().collect();
+        if combined.is_empty() {
+            return self;
+        }
+        match self {
+            Self::Clean(value) => Self::from_parts(combined, value),
+            Self::Prefixed(prefixed) => {
+                let PrefixedField { prefix, value } = *prefixed;
+                combined.extend(prefix);
+                Self::from_parts(combined, value)
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Clean(_)))]
+    pub const fn is_clean(&self) -> bool {
+        matches!(self, Self::Clean(_))
+    }
+
+    #[requires(true)]
+    #[ensures(ret == matches!(self, Self::Prefixed(_)))]
+    pub const fn has_prefix(&self) -> bool {
+        matches!(self, Self::Prefixed(_))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_empty() == self.is_clean())]
+    pub fn prefix(&self) -> &[RecoveryError<E>] {
+        match self {
+            Self::Clean(_) => &[],
+            Self::Prefixed(prefixed) => prefixed.prefix.as_slice(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn payload(&self) -> &T {
+        match self {
+            Self::Clean(value) => value,
+            Self::Prefixed(prefixed) => &prefixed.value,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn payload_mut(&mut self) -> &mut T {
+        match self {
+            Self::Clean(value) => value,
+            Self::Prefixed(prefixed) => &mut prefixed.value,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_some() == self.is_clean())]
+    pub fn clean_payload(&self) -> Option<&T> {
+        match self {
+            Self::Clean(value) => Some(value),
+            Self::Prefixed(_) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn into_payload(self) -> T {
+        match self {
+            Self::Clean(value) => value,
+            Self::Prefixed(prefixed) => prefixed.value,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn into_parts(self) -> (Option<Vec1<RecoveryError<E>>>, T) {
+        match self {
+            Self::Clean(value) => (None, value),
+            Self::Prefixed(prefixed) => {
+                let PrefixedField { prefix, value } = *prefixed;
+                (Some(prefix), value)
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.has_prefix() == old(self.has_prefix()))]
+    pub fn map<U>(self, map_payload: impl FnOnce(T) -> U) -> RecoveredField<U, E> {
+        match self {
+            Self::Clean(value) => RecoveredField::Clean(map_payload(value)),
+            Self::Prefixed(prefixed) => {
+                let PrefixedField { prefix, value } = *prefixed;
+                RecoveredField::Prefixed(Box::new(PrefixedField {
+                    prefix,
+                    value: map_payload(value),
+                }))
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn try_into_valid_with<V>(
+        self,
+        path: &mut TreePath,
+        convert: impl FnOnce(T, &mut TreePath) -> Result<V, RecoveryConversionError<E>>,
+    ) -> Result<V, RecoveryConversionError<E>> {
+        match self {
+            Self::Clean(value) => convert(value, path),
+            Self::Prefixed(prefixed) => {
+                let mut errors = prefixed.prefix.into_vec();
+                let first = errors.remove(0).into_item();
+                let mut error_path = path.clone();
+                error_path.push(TreePathStep::field_prefix(0));
+                Err(RecoveryConversionError::new(error_path, first))
+            }
+        }
+    }
+}
+
+#[contract_trait]
+impl<T, E> RecoveredFieldState for RecoveredField<T, E>
+where
+    T: RecoveredFieldState,
+    E: RecoveryItemState,
+{
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_error_slots(&self) -> usize {
+        self.prefix().len() + self.payload().recovery_error_slots()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn missing_error_slots(&self) -> usize {
+        self.prefix()
+            .iter()
+            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Missing)
+            .count()
+            + self.payload().missing_error_slots()
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
+    fn invalid_error_slots(&self) -> usize {
+        self.prefix()
+            .iter()
+            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Invalid)
+            .count()
+            + self.payload().invalid_error_slots()
+    }
+}
+
+/// Product-level trailing recovery items owned by a rule with no following stored field.
+///
+/// Empty lists occupy one pointer word (`None`) and allocate only on damage.
+#[invariant(true)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeTrailing<E>(Option<Box<Vec1<RecoveryError<E>>>>);
+
+impl<E: fmt::Debug> fmt::Debug for NodeTrailing<E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl<E> Default for NodeTrailing<E> {
+    #[requires(true)]
+    #[ensures(ret.is_empty())]
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<E> NodeTrailing<E> {
+    #[requires(true)]
+    #[ensures(ret.is_empty())]
+    pub const fn empty() -> Self {
+        Self(None)
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty())]
+    pub fn from_errors(errors: Vec1<RecoveryError<E>>) -> Self {
+        Self(Some(Box::new(errors)))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_empty() == old(errors.is_empty()))]
+    pub fn from_vec(errors: Vec<RecoveryError<E>>) -> Self {
+        match Vec1::try_from_vec(errors) {
+            Ok(errors) => Self::from_errors(errors),
+            Err(_) => Self::empty(),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.0.is_none())]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |errors| errors.len())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.len())]
+    pub fn as_slice(&self) -> &[RecoveryError<E>] {
+        self.0.as_ref().map_or(&[], |errors| errors.as_slice())
+    }
+
+    #[requires(true)]
+    #[ensures(!self.is_empty())]
+    pub fn push(&mut self, error: RecoveryError<E>) {
+        match &mut self.0 {
+            Some(errors) => errors.push(error),
+            None => self.0 = Some(Box::new(Vec1::new(error))),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn extend(&mut self, incoming: impl IntoIterator<Item = RecoveryError<E>>) {
+        for error in incoming {
+            self.push(error);
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == old(self.len()))]
+    pub fn into_vec(self) -> Vec<RecoveryError<E>> {
+        self.0.map_or_else(Vec::new, |errors| (*errors).into_vec())
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_ok() == old(self.is_empty()))]
+    pub fn try_into_valid(self, path: &mut TreePath) -> Result<(), RecoveryConversionError<E>> {
+        let Some(errors) = self.0 else {
+            return Ok(());
+        };
+        let mut errors = (*errors).into_vec();
+        let first = errors.remove(0).into_item();
+        let mut error_path = path.clone();
+        error_path.push(TreePathStep::node_trailing(0));
+        Err(RecoveryConversionError::new(error_path, first))
+    }
+}
+
+impl<E> std::ops::Deref for NodeTrailing<E> {
+    type Target = [RecoveryError<E>];
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.len())]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl<'a, E> IntoIterator for &'a NodeTrailing<E> {
+    type Item = &'a RecoveryError<E>;
+    type IntoIter = std::slice::Iter<'a, RecoveryError<E>>;
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.len())]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<E> IntoIterator for NodeTrailing<E> {
+    type Item = RecoveryError<E>;
+    type IntoIter = std::vec::IntoIter<RecoveryError<E>>;
+
+    #[requires(true)]
+    #[ensures(ret.len() == old(self.len()))]
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+#[contract_trait]
+impl<E: pretty_debug::PrettyDebug> pretty_debug::PrettyDebug for NodeTrailing<E> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn fmt_pretty(&self, out: &mut pretty_debug::PrettyDebugWriter<'_>) -> fmt::Result {
+        self.as_slice().fmt_pretty(out)
+    }
+}
+
+#[contract_trait]
+impl<E: RecoveryItemState> RecoveredFieldState for NodeTrailing<E> {
+    #[requires(true)]
+    #[ensures(ret == self.len())]
+    fn recovery_error_slots(&self) -> usize {
+        self.len()
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= self.len())]
+    fn missing_error_slots(&self) -> usize {
+        self.as_slice()
+            .iter()
+            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Missing)
+            .count()
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
+    fn invalid_error_slots(&self) -> usize {
+        self.as_slice()
+            .iter()
+            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Invalid)
+            .count()
+    }
+}
+
+/// First recovery error encountered in walk order when converting a recovered tree to strict.
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryConversionError<E> {
+    pub path: TreePath,
+    pub item: E,
+}
+
+impl<E> RecoveryConversionError<E> {
     #[requires(true)]
     #[ensures(ret.path == old(path.clone()))]
     pub fn new(path: TreePath, item: E) -> Self {
@@ -703,7 +1133,7 @@ impl<E> RecoveryError<E> {
     }
 }
 
-impl<E> fmt::Display for RecoveryError<E> {
+impl<E> fmt::Display for RecoveryConversionError<E> {
     #[requires(true)]
     #[ensures(true)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -711,15 +1141,19 @@ impl<E> fmt::Display for RecoveryError<E> {
     }
 }
 
-impl<E: fmt::Debug> std::error::Error for RecoveryError<E> {}
+impl<E: fmt::Debug> std::error::Error for RecoveryConversionError<E> {}
 
 #[invariant(::Field => name.as_ref().is_none_or(|name| !name.is_empty()))]
 #[invariant(::SequenceIndex(_) => true)]
+#[invariant(::FieldPrefix(_) => true)]
+#[invariant(::NodeTrailing(_) => true)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum TreePathStep {
     Field { name: Option<String>, index: usize },
     SequenceIndex(usize),
+    FieldPrefix(usize),
+    NodeTrailing(usize),
 }
 
 impl TreePathStep {
@@ -738,6 +1172,18 @@ impl TreePathStep {
         new!(TreePathStep::SequenceIndex(index))
     }
 
+    #[requires(true)]
+    #[ensures(ret.as_field_prefix() == Some(index))]
+    pub fn field_prefix(index: usize) -> Self {
+        new!(TreePathStep::FieldPrefix(index))
+    }
+
+    #[requires(true)]
+    #[ensures(ret.as_node_trailing() == Some(index))]
+    pub fn node_trailing(index: usize) -> Self {
+        new!(TreePathStep::NodeTrailing(index))
+    }
+
     #[requires(name.is_none_or(|name| !name.is_empty()))]
     #[ensures(true)]
     pub fn is_field(&self, name: Option<&str>, index: usize) -> bool {
@@ -746,7 +1192,9 @@ impl TreePathStep {
                 name: field_name,
                 index: field_index,
             }) => field_name.as_deref() == name && *field_index == index,
-            data!(TreePathStep::SequenceIndex(_)) => false,
+            data!(TreePathStep::SequenceIndex(_))
+            | data!(TreePathStep::FieldPrefix(_))
+            | data!(TreePathStep::NodeTrailing(_)) => false,
         }
     }
 
@@ -754,8 +1202,32 @@ impl TreePathStep {
     #[ensures(true)]
     pub fn as_sequence_index(&self) -> Option<usize> {
         match self.as_data() {
-            data!(TreePathStep::Field { .. }) => None,
             data!(TreePathStep::SequenceIndex(index)) => Some(*index),
+            data!(TreePathStep::Field { .. })
+            | data!(TreePathStep::FieldPrefix(_))
+            | data!(TreePathStep::NodeTrailing(_)) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_field_prefix(&self) -> Option<usize> {
+        match self.as_data() {
+            data!(TreePathStep::FieldPrefix(index)) => Some(*index),
+            data!(TreePathStep::Field { .. })
+            | data!(TreePathStep::SequenceIndex(_))
+            | data!(TreePathStep::NodeTrailing(_)) => None,
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn as_node_trailing(&self) -> Option<usize> {
+        match self.as_data() {
+            data!(TreePathStep::NodeTrailing(index)) => Some(*index),
+            data!(TreePathStep::Field { .. })
+            | data!(TreePathStep::SequenceIndex(_))
+            | data!(TreePathStep::FieldPrefix(_)) => None,
         }
     }
 }
@@ -833,6 +1305,14 @@ impl fmt::Display for TreePath {
                     wrote_field = true;
                 }
                 data!(TreePathStep::SequenceIndex(index)) => write!(formatter, "[{index}]")?,
+                data!(TreePathStep::FieldPrefix(index)) => write!(formatter, "<prefix:{index}>")?,
+                data!(TreePathStep::NodeTrailing(index)) => {
+                    if wrote_field {
+                        formatter.write_str(".")?;
+                    }
+                    write!(formatter, "<trailing:{index}>")?;
+                    wrote_field = true;
+                }
             }
         }
         Ok(())
@@ -923,6 +1403,26 @@ pub trait TreeVisitor<'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn visit_recovered_error<E: RecoveryItemState + Serialize>(&mut self, _item: &'tree E) {}
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_field_prefix_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        _index: usize,
+        item: &'tree E,
+    ) {
+        self.visit_recovered_error(item);
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_node_trailing_error<E: RecoveryItemState + Serialize>(
+        &mut self,
+        _index: usize,
+        item: &'tree E,
+    ) {
+        self.visit_recovered_error(item);
+    }
 }
 
 #[cfg(test)]
