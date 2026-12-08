@@ -343,10 +343,10 @@ pub struct VlackuSearchOutput {
     pub outcome: VlackuOutcome,
     pub diagnostics: Vec<String>,
     /// Whether the vote filter hid every result of this page: the cards are
-    /// empty, `min_votes` is set, and at least one result passes every other
-    /// filter. A caller hiding behind `min_votes` uses this to tell an empty
-    /// page from a filter that hid everything, without running the lookup
-    /// again.
+    /// empty, `min_votes` is set, and the same page without `min_votes`
+    /// would hold a card. A caller hiding behind `min_votes` uses this to
+    /// tell an empty page from a filter that hid everything, without
+    /// running the lookup again.
     pub vote_filter_hid_results: bool,
 }
 
@@ -503,11 +503,14 @@ pub fn run_vlacku_requests(
         hidden = hidden || result.vote_filter_hid_results;
     }
 
+    let empty = cards.is_empty();
     Ok(VlackuSearchOutput {
         cards,
         outcome,
         diagnostics,
-        vote_filter_hid_results: hidden,
+        // One hidden request must not mark a combined page that another
+        // request filled: the flag answers for the page the caller reads.
+        vote_filter_hid_results: hidden && empty,
     })
 }
 
@@ -1917,8 +1920,9 @@ fn extend_unique_candidates<'dictionary>(
 
 /// The cards one page of a lookup's results holds: the reader's filters, then
 /// the window, and only then the cards. The flag tells whether the vote
-/// filter hid every result of this page. An empty page evaluates every
-/// candidate, so the flag is exact exactly when a caller would read it.
+/// filter hid every result of this page: without `min_votes` the same
+/// window would hold a card. An empty page evaluates every candidate, so
+/// the flag is exact exactly when a caller would read it.
 #[requires(true)]
 #[ensures(ret.0.len() <= options.count)]
 fn cards_for_candidates<'dictionary>(
@@ -1932,17 +1936,21 @@ fn cards_for_candidates<'dictionary>(
             min_votes: None
         })
     });
-    let mut has_unfiltered = false;
+    // Survivors of every filter but the vote filter, up to one past the
+    // skipped prefix: that many proves the unfiltered window is non-empty.
+    // Dropping the vote filter only admits more results, so a kept
+    // candidate counts here too.
+    let mut unfiltered_count = 0usize;
     let cards: Vec<VlackuCard> = candidates
         .into_iter()
         .filter(|candidate| {
             let keep = candidate.passes(options, similarity_mode);
-            if !keep
-                && unfiltered
-                    .as_ref()
-                    .is_some_and(|unfiltered| candidate.passes(unfiltered, similarity_mode))
+            if unfiltered
+                .as_ref()
+                .is_some_and(|unfiltered| candidate.passes(unfiltered, similarity_mode))
+                && unfiltered_count <= options.skip
             {
-                has_unfiltered = true;
+                unfiltered_count += 1;
             }
             keep
         })
@@ -1951,7 +1959,11 @@ fn cards_for_candidates<'dictionary>(
         .map(|candidate| candidate.into_card(dictionary, shows_entry_decomposition(options)))
         .collect();
     let empty = cards.is_empty();
-    (cards, empty && has_unfiltered)
+    // A zero-size page holds nothing by request, not by vote.
+    (
+        cards,
+        empty && options.count >= 1 && unfiltered_count > options.skip,
+    )
 }
 
 #[requires(true)]
@@ -1994,20 +2006,24 @@ fn cards_for_matching_entries_with_builder<'dictionary>(
     // Filtering is cheap and reads the entry in place; building a card is the
     // expensive half. Skipping happens before the card is built, so the work
     // is the size of the window rather than of everything up to it. The flag
-    // tells whether the vote filter hid every result of this page; an empty
-    // page evaluates every entry, so the flag is exact exactly when a caller
-    // would read it.
+    // tells whether the vote filter hid every result of this page: without
+    // `min_votes` the same window would hold a card. An empty page evaluates
+    // every entry, so the flag is exact exactly when a caller would read it.
     let unfiltered = options.min_votes.is_some();
-    let mut has_unfiltered = false;
+    // Survivors of every filter but the vote filter, up to one past the
+    // skipped prefix: that many proves the unfiltered window is non-empty.
+    // Dropping the vote filter only admits more results, so a kept entry
+    // counts here too.
+    let mut unfiltered_count = 0usize;
     let cards: Vec<VlackuCard> = entries
         .into_iter()
         .filter(|entry| {
             let keep = dictionary_entry_passes_vlacku_filters(entry, options, Some(1.0), false);
-            if !keep
-                && unfiltered
+            if unfiltered
                 && dictionary_entry_passes_without_votes(entry, options, Some(1.0), false)
+                && unfiltered_count <= options.skip
             {
-                has_unfiltered = true;
+                unfiltered_count += 1;
             }
             keep
         })
@@ -2016,7 +2032,11 @@ fn cards_for_matching_entries_with_builder<'dictionary>(
         .map(|entry| build_card(entry))
         .collect();
     let empty = cards.is_empty();
-    (cards, empty && has_unfiltered)
+    // A zero-size page holds nothing by request, not by vote.
+    (
+        cards,
+        empty && options.count >= 1 && unfiltered_count > options.skip,
+    )
 }
 
 #[requires(true)]
@@ -2038,11 +2058,11 @@ fn cards_for_sound(
     // flag while it does that and returns before any dictionary comparison.
     let prepared_query = prepare_sound_query(&query_sound, &options.cancellation)?;
     let (mut scored, unfiltered) = rank_sound_entries(&prepared_query, dictionary, options)?;
-    // The window's own end is what has to be ranked; the scored entries are
-    // an index and a score, and only the window becomes cards. Scored entries
-    // passed every filter, so a non-empty ranking already proves unfiltered
-    // results exist.
-    let scored_nonempty = !scored.is_empty();
+    // Only the window becomes cards. Scored entries passed every filter, so
+    // each one also survives without the vote filter; word-type survivors of
+    // ranking join them below. The unfiltered window is non-empty exactly
+    // when those survivors together reach past the skipped prefix.
+    let full_scored_len = scored.len();
     retain_best_sound_scores(&mut scored, options.skip.saturating_add(options.count));
 
     let cards = scored
@@ -2057,16 +2077,19 @@ fn cards_for_sound(
             )
         })
         .collect::<Vec<_>>();
-    // An empty page may still hide results behind the vote filter. Word-type
-    // survivors of ranking get one similarity check each here, without
-    // re-ranking or rebuilding any card.
-    let vote_filter_hid_results = cards.is_empty()
-        && (scored_nonempty || {
+    // An empty page may still hide results behind the vote filter. Scored
+    // entries already survived every filter; word-type survivors of ranking
+    // get one similarity check each here, without re-ranking or rebuilding
+    // any card. Counting stops one past the skipped prefix: that many proves
+    // the same window without `min_votes` would hold a card. A zero-size
+    // page holds nothing by request, not by vote.
+    let vote_filter_hid_results = cards.is_empty() && options.count >= 1 && {
+        let mut survivors = full_scored_len.min(options.skip.saturating_add(1));
+        if survivors <= options.skip {
             let unfiltered_options = options.clone().with_data(data! {
                 min_votes: None
             });
             let mut scratch = AlineSimilarityScratch::default();
-            let mut found = false;
             for sound_entry in unfiltered {
                 if options.cancellation.is_cancelled() {
                     return Err(jbotci_interrupt::Interrupted);
@@ -2083,12 +2106,15 @@ fn cards_for_sound(
                     Some(similarity),
                     true,
                 ) {
-                    found = true;
-                    break;
+                    survivors += 1;
+                    if survivors > options.skip {
+                        break;
+                    }
                 }
             }
-            found
-        });
+        }
+        survivors > options.skip
+    };
     let mut output = found_or_missing(cards);
     output.vote_filter_hid_results = vote_filter_hid_results;
     Ok(output)
@@ -7545,6 +7571,179 @@ mod tests {
             1,
             "one request parses the query once"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn curly_apostrophe_lujvo_lookup_builds_one_recognition_cache_for_the_query() {
+        // A curly apostrophe is a multi-byte character, so the word region
+        // spans fewer characters than bytes. The handoff keys regions by
+        // byte span; character indices would miss the cache and parse the
+        // query again. Normalization maps the curly apostrophe to ASCII
+        // `'`, so both passes own the same normalized spelling.
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("{}klama", "ku\u{2019}arky".repeat(570));
+        let spelling = query.replace('\u{2019}', "'").chars().collect::<Vec<_>>();
+        let (output, owners) = jbotci_morphology::with_recognition_cache_constructions(|| {
+            search(
+                dictionary,
+                &[VlackuRequest::lujvo(&query)],
+                &VlackuSearchOptions::default(),
+            )
+        });
+        assert_eq!(output.outcome, VlackuOutcome::ValidMissing);
+        assert!(
+            !output.cards.is_empty(),
+            "the long lujvo decomposes into source cards"
+        );
+        assert_eq!(
+            owners.iter().filter(|owner| *owner == &spelling).count(),
+            1,
+            "one request parses the query once"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn non_ascii_prefix_lookup_builds_one_recognition_cache_for_the_part() {
+        // The `mí` prefix is multi-byte, so the surviving word starts at a
+        // byte offset past its character index. The handoff keys regions by
+        // byte span; character indices would miss the cache and parse the
+        // surviving word again.
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("m\u{00ed} si {}klama", "ku'arky".repeat(570));
+        let part = format!("{}klama", "ku'arky".repeat(570))
+            .chars()
+            .collect::<Vec<_>>();
+        let (output, owners) = jbotci_morphology::with_recognition_cache_constructions(|| {
+            search(
+                dictionary,
+                &[VlackuRequest::lujvo(&query)],
+                &VlackuSearchOptions::default(),
+            )
+        });
+        assert_eq!(output.outcome, VlackuOutcome::ValidMissing);
+        assert_eq!(
+            owners.iter().filter(|owner| *owner == &part).count(),
+            1,
+            "one request parses the surviving word once"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_ignores_a_hidden_request_when_another_request_fills_the_page() {
+        // One hidden request must not mark a combined page that another
+        // request filled: the flag answers for the page the caller reads.
+        let dictionary = jbotci_dictionary_data::english();
+        let high = VlackuSearchOptions::default()
+            .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
+        let hidden = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
+            &high,
+        );
+        assert!(hidden.cards.is_empty(), "votes hide every match");
+        assert!(
+            hidden.vote_filter_hid_results,
+            "the single hidden request reports the filter"
+        );
+        let filled = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("lojbangirzu")),
+            &high,
+        );
+        assert!(
+            !filled.cards.is_empty(),
+            "the exemption keeps the exact word"
+        );
+        let mixed = search(
+            dictionary,
+            &[
+                VlackuRequest::valsi("lojban*"),
+                VlackuRequest::valsi("lojbangirzu"),
+            ],
+            &high,
+        );
+        assert!(
+            !mixed.cards.is_empty(),
+            "the second request fills the combined page"
+        );
+        assert!(
+            !mixed.vote_filter_hid_results,
+            "a filled page reports no hidden results"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_counts_the_window_not_any_match() {
+        // The flag answers whether the same window without `min_votes`
+        // would hold a card. The oracle is a real second lookup with the
+        // filter off, the same check the web UI used to run.
+        let dictionary = jbotci_dictionary_data::english();
+        for skip in [0, 1, 4, 5, 100] {
+            let filtered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
+                &VlackuSearchOptions::default().with_data(data! {
+                    min_votes: Some(i32::MAX),
+                    decompose_lujvo: true,
+                    skip: skip,
+                }),
+            );
+            let unfiltered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
+                &VlackuSearchOptions::default().with_data(data! {
+                    decompose_lujvo: true,
+                    skip: skip,
+                }),
+            );
+            assert!(
+                filtered.cards.is_empty(),
+                "skip {skip}: votes hide every match"
+            );
+            assert_eq!(
+                filtered.vote_filter_hid_results,
+                !unfiltered.cards.is_empty(),
+                "skip {skip}: the flag answers for the unfiltered window"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_counts_the_sound_window_not_any_match() {
+        // The sound ranking counts survivors the same way. The oracle is a
+        // real second lookup with the filter off, the same check the web UI
+        // used to run.
+        let dictionary = jbotci_dictionary_data::english();
+        for skip in [0, 1, 100, 100_000] {
+            let filtered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::sound("klama")),
+                &VlackuSearchOptions::default().with_data(data! {
+                    min_votes: Some(i32::MAX),
+                    skip: skip,
+                }),
+            );
+            let unfiltered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::sound("klama")),
+                &VlackuSearchOptions::default().with_data(data! { skip: skip }),
+            );
+            assert_eq!(
+                filtered.vote_filter_hid_results,
+                filtered.cards.is_empty() && !unfiltered.cards.is_empty(),
+                "skip {skip}: the flag answers for the unfiltered window"
+            );
+        }
     }
 
     #[test]

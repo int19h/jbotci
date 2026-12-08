@@ -74,10 +74,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The generator assigns the bounds for source positions and recognition windows.",
     ),
     (
-        "crates/jbotci-morphology/src/segment/rafsi/session.rs:RafsiSpellingSession",
-        "The session keeps the request token and the cache owners for supplied spellings.",
-    ),
-    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionStorage",
         "The text fixes the region, and each table checks its query bounds.",
     ),
@@ -1476,10 +1472,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/grammar.rs:SourcePosition",
         "the source query checks how positions relate to the input and to each other",
-    ),
-    (
-        "crates/jbotci-morphology/src/grammar.rs:WordRegionCache",
-        "a region hands over its byte span with the cache that read it, and any span with any cache is a valid handoff",
     ),
     (
         "crates/jbotci-morphology/src/segment/heads.rs:Eligibility",

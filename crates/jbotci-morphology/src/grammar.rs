@@ -80,8 +80,9 @@ pub(crate) fn lex_single_word_shape(
 /// One word region's recognition cache, keyed by its byte span in the input.
 ///
 /// A later pass over the same word adopts the cache instead of recognizing
-/// the text again. The cache is shared, not copied.
-#[invariant(true)]
+/// the text again. The cache is shared, not copied. Every region holds at
+/// least one character, so the byte span is never empty.
+#[invariant(*byte_start < *byte_end)]
 #[derive(Debug, Clone)]
 pub struct WordRegionCache {
     pub byte_start: usize,
@@ -133,6 +134,7 @@ pub fn warm_cache_for_span(
             .err()
             .is_some_and(MorphologyError::is_interrupted)
 )]
+#[ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
 pub(crate) fn lex_single_word_shape_with_cache(
     input: &str,
     options: &MorphologyOptions,
@@ -178,7 +180,13 @@ pub(crate) fn segment_words_with_modifiers_attempt(
 /// adopt it instead of recognizing the text again. Reads that a later
 /// top-level read cleared stay here: only the live vector is cleared.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    ret.as_ref().is_ok_and(|ok| {
+        ok.1
+            .iter()
+            .all(|region| region.cache.polls(&options.cancellation))
+    }) || ret.is_err()
+)]
 pub(crate) fn segment_words_with_modifiers_and_coverage_with_cache(
     input: &str,
     options: &MorphologyOptions,
@@ -2103,11 +2111,15 @@ impl<'a> Segmenter<'a> {
             indicators: RefCell::new(HashMap::new()),
         });
         if self.retain_regions {
-            self.past_regions.borrow_mut().push(WordRegionCache {
-                byte_start: query.start.0,
-                byte_end: query.end.0,
+            // `SourceQuery` positions index characters, while region spans
+            // are byte offsets, so convert before storing. Callers of
+            // `warm_cache_for_span` pass UTF-8 spans; storing character
+            // indices here would miss the cache on any non-ASCII query.
+            self.past_regions.borrow_mut().push(new!(WordRegionCache {
+                byte_start: self.byte_offset(query.start.0),
+                byte_end: self.byte_offset(query.end.0),
                 cache: region.recognition.cache().clone(),
-            });
+            }));
         }
         self.word_regions.borrow_mut().push(region);
     }

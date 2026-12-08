@@ -41,7 +41,10 @@ type JointKey = (
 );
 
 /// Recognition shared by the readers and builder for one compound request.
-#[invariant(true)]
+///
+/// Every stored cache polls this session's token: `adopt_cache` and
+/// `for_plan` rebind each cache with `with_cancellation_of`.
+#[invariant(inputs.borrow().values().all(|cache| cache.polls(cancellation)))]
 #[derive(Debug)]
 pub struct RafsiSpellingSession<'token> {
     pub(super) cancellation: &'token CancellationToken,
@@ -52,10 +55,10 @@ impl<'token> RafsiSpellingSession<'token> {
     #[requires(true)]
     #[ensures(ret.inputs.borrow().is_empty())]
     pub fn new(cancellation: &'token CancellationToken) -> Self {
-        Self {
+        new!(RafsiSpellingSession {
             cancellation,
             inputs: RefCell::new(HashMap::new()),
-        }
+        })
     }
 
     #[requires(true)]

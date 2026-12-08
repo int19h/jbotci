@@ -2773,6 +2773,7 @@ pub fn lex_single_word_shape(
             .err()
             .is_some_and(MorphologyError::is_interrupted)
 )]
+#[ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
 pub fn lex_single_word_shape_with_cache(
     input: &str,
     options: &MorphologyOptions,
@@ -3029,7 +3030,13 @@ pub fn segment_words_with_modifiers_and_coverage_with_options_and_source_id(
 /// Segment with coverage, reusing the caches a previous read filled wherever
 /// a region's spelling matches.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(
+    ret.as_ref().is_ok_and(|ok| {
+        ok.1
+            .iter()
+            .all(|region| region.cache.polls(&options.cancellation))
+    }) || ret.is_err()
+)]
 pub fn segment_words_with_modifiers_and_coverage_with_cache(
     input: &str,
     options: &MorphologyOptions,
