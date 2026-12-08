@@ -24,12 +24,14 @@ pub(crate) mod recognition_payload;
 mod recognition_ranges;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 pub(crate) mod recognition_work;
-mod reference_checks;
+pub(crate) mod reference_checks;
 mod syllables;
 mod word_continuations;
 mod word_shape;
 
-pub(crate) use nucleus::{ExplicitStress, ExplicitStressPrefixes, NucleusIndex, NucleusLookahead};
+pub(crate) use nucleus::{
+    ExplicitStress, ExplicitStressPrefixes, IndexedNuclei, NucleusIndex, NucleusLookahead,
+};
 pub use phonotactics::ConsonantPairClass;
 pub(crate) use phonotactics::{
     consonant_pair_class, experimental_permissible_consonant_pair, initial_pair_chars,

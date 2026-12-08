@@ -13,8 +13,9 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::cmavo::QuoteOpenerKind;
 use crate::segment::{
-    ExplicitStress, MorphologyRecognitionCache, NormalizedSourceChar, RecognitionPos, base_vowel,
-    count_recognition_work, matches_diphthong_semivowel, next_non_comma_index, starts_with_nucleus,
+    ExplicitStress, IndexedNuclei, MorphologyRecognitionCache, NormalizedSourceChar,
+    RecognitionPos, base_vowel, count_recognition_work, matches_diphthong_semivowel,
+    next_non_comma_index,
 };
 #[cfg(test)]
 use crate::segment::{parse_explicit_stress_nucleus_end, syllable_has_explicit_stress};
@@ -548,95 +549,52 @@ struct SourceQuery {
     mode: BoundaryMode,
 }
 
-#[invariant(storage_start <= at)]
+/// One indicator query of a word region. Every view that the region accepts
+/// shares its letters, so `at` and the shared offset of the letter at `at`
+/// give the same letters and the same source positions to every view.
+#[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct IndicatorQuery {
-    storage_start: SourcePosition,
     at: SourcePosition,
+    shared_stripped_offset: usize,
 }
 
-/// A suffix reuses the region only when its stripped characters are the
-/// parent's stripped tail and the boundary mode still matches.
-/// The word search uses the mode in `candidate_end`. Normalization can
-/// insert or rewrite characters, and a suffix that does not match gets its
-/// own region.
+/// A region holds the recognition cache of one view. It also serves every
+/// view of the same conversion whose letters are a suffix of its letters and
+/// whose boundary mode is the same. The word search uses the mode in
+/// `candidate_end`.
 #[invariant(recognition.normalized().source_char_count == source.end.0 - source.start.0)]
 #[derive(Debug)]
 struct ActiveWordRegion {
     source: SourceQuery,
     recognition: candidate::RegionRecognition,
     memo: RefCell<HashMap<SourcePosition, WordStartMemo>>,
-    suffix_matches: RefCell<HashMap<SourceQuery, SuffixMatch>>,
     indicators: RefCell<HashMap<IndicatorQuery, bool>>,
 }
 
-#[invariant(true)]
-#[derive(Debug)]
-struct SuffixMatch {
-    candidate: NormalizedCandidate,
-    accepts: bool,
-}
-
 #[requires(normalized.source_char_count == query.end.0 - query.start.0)]
-#[ensures(true)]
+#[ensures(ret -> region.recognition.normalized().stripped_chars().ends_with(normalized.stripped_chars()))]
 fn region_accepts_suffix(
     region: &ActiveWordRegion,
     query: SourceQuery,
     normalized: &NormalizedCandidate,
 ) -> bool {
-    if region.source.mode != query.mode
-        || query.end != region.source.end
-        || query.start < region.source.start
-    {
-        return false;
-    }
-    if query == region.source && region.recognition.normalized().same_view(normalized) {
-        return true;
-    }
-    if let Some(previous) = region.suffix_matches.borrow().get(&query)
-        && previous.candidate.same_view(normalized)
-    {
-        return previous.accepts;
-    }
-    let accepted = region
-        .recognition
-        .normalized()
-        .boundary_at(query.start.0 - region.source.start.0)
-        .is_some_and(|boundary| {
-            let offset = boundary.stripped_end();
-            count_recognition_work!(
-                SourceCandidate,
-                Read,
-                normalized.stripped_chars().len() as u64
-            );
-            region
-                .recognition
-                .cache()
-                .chars()
-                .get(offset..)
-                .is_some_and(|suffix| suffix == normalized.stripped_chars())
-        });
-    region.suffix_matches.borrow_mut().insert(
-        query,
-        SuffixMatch {
-            candidate: normalized.clone(),
-            accepts: accepted,
-        },
-    );
-    accepted
+    region.source.mode == query.mode
+        && query.end == region.source.end
+        && query.start >= region.source.start
+        && region.recognition.normalized().contains_view(normalized)
 }
 
-#[requires(region.source.start <= start && start <= region.source.end)]
-#[requires(region.recognition.normalized().boundary_at(start.0 - region.source.start.0).is_some(), "a word starts only at a unit boundary")]
+/// The offset of the first letter of `normalized` in the cache of `region`.
+#[requires(region.recognition.normalized().contains_view(normalized))]
 #[ensures(ret.0 <= region.recognition.cache().char_count())]
-fn shared_stripped_offset(region: &ActiveWordRegion, start: SourcePosition) -> RecognitionPos {
+fn shared_stripped_offset(
+    region: &ActiveWordRegion,
+    normalized: &NormalizedCandidate,
+) -> RecognitionPos {
     RecognitionPos(
-        region
-            .recognition
-            .normalized()
-            .boundary_at(start.0 - region.source.start.0)
-            .expect("the region was opened or reused at a unit boundary")
-            .stripped_end(),
+        normalized.shared_stripped_start()
+            - region.recognition.normalized().shared_stripped_start(),
     )
 }
 
@@ -1997,7 +1955,6 @@ impl<'a> Segmenter<'a> {
                 &self.options.cancellation,
             ),
             memo: RefCell::new(HashMap::new()),
-            suffix_matches: RefCell::new(HashMap::new()),
             indicators: RefCell::new(HashMap::new()),
         });
         self.word_regions.borrow_mut().push(region);
@@ -2041,7 +1998,7 @@ impl<'a> Segmenter<'a> {
             mode: self.boundary_mode,
         });
         assert!(region_accepts_suffix(region, query, normalized));
-        let offset = shared_stripped_offset(region, SourcePosition(start));
+        let offset = shared_stripped_offset(region, normalized);
         body(offset.0, region.recognition.cache())
     }
 
@@ -2105,7 +2062,7 @@ impl<'a> Segmenter<'a> {
                 continue;
             };
             let phonemes =
-                crate::segment::canonicalize_brivla_phonemes(normalized.prefix_text(boundary));
+                crate::segment::canonicalize_brivla_phonemes(&normalized.prefix_text(boundary));
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: kind,
@@ -2158,7 +2115,7 @@ impl<'a> Segmenter<'a> {
     ) -> bool {
         // The stripped view omits commas. A written trailing comma still
         // prevents this boundary from ending a cmevla.
-        if normalized.prefix_chars(boundary).last() == Some(&',') {
+        if normalized.last_prefix_char(boundary) == Some(',') {
             return false;
         }
         self.with_shared_cache(start, normalized, |offset, cache| {
@@ -2201,7 +2158,7 @@ impl<'a> Segmenter<'a> {
                 end: end,
                 kind: WordKind::Cmevla,
                 phonemes: crate::segment::canonicalize_word_phonemes(
-                    normalized.prefix_text(boundary)
+                    &normalized.prefix_text(boundary)
                 ),
             }));
         }
@@ -3208,8 +3165,28 @@ impl<'a> Segmenter<'a> {
         self.normalized_candidate(start, end).ok()
     }
 
+    /// The conversion of `start..end`.
+    ///
+    /// The source index keeps one whole conversion for each end and mode. A
+    /// later start inside it gets a view of that conversion instead of a new
+    /// conversion. A start before it, a start inside a unit that needs its
+    /// own conversion, and a slice whose conversion fails convert the slice
+    /// itself. A successful conversion that starts before the kept one
+    /// replaces it.
     #[requires(start < end && end <= self.chars().len())]
     #[ensures(ret.as_ref().is_ok_and(|candidate| candidate.source_char_count == end - start) || ret.is_err())]
+    #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
+        let fresh = crate::segment::normalize_source_chars_checked(
+            self.slice(start, end).chars().enumerate(),
+            self.options,
+        )
+        .map(|chars| NormalizedCandidate::from_normalized_source_chars(end - start, chars));
+        match (&ret, &fresh) {
+            (Ok(view), Ok(fresh)) => view.reads_as(fresh),
+            (Err(left), Err(right)) => left == right,
+            _ => false,
+        }
+    }), "a view reads as a new conversion of its slice")]
     fn normalized_candidate(
         &self,
         start: usize,
@@ -3221,30 +3198,39 @@ impl<'a> Segmenter<'a> {
             mode: self.boundary_mode,
         });
         self.source_index.candidate(query, || {
+            if let Some(whole) = self.source_index.whole_conversion(query)
+                && let Some(view) = whole
+                    .suffix_view(start - (end - whole.source_char_count), |head| {
+                        self.head_has_no_letters(start, start + head.len())
+                    })
+            {
+                return Ok(view);
+            }
             let normalized = crate::segment::normalize_source_chars_checked(
                 self.slice(start, end).chars().enumerate().inspect(|_| {
                     count_recognition_work!(SourceCandidate, Read);
                 }),
                 self.options,
             )?;
-            let prepared =
-                NormalizedCandidate::from_normalized_source_chars(end - start, normalized);
-            let regions = self.word_regions.borrow();
-            let view = regions
-                .last()
-                .filter(|region| {
-                    start >= region.source.start.0
-                        && end == region.source.end.0
-                        && query.mode == region.source.mode
-                })
-                .and_then(|region| {
-                    prepared.shared_suffix_of(
-                        region.recognition.normalized(),
-                        start - region.source.start.0,
-                    )
-                });
-            Ok(view.unwrap_or(prepared))
+            let whole = NormalizedCandidate::from_normalized_source_chars(end - start, normalized);
+            self.source_index.record_whole_conversion(query, &whole);
+            Ok(whole)
         })
+    }
+
+    /// Whether the source characters `start..end` convert without an error
+    /// and give no letter. A view can then start at `end` for a word that
+    /// starts at `start`.
+    #[requires(start < end && end <= self.chars().len())]
+    #[ensures(true)]
+    fn head_has_no_letters(&self, start: usize, end: usize) -> bool {
+        crate::segment::normalize_source_chars_checked(
+            self.slice(start, end).chars().enumerate().inspect(|_| {
+                count_recognition_work!(SourceCandidate, Read);
+            }),
+            self.options,
+        )
+        .is_ok_and(|letters| letters.is_empty())
     }
 
     /// Whether a cmavo from `from` to `to` can end at the source position
@@ -3343,10 +3329,10 @@ impl<'a> Segmenter<'a> {
         let Some(from) = normalized.boundary_at(index - start) else {
             return false;
         };
-        let key = new!(IndicatorQuery {
-            storage_start: SourcePosition(start - normalized.storage_prefix_source_len()),
+        let key = IndicatorQuery {
             at: SourcePosition(index),
-        });
+            shared_stripped_offset: normalized.shared_stripped_start() + from.stripped_end(),
+        };
         {
             let regions = self.word_regions.borrow();
             let region = regions.last().expect("word region");
@@ -3406,7 +3392,7 @@ impl<'a> Segmenter<'a> {
         *memo.entry(SourcePosition(index)).or_insert_with(|| {
             let end = self.candidate_end(index);
             self.checked_normalized_candidate(index, end)
-                .is_some_and(|normalized| starts_with_nucleus(normalized.stripped_chars(), 0))
+                .is_some_and(|normalized| normalized.starts_with_nucleus())
         })
     }
 
@@ -4019,7 +4005,7 @@ mod candidate {
             boundary.relative_end() == position
                 && boundary.text_end <= text.len()
                 && boundary.normalized_end <= normalized_chars.len()
-                && boundary.stripped_end() <= stripped_chars.len()
+                && boundary.stripped_end() <= stripped.chars().len()
         })),
         "each boundary sits at its own position and inside the text"
     )]
@@ -4031,12 +4017,50 @@ mod candidate {
         }),
         "prefixes grow with the position"
     )]
-    #[derive(Debug, PartialEq, Eq)]
+    #[expensive_invariant(
+        synthetic_apostrophes.windows(2).all(|pair| pair[0].normalized < pair[1].normalized)
+            && synthetic_apostrophes.iter().all(|apostrophe| {
+                text.as_bytes().get(apostrophe.text) == Some(&b'\'')
+                    && normalized_chars.get(apostrophe.normalized) == Some(&'\'')
+                    && stripped.chars().get(apostrophe.stripped) == Some(&'\'')
+            }),
+        "the inserted apostrophes are in order and each one is an apostrophe in all three texts"
+    )]
+    #[derive(Debug)]
     struct CandidateText {
         text: String,
         normalized_chars: Vec<char>,
-        stripped_chars: Vec<char>,
+        stripped: IndexedNuclei<Box<[char]>>,
         boundaries: Vec<Option<UnitBoundary>>,
+        synthetic_apostrophes: Vec<SyntheticApostrophe>,
+    }
+
+    impl PartialEq for CandidateText {
+        #[requires(true)]
+        #[ensures(true)]
+        fn eq(&self, other: &Self) -> bool {
+            self.text == other.text
+                && self.normalized_chars == other.normalized_chars
+                && self.stripped.chars() == other.stripped.chars()
+                && self.boundaries == other.boundaries
+                && self.synthetic_apostrophes == other.synthetic_apostrophes
+        }
+    }
+
+    impl Eq for CandidateText {}
+
+    /// An apostrophe that the converter inserted between two Cyrillic vowels.
+    ///
+    /// A conversion that starts after the vowel before it does not insert it,
+    /// so a suffix view that starts there leaves it out. The offsets give its
+    /// place in the text (bytes), in the letters, and in the letters without
+    /// commas.
+    #[invariant(text >= normalized && normalized >= stripped, "bytes, letters, letters without commas")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct SyntheticApostrophe {
+        text: usize,
+        normalized: usize,
+        stripped: usize,
     }
 
     #[invariant(true)]
@@ -4067,13 +4091,33 @@ mod candidate {
         }
     }
 
-    #[invariant(origin.relative_end() + source_char_count + 1 == text.boundaries.len())]
+    /// The normalized text of one source slice: a view of the conversion of a
+    /// longer slice with the same end.
+    ///
+    /// The conversion of a suffix that starts at a unit boundary of the longer
+    /// slice gives the same letters and boundaries as the longer conversion
+    /// after that boundary, with one exception. The converter inserts an
+    /// apostrophe between two Cyrillic vowels, and a conversion that starts
+    /// between them does not insert it. In that case the view leaves out
+    /// `dropped`, the inserted apostrophe that is the first letter after
+    /// `origin`.
+    ///
+    /// `head` counts the source characters before `origin` that give no letter
+    /// in a conversion of the suffix. They are postfix stress marks after a
+    /// comma: the longer conversion joins them to the comma unit, and a word
+    /// can start after the comma (`skip_commas_index`). The longer conversion
+    /// has no boundary there, so the view starts at the end of that unit and
+    /// puts a boundary without letters at each of these characters.
+    #[invariant(origin.relative_end() + source_char_count + 1 == text.boundaries.len() + *head)]
     #[invariant(text.boundaries[origin.relative_end()] == Some(*origin))]
+    #[invariant(dropped.is_none_or(|apostrophe| apostrophe.stripped == origin.stripped_end()), "only the first letter after the origin can be left out")]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) struct NormalizedCandidate {
         pub(super) source_char_count: usize,
         text: Rc<CandidateBacking>,
         origin: UnitBoundary,
+        head: usize,
+        dropped: Option<SyntheticApostrophe>,
     }
 
     #[requires(true)]
@@ -4122,12 +4166,21 @@ mod candidate {
             let mut inside = vec![false; source_char_count + 1];
             let mut unit_start = None::<usize>;
 
+            let mut synthetic_apostrophes = Vec::new();
             for source_char in chars {
                 count_recognition_work!(SourceCandidate, Read);
                 let start = unit_start.map_or(source_char.source_start, |start| {
                     start.min(source_char.source_start)
                 });
                 unit_start = Some(start);
+                // Only an inserted apostrophe has an empty source range.
+                if source_char.source_start == source_char.source_end {
+                    synthetic_apostrophes.push(new!(SyntheticApostrophe {
+                        text: text.len(),
+                        normalized: normalized_chars.len(),
+                        stripped: stripped_chars.len(),
+                    }));
+                }
                 text.push(source_char.value);
                 normalized_chars.push(source_char.value);
                 if source_char.value != ',' {
@@ -4194,53 +4247,134 @@ mod candidate {
                     candidate: new!(CandidateText {
                         text: text,
                         normalized_chars: normalized_chars,
-                        stripped_chars: stripped_chars,
+                        stripped: IndexedNuclei::from_boxed(stripped_chars.into_boxed_slice()),
                         boundaries: boundaries,
+                        synthetic_apostrophes: synthetic_apostrophes,
                     }),
                     #[cfg(test)]
                     _allocation: allocation,
                 }),
                 origin: origin,
+                head: 0,
+                dropped: None,
             })
+        }
+
+        /// Whether this candidate is a whole conversion, not a view of a
+        /// longer one.
+        #[requires(true)]
+        #[ensures(ret -> self.source_char_count + 1 == self.text.boundaries.len())]
+        pub(super) fn is_whole(&self) -> bool {
+            self.origin.relative_end() == 0 && self.head == 0 && self.dropped.is_none()
+        }
+
+        /// The view of the suffix that starts at `relative_start`, or `None`
+        /// when the suffix needs its own conversion.
+        ///
+        /// At a unit boundary, the view starts at that boundary. Inside a
+        /// unit, `head_has_no_letters` gets the source range from the start
+        /// to the end of the unit. It returns true only when that range
+        /// converts without an error and gives no letter. Then the conversion
+        /// of the suffix is the conversion after the unit end, and the view
+        /// starts there. In both cases the view leaves out an inserted
+        /// apostrophe that is the first letter after its origin, because a
+        /// conversion of the suffix does not insert it.
+        #[requires(self.is_whole())]
+        #[requires(relative_start < self.source_char_count)]
+        #[ensures(ret.as_ref().is_none_or(|view| view.source_char_count == self.source_char_count - relative_start))]
+        #[ensures(ret.as_ref().is_none_or(|view| Rc::ptr_eq(&view.text, &self.text)))]
+        pub(super) fn suffix_view(
+            &self,
+            relative_start: usize,
+            head_has_no_letters: impl FnOnce(std::ops::Range<usize>) -> bool,
+        ) -> Option<Self> {
+            let (origin, head) = match self.text.boundaries[relative_start] {
+                Some(boundary) => (boundary, 0),
+                None => {
+                    // The last boundary is the end of the slice, so a unit
+                    // end always follows.
+                    let (unit_end, boundary) = self.text.boundaries[relative_start + 1..]
+                        .iter()
+                        .enumerate()
+                        .find_map(|(offset, boundary)| {
+                            count_recognition_work!(SourceCandidate, Read);
+                            boundary.map(|boundary| (relative_start + 1 + offset, boundary))
+                        })
+                        .expect("the slice ends at a boundary");
+                    if !head_has_no_letters(relative_start..unit_end) {
+                        return None;
+                    }
+                    (boundary, unit_end - relative_start)
+                }
+            };
+            let synthetic = &self.text.synthetic_apostrophes;
+            let dropped = synthetic
+                .binary_search_by_key(&origin.stripped_end(), |apostrophe| apostrophe.stripped)
+                .ok()
+                .map(|index| synthetic[index]);
+            Some(new!(NormalizedCandidate {
+                source_char_count: self.source_char_count - relative_start,
+                text: Rc::clone(&self.text),
+                origin: origin,
+                head: head,
+                dropped: dropped,
+            }))
+        }
+
+        /// Whether two candidates give the same text, letters and boundaries.
+        /// The contracts compare a view with a new conversion of its slice.
+        #[requires(true)]
+        #[ensures(true)]
+        pub(super) fn reads_as(&self, other: &Self) -> bool {
+            self.source_char_count == other.source_char_count
+                && self.prefix_text(self.end_boundary()) == other.prefix_text(other.end_boundary())
+                && self.stripped_chars() == other.stripped_chars()
+                && (0..=self.source_char_count).all(|at| {
+                    self.boundary_at(at) == other.boundary_at(at)
+                        && self.boundary_at(at).is_none_or(|boundary| {
+                            self.last_prefix_char(boundary) == other.last_prefix_char(boundary)
+                        })
+                })
         }
 
         #[requires(true)]
         #[ensures(true)]
         pub(super) fn same_view(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.text, &other.text) && self.origin == other.origin
+            Rc::ptr_eq(&self.text, &other.text)
+                && self.origin == other.origin
+                && self.head == other.head
+                && self.dropped == other.dropped
         }
 
-        /// Use the parent's storage only if restarting the converter emitted
-        /// the same text and left the same positions between units.
-        #[requires(relative_start <= parent.source_char_count)]
-        #[requires(self.source_char_count == parent.source_char_count - relative_start)]
-        #[ensures(ret.as_ref().is_none_or(|candidate| candidate.source_char_count == self.source_char_count))]
-        pub(super) fn shared_suffix_of(
-            &self,
-            parent: &Self,
-            relative_start: usize,
-        ) -> Option<Self> {
-            let origin = parent.text.boundaries[parent.origin.relative_end() + relative_start]?;
-            let view = new!(NormalizedCandidate {
-                source_char_count: self.source_char_count,
-                text: Rc::clone(&parent.text),
-                origin: origin,
-            });
-            let same_text =
-                view.prefix_text(view.end_boundary()) == self.prefix_text(self.end_boundary());
-            count_recognition_work!(SourceCandidate, Read, self.stripped_chars().len() as u64);
-            (same_text
-                && (0..=self.source_char_count).all(|at| {
-                    count_recognition_work!(SourceCandidate, CompareEndpoint);
-                    self.boundary_at(at) == view.boundary_at(at)
-                }))
-            .then_some(view)
+        /// The offset of the first letter of this view in the letters without
+        /// commas that it shares with the other views of its conversion.
+        #[requires(true)]
+        #[ensures(ret <= self.text.stripped.chars().len())]
+        pub(super) fn shared_stripped_start(&self) -> usize {
+            self.origin.stripped_end() + usize::from(self.dropped.is_some())
         }
 
+        /// Whether `other` is a view of the same conversion, and its letters are
+        /// a suffix of the letters of this view.
+        #[requires(true)]
+        #[ensures(ret -> self.stripped_chars().ends_with(other.stripped_chars()))]
+        pub(super) fn contains_view(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.text, &other.text)
+                && self.shared_stripped_start() <= other.shared_stripped_start()
+        }
+
+        /// Whether a nucleus starts at the first letter of the view.
+        ///
+        /// The nucleus at a letter depends only on the letters after it, so
+        /// the shared index of the whole conversion gives the answer.
         #[requires(true)]
         #[ensures(true)]
-        pub(super) fn storage_prefix_source_len(&self) -> usize {
-            self.origin.relative_end()
+        #[bityzba::expensive_ensures(ret == crate::segment::starts_with_nucleus(self.stripped_chars(), 0))]
+        pub(super) fn starts_with_nucleus(&self) -> bool {
+            self.text
+                .stripped
+                .read()
+                .starts(self.shared_stripped_start())
         }
 
         #[requires(from.stripped_end() <= to.stripped_end() && to.stripped_end() <= self.stripped_chars().len())]
@@ -4262,20 +4396,34 @@ mod candidate {
         #[requires(true)]
         #[ensures(true)]
         pub(super) fn stripped_chars(&self) -> &[char] {
-            &self.text.stripped_chars[self.origin.stripped_end()..]
+            &self.text.stripped.chars()[self.shared_stripped_start()..]
+        }
+
+        /// The number of letters in the view that come before `boundary`, a
+        /// boundary of the whole conversion at or after the origin, and the
+        /// same count of the whole conversion. They differ by one after a left
+        /// out apostrophe.
+        #[requires(boundary.relative_end() >= self.origin.relative_end())]
+        #[ensures(ret <= 1)]
+        fn dropped_before(&self, boundary: UnitBoundary) -> usize {
+            usize::from(
+                self.dropped
+                    .is_some_and(|apostrophe| boundary.normalized_end > apostrophe.normalized),
+            )
         }
 
         #[requires(boundary.relative_end() >= self.origin.relative_end())]
         #[requires(boundary.text_end >= self.origin.text_end)]
         #[requires(boundary.normalized_end >= self.origin.normalized_end)]
         #[requires(boundary.stripped_end() >= self.origin.stripped_end())]
-        #[ensures(ret.relative_end() == boundary.relative_end() - self.origin.relative_end())]
+        #[ensures(ret.relative_end() == boundary.relative_end() - self.origin.relative_end() + self.head)]
         fn rebase(&self, boundary: UnitBoundary) -> UnitBoundary {
+            let dropped = self.dropped_before(boundary);
             new!(UnitBoundary {
-                relative_end: boundary.relative_end() - self.origin.relative_end(),
-                text_end: boundary.text_end - self.origin.text_end,
-                normalized_end: boundary.normalized_end - self.origin.normalized_end,
-                stripped_end: boundary.stripped_end() - self.origin.stripped_end(),
+                relative_end: boundary.relative_end() - self.origin.relative_end() + self.head,
+                text_end: boundary.text_end - self.origin.text_end - dropped,
+                normalized_end: boundary.normalized_end - self.origin.normalized_end - dropped,
+                stripped_end: boundary.stripped_end() - self.origin.stripped_end() - dropped,
             })
         }
 
@@ -4284,7 +4432,17 @@ mod candidate {
         #[requires(relative_end <= self.source_char_count)]
         #[ensures(ret.is_none_or(|boundary| boundary.relative_end() == relative_end))]
         pub(super) fn boundary_at(&self, relative_end: usize) -> Option<UnitBoundary> {
-            self.text.boundaries[self.origin.relative_end() + relative_end]
+            if relative_end < self.head {
+                // The head gives no letters, so every position in it is a
+                // boundary with an empty prefix.
+                return Some(new!(UnitBoundary {
+                    relative_end: relative_end,
+                    text_end: 0,
+                    normalized_end: 0,
+                    stripped_end: 0,
+                }));
+            }
+            self.text.boundaries[self.origin.relative_end() + relative_end - self.head]
                 .map(|boundary| self.rebase(boundary))
         }
 
@@ -4304,15 +4462,10 @@ mod candidate {
             &self,
             from: UnitBoundary,
         ) -> impl Iterator<Item = UnitBoundary> + '_ {
-            let next = (self.origin.relative_end() + from.relative_end() + 1)
-                .min(self.text.boundaries.len());
-            self.text.boundaries[next..]
-                .iter()
-                .inspect(|_| {
-                    count_recognition_work!(WordBoundary, Read);
-                })
-                .flatten()
-                .map(|boundary| self.rebase(*boundary))
+            (from.relative_end() + 1..=self.source_char_count).filter_map(|relative_end| {
+                count_recognition_work!(WordBoundary, Read);
+                self.boundary_at(relative_end)
+            })
         }
 
         /// The boundaries after the start of the slice, in order.
@@ -4329,25 +4482,49 @@ mod candidate {
             unit_start_boundary()
         }
 
-        #[requires(end.text_end <= self.text.text.len() - self.origin.text_end)]
-        #[ensures(true)]
-        pub(super) fn prefix_text(&self, end: UnitBoundary) -> &str {
-            &self.text.text[self.origin.text_end..self.origin.text_end + end.text_end]
+        /// The text of the view before `end`. It is one slice of the shared
+        /// text, except after a left out apostrophe, where it is a copy.
+        #[requires(end.relative_end() <= self.source_char_count)]
+        #[requires(self.boundary_at(end.relative_end()) == Some(end))]
+        #[ensures(ret.len() == end.text_end)]
+        pub(super) fn prefix_text(&self, end: UnitBoundary) -> std::borrow::Cow<'_, str> {
+            let start = self.origin.text_end;
+            let text = &self.text.text;
+            match self.dropped {
+                Some(apostrophe)
+                    if end.normalized_end > apostrophe.normalized - self.origin.normalized_end =>
+                {
+                    let mut copy = String::with_capacity(end.text_end);
+                    copy.push_str(&text[start..apostrophe.text]);
+                    copy.push_str(&text[apostrophe.text + 1..start + end.text_end + 1]);
+                    std::borrow::Cow::Owned(copy)
+                }
+                _ => std::borrow::Cow::Borrowed(&text[start..start + end.text_end]),
+            }
         }
 
         #[cfg(test)]
-        #[requires(from.text_end <= to.text_end && to.text_end <= self.text.text.len() - self.origin.text_end)]
+        #[requires(from.text_end <= to.text_end)]
+        #[requires(self.boundary_at(to.relative_end()) == Some(to))]
         #[ensures(true)]
-        pub(super) fn text_between(&self, from: UnitBoundary, to: UnitBoundary) -> &str {
-            &self.text.text
-                [self.origin.text_end + from.text_end..self.origin.text_end + to.text_end]
+        pub(super) fn text_between(&self, from: UnitBoundary, to: UnitBoundary) -> String {
+            self.prefix_text(to)[from.text_end..].to_owned()
         }
 
-        #[requires(end.normalized_end <= self.text.normalized_chars.len() - self.origin.normalized_end)]
-        #[ensures(ret.len() == end.normalized_end)]
-        pub(super) fn prefix_chars(&self, end: UnitBoundary) -> &[char] {
-            &self.text.normalized_chars
-                [self.origin.normalized_end..self.origin.normalized_end + end.normalized_end]
+        /// The last letter of the view before `end`, commas included.
+        #[requires(end.relative_end() <= self.source_char_count)]
+        #[requires(self.boundary_at(end.relative_end()) == Some(end))]
+        #[ensures(ret.is_some() == (end.normalized_end > 0))]
+        pub(super) fn last_prefix_char(&self, end: UnitBoundary) -> Option<char> {
+            let last = end.normalized_end.checked_sub(1)?;
+            let mut index = self.origin.normalized_end + last;
+            if self
+                .dropped
+                .is_some_and(|apostrophe| index >= apostrophe.normalized)
+            {
+                index += 1;
+            }
+            Some(self.text.normalized_chars[index])
         }
     }
 
@@ -5008,8 +5185,11 @@ mod tests {
 
             let parent = segmenter.open_word_region(0, 2, &source_parent);
             assert_eq!(live().normalized_bytes, source_bytes + 3 * char_bytes);
+            // The child is a view of the parent conversion without the
+            // inserted apostrophe, so it reads the parent region.
             let child = segmenter.open_word_region(1, 2, &source_child);
-            assert_eq!(live().normalized_bytes, source_bytes + 4 * char_bytes);
+            assert!(!child.pop_region);
+            assert_eq!(live().normalized_bytes, source_bytes + 3 * char_bytes);
             drop(child);
             assert_eq!(live().normalized_bytes, source_bytes + 3 * char_bytes);
             drop(parent);
@@ -5048,7 +5228,8 @@ mod tests {
         let normalized = segmenter.checked_normalized_candidate(0, 6).unwrap();
         let _region = segmenter.open_word_region(0, 6, &normalized);
         let suffix = segmenter.checked_normalized_candidate(3, 6).unwrap();
-        assert_eq!(suffix.storage_prefix_source_len(), 3);
+        assert!(normalized.contains_view(&suffix));
+        assert_eq!(suffix.shared_stripped_start(), 2);
         assert_eq!(suffix.stripped_chars(), &['b', 'a']);
         assert_eq!(suffix.prefix_text(suffix.end_boundary()), "ba,");
         assert_eq!(
@@ -5060,16 +5241,44 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn child_with_different_normalization_keeps_the_relaxed_parent_region() {
+    fn a_child_after_an_inserted_apostrophe_is_a_view_of_the_parent() {
         let options = MorphologyOptions::default();
         let segmenter = Segmenter::new("аа", &options, None);
         let parent_normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
         let child_normalized = segmenter.checked_normalized_candidate(1, 2).unwrap();
         assert_eq!(parent_normalized.stripped_chars(), &['a', '\'', 'a']);
+        // A conversion from the second vowel inserts no apostrophe, so the
+        // view leaves it out.
         assert_eq!(child_normalized.stripped_chars(), &['a']);
+        assert_eq!(
+            child_normalized.prefix_text(child_normalized.end_boundary()),
+            "a"
+        );
+        assert!(parent_normalized.contains_view(&child_normalized));
 
         let parent = segmenter.open_word_region(0, 2, &parent_normalized);
         let child = segmenter.open_word_region(1, 2, &child_normalized);
+        assert!(!child.pop_region);
+        segmenter.with_shared_cache(1, &child_normalized, |offset, cache| {
+            assert_eq!(cache.chars(), &['a', '\'', 'a']);
+            assert_eq!(offset, 2);
+        });
+        drop(child);
+        drop(parent);
+        assert_eq!(segmenter.word_region_depth.get(), 0);
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn child_of_another_span_keeps_the_relaxed_parent_region() {
+        let options = MorphologyOptions::default();
+        let segmenter = Segmenter::new("аа mi", &options, None);
+        let parent_normalized = segmenter.checked_normalized_candidate(0, 2).unwrap();
+        let child_normalized = segmenter.checked_normalized_candidate(3, 5).unwrap();
+
+        let parent = segmenter.open_word_region(0, 2, &parent_normalized);
+        let child = segmenter.open_word_region(3, 5, &child_normalized);
         assert!(child.pop_region);
         drop(child);
         segmenter.with_shared_cache(0, &parent_normalized, |offset, cache| {

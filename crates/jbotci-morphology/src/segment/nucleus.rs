@@ -203,6 +203,16 @@ impl<'text> NucleusIndex<'text> {
 }
 
 impl IndexedNuclei<Box<[char]>> {
+    /// Take the letters without a copy.
+    #[requires(true)]
+    #[ensures(ret.chars().len() == old(chars.len()))]
+    pub(crate) fn from_boxed(chars: Box<[char]>) -> Self {
+        Self {
+            text: chars,
+            table: OnceCell::new(),
+        }
+    }
+
     #[requires(true)]
     #[ensures(ret.chars().len() == chars.len())]
     #[bityzba::expensive_ensures(ret.chars() == chars)]
@@ -217,7 +227,7 @@ impl IndexedNuclei<Box<[char]>> {
 impl<Text: AsRef<[char]>> IndexedNuclei<Text> {
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn chars(&self) -> &[char] {
+    pub(crate) fn chars(&self) -> &[char] {
         self.text.as_ref()
     }
 

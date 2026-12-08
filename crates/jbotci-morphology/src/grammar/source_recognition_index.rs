@@ -14,9 +14,11 @@ pub(super) struct SourceRecognitionIndex {
     strict: Box<[SourcePosition]>,
     permissive: Box<[SourcePosition]>,
     trailing_commas: Box<[SourcePosition]>,
-    // Store exact converter outcomes, including rejected input. Compatible
-    // suffix candidates use the same backing storage and their own origin.
+    // Store exact converter outcomes, including rejected input. A suffix
+    // that starts inside a whole conversion is a view of it.
     normalized: RefCell<HashMap<SourceQuery, Result<NormalizedCandidate, NormalizationError>>>,
+    // The successful conversion with the earliest start for each end and mode.
+    whole: RefCell<HashMap<ConversionEnd, NormalizedCandidate>>,
     diagnostics: RefCell<HashMap<SourceQuery, MorphologyError>>,
 }
 
@@ -59,6 +61,7 @@ impl SourceRecognitionIndex {
             permissive: permissive.into_boxed_slice(),
             trailing_commas: trailing_commas.into_boxed_slice(),
             normalized: RefCell::new(HashMap::new()),
+            whole: RefCell::new(HashMap::new()),
             diagnostics: RefCell::new(HashMap::new()),
         })
     }
@@ -114,6 +117,32 @@ impl SourceRecognitionIndex {
         candidate
     }
 
+    /// The kept whole conversion with the end and mode of `query`, when it
+    /// starts at or before the start of `query`.
+    #[requires(query.end.0 <= self.len())]
+    #[ensures(ret.as_ref().is_none_or(|whole| whole.is_whole() && whole.source_char_count >= query.end.0 - query.start.0))]
+    pub(super) fn whole_conversion(&self, query: SourceQuery) -> Option<NormalizedCandidate> {
+        self.whole
+            .borrow()
+            .get(&ConversionEnd::of(query))
+            .filter(|whole| whole.source_char_count >= query.end.0 - query.start.0)
+            .cloned()
+    }
+
+    /// Keep `whole` as the conversion for its end and mode, unless the kept
+    /// one starts earlier.
+    #[requires(whole.is_whole() && whole.source_char_count == query.end.0 - query.start.0)]
+    #[ensures(self.whole_conversion(query).is_some())]
+    pub(super) fn record_whole_conversion(&self, query: SourceQuery, whole: &NormalizedCandidate) {
+        let mut kept = self.whole.borrow_mut();
+        let entry = kept
+            .entry(ConversionEnd::of(query))
+            .or_insert_with(|| whole.clone());
+        if entry.source_char_count < whole.source_char_count {
+            *entry = whole.clone();
+        }
+    }
+
     /// Speculative word reads and the selected reader report the same error.
     #[requires(query.end.0 <= self.len())]
     #[ensures(true)]
@@ -128,5 +157,25 @@ impl SourceRecognitionIndex {
         let error = diagnose();
         self.diagnostics.borrow_mut().insert(query, error.clone());
         error
+    }
+}
+
+/// The end and the boundary mode of a source slice. All suffixes of one whole
+/// conversion share them.
+#[invariant(true)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ConversionEnd {
+    end: SourcePosition,
+    mode: BoundaryMode,
+}
+
+impl ConversionEnd {
+    #[requires(true)]
+    #[ensures(ret.end == query.end && ret.mode == query.mode)]
+    fn of(query: SourceQuery) -> Self {
+        ConversionEnd {
+            end: query.end,
+            mode: query.mode,
+        }
     }
 }
