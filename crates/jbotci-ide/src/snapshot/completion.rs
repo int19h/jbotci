@@ -2278,6 +2278,7 @@ mod tests {
         // The snapshot records 15 trials, 9,670 recovery stores, and 30,509 syntax stores.
         // Forcing every syntax success into the sensitive table (#1191) records
         // 18,663 recovery stores and 39,502 syntax stores. The trial count stays 15.
+        // The trial cap is 3 times 15, which is 45. It stops a memo-answered trial loop.
         // The recovery cap is the midpoint, 14,166. That is the #1191 guard.
         // Syntax moves from 30,509 to 39,502. Recovery already separates that edit.
         // The syntax cap is 2 times 30,509, which is 61,018. It stops a hang.
@@ -2293,7 +2294,7 @@ mod tests {
             marked.replacen('|', "", 1),
             cursor,
             ParserWorkBudget {
-                trials: None,
+                trials: Some(45),
                 recovery_memo_stores: Some(14_166),
                 syntax_memo_stores: Some(61_018),
             },
@@ -2335,8 +2336,8 @@ mod tests {
         // That walk passes 663,372 syntax stores. Recovery stays at or under 584,853.
         // The syntax cap is 2 times the normal count, which is 440,836.
         // The recovery cap is 3 times the normal count, which is 584,853.
-        // It keeps this scope bounded. The syntax cap is the no-replay guard.
-        // The trial count stays 2 under #1191, so trials stay open.
+        // The trial cap is 3 times the normal count, which is 6.
+        // The recovery and trial caps keep this scope bounded. The syntax cap is the no-replay guard.
         // The completion step records 0 trials, 0 recovery stores, and 706 syntax stores.
         // Parsing the whole preceding word list (Ref #467) records 1 trial,
         // 388,758 recovery stores, and 435,017 syntax stores.
@@ -2351,7 +2352,7 @@ mod tests {
             marked.replacen('|', "", 1),
             cursor,
             ParserWorkBudget {
-                trials: None,
+                trials: Some(6),
                 recovery_memo_stores: Some(584_853),
                 syntax_memo_stores: Some(440_836),
             },

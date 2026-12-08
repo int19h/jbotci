@@ -106,20 +106,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "Each entry holds a shape query and its completed event inside the cache owner.",
     ),
     (
-        "crates/jbotci-morphology/src/grammar.rs:RestoreCmevlaBoundaryBudget",
-        "The test guard saves any prior boundary budget and restores it on drop.",
-    ),
-    (
-        "crates/jbotci-morphology/src/lujvo.rs:RestoreLujvoSearchBudget",
-        "The test guard saves any prior lujvo-search budget and restores it on drop.",
-    ),
-    (
-        "crates/jbotci-output/src/styled.rs:LineBreakCharLimitGuard",
-        "The test guard saves any prior line-break visit limit and restores it on drop.",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParserWorkBudget",
-        "The test guard saves any prior parser-work budget and restores it on drop.",
+        "crates/jbotci-budget/src/work_counter.rs:WorkCounterGuard",
+        "The test guard saves a validated CounterState and restores it on drop.",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:ParserWorkBudget",
@@ -1346,10 +1334,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "text sizes are produced by usvg bounding boxes and checked by focused renderer tests",
     ),
     (
-        "crates/jbotci-gimfihi/src/lib.rs:RestoreCandidateVisitBudget",
-        "The test guard saves any prior candidate-visit budget and restores it on drop.",
-    ),
-    (
         "crates/jbotci-gimfihi/src/lib.rs:GimfihiCandidate",
         "gimfihi candidates are generated only after morphology validation and scoring",
     ),
@@ -1558,16 +1542,8 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the text owner fixes the region, and each table validates its query bounds",
     ),
     (
-        "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionBodyCount",
-        "test-only guard stores the previous body-count cap, and every u64 is a valid saved cap",
-    ),
-    (
         "crates/jbotci-morphology/src/segment/recognition_cache.rs:RecognitionPos",
         "the recognition query checks each position against its text and other bounds",
-    ),
-    (
-        "crates/jbotci-morphology/src/segment/recognition_cache.rs:SyllableStepCount",
-        "test-only guard stores the previous syllable-step cap, and every u64 is a valid saved cap",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_eval.rs:Evaluation",
@@ -2408,10 +2384,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-syntax/src/grammar/tokens.rs:IncompleteKindCandidate",
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
-    ),
-    (
-        "crates/jbotci-syntax/src/grammar/mod.rs:RestoreParseStopBudget",
-        "The test guard saves any prior parse-stop budget and restores it on drop.",
     ),
     (
         "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",

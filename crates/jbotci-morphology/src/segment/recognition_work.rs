@@ -652,7 +652,7 @@ impl MatrixCapacity {
             // The count over all plain maps. The bounds below give
             // 17 * p + 6 * t in all, which this bound covers. The count
             // stays apart from the counts of the single maps. The
-            // polynomial test guard in the cache reads BODY_COUNT, a
+            // polynomial test guard in the cache reads RECOGNITION_BODIES, a
             // separate counter. This count is for the whole-request
             // totals here.
             MemoizedBody => match operation {

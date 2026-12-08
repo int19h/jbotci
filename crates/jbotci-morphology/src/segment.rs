@@ -8989,14 +8989,14 @@ mod tests {
             let input = "cíniconulová".repeat(groups);
             let char_count = input.chars().count();
             let cap = recognition_key_space(char_count);
-            let counter = super::recognition_cache::RecognitionBodyCount::begin(cap);
+            let counter = super::recognition_cache::begin_recognition_body_budget(cap);
             let words = crate::segment_words_for_display_with_options_and_source_id(
                 &input,
                 &crate::MorphologyOptions::default(),
                 None,
             )
             .unwrap_or_else(|error| panic!("{input}: {error}"));
-            let bodies = counter.get();
+            let bodies = counter.count();
             assert!(!words.is_empty(), "{input}");
             assert!(
                 bodies <= cap,
@@ -9038,9 +9038,9 @@ mod tests {
             let input = format!("tádykla{}do", "mibróda".repeat(groups));
             let char_count = input.chars().count();
             let cap = recognition_key_space(char_count);
-            let counter = super::recognition_cache::RecognitionBodyCount::begin(cap);
+            let counter = super::recognition_cache::begin_recognition_body_budget(cap);
             let got = morphology_classes(&input);
-            let bodies = counter.get();
+            let bodies = counter.count();
             let mut expected = String::from("Lujvo:rafsi:tád+hyphen:y+rafsi:kla");
             for _ in 0..groups {
                 expected.push_str(" | Cmavo:mi | Gismu:bróda");
@@ -9235,19 +9235,19 @@ mod tests {
             let mut chars = vec!['l'; length];
             chars.push('a');
             let (old_ends, old_calls, old_starts) = legacy_coda_ends(&chars, 0, chars.len());
-            let start_steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
+            let start_steps = super::recognition_cache::begin_syllable_step_budget(length as u64);
             assert_eq!(
                 starts_any_syllable(NucleusIndex::new(&chars).read(), 0, chars.len()),
                 old_starts,
                 "length {length}"
             );
             assert!(
-                start_steps.get() <= length as u64,
+                start_steps.count() <= length as u64,
                 "length {length} start steps={}",
-                start_steps.get()
+                start_steps.count()
             );
             drop(start_steps);
-            let steps = super::recognition_cache::SyllableStepCount::begin(length as u64);
+            let steps = super::recognition_cache::begin_syllable_step_budget(length as u64);
             let new_ends = coda_ends(
                 NucleusIndex::new(&chars).read(),
                 0,
@@ -9256,9 +9256,9 @@ mod tests {
             );
             assert_eq!(new_ends, old_ends, "length {length}");
             assert!(
-                steps.get() <= length as u64,
+                steps.count() <= length as u64,
                 "length {length} steps={} cap={length}",
-                steps.get()
+                steps.count()
             );
             assert!(
                 old_calls > length as u64 || length < 4,
@@ -9272,7 +9272,7 @@ mod tests {
             assert!(published > length, "length {length} published {published}");
         }
         let chars = vec!['l'; 64];
-        let steps = super::recognition_cache::SyllableStepCount::begin(chars.len() as u64);
+        let steps = super::recognition_cache::begin_syllable_step_budget(chars.len() as u64);
         let ends = coda_ends(
             NucleusIndex::new(&chars).read(),
             0,
@@ -9281,7 +9281,11 @@ mod tests {
         );
         assert_eq!(ends.first().copied(), Some(0));
         assert!(ends.len() <= 2, "{ends:?}");
-        assert!(steps.get() <= chars.len() as u64, "steps={}", steps.get());
+        assert!(
+            steps.count() <= chars.len() as u64,
+            "steps={}",
+            steps.count()
+        );
     }
 
     #[test]
@@ -9313,22 +9317,22 @@ mod tests {
             let char_count = input.chars().count();
             let body_cap = recognition_key_space(char_count);
             let step_cap = recognition_key_space(char_count);
-            let bodies = super::recognition_cache::RecognitionBodyCount::begin(body_cap);
-            let steps = super::recognition_cache::SyllableStepCount::begin(step_cap);
+            let bodies = super::recognition_cache::begin_recognition_body_budget(body_cap);
+            let steps = super::recognition_cache::begin_syllable_step_budget(step_cap);
             let words = crate::segment_words_for_display_with_options_and_source_id(
                 &input,
                 &crate::MorphologyOptions::default(),
                 None,
             );
             assert!(
-                bodies.get() <= body_cap,
+                bodies.count() <= body_cap,
                 "reps={reps} bodies={} cap={body_cap}",
-                bodies.get()
+                bodies.count()
             );
             assert!(
-                steps.get() <= step_cap,
+                steps.count() <= step_cap,
                 "reps={reps} chars={char_count} steps={} cap={step_cap}",
-                steps.get()
+                steps.count()
             );
             // Camxes accepts this run as one fu'ivla.
             // The split is `bar`, then `lr` once for each remaining pair, then `la`.
@@ -9369,14 +9373,14 @@ mod tests {
             let slot_cap = recognition_slot_cap(char_count);
             let dense = nested_dense_slots(char_count);
             let peak = super::recognition_cache::RecognitionSlotPeak::begin();
-            let bodies = super::recognition_cache::RecognitionBodyCount::begin(body_cap);
+            let bodies = super::recognition_cache::begin_recognition_body_budget(body_cap);
             let words = display_words(&input);
             assert_eq!(words.len(), copies, "{input}");
             assert!(words.iter().all(|word| word == "cmavo:lo"), "{words:?}");
             assert!(
-                bodies.get() <= body_cap,
+                bodies.count() <= body_cap,
                 "copies={copies} bodies={} cap={body_cap}",
-                bodies.get()
+                bodies.count()
             );
             assert!(
                 peak.get() <= slot_cap,
@@ -9437,9 +9441,9 @@ mod tests {
                 let input = piece.repeat(copies);
                 let n = u64::try_from(input.chars().count()).unwrap_or(u64::MAX);
                 let cap = n.saturating_mul(n).saturating_mul(64);
-                let steps = super::recognition_cache::SyllableStepCount::begin(cap);
+                let steps = super::recognition_cache::begin_syllable_step_budget(cap);
                 let words = display_words(&input);
-                let got = steps.get();
+                let got = steps.count();
                 assert_eq!(words.len(), copies, "{input}");
                 assert!(
                     words.iter().all(|word| word == &format!("cmavo:{piece}")),
