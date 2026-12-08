@@ -849,15 +849,24 @@ pub fn compose_gismu(
     let mut winner: Option<ScoredGimfihiCandidate> = None;
     let mut requested_highlight_candidate = None;
     let mut retained = BinaryHeap::with_capacity(wanted.saturating_add(1));
+    if cancellation.is_cancelled_entry() {
+        return Err(GimfihiError::Interrupted);
+    }
     {
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "gimfihi.compose",
         ));
-        for word in generate_candidates(
+        for (candidate_index, word) in generate_candidates(
             &resolved_sources,
             &shapes,
             request.all_letters || request.scorer == GimfihiScorer::Phonetic,
-        ) {
+        )
+        .into_iter()
+        .enumerate()
+        {
+            if candidate_index > 0 && cancellation.is_cancelled() {
+                return Err(GimfihiError::Interrupted);
+            }
             if !valid_gismu_candidate(&word, cancellation) {
                 // A rejected shape is "not a gismu" only while the flag is clear.
                 // Segmentation reports a set flag the same way it reports a bad word.
@@ -3309,7 +3318,7 @@ mod tests {
         let request = GimfihiRequest {
             sources: vec![
                 parse_source_spec("eng:1:klama").expect("source"),
-                parse_source_spec("eng:1:zarci").expect("source"),
+                parse_source_spec("zho:1:zarci").expect("source"),
             ],
             shapes: default_shapes(),
             all_letters: false,
