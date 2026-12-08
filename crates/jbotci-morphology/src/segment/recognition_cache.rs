@@ -419,7 +419,7 @@ struct StressQuery {
 /// states the difference. The current tables are these.
 ///
 /// Plain maps in this type: `explicit_stress`, `cmavo_form`,
-/// `lujvo_from`, `brivla_word`, `lujvo_slice`, `fuhivla_shape_y`,
+/// `cmavo_chain`, `lujvo_from`, `brivla_word`, `lujvo_slice`, `fuhivla_shape_y`,
 /// `fuhivla_shape`, `fuhivla_head_policy`, `experimental_cgv`,
 /// `slinkuhi`, `rafsi_string_from`, `rafsi_string_ending`,
 /// `initial_rafsi_ends`, `extended_rafsi_ends`,
@@ -453,7 +453,7 @@ struct StressQuery {
 /// Key space for a candidate of `n` characters, with `m = n + 1`:
 ///
 /// - Two-index keys take `O(m^2)` space. They are the `RecognitionSpan`
-///   keys, the `LookaheadPoint` keys, the syllable query (a point and
+///   keys, the `LookaheadPoint` keys (`cmavo_chain` among them), the syllable query (a point and
 ///   a kind), the head eligibility query (a point and a kind), and
 ///   the shape scan query (a start, a view end, and a kind).
 /// - `lujvo_from` and the `lujvo_paths` parse add the initial-rafsi
@@ -525,6 +525,7 @@ pub(crate) struct RecognitionStorage {
     stress_memo: super::nucleus::StressMemo,
     pub(super) shape_index: super::word_shape::ShapeIndex,
     pub(super) cmavo_form: RefCell<HashMap<BoundedRecognition, Option<super::cmavo_tail::Form>>>,
+    pub(super) cmavo_chain: RefCell<HashMap<LookaheadPoint, Option<super::cmavo_tail::ChainStep>>>,
     pub(super) checked_cmavo: super::reference_checks::Checked<BoundedRecognition>,
     checked_two_nuclei: super::reference_checks::Checked<RecognitionSpan>,
     checked_nucleus_ends: super::reference_checks::Checked<RecognitionSpan>,
@@ -781,6 +782,7 @@ impl MorphologyRecognitionCache {
             explicit_stress: RefCell::new(HashMap::new()),
             stress_memo: super::nucleus::StressMemo::default(),
             shape_index: super::word_shape::ShapeIndex::new(),
+            cmavo_chain: RefCell::new(HashMap::new()),
             cmavo_form: RefCell::new(HashMap::new()),
             checked_cmavo: Default::default(),
             checked_two_nuclei: Default::default(),
@@ -928,6 +930,7 @@ impl MorphologyRecognitionCache {
             .saturating_add(slots(&self.explicit_stress))
             .saturating_add(self.shape_index.capacity() as u64)
             .saturating_add(slots(&self.cmavo_form))
+            .saturating_add(slots(&self.cmavo_chain))
             .saturating_add(self.word_continuations.capacity() as u64)
             .saturating_add(self.cmavo_tail.capacity() as u64)
             .saturating_add(self.lujvo_paths.capacity())

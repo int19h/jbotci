@@ -15,11 +15,13 @@ struct Counts {
     disallowed_lujvo: usize,
 }
 
-#[invariant(!prefix.is_empty() && prefix.len() == hyphen.len())]
+#[invariant(!prefix.is_empty() && prefix.len() == hyphen.len() && prefix.len() == y_run_end.len())]
 #[derive(Debug)]
 pub(crate) struct RangeFacts {
     prefix: Box<[Counts]>,
     hyphen: Box<[Option<usize>]>,
+    // The first position at or after each position that is not a `y` letter.
+    y_run_end: Box<[usize]>,
 }
 
 impl RangeFacts {
@@ -41,7 +43,9 @@ impl RangeFacts {
                 } else {
                     ret.hyphen[at + 1]
                 }
-        }))]
+                && ret.y_run_end[at] == if is_y(value) { ret.y_run_end[at + 1] } else { at }
+        })
+        && ret.y_run_end[chars.len()] == chars.len())]
     pub(super) fn new(chars: &[char]) -> Self {
         let mut prefix = Vec::with_capacity(chars.len() + 1);
         let mut counts = Counts::default();
@@ -59,6 +63,7 @@ impl RangeFacts {
             prefix.push(counts);
         }
         let mut hyphen = vec![None; chars.len() + 1];
+        let mut y_run_end = vec![chars.len(); chars.len() + 1];
         for at in (0..chars.len()).rev() {
             count_recognition_work!(RangeFacts, Read);
             hyphen[at] = if is_rafsi_hyphen_start(chars, at) {
@@ -66,10 +71,16 @@ impl RangeFacts {
             } else {
                 hyphen[at + 1]
             };
+            y_run_end[at] = if is_y(chars[at]) {
+                y_run_end[at + 1]
+            } else {
+                at
+            };
         }
         bityzba::new!(RangeFacts {
             prefix: prefix.into_boxed_slice(),
-            hyphen: hyphen.into_boxed_slice()
+            hyphen: hyphen.into_boxed_slice(),
+            y_run_end: y_run_end.into_boxed_slice()
         })
     }
 
@@ -77,7 +88,7 @@ impl RangeFacts {
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn capacity(&self) -> usize {
-        self.prefix.len() + self.hyphen.len()
+        self.prefix.len() + self.hyphen.len() + self.y_run_end.len()
     }
 
     #[requires(true)]
@@ -90,6 +101,14 @@ impl RangeFacts {
     #[ensures(ret <= end - start)]
     pub(crate) fn y_count(&self, start: usize, end: usize) -> usize {
         self.prefix[end].y - self.prefix[start].y
+    }
+
+    /// The end of the run of `y` letters that starts at `start`.
+    #[requires(start <= self.len())]
+    #[ensures(ret >= start && ret <= self.len())]
+    #[ensures(self.y_count(start, ret) == ret - start)]
+    pub(super) fn y_run_end(&self, start: usize) -> usize {
+        self.y_run_end[start]
     }
 
     #[requires(start <= end && end <= self.len())]
