@@ -683,17 +683,21 @@ fn is_bahe_modifier_word(word: &Word) -> bool {
     word.is_one_of_cmavo(&[Cmavo::Bahe, Cmavo::Zahe])
 }
 
-// Source attribution has two cases. A malformed token is a contract
-// violation by the caller: the `expensive_requires` on the constructors
-// below cover the spans inside one word and the modifier words around it,
-// so building a `Token` from overlapping spans panics in an
-// expensive-contract build. A malformed sequence of valid tokens is not a
-// contract violation. The syntax entry points validate the word stream
-// first and return the typed `PreparedTokenOrderError` for that case, so
-// entry-point callers get the typed error instead of the panic. `WordLike`
-// deliberately has no such invariant: it is the entry points' input type,
-// and a caller-built word with overlapping spans must reach that typed
-// error in every build.
+/// Source attribution has two cases. A malformed token is a contract
+/// violation by the caller: the `expensive_requires` on the constructors
+/// below cover the spans inside one word and the modifier words around it,
+/// so building a `Token` from overlapping spans panics in an
+/// expensive-contract build. A malformed sequence of valid tokens is not a
+/// contract violation. The syntax entry points validate the word stream
+/// first and return the typed `PreparedTokenOrderError` for that case, so
+/// entry-point callers get the typed error instead of the panic. `WordLike`
+/// has no general attribution invariant: it is the entry points' input type.
+/// Two quote variants keep their own older order invariants:
+/// `DelimitedNonLojbanQuote` and `ReplacementQuote`. `DelimitedNonLojbanQuote`
+/// panics in every build. `ReplacementQuote` panics in every build for its
+/// first marker and `lehai`, and in an expensive-contract build for its other
+/// spans. A caller-built word of any other shape with overlapping spans
+/// reaches the typed error in every build.
 #[invariant(self.core_word().byte_range().is_some(), "syntax tokens must cover source bytes")]
 #[expensive_invariant(self.as_indicators().has_ordered_source_attribution())]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -740,34 +744,6 @@ impl fmt::Debug for TokenIdentity {
 
 #[requires(true)]
 #[ensures(true)]
-fn word_like_has_ordered_source_attribution(word_like: &WordLike) -> bool {
-    let mut order = SourceAttributionOrder::new();
-    word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
-    order.conflict().is_none()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn emphasized_has_ordered_source_attribution(bahe: &Word, word_like: &WordLike) -> bool {
-    let mut order = SourceAttributionOrder::new();
-    order.observe(bahe.span(), bahe.dialect_origin());
-    word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
-    order.conflict().is_none()
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn prepended_bahe_has_ordered_source_attribution(token: &Token, bahe: &Word) -> bool {
-    let mut order = SourceAttributionOrder::new();
-    order.observe(bahe.span(), bahe.dialect_origin());
-    token
-        .as_indicators()
-        .visit_source_attributions(&mut |span, origin| order.observe(span, origin));
-    order.conflict().is_none()
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn indicated_has_ordered_source_attribution(
     base: &Token,
     indicator_bahe: &[Word],
@@ -800,21 +776,36 @@ impl Token {
     }
 
     #[requires(true)]
-    #[expensive_requires(word_like_has_ordered_source_attribution(&word_like))]
+    #[expensive_requires({
+        let mut order = SourceAttributionOrder::new();
+        word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+        order.conflict().is_none()
+    })]
     #[ensures(true)]
     pub fn bare(word_like: WordLike) -> Self {
         Self::from_indicators(WithIndicators::bare(word_like))
     }
 
     #[requires(is_bahe_modifier_word(&bahe))]
-    #[expensive_requires(emphasized_has_ordered_source_attribution(&bahe, &word_like))]
+    #[expensive_requires({
+        let mut order = SourceAttributionOrder::new();
+        order.observe(bahe.span(), bahe.dialect_origin());
+        word_like.visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+        order.conflict().is_none()
+    })]
     #[ensures(true)]
     pub fn emphasized(bahe: Word, word_like: WordLike) -> Self {
         Self::from_indicators(WithIndicators::emphasized(bahe, word_like))
     }
 
     #[requires(is_bahe_modifier_word(&bahe))]
-    #[expensive_requires(prepended_bahe_has_ordered_source_attribution(self, &bahe))]
+    #[expensive_requires({
+        let mut order = SourceAttributionOrder::new();
+        order.observe(bahe.span(), bahe.dialect_origin());
+        self.as_indicators()
+            .visit_source_attributions(&mut |span, origin| order.observe(span, origin));
+        order.conflict().is_none()
+    })]
     #[ensures(true)]
     pub fn with_prepended_bahe(&self, bahe: Word) -> Self {
         Self::from_indicators(self.as_indicators().with_prepended_bahe(bahe))

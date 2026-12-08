@@ -298,7 +298,20 @@ impl StyledText {
     #[ensures(self.lines.is_empty() -> ret.is_empty())]
     #[expensive_ensures(
         serialization_obeys_control_rule(&ret, color)
-            && (color || (ret == escaped_visible_text(self)))
+            && (color
+                || (ret
+                    == {
+                        let mut output = String::new();
+                        for line in &self.lines {
+                            for segment in &line.segments {
+                                output.push_str(&escape_terminal_controls(&segment.text));
+                            }
+                            if let Some(ending) = line.ending {
+                                output.push_str(ending.as_str());
+                            }
+                        }
+                        output
+                    }))
     )]
     pub(crate) fn serialize(&self, color: bool) -> String {
         let mut output = Vec::new();
@@ -992,21 +1005,6 @@ fn poll(cancellation: Option<&jbotci_interrupt::CancellationToken>) -> io::Resul
 #[ensures(ret.kind() == io::ErrorKind::FileTooLarge)]
 fn output_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::FileTooLarge, "output byte limit")
-}
-
-#[requires(true)]
-#[expensive_ensures(!ret.chars().any(is_raw_terminal_control))]
-fn escaped_visible_text(text: &StyledText) -> String {
-    let mut output = String::new();
-    for line in &text.lines {
-        for segment in &line.segments {
-            output.push_str(&escape_terminal_controls(&segment.text));
-        }
-        if let Some(ending) = line.ending {
-            output.push_str(ending.as_str());
-        }
-    }
-    output
 }
 
 /// The output has no raw C0 control except CR, LF, horizontal tab, and color sequences.

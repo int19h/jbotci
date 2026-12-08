@@ -10,7 +10,8 @@ use super::{
     generated_model::{self as model, recovered},
 };
 use crate::{
-    ExperimentalConstruct, Token, WithIndicators, WithIndicatorsData, tree::WithFreeModifiers,
+    ExperimentalConstruct, Token, WithIndicators, WithIndicatorsData,
+    tree::{TokenSourceAttributionOrder, WithFreeModifiers},
 };
 
 #[requires(matches!(token.core_word().as_data(), data!(WordLike::ReplacementQuote { .. })))]
@@ -184,6 +185,11 @@ struct Markers {
     model::TextReplacementFreeModifierSyntax::FullTextReplacementFreeModifier(node) => node.lohai.is_cmavo(Cmavo::Lohai) && node.lehai.value.is_cmavo(Cmavo::Lehai),
     model::TextReplacementFreeModifierSyntax::NewOnlyTextReplacementFreeModifier(node) => node.sahai.is_cmavo(Cmavo::Sahai) && node.lehai.value.is_cmavo(Cmavo::Lehai),
     model::TextReplacementFreeModifierSyntax::CloseOnlyTextReplacementFreeModifier(node) => node.0.value.is_cmavo(Cmavo::Lehai),
+})]
+#[expensive_ensures({
+    let mut order = TokenSourceAttributionOrder::new();
+    model::TreeNode::visit_in_order(&ret, &mut order);
+    order.is_ordered()
 })]
 fn project(token: &Token) -> model::TextReplacementFreeModifierSyntax {
     let data!(WordLike::ReplacementQuote { runs, lehai }) = token.core_word().as_data() else {
