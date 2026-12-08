@@ -329,7 +329,6 @@ struct Segmenter<'a> {
     pause_required_nuclei: [RefCell<HashMap<SourcePosition, bool>>; 2],
 }
 
-#[invariant(word_snapshot.as_ref().is_none_or(|words| words.len() == *word_count))]
 #[invariant(expensive_snapshot.as_ref().is_none_or(|snapshot| {
     snapshot.words.len() == *word_count && snapshot.warnings.len() == *warning_count
 }))]
@@ -339,21 +338,7 @@ struct RecoveryCheckpoint {
     word_count: usize,
     warning_count: usize,
     source_span_count: usize,
-    word_snapshot: Option<Vec<StreamUnit>>,
     expensive_snapshot: Option<RecoveryDeepSnapshot>,
-}
-
-impl RecoveryCheckpoint {
-    #[requires(words.len() == self.word_count)]
-    #[ensures(ret.word_count == words.len())]
-    #[ensures(ret.word_snapshot.as_ref().is_some_and(|snapshot| snapshot.len() == words.len()))]
-    fn with_word_snapshot(self, words: &[StreamUnit]) -> Self {
-        let checkpoint = self.into_data();
-        Self::from_data(data!(RecoveryCheckpoint {
-            word_snapshot: Some(words.to_vec()),
-            ..checkpoint
-        }))
-    }
 }
 
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
@@ -409,21 +394,6 @@ impl SegmentMode {
     fn consumes_faho(self) -> bool {
         matches!(self, Self::Morphology)
     }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn segment_needs_recovery_word_snapshot(segment: &[WordLike]) -> bool {
-    // This must list every cmavo whose handler can mutate output at or before
-    // the checkpoint watermark; expensive-contract snapshots assert the list
-    // stays complete on every recovered error path.
-    let [token] = segment else {
-        return false;
-    };
-    matches!(
-        token.cmavo(),
-        Some(Cmavo::Bu | Cmavo::Si | Cmavo::Sa | Cmavo::Su | Cmavo::Zei)
-    )
 }
 
 #[invariant(true)]
@@ -834,14 +804,9 @@ impl<'a> Segmenter<'a> {
             if self.index == self.chars().len() {
                 break;
             }
-            let mut checkpoint = self.recovery_checkpoint(&words);
+            let checkpoint = self.recovery_checkpoint(&words);
             let segment_result = match self.next_segment(SegmentMode::Morphology) {
-                Ok(segment) => {
-                    if segment_needs_recovery_word_snapshot(&segment) {
-                        checkpoint = checkpoint.with_word_snapshot(&words);
-                    }
-                    self.process_segment(&mut words, segment)
-                }
+                Ok(segment) => self.process_segment(&mut words, segment),
                 Err(error) => Err(error),
             };
             match segment_result {
@@ -999,13 +964,12 @@ impl<'a> Segmenter<'a> {
             word_count: words.len(),
             warning_count: self.warnings.len(),
             source_span_count: self.source_span_count(),
-            word_snapshot: None,
             expensive_snapshot: recovery_deep_snapshot(words, &self.warnings),
         })
     }
 
     #[requires(checkpoint.index <= self.chars().len())]
-    #[requires(checkpoint.word_snapshot.as_ref().is_none_or(|snapshot| snapshot.len() == checkpoint.word_count))]
+    #[requires(words.len() >= checkpoint.word_count)]
     #[requires(errors.len() < self.options.max_recovery_errors.get())]
     #[ensures(self.index <= self.chars().len())]
     #[ensures(errors.len() <= self.options.max_recovery_errors.get())]
@@ -1019,11 +983,11 @@ impl<'a> Segmenter<'a> {
     ) -> bool {
         let checkpoint = checkpoint.into_data();
         let checkpoint_index = checkpoint.index;
-        if let Some(snapshot) = checkpoint.word_snapshot {
-            *words = snapshot;
-        } else {
-            words.truncate(checkpoint.word_count);
-        }
+        // No handler changes a unit before the checkpoint and then fails
+        // (claim H1 of #1253): each one that can fail leaves `acc` as it
+        // was on an error. So the words before the checkpoint are still the
+        // words of the checkpoint, and the truncation restores them.
+        words.truncate(checkpoint.word_count);
         self.warnings.truncate(checkpoint.warning_count);
         if let Some(spans) = self.source_spans.as_mut() {
             spans.truncate(checkpoint.source_span_count);
@@ -1366,7 +1330,8 @@ impl<'a> Segmenter<'a> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ok() || acc.len() == old(acc.len()))]
+    #[bityzba::expensive_ensures(ret.is_ok() || *acc == old(acc.clone()))]
     fn process_segment(
         &mut self,
         acc: &mut Vec<StreamUnit>,
@@ -1383,7 +1348,8 @@ impl<'a> Segmenter<'a> {
     }
 
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ok() || acc.len() == old(acc.len()))]
+    #[bityzba::expensive_ensures(ret.is_ok() || *acc == old(acc.clone()))]
     fn process_token(
         &mut self,
         acc: &mut Vec<StreamUnit>,
@@ -2867,8 +2833,12 @@ impl<'a> Segmenter<'a> {
         drop(pop_previous_word_skipping_y(acc));
     }
 
+    /// The handler changes `acc` only on success, so a failure leaves the
+    /// words before the recovery checkpoint as they were.
     #[requires(true)]
     #[ensures(self.index <= self.chars().len())]
+    #[ensures(ret.is_ok() || acc.len() == old(acc.len()))]
+    #[bityzba::expensive_ensures(ret.is_ok() || *acc == old(acc.clone()))]
     fn handle_sa(&mut self, acc: &mut Vec<StreamUnit>) -> Result<(), MorphologyError> {
         let mut sa_count = NonZeroUsize::MIN;
         loop {
@@ -2948,8 +2918,12 @@ impl<'a> Segmenter<'a> {
         acc.truncate(su_retained_prefix_len(acc));
     }
 
+    /// The handler changes `acc` only on success, so a failure leaves the
+    /// words before the recovery checkpoint as they were.
     #[requires(zei_word_with_modifiers.is_cmavo(Cmavo::Zei))]
     #[ensures(self.index <= self.chars().len())]
+    #[ensures(ret.is_ok() || acc.len() == old(acc.len()))]
+    #[bityzba::expensive_ensures(ret.is_ok() || *acc == old(acc.clone()))]
     fn handle_zei(
         &mut self,
         acc: &mut Vec<StreamUnit>,
