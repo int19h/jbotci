@@ -206,7 +206,6 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
     let start = bounds.span.start.0;
     let end = bounds.span.end.0;
     let limit = bounds.lookahead_end.0;
-    #[cfg(any(test, feature = "morphology_work_test_hook"))]
     cache.note_context(start, end, limit);
     let chars = cache.chars();
     let result = if cache.ranges().y_count(start, end) == end - start {
@@ -237,10 +236,9 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
             || cache.is_cancelled(),
             |key| {
                 count_recognition_work!(CmavoTail, Evaluate);
-                #[cfg(any(test, feature = "morphology_work_test_hook"))]
                 cache.note_context(key.span.start.0, key.span.end.0, key.lookahead_end.0);
-                try_diphthong(cache, key)
             },
+            |key| try_diphthong(cache, key),
             |key, previous, tail| {
                 if let Some(tail) = tail {
                     Step::Complete(Some(Tail {

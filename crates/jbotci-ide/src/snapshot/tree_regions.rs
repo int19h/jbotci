@@ -95,9 +95,9 @@ impl TreeRegionProjection {
         line_index: &LineIndex,
     ) -> Self {
         let mut regions = collect_parse_regions(parse, line_index);
-        if let Ok(tokens) = syntax_tokens(words) {
-            append_paragraph_regions(&mut regions, &tokens, line_index);
-        }
+        let tokens = syntax_tokens(words)
+            .expect("RecoveredMorphologySegmentation words must have ordered source attribution");
+        append_paragraph_regions(&mut regions, &tokens, line_index);
 
         if let SyntaxRecoveryParseData::Recovered { parse } = parse.as_data() {
             let mut skipped = new!(SkippedTokenRunCollector {
@@ -454,8 +454,10 @@ fn collect_parse_regions(parse: &SyntaxRecoveryParse, line_index: &LineIndex) ->
             regions.into_inner()
         }
         // No regions: the cancellation flag stopped the parse before a tree existed.
-        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. }
-        | SyntaxRecoveryParseData::Interrupted => Vec::new(),
+        SyntaxRecoveryParseData::Interrupted => Vec::new(),
+        SyntaxRecoveryParseData::InvalidPreparedTokenOrder { .. } => {
+            panic!("RecoveredMorphologySegmentation words must have ordered source attribution")
+        }
     }
 }
 
@@ -466,10 +468,8 @@ fn append_paragraph_regions(
     tokens: &[Token],
     line_index: &LineIndex,
 ) {
-    let Ok(units) = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
-    else {
-        return;
-    };
+    let units = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
+        .expect("tokens from syntax_tokens must have ordered source attribution");
     for unit in units {
         if let Some(bounds) = token_slice_bounds(&tokens[unit.token_start..unit.token_end]) {
             regions.push(new!(TreeRegion {
@@ -487,10 +487,8 @@ fn append_recovered_run_regions(
     tokens: &[Token],
     line_index: &LineIndex,
 ) {
-    let Ok(paragraphs) = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
-    else {
-        return;
-    };
+    let paragraphs = partition_syntax_text_units(tokens, SyntaxTextUnitGranularity::Paragraph)
+        .expect("tokens from syntax_tokens must have ordered source attribution");
     for paragraph in paragraphs {
         let paragraph_tokens = &tokens[paragraph.token_start..paragraph.token_end];
         if let Some(bounds) = token_slice_bounds(paragraph_tokens) {
@@ -499,11 +497,9 @@ fn append_recovered_run_regions(
                 foldable: true,
             }));
         }
-        let Ok(statements) =
+        let statements =
             partition_syntax_text_units(paragraph_tokens, SyntaxTextUnitGranularity::Statement)
-        else {
-            continue;
-        };
+                .expect("tokens from syntax_tokens must have ordered source attribution");
         for statement in statements {
             let statement_tokens = &paragraph_tokens[statement.token_start..statement.token_end];
             let parse = parse_syntax_tokens_with_recovery_with_source_and_options_attempt(

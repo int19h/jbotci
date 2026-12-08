@@ -81,15 +81,30 @@ impl<'token> RafsiSpellingSession<'token> {
     /// A later plan over the same spelling reuses the warm tables instead of
     /// parsing the text again. The cache is shared, not copied: plans fill
     /// the same tables the parse started. Adoption rebinds the cache to this
-    /// session's cancellation token.
+    /// session's cancellation token with `with_cancellation_of`, so the plan
+    /// polls this session's token and no token from an earlier parse.
     #[requires(true)]
     #[ensures(self.inputs.borrow().contains_key(&cache.chars().to_vec()))]
+    #[ensures(
+        self.inputs
+            .borrow()
+            .get(&cache.chars().to_vec())
+            .is_some_and(|stored| stored.polls(self.cancellation))
+    )]
     pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
         let cache = cache.with_cancellation_of(self.cancellation.clone());
         self.inputs
             .borrow_mut()
             .entry(cache.chars().to_vec())
             .or_insert(cache);
+    }
+
+    /// The token of this session. Each helper takes the session, so
+    /// this is the one token that its work polls.
+    #[requires(true)]
+    #[ensures(std::ptr::eq(ret, self.cancellation))]
+    pub fn cancellation(&self) -> &'token CancellationToken {
+        self.cancellation
     }
 
     #[requires(true)]
@@ -110,6 +125,7 @@ impl<'token> RafsiSpellingSession<'token> {
 }
 
 #[invariant(cache.char_count() == phonemes.len())]
+#[invariant(cache.polls(cancellation))]
 #[bityzba::expensive_invariant(cache.chars() == *phonemes)]
 #[derive(Debug)]
 pub struct RafsiRecognitionSession<'a, 'token> {
@@ -136,6 +152,9 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         cancellation: &'token CancellationToken,
         cache: MorphologyRecognitionCache,
     ) -> Self {
+        // The cache may come from a spelling session of an earlier step.
+        // Rebind it so its lookups poll this session's token.
+        let cache = cache.with_cancellation_of(cancellation.clone());
         new!(RafsiRecognitionSession {
             phonemes,
             cancellation,
@@ -225,5 +244,31 @@ impl<'a, 'token> RafsiRecognitionSession<'a, 'token> {
         };
         self.joints.borrow_mut().insert(key, result.clone());
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bityzba::requires;
+
+    /// A cache from an earlier token must poll the token of this
+    /// session after `with_cache`. Without the rebind, the cache
+    /// keeps the first token and this test fails.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn with_cache_rebinds_the_cache_to_the_session_token() {
+        let phonemes: Vec<char> = "klama".chars().collect();
+        let cache =
+            MorphologyRecognitionCache::with_cancellation(&phonemes, CancellationToken::never());
+        let request = jbotci_interrupt::CancellationSource::new();
+        let token = request.token();
+        let session = RafsiRecognitionSession::with_cache(&phonemes, &token, cache);
+        request.cancel();
+        assert!(
+            session.cache().is_cancelled(),
+            "the session cache must poll the token of its session"
+        );
     }
 }

@@ -153,7 +153,8 @@ pub fn recognize_rafsi_plan<'a>(
     plan: &RafsiPlan<'a>,
     cancellation: &CancellationToken,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, cancellation, None)
+    let session = RafsiSpellingSession::new(cancellation);
+    recognize_plan_with_name_convention(plan, NameJointConvention::Construction, &session)
 }
 
 impl RafsiSpellingSession<'_> {
@@ -163,12 +164,7 @@ impl RafsiSpellingSession<'_> {
         &self,
         plan: &RafsiPlan<'a>,
     ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
-        recognize_plan_with_name_convention(
-            plan,
-            NameJointConvention::Construction,
-            self.cancellation,
-            Some(self),
-        )
+        recognize_plan_with_name_convention(plan, NameJointConvention::Construction, self)
     }
 }
 
@@ -177,8 +173,7 @@ impl RafsiSpellingSession<'_> {
 fn recognize_plan_with_name_convention<'a>(
     plan: &RafsiPlan<'a>,
     convention: NameJointConvention,
-    cancellation: &CancellationToken,
-    spelling: Option<&RafsiSpellingSession<'_>>,
+    spelling: &RafsiSpellingSession<'_>,
 ) -> Result<Option<RecognizedRafsiPlan<'a>>, crate::MorphologyError> {
     if !matches!(
         plan.pieces.last().unwrap().constraint,
@@ -186,10 +181,8 @@ fn recognize_plan_with_name_convention<'a>(
     ) {
         return Ok(None);
     }
-    let session = spelling.map_or_else(
-        || RafsiRecognitionSession::new(plan.phonemes, cancellation),
-        |spelling| spelling.for_plan(plan.phonemes),
-    );
+    let cancellation = spelling.cancellation();
+    let session = spelling.for_plan(plan.phonemes);
     let mut parts = Vec::with_capacity(plan.pieces.len());
     for index in 0..plan.pieces.len() - 1 {
         let decision = plan.diagnose_joint_with_name_convention(index, convention, &session)?;
@@ -384,8 +377,7 @@ mod tests {
                 recognize_plan_with_name_convention(
                     &plan,
                     NameJointConvention::Reading,
-                    &CancellationToken::never(),
-                    None,
+                    &RafsiSpellingSession::new(&CancellationToken::never()),
                 )
                 .unwrap()
                 .is_some(),

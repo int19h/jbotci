@@ -331,7 +331,21 @@ impl StreamUnit {
 }
 
 #[requires(true)]
+#[ensures(true)]
+fn stream_word_items_have_ordered_source_attribution(units: &[StreamUnit]) -> bool {
+    let mut order = crate::SourceAttributionOrder::new();
+    for unit in units {
+        if let StreamUnit::Word(word) = unit {
+            order.observe_word(word);
+        }
+    }
+    order.conflict().is_none()
+}
+
+#[requires(true)]
+#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || stream_word_items_have_ordered_source_attribution(&units))]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
+#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {
     units
         .into_iter()
@@ -890,6 +904,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
@@ -1096,6 +1111,7 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         loop {
@@ -4041,16 +4057,19 @@ mod candidate {
     impl RegionRecognition {
         #[requires(true)]
         #[ensures(ret.normalized().same_view(normalized))]
+        #[ensures(ret.cache().polls(cancellation))]
         pub(super) fn new(
             normalized: &NormalizedCandidate,
             warm: &[MorphologyRecognitionCache],
             cancellation: &jbotci_interrupt::CancellationToken,
         ) -> Self {
             let chars = normalized.stripped_chars();
+            // A shared cache keeps its stored results. It must still poll
+            // the token of this request, so reuse always rebinds the token.
             let cache = warm
                 .iter()
                 .find(|cache| cache.chars() == chars)
-                .cloned()
+                .map(|cache| cache.with_cancellation_of(cancellation.clone()))
                 .unwrap_or_else(|| {
                     MorphologyRecognitionCache::with_cancellation(chars, cancellation.clone())
                 });
@@ -5241,6 +5260,51 @@ mod tests {
         assert_eq!(owners, ["losamklama".chars().collect::<Vec<_>>()]);
     }
 
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_reused_cache_polls_the_token_of_the_current_request() {
+        let letters: Vec<char> = "klama".chars().collect();
+        // The first request is already cancelled. A cache that it built
+        // holds no result for the word.
+        let first = jbotci_interrupt::CancellationSource::new();
+        first.cancel();
+        let shared = MorphologyRecognitionCache::with_cancellation(&letters, first.token());
+        // The second request stays live. Reuse must not poll the first
+        // token, so the same cache still finds the word.
+        let second = jbotci_interrupt::CancellationSource::new();
+        let options = MorphologyOptions::default().with_cancellation(&second.token());
+        let words =
+            segment_words_with_modifiers_attempt("klama", &options, None, Some(shared.clone()))
+                .into_data()
+                .result
+                .expect("a live request reads the reused cache");
+        assert_eq!(words.len(), 1);
+        // Only the token of this request trips, and it trips after the
+        // region has taken the reused cache. The segmenter stops at
+        // its own poll under both designs, so this block reads the
+        // region cache itself. Without the rebind, that cache still
+        // polls the token that built it and never stops.
+        let shared = MorphologyRecognitionCache::with_cancellation(
+            &letters,
+            jbotci_interrupt::CancellationToken::never(),
+        );
+        let request = jbotci_interrupt::CancellationSource::new();
+        let options = MorphologyOptions::default().with_cancellation(&request.token());
+        let mut segmenter = Segmenter::new("klama", &options, None);
+        segmenter.recognition_cache = Some(shared);
+        let normalized = segmenter.checked_normalized_candidate(0, 5).unwrap();
+        let region = segmenter.open_word_region(0, 5, &normalized);
+        request.cancel();
+        segmenter.with_shared_cache(0, &normalized, |_, cache| {
+            assert!(
+                cache.is_cancelled(),
+                "the reused cache must poll the token of the current request"
+            );
+        });
+        drop(region);
+    }
+
     #[requires(true)]
     #[ensures(ret.trace.includes(TracePhase::Morphology))]
     fn traced_morphology_options() -> MorphologyOptions {
@@ -5412,6 +5476,104 @@ mod tests {
                 if reorder_bytes { "byte" } else { "character" },
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_unordered_input_word() {
+        let mi = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("mi".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 0, 2, 0, 2).expect("span"),
+        );
+        let bu = Word::from_kind(
+            WordKind::Cmavo,
+            Phonemes::from_canonical("bu".to_owned()).expect("cmavo phonemes"),
+            SourceSpan::new(None, 1, 3, 1, 3).expect("span"),
+        );
+        let letter = WordLike::letter(WordLike::bare(mi), bu);
+        let result = crate::map_word_like_spans(letter, &|span| Ok(span));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_collapsed_spans() {
+        let collapsed = SourceSpan::new(None, 0, 2, 0, 2).expect("span");
+        for source in [
+            "zo mi",
+            "ma'oi zo",
+            "lo'u mi le'u",
+            "la'oi mi",
+            "a bu",
+            "mi zei do",
+        ] {
+            let words = crate::segment_words_with_modifiers(source).expect("words");
+            if source == "la'oi mi" {
+                assert!(
+                    matches!(
+                        words[0].as_data(),
+                        data!(WordLike::DelimitedWordQuote { .. })
+                    ),
+                    "{source} must build a DelimitedWordQuote: {:?}",
+                    words[0]
+                );
+            }
+            let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(collapsed.clone()));
+            assert!(
+                matches!(result, Err(ref message) if !message.is_empty()),
+                "{source}: {result:?}"
+            );
+            if source == "la'oi mi" {
+                // The verbatim is 2 characters, so the collapsed span passes
+                // the length check and the word reaches the final order check.
+                assert!(
+                    matches!(result, Err(ref message) if message == "Source spans in the mapped word are out of order."),
+                    "{source}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_reversed_zoi_delimiters() {
+        let words = crate::segment_words_with_modifiers("zoi gy. foo .gy").expect("quote");
+        let spans = words[0].source_spans();
+        let opening = (*spans[1]).clone();
+        let closing = (*spans[3]).clone();
+        let result = crate::map_word_like_spans(words[0].clone(), &|span| {
+            if span == opening {
+                Ok(closing.clone())
+            } else if span == closing {
+                Ok(opening.clone())
+            } else {
+                Ok(span)
+            }
+        });
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn span_mapper_reports_empty_word_span() {
+        let words = crate::segment_words_with_modifiers("mi").expect("word");
+        let empty = SourceSpan::new(None, 0, 0, 0, 0).expect("span");
+        let result = crate::map_word_like_spans(words[0].clone(), &|_| Ok(empty.clone()));
+        assert!(
+            matches!(result, Err(ref message) if !message.is_empty()),
+            "{result:?}"
+        );
     }
 
     #[test]

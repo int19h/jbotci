@@ -308,14 +308,13 @@ pub fn build_best_jvozba_detailed_within(
         raw_inputs,
         limits,
         cancellation,
-        |mode, choices, inputs, cancellation, limits, recognition| {
+        |mode, choices, inputs, limits, recognition| {
             kept_joints::search_with_local_switches(
                 mode,
                 dictionary,
                 inputs,
                 choices,
                 limits,
-                cancellation,
                 recognition,
             )
         },
@@ -334,7 +333,6 @@ fn build_best_jvozba_with_evaluator(
         JvozbaMode,
         &[Vec<LujvoBuildPart>],
         &[ExpandedInput<'_>],
-        &CancellationToken,
         JvozbaBuildLimits,
         &RafsiSpellingSession<'_>,
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
@@ -352,7 +350,6 @@ fn build_best_jvozba_with_evaluator(
             dictionary,
             input,
             limits.max_spelling_letters,
-            cancellation,
             &recognition,
         ) {
             Ok(plan) => plan,
@@ -368,7 +365,6 @@ fn build_best_jvozba_with_evaluator(
                     dictionary,
                     plans,
                     error,
-                    cancellation,
                     &recognition,
                 ));
             }
@@ -394,13 +390,7 @@ fn build_best_jvozba_with_evaluator(
     for plan in plans {
         plan.append_to(&mut expanded_inputs);
     }
-    let candidate_lists = build_candidate_lists(
-        mode,
-        dictionary,
-        &expanded_inputs,
-        cancellation,
-        &recognition,
-    )?;
+    let candidate_lists = build_candidate_lists(mode, dictionary, &expanded_inputs, &recognition)?;
     // A short choice list can still carry long pieces, and every spelling is
     // assembled and scored in full, so the spelling's own size is bounded
     // apart from how many spellings there are.
@@ -423,7 +413,6 @@ fn build_best_jvozba_with_evaluator(
         mode,
         &candidate_lists,
         &expanded_inputs,
-        cancellation,
         limits,
         &recognition,
     )?;
@@ -496,7 +485,6 @@ fn input_can_enter_jvozba_pane(
             dictionary,
             is_last_input,
             input.clone(),
-            cancellation,
             &recognition,
         ))? {
             return Ok(true);
@@ -549,7 +537,6 @@ pub fn decompose_lujvo_like<'borrow, 'dictionary>(
     decompose_lujvo_like_with_session(
         dictionary,
         raw_word,
-        cancellation,
         &RafsiSpellingSession::new(cancellation),
     )
 }
@@ -559,9 +546,9 @@ pub fn decompose_lujvo_like<'borrow, 'dictionary>(
 fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
     dictionary: &'borrow Dictionary<'dictionary>,
     raw_word: &str,
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<LujvoDecomposition<'dictionary>>, JvozbaError> {
+    let cancellation = recognition.cancellation();
     let normalized = normalize_lujvo_like_input(raw_word);
     if normalized.is_empty() {
         return Ok(None);
@@ -617,7 +604,7 @@ pub fn decompose_lujvo_word<'borrow, 'dictionary>(
             recognition.adopt_cache(cache);
             decompose_word_with_session(dictionary, word, &normalized, cancellation, &recognition)
         }
-        _ => decompose_lujvo_like_with_session(dictionary, &normalized, cancellation, &recognition),
+        _ => decompose_lujvo_like_with_session(dictionary, &normalized, &recognition),
     }
 }
 
@@ -892,7 +879,6 @@ fn first_error_before_failed_plan(
     dictionary: &Dictionary<'_>,
     earlier: Vec<ExpansionPlan<'_>>,
     plan_error: JvozbaError,
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> JvozbaError {
     let mut expanded = Vec::new();
@@ -900,9 +886,7 @@ fn first_error_before_failed_plan(
         plan.append_to(&mut expanded);
     }
     for input in expanded {
-        if let Err(error) =
-            candidate_list_for_input(mode, dictionary, false, input, cancellation, recognition)
-        {
+        if let Err(error) = candidate_list_for_input(mode, dictionary, false, input, recognition) {
             return error;
         }
     }
@@ -922,7 +906,6 @@ fn plan_expansion<'input>(
         dictionary,
         input,
         max_spelling_letters,
-        cancellation,
         &RafsiSpellingSession::new(cancellation),
     )
 }
@@ -933,9 +916,9 @@ fn plan_expansion_with_session<'input>(
     dictionary: &Dictionary<'_>,
     input: &'input JvozbaInput,
     max_spelling_letters: usize,
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<ExpansionPlan<'input>, JvozbaError> {
+    let cancellation = recognition.cancellation();
     let (input, word_text) = match input {
         // A word of spaces only names nothing. A word of other characters that
         // normalize to nothing keeps its typed spelling in the error.
@@ -971,7 +954,7 @@ fn plan_expansion_with_session<'input>(
     }
     if let Some(text) = word_text
         && let Some(decomposition) =
-            decompose_lujvo_like_with_session(dictionary, text, cancellation, recognition)?
+            decompose_lujvo_like_with_session(dictionary, text, recognition)?
     {
         Ok(new!(ExpansionPlan::Decomposed {
             pieces: decomposition_pieces(dictionary, text, &decomposition, cancellation)?,
@@ -1414,7 +1397,6 @@ fn build_candidate_lists(
     mode: JvozbaMode,
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<Vec<LujvoBuildPart>>, JvozbaError> {
     let total_count = inputs.len();
@@ -1427,7 +1409,6 @@ fn build_candidate_lists(
                 dictionary,
                 index + 1 == total_count,
                 input.clone(),
-                cancellation,
                 recognition,
             )
         })
@@ -1441,9 +1422,9 @@ fn candidate_list_for_input(
     dictionary: &Dictionary<'_>,
     is_last_input: bool,
     input: ExpandedInput<'_>,
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<LujvoBuildPart>, JvozbaError> {
+    let cancellation = recognition.cancellation();
     let provenance = input_provenance(&input);
     let candidates = match input {
         ExpandedInput::FixedRafsi(typed) => {
@@ -6009,7 +5990,7 @@ mod tests {
                     &inputs,
                     limits,
                     &jbotci_interrupt::CancellationToken::never(),
-                    |_, _, _, _, _, _| {
+                    |_, _, _, _, _| {
                         evaluations.set(evaluations.get() + 1);
                         Ok(None)
                     },

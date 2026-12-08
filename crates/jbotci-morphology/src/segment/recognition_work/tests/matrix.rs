@@ -325,3 +325,111 @@ fn measure_large_requests() {
         );
     }
 }
+
+/// Tiny requests through the whole-request bounds. This test is not
+/// ignored, so each gate run reaches the bound check, the payload
+/// checks of `observe`, and the name search control. A kind with a
+/// bound that is too small fails here at once. A plain map that
+/// records no work makes its kind read zero in the counts below.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn tiny_requests_stay_within_bounds_and_reach_each_plain_map() {
+    use super::super::{Operation, RecognizerKind};
+
+    let mut counts = std::collections::BTreeMap::new();
+    let mut run = |family: Family<'static>, k: usize| {
+        let snapshot = observe(family, k);
+        for (key, count) in snapshot.operations {
+            *counts.entry(key).or_insert(0) += count;
+        }
+    };
+    for case in super::SEGMENTATION_CASES {
+        for k in [1, 2] {
+            run(
+                Family {
+                    case,
+                    commas: None,
+                    transcription: None,
+                    entry: EntryPoint::Segment,
+                },
+                k,
+            );
+        }
+    }
+    for k in [1, 2] {
+        run(
+            Family {
+                case: &super::EXTENDED_LUJVO,
+                commas: None,
+                transcription: None,
+                entry: EntryPoint::LujvoParts,
+            },
+            k,
+        );
+        run(
+            Family {
+                case: &super::EXTENDED_CMEVLA,
+                commas: None,
+                transcription: None,
+                entry: EntryPoint::NamePlans,
+            },
+            k,
+        );
+        run(
+            Family {
+                case: &NAME,
+                commas: None,
+                transcription: None,
+                entry: EntryPoint::NamePlans,
+            },
+            k,
+        );
+    }
+    // The name search control on the one-copy name. It states that the
+    // name search visits at least one state and at most one per letter.
+    let cancellation = jbotci_interrupt::CancellationToken::never();
+    let _ = super::super::with_recognition_work("bacyklam", 8, true, || {
+        let reader = crate::RafsiSpellingSession::new(&cancellation);
+        if reader
+            .single_bare_word("bacyklam")
+            .unwrap()
+            .is_some_and(|word| word.kind() == crate::WordKind::Cmevla)
+        {
+            let _ = reader
+                .find_name_plan("bacyklam", |_, _| None::<()>)
+                .unwrap();
+        }
+    });
+    for kind in [
+        RecognizerKind::LujvoFrom,
+        RecognizerKind::BrivlaWord,
+        RecognizerKind::LujvoSlice,
+        RecognizerKind::FuhivlaShapeY,
+        RecognizerKind::FuhivlaShape,
+        RecognizerKind::FuhivlaHeadPolicy,
+        RecognizerKind::ExperimentalCgv,
+        RecognizerKind::SlinkuhiMap,
+        RecognizerKind::RafsiStringFrom,
+        RecognizerKind::RafsiStringEnding,
+        RecognizerKind::InitialRafsiEnds,
+        RecognizerKind::ExtendedRafsiEnds,
+        RecognizerKind::AnyExtendedRafsiStarts,
+        RecognizerKind::FuhivlaRafsiBaseEnds,
+        RecognizerKind::StressedExtendedRafsi,
+        RecognizerKind::StressedExtendedRafsiEnds,
+        RecognizerKind::StressTailReachesBoundary,
+        RecognizerKind::NucleusIsStressed,
+        RecognizerKind::YLessRafsiUnstressed,
+        RecognizerKind::CvvRafsiUnstressed,
+    ] {
+        let key = super::super::WorkKey {
+            recognizer: kind,
+            operation: Operation::Evaluate,
+        };
+        assert!(
+            counts.get(&key).copied().unwrap_or_default() >= 1,
+            "{kind:?} recorded no work in the tiny requests"
+        );
+    }
+}
