@@ -2,7 +2,6 @@
 
 use super::name::{NameRight, canonical_name_joint};
 use super::*;
-use std::collections::VecDeque;
 
 #[invariant(candidate.permitted_roles().contains(kind))]
 #[derive(Debug)]
@@ -77,24 +76,89 @@ fn select_forms<'a, S, E: From<crate::MorphologyError>>(
         selected,
         selected.len(),
         domain,
-        &mut VecDeque::new(),
+        SuffixBuffer::for_pieces(selected),
         &mut vec![BondingHyphen::None; selected.len()],
         cancellation,
         visitor,
     )
+    .map(drop)
 }
 
+/// The letters of the right part of a spelling, filled from the back.
+///
+/// `select_forms` fixes the pieces before it builds a spelling. So the
+/// buffer can hold the longest spelling of those pieces: their letters and a
+/// hyphen of at most `MAX_HYPHEN_LETTERS` letters at each joint. A push at
+/// the front moves the cursor down by one, and a pop moves it up, so neither
+/// moves the letters after the cursor. The letters before the cursor are not
+/// part of the suffix.
+#[invariant(*cursor <= letters.len())]
+#[derive(Debug)]
+struct SuffixBuffer {
+    letters: Vec<char>,
+    cursor: usize,
+}
+
+impl SuffixBuffer {
+    #[requires(!selected.is_empty())]
+    #[ensures(ret.suffix().is_empty())]
+    fn for_pieces<S>(selected: &[RafsiSelection<'_, S>]) -> Self {
+        let letters = selected
+            .iter()
+            .map(|selection| selection.candidate.as_text().chars().count())
+            .sum::<usize>()
+            + MAX_HYPHEN_LETTERS * (selected.len() - 1);
+        new!(SuffixBuffer {
+            letters: vec![' '; letters],
+            cursor: letters,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.letters.len() - self.cursor)]
+    fn suffix(&self) -> &[char] {
+        &self.letters[self.cursor..]
+    }
+
+    /// Put `text` before the suffix.
+    #[requires(text.chars().count() <= self.cursor)]
+    #[ensures(ret.suffix().len() == old(self.suffix().len()) + text.chars().count())]
+    fn push_front(self, text: &str) -> Self {
+        let mut data = self.into_data();
+        for value in text.chars().rev() {
+            count_recognition_work!(Emission, Emit);
+            data.cursor -= 1;
+            data.letters[data.cursor] = value;
+        }
+        Self::from_data(data)
+    }
+
+    /// Remove the letters before the last `len` letters of the suffix.
+    #[requires(len <= self.suffix().len())]
+    #[ensures(ret.suffix().len() == len)]
+    fn truncate_front(self, len: usize) -> Self {
+        let mut data = self.into_data();
+        let cursor = data.letters.len() - len;
+        count_recognition_work!(Emission, Emit, (cursor - data.cursor) as u64);
+        data.cursor = cursor;
+        Self::from_data(data)
+    }
+}
+
+/// Spell the pieces before `remaining` in front of `suffix` with each choice
+/// of hyphens, and give each spelling to `visitor`. The buffer comes back
+/// with the suffix that it had.
 #[requires(!selected.is_empty() && remaining <= selected.len() && hyphens.len() == selected.len())]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|buffer| buffer.suffix().len() == old(suffix.suffix().len())))]
 fn realize_suffix<S, E: From<crate::MorphologyError>>(
     selected: &[RafsiSelection<'_, S>],
     remaining: usize,
     domain: RafsiDomain,
-    suffix: &mut VecDeque<char>,
+    suffix: SuffixBuffer,
     hyphens: &mut [BondingHyphen],
     cancellation: &CancellationToken,
     visitor: &mut impl FnMut(&RafsiPlan<'_>, &[RafsiSelection<'_, S>]) -> Result<(), E>,
-) -> Result<(), E> {
+) -> Result<SuffixBuffer, E> {
     if cancellation.is_cancelled() {
         return Err(crate::MorphologyError::Interrupted.into());
     }
@@ -118,7 +182,7 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
             })
             .collect::<Vec<_>>();
         let plan = new!(RafsiPlan {
-            phonemes: suffix.make_contiguous(),
+            phonemes: suffix.suffix(),
             pieces: pieces.as_slice(),
             domain
         });
@@ -126,7 +190,8 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
         // jvozba refusal test, so this call does nothing there.
         #[cfg(any(test, feature = "lujvo_search_counter"))]
         crate::lujvo::charge_lujvo_search();
-        return visitor(&plan, selected);
+        visitor(&plan, selected)?;
+        return Ok(suffix);
     }
     let index = remaining - 1;
     let final_piece = remaining == selected.len();
@@ -137,18 +202,16 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
     {
         vec![hyphen]
     } else {
-        generated_hyphens(selected, index, domain, suffix.make_contiguous())
+        generated_hyphens(selected, index, domain, suffix.suffix())
     };
+    let previous_len = suffix.suffix().len();
+    let mut suffix = suffix;
     for hyphen in choices {
         hyphens[index] = hyphen;
-        let previous_len = suffix.len();
-        for value in hyphen.as_str().chars().rev() {
-            suffix.push_front(value);
-        }
-        for value in selected[index].candidate.as_text().chars().rev() {
-            suffix.push_front(value);
-        }
-        realize_suffix(
+        suffix = suffix
+            .push_front(hyphen.as_str())
+            .push_front(selected[index].candidate.as_text());
+        suffix = realize_suffix(
             selected,
             index,
             domain,
@@ -157,11 +220,9 @@ fn realize_suffix<S, E: From<crate::MorphologyError>>(
             cancellation,
             visitor,
         )?;
-        while suffix.len() > previous_len {
-            suffix.pop_front();
-        }
+        suffix = suffix.truncate_front(previous_len);
     }
-    Ok(())
+    Ok(suffix)
 }
 
 /// These are proposals. The contextual recognizer still proves each occurrence.
