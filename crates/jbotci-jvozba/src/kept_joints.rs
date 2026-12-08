@@ -67,56 +67,61 @@ fn find_blocked_kept_joints(
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
     let cancellation = recognition.cancellation();
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.diagnosis"));
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
         .collect::<Vec<_>>();
-    visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, selected| {
-        let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
-        budget.charge(
-            inputs.len(),
-            plan.phonemes.len().saturating_add(usize::from(added_s)),
-        )?;
-        if !inputs.iter().zip(selected).all(|(input, selection)| {
-            form_names_input(
-                dictionary,
-                input,
-                selection.kind,
-                selection.candidate.as_text(),
-            )
-        }) {
-            // A source failure cannot authorize a change at any joint.
-            return Ok(());
-        }
-        let session = recognition.for_plan(plan.phonemes);
-        for (index, input) in inputs
-            .iter()
-            .enumerate()
-            .take(inputs.len().saturating_sub(1))
-        {
-            let ExpandedInput::FinalPart(part) = input else {
-                continue;
-            };
-            if changed.contains(&index)
-                || part.source.is_none()
-                || !matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)
-            {
-                continue;
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "jvozba.diagnosis",
+        ));
+        visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, selected| {
+            let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
+            budget.charge(
+                inputs.len(),
+                plan.phonemes.len().saturating_add(usize::from(added_s)),
+            )?;
+            if !inputs.iter().zip(selected).all(|(input, selection)| {
+                form_names_input(
+                    dictionary,
+                    input,
+                    selection.kind,
+                    selection.candidate.as_text(),
+                )
+            }) {
+                // A source failure cannot authorize a change at any joint.
+                return Ok(());
             }
-            let observation = &mut observations[index];
-            match plan
-                .diagnose_joint(index, &session)
-                .map_err(|_| JvozbaError::Interrupted)?
-                .as_data()
+            let session = recognition.for_plan(plan.phonemes);
+            for (index, input) in inputs
+                .iter()
+                .enumerate()
+                .take(inputs.len().saturating_sub(1))
             {
-                data!(JointDecision::Joined { .. }) => observation.joined = true,
-                data!(JointDecision::Blocked { .. }) => observation.blocked += 1,
-                data!(JointDecision::ContextFailure { .. }) => observation.context_failure = true,
+                let ExpandedInput::FinalPart(part) = input else {
+                    continue;
+                };
+                if changed.contains(&index)
+                    || part.source.is_none()
+                    || !matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)
+                {
+                    continue;
+                }
+                let observation = &mut observations[index];
+                match plan
+                    .diagnose_joint(index, &session)
+                    .map_err(|_| JvozbaError::Interrupted)?
+                    .as_data()
+                {
+                    data!(JointDecision::Joined { .. }) => observation.joined = true,
+                    data!(JointDecision::Blocked { .. }) => observation.blocked += 1,
+                    data!(JointDecision::ContextFailure { .. }) => {
+                        observation.context_failure = true;
+                    }
+                }
             }
-        }
-        Ok::<_, JvozbaError>(())
-    })?;
+            Ok::<_, JvozbaError>(())
+        })?;
+    }
     Ok(observations
         .into_iter()
         .enumerate()
@@ -221,22 +226,25 @@ fn search_context(
     visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.evaluate"));
-    // A retry after a blocked-joint switch is its own stage on top of
-    // the evaluator stage.
-    let _search_stage = (!changed.is_empty()).then(|| {
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.search"))
-    });
     // A switch replaces a kept form with a different offered form. The
     // vector therefore also determines which positions have switched.
     if !visited.insert(choices.to_vec()) {
         return Ok(None);
     }
     check_spelling_limit(choices, limits)?;
-    if let Some(candidate) =
+    // Scope the evaluator or retry stage strictly around candidate evaluation
+    // so downstream diagnosis and recursive retries never inherit the guard.
+    let candidate = {
+        let stage_name = if changed.is_empty() {
+            "jvozba.evaluate"
+        } else {
+            "jvozba.search"
+        };
+        let _stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(stage_name));
         evaluate_candidates(mode, dictionary, inputs, choices, budget, recognition)?
-    {
+    };
+    if let Some(candidate) = candidate {
         return Ok(Some(candidate));
     }
     let blocked = find_blocked_kept_joints(

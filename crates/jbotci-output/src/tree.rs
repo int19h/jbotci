@@ -1760,7 +1760,7 @@ struct TreeRenderer<'references> {
 impl TreeRenderer<'_> {
     /// One acquire load. The writer turns it into [`OutputError::Interrupted`].
     #[requires(true)]
-    #[ensures(ret.is_ok() || self.cancellation.is_cancelled())]
+    #[ensures(ret.is_ok() || self.cancellation.is_cancelled_uninstrumented())]
     fn stop_if_cancelled(&self) -> std::io::Result<()> {
         if self.cancellation.is_cancelled() {
             Err(std::io::Error::new(

@@ -3408,7 +3408,9 @@ pub fn pretty_recovered_morphology_raw_with_limit(
 ) -> Result<String, OutputError> {
     // Debug formatting of an already-built list has no inner checkpoint.
     // The load after it is the one a late flag must turn into an interrupt.
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_entry()
+        .map_err(|_| OutputError::Interrupted)?;
     let rendered = if recovered.errors.is_empty() {
         raw_with_limit(&recovered.words, indent, limit)?
     } else {
@@ -3420,7 +3422,9 @@ pub fn pretty_recovered_morphology_raw_with_limit(
         )?;
         raw_with_limit(&items, indent, limit)?
     };
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_exit()
+        .map_err(|_| OutputError::Interrupted)?;
     Ok(rendered)
 }
 

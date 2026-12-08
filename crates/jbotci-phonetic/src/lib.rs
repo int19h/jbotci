@@ -858,8 +858,6 @@ pub fn prepare_sound_query(
     query: &SoundQuerySequence,
     cancellation: &CancellationToken,
 ) -> Result<PreparedAlineQuery, jbotci_interrupt::Interrupted> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("phonetic.prepare"));
     // A flag that is already set must not allocate the tables.
     if cancellation.is_cancelled_entry() {
         return Err(jbotci_interrupt::Interrupted);
@@ -885,43 +883,48 @@ pub fn prepare_sound_query(
         .expect("the static target inventory has a representable pair count");
     let mut substitution = Vec::with_capacity(target_count * query_len);
     let mut target_to_query_pair = Vec::with_capacity(target_count * query_len.saturating_sub(1));
-    for target_index in 0..target_count {
-        let target = PronunciationUnit::target(PronunciationTargetId::from_static_index(
-            target_index as u16,
-        ));
-        substitution.extend(
-            query_units
-                .iter()
-                .copied()
-                .map(|query| maximized_substitution_score(target, query)),
-        );
-        target_to_query_pair.extend(
-            query_units
-                .windows(2)
-                .map(|pair| maximized_expansion_score(target, pair[0], pair[1])),
-        );
-    }
-
     let mut query_to_target_pair = Vec::with_capacity(target_pair_count * query_len);
-    for query in query_units.iter().copied() {
-        // This row is every target pair for one query phone. A set flag
-        // drops the rows already stored instead of finishing the table.
-        if cancellation.is_cancelled() {
-            return Err(jbotci_interrupt::Interrupted);
-        }
-        for first_index in 0..target_count {
-            let first = PronunciationUnit::target(PronunciationTargetId::from_static_index(
-                first_index as u16,
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "phonetic.prepare",
+        ));
+        for target_index in 0..target_count {
+            let target = PronunciationUnit::target(PronunciationTargetId::from_static_index(
+                target_index as u16,
             ));
-            query_to_target_pair.extend((0..target_count).map(|second_index| {
-                maximized_expansion_score(
-                    query,
-                    first,
-                    PronunciationUnit::target(PronunciationTargetId::from_static_index(
-                        second_index as u16,
-                    )),
-                )
-            }));
+            substitution.extend(
+                query_units
+                    .iter()
+                    .copied()
+                    .map(|query| maximized_substitution_score(target, query)),
+            );
+            target_to_query_pair.extend(
+                query_units
+                    .windows(2)
+                    .map(|pair| maximized_expansion_score(target, pair[0], pair[1])),
+            );
+        }
+
+        for query in query_units.iter().copied() {
+            // This row is every target pair for one query phone. A set flag
+            // drops the rows already stored instead of finishing the table.
+            if cancellation.is_cancelled() {
+                return Err(jbotci_interrupt::Interrupted);
+            }
+            for first_index in 0..target_count {
+                let first = PronunciationUnit::target(PronunciationTargetId::from_static_index(
+                    first_index as u16,
+                ));
+                query_to_target_pair.extend((0..target_count).map(|second_index| {
+                    maximized_expansion_score(
+                        query,
+                        first,
+                        PronunciationUnit::target(PronunciationTargetId::from_static_index(
+                            second_index as u16,
+                        )),
+                    )
+                }));
+            }
         }
     }
 

@@ -16,8 +16,10 @@ use super::{
     parse_syntax_tree_with_recovery_with_source_and_options_attempt,
 };
 
-/// Copies of unspaced `lo` in the stage-trigger test.
-const SLOW_LO_COPIES: usize = 320;
+/// Copies of unspaced `lo` in the stage-trigger test. Small enough that
+/// an uncancelled control finishes its recovery trials quickly and fails
+/// on the stage assertion instead of timing out.
+const SLOW_LO_COPIES: usize = 24;
 
 #[test]
 #[requires(true)]

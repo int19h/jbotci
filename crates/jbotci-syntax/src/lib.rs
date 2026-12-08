@@ -3267,8 +3267,6 @@ pub fn parse_syntax_tree_with_options(
     words: &[WordLike],
     options: &ParseOptions,
 ) -> Result<SyntaxParse, SyntaxError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
     parse_syntax_tree_with_source_and_options_attempt_inner(words, None, options).result
 }
 
@@ -3355,8 +3353,6 @@ pub fn parse_syntax_tree_with_recovery_with_source_and_options_attempt(
     source: &str,
     options: &ParseOptions,
 ) -> SyntaxRecoveryParseAttempt {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
     parse_syntax_entry_with_recovery_with_source_and_options_attempt(
         SyntaxParseEntry::Text,
         words,

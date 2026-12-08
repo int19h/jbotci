@@ -1668,12 +1668,7 @@ fn cards_for_sound(
 
     // Preparation builds tables sized by the query. It loads the caller's
     // flag while it does that and returns before any dictionary comparison.
-    let prepared_query = {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-            "search.prepare",
-        ));
-        prepare_sound_query(&query_sound, &options.cancellation)?
-    };
+    let prepared_query = prepare_sound_query(&query_sound, &options.cancellation)?;
     let mut scored = {
         let _stage =
             jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.rank"));

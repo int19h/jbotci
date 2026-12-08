@@ -92,11 +92,15 @@ fn a_late_trip_stops_one_lexical_word_after_recognition() {
     );
 }
 
+/// Copies of `zbasu` for the stage-trigger test, sized so an uncancelled
+/// control finishes and fails on the stage assertion without timing out.
+const STAGE_ZBASU_COPIES: usize = 64;
+
 #[test]
 #[requires(true)]
 #[ensures(true)]
 fn a_stage_trigger_stops_a_long_brivla() {
-    let input = format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES));
+    let input = format!("{}y", "zbasu".repeat(STAGE_ZBASU_COPIES));
     let stage = jbotci_interrupt::CancellationStage::new("morphology.segment");
     let source = jbotci_interrupt::CancellationSource::new();
     let token = source.token();

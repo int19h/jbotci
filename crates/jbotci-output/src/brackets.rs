@@ -256,16 +256,18 @@ pub(crate) fn generated_model_bracket_sexpr(
     leaf_budget: &crate::budget::OutputBudget,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<sexpr::SExpr, OutputError> {
-    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-        "output.sexpr-build",
-    ));
     let _ = source;
     let context = BracketContext {
         options,
         leaf_budget: leaf_budget.clone(),
     };
     let mut visitor = GeneratedBracketVisitor::with_cancellation(&context, cancellation);
-    tree.visit_in_order(&mut visitor);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.sexpr-build",
+        ));
+        tree.visit_in_order(&mut visitor);
+    }
     // The visitor keeps walking so the frame stack stays balanced, but a
     // cancelled walk has no bracket document to return.
     if visitor.cancelled {

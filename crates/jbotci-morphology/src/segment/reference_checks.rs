@@ -58,11 +58,11 @@ pub(super) fn once<Key: Eq + Hash>(
 ) -> bool {
     #[cfg(feature = "expensive_contracts")]
     {
-        if checking() || checked.borrow().contains(&key) || cache.is_cancelled() {
+        if checking() || checked.borrow().contains(&key) || cache.is_cancelled_uninstrumented() {
             return true;
         }
         let matches = compare(check);
-        if cache.is_cancelled() {
+        if cache.is_cancelled_uninstrumented() {
             return true;
         }
         if matches {

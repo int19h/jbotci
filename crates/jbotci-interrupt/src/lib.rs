@@ -51,7 +51,7 @@ impl Eq for CancellationToken {}
 
 impl Default for CancellationToken {
     #[requires(true)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented())]
     fn default() -> Self {
         Self::never()
     }
@@ -63,7 +63,7 @@ impl CancellationToken {
     /// The CLI, the browser compute worker, and tests pass this value. Their
     /// results stay the results of an uninterrupted computation.
     #[requires(true)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented())]
     pub fn never() -> Self {
         static FLAG: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
         Self {
@@ -79,25 +79,41 @@ impl CancellationToken {
     ///
     /// The next load then reports cancellation. A test picks N so that load is
     /// the checkpoint under test. Removing that load leaves the flag clear for
-    /// the return, and the test stops seeing an interrupted result.
+    /// the return, and the test stops seeing an interrupted result. The
+    /// constructor performs the first counted load so `checks == 1` starts
+    /// already tripped, matching [`assert_exit_check`].
     #[cfg(feature = "cancellation_test_hook")]
     #[requires(checks > 0)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(ret.is_cancelled_uninstrumented() == (checks == 1))]
     pub fn trip_after_checks(checks: usize) -> Self {
         let mut token = CancellationSource::new().token();
         token.trip_after = Some(Arc::new(AtomicUsize::new(checks)));
+        let _ = token.load_counted();
         token
     }
 
     /// A clear token and a counter of its clear `is_cancelled` loads.
+    ///
+    /// The constructor performs one initial counted load so `N` starts at `1`,
+    /// matching [`Self::trip_after_checks`] and [`assert_exit_check`].
     #[cfg(feature = "cancellation_test_hook")]
     #[requires(true)]
-    #[ensures(!ret.0.is_cancelled())]
+    #[ensures(!ret.0.is_cancelled_uninstrumented())]
     pub fn counting() -> (Self, Arc<AtomicUsize>) {
         let seen = Arc::new(AtomicUsize::new(0));
         let mut token = CancellationSource::new().token();
         token.seen = Some(Arc::clone(&seen));
+        let _ = token.load_counted();
         (token, seen)
+    }
+
+    /// Read the shared flag directly without stage, counting, or trip
+    /// instrumentation. Contracts call this so postconditions never fire
+    /// triggers, record checkpoints, or consume trip budgets.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_uninstrumented(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
     }
 
     /// One acquire load of the shared flag.
@@ -121,7 +137,7 @@ impl CancellationToken {
     /// A hot loop that only needs the load calls [`Self::is_cancelled`]. This
     /// helper is for a checkpoint that leaves the function.
     #[requires(true)]
-    #[ensures(ret.is_ok() || self.is_cancelled())]
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check(&self) -> Result<(), Interrupted> {
         if self.is_cancelled() {
             Err(Interrupted)
@@ -177,7 +193,7 @@ impl CancellationToken {
 
     /// The interrupted outcome of an entry poll.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check_entry(&self) -> Result<(), Interrupted> {
         if self.is_cancelled_entry() {
             Err(Interrupted)
@@ -188,7 +204,7 @@ impl CancellationToken {
 
     /// The interrupted outcome of an exit poll.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
     pub fn check_exit(&self) -> Result<(), Interrupted> {
         if self.is_cancelled_exit() {
             Err(Interrupted)
@@ -220,7 +236,7 @@ impl CancellationSource {
     }
 
     #[requires(true)]
-    #[ensures(!ret.is_cancelled() || self.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented() || self.is_cancelled())]
     pub fn token(&self) -> CancellationToken {
         CancellationToken {
             flag: Arc::clone(&self.flag),

@@ -143,7 +143,7 @@ fn a_stage_trigger_stops_inside_each_web_parse_stage() {
 #[ensures(true)]
 fn a_stage_trigger_stops_inside_web_morphology() {
     let request = GentufaWebRequest {
-        text: format!("{}y", "zbasu".repeat(400)),
+        text: format!("{}y", "zbasu".repeat(64)),
         options: GentufaWebOptions::default(),
     };
     // One word: the first productive poll runs after the entry poll,

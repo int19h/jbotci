@@ -122,7 +122,7 @@ type ParseStep = Step<LujvoQuery, ParseMemo, Continuation>;
         .and_then(|entry| entry.failure)
         .filter(|candidate| before.is_none_or(|earlier| earlier.index < candidate.index))
         .or(before);
-    (cache.is_cancelled() || *failure == expected_failure) && parse.check_once(cache, query, || {
+    (cache.is_cancelled_uninstrumented() || *failure == expected_failure) && parse.check_once(cache, query, || {
         let mut reference_failure = None;
         let reference = super::fresh_lujvo_part_ranges(start, end, false, &mut reference_failure, cache);
         ret.as_deref() == reference.as_deref()

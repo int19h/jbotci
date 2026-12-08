@@ -298,7 +298,7 @@ fn note_render_poll() {}
 
 /// One acquire load at a diagram checkpoint.
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
     if cancellation.is_cancelled() {
         Err(GentufaExportError::Interrupted)
@@ -311,7 +311,7 @@ fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), Gentuf
 /// The entry form of [`ensure_diagram_running`]: the load is an entry
 /// poll, so it never fires a work trigger and never records work.
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn ensure_diagram_running_entry(
     cancellation: &CancellationToken,
 ) -> Result<(), GentufaExportError> {
@@ -325,7 +325,7 @@ fn ensure_diagram_running_entry(
 /// The exit form of [`ensure_diagram_running`]: the load is an exit
 /// poll, so it never fires a work trigger and never records work.
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn ensure_diagram_running_exit(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
     if cancellation.is_cancelled_exit() {
         Err(GentufaExportError::Interrupted)
@@ -847,6 +847,7 @@ impl PositionedBlocks {
         } else {
             None
         };
+        drop(_stage);
         let width = OUTER_PADDING * 2.0
             + column_widths.iter().sum::<f32>()
             + BLOCK_GAP * column_count.saturating_sub(1) as f32;
@@ -1349,8 +1350,6 @@ fn svg_document<Tooltip, ReferenceTooltip>(
     byte_limit: Option<ByteLimit>,
     cancellation: &CancellationToken,
 ) -> Result<SvgDocument, GentufaExportError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("gentufa.document"));
     let budget = byte_limit.map(SvgBudget::new);
     let mut root = SvgElement::new_with_budget(SvgTag::Svg, budget.clone());
     root.attr("xmlns", SVG_NS);
@@ -1382,17 +1381,21 @@ fn svg_document<Tooltip, ReferenceTooltip>(
     background.attr("height", &format_float(positioned.height));
     background.attr("fill", "#ffffff");
     root.child(background);
-    for block in &layout.blocks {
-        ensure_diagram_running(cancellation)?;
-        root.child(block_element(
-            block,
-            options,
-            positioned,
-            measurer,
-            budget.clone(),
-        )?);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.document",
+        ));
+        for block in &layout.blocks {
+            ensure_diagram_running(cancellation)?;
+            root.child(block_element(
+                block,
+                options,
+                positioned,
+                measurer,
+                budget.clone(),
+            )?);
+        }
     }
-    drop(_stage);
     if options.show_glosses {
         let _gloss_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "gentufa.gloss",

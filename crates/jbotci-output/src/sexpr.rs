@@ -324,7 +324,7 @@ fn leaf_style(depth: usize, role: LeafRole) -> TextStyle {
 }
 
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 #[ensures(ret.as_ref().err().is_none_or(|error| error.kind() == std::io::ErrorKind::Interrupted))]
 fn check_cancellation(cancellation: &jbotci_interrupt::CancellationToken) -> std::io::Result<()> {
     if cancellation.is_cancelled() {
@@ -359,14 +359,16 @@ fn build_document(
     cancellation: &jbotci_interrupt::CancellationToken,
     budget: Option<ByteLimit>,
 ) -> std::io::Result<StyledText> {
-    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
-        "output.document-build",
-    ));
     let mut builder = StyledBuilder::new();
     if let Some(limit) = budget {
         builder.set_byte_budget(limit.get(), options.color);
     }
-    append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.document-build",
+        ));
+        append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
+    }
     builder.try_finish()
 }
 

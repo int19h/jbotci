@@ -372,9 +372,9 @@ fn build_best_jvozba_with_evaluator(
             }
         };
         // One input is planned. Stop before counting it when the flag
-        // was set during its planning: this is the plan loop's own
-        // productive checkpoint between inputs.
-        if cancellation.is_cancelled() {
+        // was set during its planning; as a post-item boundary poll it
+        // must not claim productive work of its own.
+        if cancellation.is_cancelled_exit() {
             return Err(JvozbaError::Interrupted);
         }
         count = count.and_then(|count| count.checked_add(plan.piece_count()));
@@ -5910,12 +5910,13 @@ mod tests {
         }
     }
 
-    /// Copies of `zbasu` before the closing `y` in the mid-loop test.
+    /// Copies of `zbasu` before the closing `y` in the plan stage test.
     ///
-    /// 500 copies plus `y` are 2,501 letters. Each letter is one word end.
-    /// Decomposition scans those ends before it can ask for a second piece.
-    /// A missing poll visits every end: 2,501 ends in all.
-    const SLOW_ZBASU_COPIES: usize = 500;
+    /// 64 copies plus `y` are 321 letters (321 word ends), enough
+    /// decomposition work for both `AtFirstWork` and `AfterFirstClear`
+    /// triggers while an uncancelled control finishes and fails on the
+    /// stage assertion instead of timing out.
+    const SLOW_ZBASU_COPIES: usize = 64;
 
     #[test]
     #[requires(true)]
@@ -6039,7 +6040,6 @@ mod tests {
                 matches!(result, Err(JvozbaError::Interrupted)),
                 "the stage trip must be an interrupt, not a finished refusal"
             );
-            observer.end();
         }
     }
 }

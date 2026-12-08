@@ -820,8 +820,6 @@ pub fn compose_gismu(
     request: &GimfihiRequest,
     cancellation: &CancellationToken,
 ) -> Result<GimfihiOutput, GimfihiError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("gimfihi.compose"));
     let resolved_sources = resolve_sources(request.preset, &request.sources)?;
     if request.shapes.is_empty() {
         return Err(GimfihiError::NoShapes);
@@ -851,58 +849,63 @@ pub fn compose_gismu(
     let mut winner: Option<ScoredGimfihiCandidate> = None;
     let mut requested_highlight_candidate = None;
     let mut retained = BinaryHeap::with_capacity(wanted.saturating_add(1));
-    for word in generate_candidates(
-        &resolved_sources,
-        &shapes,
-        request.all_letters || request.scorer == GimfihiScorer::Phonetic,
-    ) {
-        if !valid_gismu_candidate(&word, cancellation) {
-            // A rejected shape is "not a gismu" only while the flag is clear.
-            // Segmentation reports a set flag the same way it reports a bad word.
-            if cancellation.is_cancelled() {
-                return Err(GimfihiError::Interrupted);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gimfihi.compose",
+        ));
+        for word in generate_candidates(
+            &resolved_sources,
+            &shapes,
+            request.all_letters || request.scorer == GimfihiScorer::Phonetic,
+        ) {
+            if !valid_gismu_candidate(&word, cancellation) {
+                // A rejected shape is "not a gismu" only while the flag is clear.
+                // Segmentation reports a set flag the same way it reports a bad word.
+                if cancellation.is_cancelled() {
+                    return Err(GimfihiError::Interrupted);
+                }
+                continue;
             }
-            continue;
-        }
-        candidate_count += 1;
-        let candidate = score_candidate_for_ranking_with_scratch(
-            dictionary,
-            &collision_index,
-            &prepared_sources,
-            word,
-            request.require_free_short_rafsi,
-            phonetic_scorer.as_ref(),
-            &mut scratch,
-        );
-        if !scored_candidate_passes_filters(&candidate, request) {
-            continue;
-        }
-        filtered_count += 1;
-        // The short rafsi were worked out to test the free-rafsi filter, and
-        // that is all they were for: through the ranking a candidate is a
-        // word and a score, so they are dropped here and worked out again for
-        // the window's own candidates when those are built.
-        let candidate = candidate.with_data(data! { rafsi: None });
-        if candidate.collision.is_none()
-            && winner
+            candidate_count += 1;
+            let candidate = score_candidate_for_ranking_with_scratch(
+                dictionary,
+                &collision_index,
+                &prepared_sources,
+                word,
+                request.require_free_short_rafsi,
+                phonetic_scorer.as_ref(),
+                &mut scratch,
+            );
+            if !scored_candidate_passes_filters(&candidate, request) {
+                continue;
+            }
+            filtered_count += 1;
+            // The short rafsi were worked out to test the free-rafsi filter, and
+            // that is all they were for: through the ranking a candidate is a
+            // word and a score, so they are dropped here and worked out again for
+            // the window's own candidates when those are built.
+            let candidate = candidate.with_data(data! { rafsi: None });
+            if candidate.collision.is_none()
+                && winner
+                    .as_ref()
+                    .is_none_or(|current| compare_scored_candidates(&candidate, current).is_lt())
+            {
+                winner = Some(candidate.clone());
+            }
+            if requested_highlight
                 .as_ref()
-                .is_none_or(|current| compare_scored_candidates(&candidate, current).is_lt())
-        {
-            winner = Some(candidate.clone());
-        }
-        if requested_highlight
-            .as_ref()
-            .is_some_and(|word| word == &candidate.word)
-        {
-            requested_highlight_candidate = Some(candidate.clone());
-        }
-        if retained_count > 0 {
-            retain_top_candidate(&mut retained, candidate, retained_count);
+                .is_some_and(|word| word == &candidate.word)
+            {
+                requested_highlight_candidate = Some(candidate.clone());
+            }
+            if retained_count > 0 {
+                retain_top_candidate(&mut retained, candidate, retained_count);
+            }
         }
     }
     // The last candidate can set the flag inside its own check. The words
     // kept so far are not a result until this load says the flag is clear.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_exit() {
         return Err(GimfihiError::Interrupted);
     }
     let winner_word = winner.as_ref().map(|candidate| candidate.word.clone());
@@ -3300,9 +3303,16 @@ mod tests {
     #[ensures(true)]
     fn a_stage_trigger_stops_the_full_shape_set() {
         let dictionary = jbotci_dictionary_data::english();
+        // Both default shapes over two source words give hundreds of
+        // candidates: productive work for the stage trigger, while an
+        // uncancelled control finishes and fails on the stage assertion.
         let request = GimfihiRequest {
+            sources: vec![
+                parse_source_spec("eng:1:klama").expect("source"),
+                parse_source_spec("eng:1:zarci").expect("source"),
+            ],
             shapes: default_shapes(),
-            all_letters: true,
+            all_letters: false,
             ..small_scoring_request()
         };
         let stage = jbotci_interrupt::CancellationStage::new("gimfihi.compose");

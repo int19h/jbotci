@@ -566,8 +566,6 @@ pub fn analyze_gentufa_morphology_source(
     options: &GentufaWebOptions,
     cancellation: &CancellationToken,
 ) -> Result<GentufaMorphologyAnalysis, GentufaWebError> {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.morphology"));
     let dialect = dialect_definition(options.dialect.as_deref())?;
     let source_id = Some(SourceId("<web-input>".to_owned()));
     let morphology_options = MorphologyOptions::default()
@@ -619,8 +617,6 @@ pub fn complete_gentufa_source_analysis(
     morphology: GentufaMorphologyAnalysis,
     cancellation: &CancellationToken,
 ) -> GentufaSourceAnalysis {
-    let _stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("web.syntax"));
     let data!(GentufaMorphologyAnalysis {
         dialect,
         morphology_options,
