@@ -2654,6 +2654,10 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the frame loop guard carries no data; it only clears the loop running flag on drop",
     ),
     (
+        "crates/jbotci-ui/src/lib.rs:GimfihiTestSlot",
+        "the gimfihi test slot groups the two shell-owned gimfihi signals a DOM test reads back; either may still be unset before the app mounts",
+    ),
+    (
         "crates/jbotci-ui/src/tooltip_dom_tests.rs:AppTestDom",
         "the app DOM test harness groups a VirtualDom with root-context slots whose contents the shell owns; no field combination is invalid",
     ),
