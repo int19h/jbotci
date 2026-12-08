@@ -2646,6 +2646,22 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "gimfihi page snapshots group memoized source-word render inputs with no invalid field combinations",
     ),
     (
+        "crates/jbotci-ui/src/gentufa.rs:ReferenceOverlayPendingGuard",
+        "the desktop re-measure guard carries no data; it only clears the pending flag on drop",
+    ),
+    (
+        "crates/jbotci-ui/src/gentufa.rs:ReferenceOverlayFrameLoopGuard",
+        "the frame loop guard carries no data; it only clears the loop running flag on drop",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:GimfihiTestSlot",
+        "the gimfihi test slot groups the two shell-owned gimfihi signals a DOM test reads back; either may still be unset before the app mounts",
+    ),
+    (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:AppTestDom",
+        "the app DOM test harness groups a VirtualDom with root-context slots whose contents the shell owns; no field combination is invalid",
+    ),
+    (
         "crates/jbotci-ui/src/layout.rs:BlockReferenceFitMetrics",
         "block reference fit metrics are measured renderer geometry consumed by fitting effects",
     ),
@@ -2796,10 +2812,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-ui/src/lib.rs:LatestAsyncTask",
         "latest-task state couples Dioxus task handles with activity ids returned by the activity state",
-    ),
-    (
-        "crates/jbotci-ui/src/lib.rs:ReferenceHoverState",
-        "browser hover state is transient UI state derived from reference label DOM nodes",
     ),
     (
         "crates/jbotci-ui/src/lib.rs:UserSettings",
