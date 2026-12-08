@@ -63,10 +63,10 @@ fn find_blocked_kept_joints(
     inputs: &[ExpandedInput<'_>],
     choices: &[Vec<LujvoBuildPart>],
     changed: &std::collections::BTreeSet<usize>,
-    cancellation: &CancellationToken,
     budget: &mut WorkBudget,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Vec<BlockedKeptJoint>, JvozbaError> {
+    let cancellation = recognition.cancellation();
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
         .collect::<Vec<_>>();
@@ -140,10 +140,10 @@ fn evaluate_candidates(
     dictionary: &Dictionary<'_>,
     inputs: &[ExpandedInput<'_>],
     choices: &[Vec<LujvoBuildPart>],
-    cancellation: &CancellationToken,
     budget: &mut WorkBudget,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
+    let cancellation = recognition.cancellation();
     let mut best = None;
     visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, _| {
         let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
@@ -186,7 +186,6 @@ pub(super) fn search_with_local_switches(
     inputs: &[ExpandedInput<'_>],
     choices: &[Vec<LujvoBuildPart>],
     limits: JvozbaBuildLimits,
-    cancellation: &CancellationToken,
     recognition: &RafsiSpellingSession<'_>,
 ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError> {
     let mut budget = new!(WorkBudget {
@@ -201,7 +200,6 @@ pub(super) fn search_with_local_switches(
         choices,
         limits,
         &std::collections::BTreeSet::new(),
-        cancellation,
         &mut budget,
         &mut std::collections::HashSet::new(),
         recognition,
@@ -217,7 +215,6 @@ fn search_context(
     choices: &[Vec<LujvoBuildPart>],
     limits: JvozbaBuildLimits,
     changed: &std::collections::BTreeSet<usize>,
-    cancellation: &CancellationToken,
     budget: &mut WorkBudget,
     visited: &mut std::collections::HashSet<Vec<Vec<LujvoBuildPart>>>,
     recognition: &RafsiSpellingSession<'_>,
@@ -228,15 +225,9 @@ fn search_context(
         return Ok(None);
     }
     check_spelling_limit(choices, limits)?;
-    if let Some(candidate) = evaluate_candidates(
-        mode,
-        dictionary,
-        inputs,
-        choices,
-        cancellation,
-        budget,
-        recognition,
-    )? {
+    if let Some(candidate) =
+        evaluate_candidates(mode, dictionary, inputs, choices, budget, recognition)?
+    {
         return Ok(Some(candidate));
     }
     let blocked = find_blocked_kept_joints(
@@ -245,7 +236,6 @@ fn search_context(
         inputs,
         choices,
         changed,
-        cancellation,
         budget,
         recognition,
     )?;
@@ -279,7 +269,6 @@ fn search_context(
                 &next_choices,
                 limits,
                 &next_changed,
-                cancellation,
                 budget,
                 visited,
                 recognition,
@@ -407,7 +396,6 @@ mod tests {
                 JvozbaMode::Lujvo,
                 dictionary,
                 &inputs,
-                &token,
                 &RafsiSpellingSession::new(&token),
             )
             .unwrap();
@@ -424,7 +412,6 @@ mod tests {
                     dictionary,
                     &inputs,
                     &choices,
-                    &token,
                     &mut budget,
                     &RafsiSpellingSession::new(&token),
                 )
@@ -469,7 +456,6 @@ mod tests {
                 &inputs,
                 &choices,
                 &std::collections::BTreeSet::new(),
-                &CancellationToken::never(),
                 &mut budget,
                 &RafsiSpellingSession::new(&CancellationToken::never()),
             )
@@ -502,7 +488,6 @@ mod tests {
                 dictionary,
                 &inputs,
                 &choices,
-                &CancellationToken::never(),
                 &mut budget,
                 &RafsiSpellingSession::new(&CancellationToken::never()),
             );

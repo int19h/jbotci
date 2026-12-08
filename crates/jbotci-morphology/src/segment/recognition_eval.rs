@@ -76,12 +76,17 @@ where
         }
     }
 
+    /// Run the body for each new key. `note` runs once for each new key,
+    /// before its body. Each table records its work count and its context
+    /// there. The method takes the callback as an argument, so a new
+    /// table cannot compile without it.
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn evaluate<Continuation>(
         &self,
         root: Key,
         is_cancelled: impl Fn() -> bool,
+        mut note: impl FnMut(Key),
         mut start: impl FnMut(Key) -> Step<Key, Value, Continuation>,
         mut resume: impl FnMut(Key, Continuation, Value) -> Step<Key, Value, Continuation>,
     ) -> Option<Value> {
@@ -108,6 +113,7 @@ where
                     None => {
                         self.entries.borrow_mut().insert(key, Entry::Evaluating);
                         evaluation.active = Some(key);
+                        note(key);
                         start(key)
                     }
                 }
@@ -188,6 +194,7 @@ mod tests {
         let result = memo.evaluate(
             0,
             || cancelled.get(),
+            |_| {},
             |at| {
                 if at < 3 {
                     Step::Read {
@@ -206,6 +213,7 @@ mod tests {
         let result = memo.evaluate(
             0,
             || false,
+            |_| {},
             |at| {
                 if at < 3 {
                     Step::Read {

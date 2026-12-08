@@ -108,8 +108,9 @@ impl ShapeIndex {
                 || cache.is_cancelled(),
                 |key| {
                     count_recognition_work!(WordShape, Evaluate);
-                    #[cfg(any(test, feature = "morphology_work_test_hook"))]
                     cache.note_context(key.at.0, key.view_end.0, cache.char_count());
+                },
+                |key| {
                     if let Some(event) = event_at(whole, key.at.0, key.kind) {
                         Step::Complete(Some(RecognitionSpan::new(event.start, event.end)))
                     } else if let Some(next) = whole.next(key.at.0 + 1) {
