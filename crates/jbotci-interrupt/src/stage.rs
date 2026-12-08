@@ -335,14 +335,15 @@ pub(crate) fn record_boundary(purpose: CheckpointPurpose, token: &CancellationTo
 }
 
 /// Fire the at-first-work trigger when the innermost stage is the
-/// armed stage. Called by the flag load before it reads the flag, so a
-/// triggered cancellation is seen by that same load when it polls the
-/// same flag.
+/// armed stage and the poll loads the armed flag. Called by the flag
+/// load before it reads the flag, so a triggered cancellation is seen
+/// by that same load when it polls the same flag. A poll of any other
+/// flag (an internal `never()` sub-check, say) is not the armed
+/// stage's productive checkpoint and never fires the trigger.
 #[cfg(feature = "cancellation_test_hook")]
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn on_work(token: &CancellationToken) {
-    let _ = token;
     OBSERVER.with(|slot| {
         let slot = slot.borrow();
         if let Some(state) = &*slot {
@@ -353,6 +354,10 @@ pub(crate) fn on_work(token: &CancellationToken) {
                     && state
                         .trigger_stage
                         .is_some_and(|stage| state.stages.last() == Some(&stage))
+                    && state
+                        .trigger_flag
+                        .as_ref()
+                        .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
             };
             if armed {
                 mutate_state(state, |data| {
@@ -367,8 +372,8 @@ pub(crate) fn on_work(token: &CancellationToken) {
 }
 
 /// Record one work checkpoint for `token` and fire the
-/// after-first-clear trigger when this load was clear in the armed
-/// innermost stage.
+/// after-first-clear trigger when this load was clear, in the armed
+/// innermost stage, and loaded the armed flag.
 #[cfg(feature = "cancellation_test_hook")]
 #[requires(true)]
 #[ensures(true)]
@@ -389,6 +394,10 @@ pub(crate) fn record_work(token: &CancellationToken, saw_cancelled: bool) {
                     fire = data.trigger_kind == Some(TriggerKind::AfterFirstClear)
                         && !data.fired
                         && data.trigger_stage == Some(stage)
+                        && data
+                            .trigger_flag
+                            .as_ref()
+                            .is_some_and(|flag| Arc::as_ptr(flag) == Arc::as_ptr(&token.flag))
                         && !saw_cancelled;
                     if fire {
                         data.fired = true;
@@ -525,10 +534,10 @@ mod tests {
         };
         assert_eq!(done, 4);
         assert!(
-            observer.trigger_fired(),
-            "the trigger cancels the real source"
+            !observer.trigger_fired(),
+            "a poll of a different flag is not the armed stage's checkpoint, so it cannot fire the trigger"
         );
-        assert!(source.is_cancelled());
+        assert!(!source.is_cancelled());
         assert!(
             !observer.work_saw(CancellationStage::new("work"), &root),
             "no work checkpoint saw the root flag, so a product test on this evidence must fail"

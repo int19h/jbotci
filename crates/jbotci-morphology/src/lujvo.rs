@@ -475,7 +475,7 @@ pub(crate) fn single_bare_word_with_cache(
     cache: Option<crate::segment::MorphologyRecognitionCache>,
 ) -> Result<Option<crate::Word>, crate::MorphologyError> {
     let options = crate::MorphologyOptions::default().with_cancellation(cancellation);
-    let words = match crate::segment_words_attempt_with_cache(text, &options, None, cache)
+    let words = match crate::segment_words_attempt_with_cache_within(text, &options, None, cache)
         .into_data()
         .result
     {

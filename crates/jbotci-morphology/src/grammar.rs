@@ -104,6 +104,21 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
         "morphology.segment",
     ));
+    segment_words_with_modifiers_attempt_within(input, options, source_id, cache)
+}
+
+/// Segmentation as a sub-operation of a caller's own stage (the lujvo
+/// decomposition behind `jvozba.plan`, say). It must not claim
+/// `morphology.segment`: that stage scopes morphology's public
+/// segmentation roots, and this work is the caller's productive work.
+#[requires(true)]
+#[ensures(true)]
+pub(crate) fn segment_words_with_modifiers_attempt_within(
+    input: &str,
+    options: &MorphologyOptions,
+    source_id: Option<SourceId>,
+    cache: Option<MorphologyRecognitionCache>,
+) -> MorphologySegmentAttempt {
     let mut segmenter = Segmenter::new(input, options, source_id);
     segmenter.recognition_cache = cache;
     segmenter.segment_attempt()

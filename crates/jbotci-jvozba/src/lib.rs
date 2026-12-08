@@ -375,6 +375,12 @@ fn build_best_jvozba_with_evaluator(
                 ));
             }
         };
+        // One input is planned. Stop before counting it when the flag
+        // was set during its planning: this is the plan loop's own
+        // productive checkpoint between inputs.
+        if cancellation.is_cancelled() {
+            return Err(JvozbaError::Interrupted);
+        }
         count = count.and_then(|count| count.checked_add(plan.piece_count()));
         // Count every occurrence for the exact refusal reason. Retain a plan
         // only while the eventual expansion can still fit the piece limit.
@@ -6029,7 +6035,9 @@ mod tests {
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
         // The plan loop's first productive poll runs on iteration zero
-        // behind an entry poll, so both trigger kinds are exercised.
+        // behind an entry poll (typed Entry), so both trigger kinds
+        // are exercised: at first work, and right after the first
+        // clear work poll inside the decomposition.
         for after_first_clear in [false, true] {
             let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
             let source = jbotci_interrupt::CancellationSource::new();
@@ -6050,6 +6058,7 @@ mod tests {
                 matches!(result, Err(JvozbaError::Interrupted)),
                 "the stage trip must be an interrupt, not a finished refusal"
             );
+            observer.end();
         }
     }
 }
