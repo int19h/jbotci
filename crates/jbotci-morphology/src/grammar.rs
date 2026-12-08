@@ -2157,6 +2157,9 @@ impl<'a> Segmenter<'a> {
             };
             let phonemes =
                 crate::segment::canonicalize_brivla_phonemes(&normalized.prefix_text(boundary));
+            // The rendering reads the prefix and writes one letter for each
+            // letter of it. Each start renders at most one candidate.
+            count_recognition_work!(Emission, Emit, phonemes.chars().count() as u64);
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: kind,
@@ -2274,12 +2277,15 @@ impl<'a> Segmenter<'a> {
             if !self.candidate_is_cmevla(start, normalized, boundary) {
                 continue;
             }
+            let phonemes =
+                crate::segment::canonicalize_word_phonemes(&normalized.prefix_text(boundary));
+            // The rendering reads the prefix and writes one letter for each
+            // letter of it. Each start renders at most one candidate.
+            count_recognition_work!(Emission, Emit, phonemes.chars().count() as u64);
             return Some(new!(StreamingWordCandidate {
                 end: end,
                 kind: WordKind::Cmevla,
-                phonemes: crate::segment::canonicalize_word_phonemes(
-                    &normalized.prefix_text(boundary)
-                ),
+                phonemes: phonemes,
             }));
         }
         None
