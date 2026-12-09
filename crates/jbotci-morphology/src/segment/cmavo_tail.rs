@@ -222,7 +222,7 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
             },
             |key| try_diphthong(cache, key),
             |key, previous, tail| {
-                if let Some(tail) = tail {
+                if tail.is_some() {
                     Step::Complete(Some(Tail {
                         nucleus: previous.part,
                         next: Some(previous.next),
