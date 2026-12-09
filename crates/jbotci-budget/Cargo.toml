@@ -10,6 +10,9 @@ repository.workspace = true
 
 [features]
 expensive_contracts = []
+# Test-only capped work counters shared by budget tests across crates.
+# Production builds leave this off; no normal dependency enables it.
+test_work_counter = []
 
 [dependencies]
 bityzba.workspace = true
