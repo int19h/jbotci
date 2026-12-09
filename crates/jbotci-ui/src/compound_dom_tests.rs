@@ -31,8 +31,7 @@ fn CompoundDomPage() -> Element {
     else {
         panic!("the DOM fixture is valid syntax");
     };
-    let hover = use_signal(ReferenceHoverState::default);
-    let tooltip = use_signal(|| None);
+    let hover = use_signal(ReferenceInteractionState::default);
     let activity = use_signal(AsyncActivityState::default);
     let export_task = use_signal(|| None);
     let page_find = PageFindContext::new(
@@ -41,7 +40,7 @@ fn CompoundDomPage() -> Element {
     );
     rsx! {
         { gentufa::render_compounds_checkbox(display, state.show_compounds, false) }
-        { gentufa::render_blocks(&success, true, GentufaScript::Latin, hover, tooltip, activity, export_task, &page_find) }
+        { gentufa::render_blocks(&success, true, GentufaScript::Latin, hover, activity, export_task, &page_find) }
     }
 }
 

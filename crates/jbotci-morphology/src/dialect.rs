@@ -103,7 +103,21 @@ impl fmt::Display for DialectCompilationError {
 impl std::error::Error for DialectCompilationError {}
 
 #[invariant(
-    entries.iter().all(compiled_dialect_entry_is_valid),
+    entries.iter().all(|entry| match entry.as_data() {
+        data!(CompiledDialectEntry::Swap { left, right }) => {
+            left.word.key() == left.key.clone() && right.word.key() == right.key.clone()
+        }
+        data!(CompiledDialectEntry::Expansion {
+            source,
+            replacement,
+        }) => {
+            source.word.key() == source.key.clone()
+                && !replacement.is_empty()
+                && replacement
+                    .iter()
+                    .all(|word| word.word.key() == word.key.clone())
+        }
+    }),
     "compiled dialect entries must have matching word keys"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -282,26 +296,6 @@ impl CompiledDialectEntry {
                 replacement,
             }) if &source.key == key => Some(replacement.as_slice()),
             _ => None,
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn compiled_dialect_entry_is_valid(entry: &CompiledDialectEntry) -> bool {
-    match entry.as_data() {
-        data!(CompiledDialectEntry::Swap { left, right }) => {
-            left.word.key() == left.key.clone() && right.word.key() == right.key.clone()
-        }
-        data!(CompiledDialectEntry::Expansion {
-            source,
-            replacement,
-        }) => {
-            source.word.key() == source.key.clone()
-                && !replacement.is_empty()
-                && replacement
-                    .iter()
-                    .all(|word| word.word.key() == word.key.clone())
         }
     }
 }

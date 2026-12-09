@@ -1595,9 +1595,8 @@ struct CollapseFrame {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn singleton_nodes_retain_terminal_fields(value: &TreeValue) -> bool {
-    let mut pending = vec![value];
+#[expensive_ensures((|| {
+    let mut pending = vec![&ret];
     while let Some(value) = pending.pop() {
         match value {
             TreeValue::Node(node) => {
@@ -1618,10 +1617,7 @@ fn singleton_nodes_retain_terminal_fields(value: &TreeValue) -> bool {
         }
     }
     true
-}
-
-#[requires(true)]
-#[expensive_ensures(singleton_nodes_retain_terminal_fields(&ret))]
+})(), "singleton nodes retain terminal fields")]
 pub(crate) fn collapse_value(value: TreeValue) -> TreeValue {
     let mut next = Some(TreeEntry { field: None, value });
     let mut frames = Vec::<CollapseFrame>::new();

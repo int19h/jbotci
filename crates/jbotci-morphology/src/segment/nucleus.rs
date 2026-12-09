@@ -1264,7 +1264,7 @@ mod tests {
         }
     }
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "at violated: end <= self.len")]
     #[requires(true)]
     #[ensures(true)]
     fn unmarked_stress_index_rejects_an_end_after_its_input() {

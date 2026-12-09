@@ -185,7 +185,39 @@ pub(super) fn eligible(
 #[bityzba::expensive_ensures(
     super::reference_checks::once(cache, &cache.heads.checked, (kind, bityzba::new!(HeadTailQuery {
             point: LookaheadPoint::new(start, limit), end: RecognitionPos(end), tail,
-        })), || ret == reference_accepts(cache, start, end, limit, kind, tail))
+        })), || ret == {
+        let endpoints = match kind {
+            HeadKind::Brivla => super::fresh_brivla_head_ends(start, end, limit, cache),
+            HeadKind::Fuhivla => super::fresh_fuhivla_head_ends(start, end, limit, cache),
+        };
+        let nuclei = cache.nuclei();
+        endpoints.iter().copied().any(|at| match tail {
+            HeadTailKind::ExactEnd => at == end,
+            HeadTailKind::FuhivlaCore => syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+                .iter()
+                .any(|next| syllables::chain(cache, next, end, limit, ChainTerminal::FinalSyllable)),
+            HeadTailKind::StressedBrivlaRafsi => {
+                at < end
+                    && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+                        .iter()
+                        .any(|next| next == end)
+            }
+            HeadTailKind::StressedFuhivlaRafsi => {
+                at < end
+                    && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
+                        .iter()
+                        .any(|next| {
+                            syllables::chain(cache, next, end, limit, ChainTerminal::OnsetAtEnd)
+                        })
+            }
+            HeadTailKind::FuhivlaBaseOnset => {
+                start < at
+                    && at < end
+                    && cache.chars().get(at) != Some(&'\'')
+                    && super::has_parse_onset_end(nuclei, at, end)
+            }
+        })
+    })
 )]
 pub(super) fn accepts(
     cache: &MorphologyRecognitionCache,
@@ -208,49 +240,6 @@ pub(super) fn accepts(
             });
     }
     fold(cache, start, end, limit, tail)
-}
-
-#[requires(start <= end && end <= limit && limit <= cache.char_count())]
-#[ensures(true)]
-fn reference_accepts(
-    cache: &MorphologyRecognitionCache,
-    start: usize,
-    end: usize,
-    limit: usize,
-    kind: HeadKind,
-    tail: HeadTailKind,
-) -> bool {
-    let endpoints = match kind {
-        HeadKind::Brivla => super::fresh_brivla_head_ends(start, end, limit, cache),
-        HeadKind::Fuhivla => super::fresh_fuhivla_head_ends(start, end, limit, cache),
-    };
-    let nuclei = cache.nuclei();
-    endpoints.iter().copied().any(|at| match tail {
-        HeadTailKind::ExactEnd => at == end,
-        HeadTailKind::FuhivlaCore => syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
-            .iter()
-            .any(|next| syllables::chain(cache, next, end, limit, ChainTerminal::FinalSyllable)),
-        HeadTailKind::StressedBrivlaRafsi => {
-            at < end
-                && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
-                    .iter()
-                    .any(|next| next == end)
-        }
-        HeadTailKind::StressedFuhivlaRafsi => {
-            at < end
-                && syllables::ends(cache, at, end, limit, SyllableKind::Stressed)
-                    .iter()
-                    .any(|next| {
-                        syllables::chain(cache, next, end, limit, ChainTerminal::OnsetAtEnd)
-                    })
-        }
-        HeadTailKind::FuhivlaBaseOnset => {
-            start < at
-                && at < end
-                && cache.chars().get(at) != Some(&'\'')
-                && super::has_parse_onset_end(nuclei, at, end)
-        }
-    })
 }
 
 #[requires(at <= end && end <= limit && limit <= cache.char_count())]

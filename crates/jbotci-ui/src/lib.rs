@@ -462,19 +462,33 @@ struct TopbarLayout {
     nav: TopbarNavLayout,
 }
 
+/// The one state that owns the reference arrows and cards.
+///
+/// `pointer_hovered` is written only by mouse pointer enter and
+/// leave. `cards_open` is written only by the label toggle and by
+/// the one close function. The arrow target is derived, never
+/// stored: open cards pin their label's arrows, and pointer hover
+/// shows arrows only while no cards are open. Touch and keyboard
+/// input never write `pointer_hovered`, so they cannot leave a
+/// stuck hover behind.
+#[invariant(overlay.is_none() || cards_open.marker().is_some() || pointer_hovered.is_some())]
 #[derive(Debug, Clone, Default, PartialEq)]
-#[invariant(true)]
-struct ReferenceHoverState {
-    hovered: Option<HoveredReference>,
+struct ReferenceInteractionState {
+    pointer_hovered: Option<HoveredReference>,
+    cards_open: ReferenceCardsOpen,
     overlay: Option<ArrowOverlay>,
     measurement_id: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[invariant(true)]
-enum ReferenceHoverRefreshReason {
-    PointerMove,
-    ViewportShift,
+impl ReferenceInteractionState {
+    #[requires(true)]
+    #[ensures(match &self.cards_open {
+        ReferenceCardsOpen::LabelClick { marker } => ret == Some(marker),
+        ReferenceCardsOpen::Closed => ret == self.pointer_hovered.as_ref(),
+    })]
+    fn arrow_target(&self) -> Option<&HoveredReference> {
+        self.cards_open.marker().or(self.pointer_hovered.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -482,6 +496,41 @@ enum ReferenceHoverRefreshReason {
 struct HoveredReference {
     role: ReferenceMarkerRole,
     label: ReferenceLabel,
+}
+
+/// Why the reference cards are open.
+///
+/// A word shows its dictionary card on hover, and that path never
+/// writes this type. A reference label shows its cards only after a
+/// click, a tap, or Enter or Space on the focused label, so the only
+/// open reason here is `LabelClick`. Label hover alone can never
+/// create an open value, so the two paths cannot mix.
+#[invariant(::Closed => true)]
+#[invariant(::LabelClick => true)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum ReferenceCardsOpen {
+    #[default]
+    Closed,
+    LabelClick {
+        marker: HoveredReference,
+    },
+}
+
+impl ReferenceCardsOpen {
+    #[requires(true)]
+    #[ensures(ret.is_some() == matches!(self, Self::LabelClick { .. }))]
+    fn marker(&self) -> Option<&HoveredReference> {
+        match self {
+            Self::Closed => None,
+            Self::LabelClick { marker } => Some(marker),
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(ret == (self.marker() == Some(marker)))]
+    fn is_label_click_for(&self, marker: &HoveredReference) -> bool {
+        self.marker() == Some(marker)
+    }
 }
 
 #[invariant(width.is_finite() && *width > 0.0)]
@@ -838,6 +887,14 @@ struct VlackuAsyncResultState {
     meta: Option<PageMeta>,
     loading: bool,
     error: Option<String>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+#[invariant(true)]
+struct GimfihiTestSlot {
+    committed: Option<Signal<GimfihiWebState>>,
+    result: Option<Signal<GimfihiAsyncResultState>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -424,39 +424,18 @@ enum ParseStop {
 
 #[cfg(any(test, feature = "parse_stop_counter"))]
 thread_local! {
-    static PARSE_STOP_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "parse_stop_counter"))]
-#[invariant(true)]
-struct RestoreParseStopBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(any(test, feature = "parse_stop_counter"))]
-impl Drop for RestoreParseStopBudget {
-    #[requires(true)]
-    #[ensures(PARSE_STOP_BUDGET.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        PARSE_STOP_BUDGET.with(|remaining| remaining.set(self.previous));
-    }
+    static PARSE_STOPS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("parse stop") };
 }
 
 /// Run one call with a limit on parser checks that continue.
 /// Return the result and the number of checks that continued.
-/// An unset budget does not count. A normal build leaves this off.
+/// Outside a budget scope the counter is uncapped and unread; a normal build leaves it off.
 #[cfg(any(test, feature = "parse_stop_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
-#[ensures(PARSE_STOP_BUDGET.with(Cell::get) == old(PARSE_STOP_BUDGET.with(Cell::get)))]
 pub fn with_parse_stop_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = PARSE_STOP_BUDGET.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreParseStopBudget { previous };
-    let result = run();
-    let remaining = PARSE_STOP_BUDGET
-        .with(|remaining| remaining.get())
-        .expect("the parse-stop budget is set for the test");
-    (result, limit - remaining)
+    jbotci_budget::WorkCounter::with_usize_budget(&PARSE_STOPS, limit, run)
 }
 
 #[requires(true)]
@@ -482,15 +461,7 @@ fn parse_stop(
     // keeps returning Continue, and an installed test budget then fails.
     #[cfg(any(test, feature = "parse_stop_counter"))]
     if matches!(stop, ParseStop::Continue) {
-        PARSE_STOP_BUDGET.with(|budget| {
-            if let Some(remaining) = budget.get() {
-                budget.set(Some(
-                    remaining
-                        .checked_sub(1)
-                        .expect("parse stop budget exceeded"),
-                ));
-            }
-        });
+        PARSE_STOPS.with(jbotci_budget::WorkCounter::charge);
     }
     stop
 }
@@ -4303,7 +4274,7 @@ pub(crate) fn expected_continuations(
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(ret.1.eof() == TokenLocation::eof(ret.0.len()))]
 #[ensures(ret.0[ret.1.sentinel().as_index()].cmavo() == Some(Cmavo::Faho))]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret.0).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret.0).is_ok())]
 fn prepare_continuation_tokens(words: &[WordLike]) -> (Vec<Token>, CompletionCut) {
     let cut_byte = words
         .last()
@@ -5189,44 +5160,12 @@ fn replay_winning_continuation_attempt<'tokens>(
 
 #[cfg(any(test, feature = "parser_work_counters"))]
 thread_local! {
-    static RECOVERY_TRIALS: Cell<u64> = const { Cell::new(0) };
-    static RECOVERY_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
-    static SYNTAX_MEMO_STORES: Cell<u64> = const { Cell::new(0) };
-}
-
-#[cfg(any(test, feature = "parser_work_counters"))]
-thread_local! {
-    static RECOVERY_TRIAL_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
-    static RECOVERY_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
-    static SYNTAX_MEMO_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[requires(true)]
-#[ensures({
-    let previous = old(count.with(Cell::get));
-    let next = count.with(Cell::get);
-    let previous_limit = old(limit.with(Cell::get));
-    let current_limit = limit.with(Cell::get);
-    next == previous.saturating_add(1)
-        && current_limit == previous_limit
-        && current_limit.is_none_or(|cap| next <= cap)
-})]
-fn charge_counted_work(
-    count: &'static std::thread::LocalKey<Cell<u64>>,
-    limit: &'static std::thread::LocalKey<Cell<Option<u64>>>,
-    what: &str,
-) {
-    let next = count.with(|count| {
-        let next = count.get().saturating_add(1);
-        count.set(next);
-        next
-    });
-    if let Some(limit) = limit.with(Cell::get) {
-        if next > limit {
-            panic!("{what} budget exceeded: {next} > {limit}");
-        }
-    }
+    static RECOVERY_TRIALS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("recovery trial") };
+    static RECOVERY_MEMO_STORES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("recovery memo store") };
+    static SYNTAX_MEMO_STORES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("syntax memo store") };
 }
 
 /// Record one recovery trial.
@@ -5235,9 +5174,7 @@ fn charge_counted_work(
 #[ensures(true)]
 fn note_recovery_trial() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    {
-        charge_counted_work(&RECOVERY_TRIALS, &RECOVERY_TRIAL_LIMIT, "recovery trial");
-    }
+    RECOVERY_TRIALS.with(jbotci_budget::WorkCounter::charge);
 }
 
 /// Record one store into the recovery memo.
@@ -5246,13 +5183,7 @@ fn note_recovery_trial() {
 #[ensures(true)]
 fn note_recovery_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    {
-        charge_counted_work(
-            &RECOVERY_MEMO_STORES,
-            &RECOVERY_MEMO_LIMIT,
-            "recovery memo store",
-        );
-    }
+    RECOVERY_MEMO_STORES.with(jbotci_budget::WorkCounter::charge);
 }
 
 /// Record one syntax-memo store in strict or recovered mode.
@@ -5261,53 +5192,13 @@ fn note_recovery_memo_store() {
 #[ensures(true)]
 fn note_syntax_memo_store() {
     #[cfg(any(test, feature = "parser_work_counters"))]
-    {
-        charge_counted_work(&SYNTAX_MEMO_STORES, &SYNTAX_MEMO_LIMIT, "syntax memo store");
-    }
-}
-
-/// Return work since the last read and reset the counts to zero.
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[requires(true)]
-#[ensures(ret.trials == old(RECOVERY_TRIALS.with(Cell::get)))]
-#[ensures(ret.recovery_memo_stores == old(RECOVERY_MEMO_STORES.with(Cell::get)))]
-#[ensures(ret.syntax_memo_stores == old(SYNTAX_MEMO_STORES.with(Cell::get)))]
-#[ensures(RECOVERY_TRIALS.with(Cell::get) == 0)]
-#[ensures(RECOVERY_MEMO_STORES.with(Cell::get) == 0)]
-#[ensures(SYNTAX_MEMO_STORES.with(Cell::get) == 0)]
-pub fn take_parser_work() -> crate::ParserWork {
-    new!(crate::ParserWork {
-        trials: RECOVERY_TRIALS.with(|count| count.replace(0)),
-        recovery_memo_stores: RECOVERY_MEMO_STORES.with(|count| count.replace(0)),
-        syntax_memo_stores: SYNTAX_MEMO_STORES.with(|count| count.replace(0)),
-    })
-}
-
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[invariant(true)]
-struct RestoreParserWorkBudget {
-    trials: Option<u64>,
-    recovery_memo_stores: Option<u64>,
-    syntax_memo_stores: Option<u64>,
-}
-
-#[cfg(any(test, feature = "parser_work_counters"))]
-impl Drop for RestoreParserWorkBudget {
-    #[requires(true)]
-    #[ensures(RECOVERY_TRIAL_LIMIT.with(Cell::get) == self.trials)]
-    #[ensures(RECOVERY_MEMO_LIMIT.with(Cell::get) == self.recovery_memo_stores)]
-    #[ensures(SYNTAX_MEMO_LIMIT.with(Cell::get) == self.syntax_memo_stores)]
-    fn drop(&mut self) {
-        RECOVERY_TRIAL_LIMIT.with(|limit| limit.set(self.trials));
-        RECOVERY_MEMO_LIMIT.with(|limit| limit.set(self.recovery_memo_stores));
-        SYNTAX_MEMO_LIMIT.with(|limit| limit.set(self.syntax_memo_stores));
-    }
+    SYNTAX_MEMO_STORES.with(jbotci_budget::WorkCounter::charge);
 }
 
 /// Run one test with limits on recovery trials and memo stores.
 /// `None` leaves that counter uncapped.
 /// A count past a set cap panics inside the walk.
-/// Counts from earlier tests are cleared first.
+/// Each counter starts at zero for this scope and restores its previous state on drop.
 /// Return the result and the work this run recorded.
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[requires(true)]
@@ -5318,18 +5209,17 @@ pub fn with_parser_work_budget<R>(
     budget: crate::ParserWorkBudget,
     run: impl FnOnce() -> R,
 ) -> crate::ParserWorkRun<R> {
-    let trials_previous = RECOVERY_TRIAL_LIMIT.with(|limit| limit.replace(budget.trials));
-    let recovery_previous =
-        RECOVERY_MEMO_LIMIT.with(|limit| limit.replace(budget.recovery_memo_stores));
-    let syntax_previous = SYNTAX_MEMO_LIMIT.with(|limit| limit.replace(budget.syntax_memo_stores));
-    let _restore = RestoreParserWorkBudget {
-        trials: trials_previous,
-        recovery_memo_stores: recovery_previous,
-        syntax_memo_stores: syntax_previous,
-    };
-    let _ = take_parser_work();
+    let trials = jbotci_budget::WorkCounterGuard::begin(&RECOVERY_TRIALS, budget.trials);
+    let recovery =
+        jbotci_budget::WorkCounterGuard::begin(&RECOVERY_MEMO_STORES, budget.recovery_memo_stores);
+    let syntax =
+        jbotci_budget::WorkCounterGuard::begin(&SYNTAX_MEMO_STORES, budget.syntax_memo_stores);
     let result = run();
-    let work = take_parser_work();
+    let work = new!(crate::ParserWork {
+        trials: trials.count(),
+        recovery_memo_stores: recovery.count(),
+        syntax_memo_stores: syntax.count(),
+    });
     crate::ParserWorkRun { result, work }
 }
 
@@ -6387,7 +6277,7 @@ fn generated_warning_anchor_index(tokens: &[Token], anchor: &Token) -> usize {
 #[requires(true)]
 #[expensive_requires(validate_word_source_attribution_order(words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 pub(crate) fn syntax_tokens(words: &[WordLike]) -> Vec<Token> {
     prepare_syntax_tokens(words.iter().cloned().map(Token::bare).collect())
 }
@@ -6401,9 +6291,9 @@ fn prepare_syntax_tokens(tokens: Vec<Token>) -> Vec<Token> {
 }
 
 #[requires(true)]
-#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
+#[expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_bahe(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut pending_bahe = Vec::new();
@@ -6434,9 +6324,9 @@ fn is_bahe_word(word: &Token) -> bool {
 }
 
 #[requires(true)]
-#[bityzba::expensive_requires(validate_prepared_token_order(&words).is_ok())]
+#[expensive_requires(validate_prepared_token_order(&words).is_ok())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
+#[expensive_ensures(validate_prepared_token_order(&ret).is_ok())]
 fn attach_indicators(words: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(words.len());
     let mut iter = words.into_iter().peekable();
@@ -6825,7 +6715,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "Pre-condition of attach_bahe violated")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_bahe_rejects_unordered_tokens() {
@@ -6835,7 +6725,7 @@ mod tests {
 
     #[cfg(feature = "expensive_contracts")]
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "Pre-condition of attach_indicators violated")]
     #[requires(true)]
     #[ensures(true)]
     fn attach_indicators_rejects_unordered_tokens() {
@@ -9677,9 +9567,17 @@ mod tests {
                 diagnostics_work.syntax_memo_stores > 0,
                 "diagnostics recovery recorded no syntax memo stores"
             );
-            // The caps are 3 times the diagnostics counts.
-            // Those counts are above 0, so the caps are above 0.
-            // The completion parse installs them before it walks.
+            // A release run records completion stores at 1.91 times the diagnostics stores.
+            // The two parses record the same trial count.
+            // Diagnostics recovery keeps one memo across its trials.
+            // Sentinel completion does that search, then replays the winning chain once.
+            // The replay builds a fresh memo, and that walk is about as large as the search.
+            // Two times the diagnostics count sits about 5 percent above this measurement.
+            // The caps are 3 times the diagnostics counts, so the replay can grow and the
+            // test still passes. Those counts are above 0, so the caps are above 0.
+            // A parse that clears the memo between sentinel trials repeats the search on
+            // every trial, far above 3 times.
+            // The completion parse installs these caps before it walks.
             // The charge panics inside that walk when a count passes its cap.
             let completion_budget = crate::ParserWorkBudget {
                 trials: Some(
@@ -9738,15 +9636,6 @@ mod tests {
                 completion_work.syntax_memo_stores > 0,
                 "sentinel completion recorded no syntax memo stores"
             );
-            // A release run records completion stores at 1.91 times the diagnostics stores.
-            // The two parses record the same trial count.
-            // Diagnostics recovery keeps one memo across its trials.
-            // Sentinel completion does that search, then replays the winning chain once.
-            // The replay builds a fresh memo, and that walk is about as large as the search.
-            // Two times the diagnostics count sits about 5 percent above this measurement.
-            // The cap is 3 times, so the replay can grow and the test still passes.
-            // A parse that clears the memo between sentinel trials repeats the search on every trial.
-            // That repeat is far above 3 times.
         });
     }
 

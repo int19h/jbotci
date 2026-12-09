@@ -119,7 +119,7 @@ mod continuation_clock_tests {
     }
 }
 
-/// Parser work counts recorded since the last read.
+/// Parser work counts recorded during one budget scope.
 ///
 /// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
 /// the recovery memo. `syntax_memo_stores` counts strict and recovered
@@ -159,9 +159,6 @@ pub struct ParserWorkRun<R> {
     pub work: ParserWork,
 }
 
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[doc(hidden)]
-pub use grammar::take_parser_work;
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
 pub use grammar::with_parser_work_budget;
@@ -254,7 +251,7 @@ impl std::error::Error for PreparedTokenOrderError {}
 /// Return an error if the supplied words have conflicting source spans.
 #[requires(true)]
 #[ensures(true)]
-#[bityzba::expensive_ensures(ret.as_ref().map_or(true, |tokens| grammar::validate_prepared_token_order(tokens).is_ok()))]
+#[expensive_ensures(ret.as_ref().map_or(true, |tokens| grammar::validate_prepared_token_order(tokens).is_ok()))]
 pub fn syntax_tokens(words: &[WordLike]) -> Result<Vec<Token>, PreparedTokenOrderError> {
     grammar::validate_word_source_attribution_order(words)?;
     Ok(grammar::syntax_tokens(words))
@@ -702,7 +699,14 @@ pub struct SyntaxParseAttempt {
 
 #[invariant(errors.windows(2).all(|window| syntax_error_byte_start(&window[0]) <= syntax_error_byte_start(&window[1])))]
 #[expensive_invariant(errors.is_empty() == recovered_syntax_tree_has_no_error_slots(&parse_tree))]
-#[expensive_invariant(recovered_syntax_error_indices_in_range(&parse_tree, errors.len()))]
+#[expensive_invariant({
+    let mut visitor = RecoveredSyntaxErrorIndexVisitor {
+        error_count: errors.len(),
+        indices_in_range: true,
+    };
+    generated_model::recovered::TreeNode::visit_in_order(parse_tree, &mut visitor);
+    visitor.indices_in_range
+})]
 #[derive(Debug, Clone)]
 pub struct RecoveredSyntaxParse {
     pub parse_tree: Box<generated_model::recovered::TextSyntax>,
@@ -790,20 +794,6 @@ fn recovered_syntax_tree_has_no_error_slots(
     parse_tree: &generated_model::recovered::TextSyntax,
 ) -> bool {
     jbotci_tree::RecoveredFieldState::recovery_error_slots(parse_tree) == 0
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn recovered_syntax_error_indices_in_range(
-    parse_tree: &generated_model::recovered::TextSyntax,
-    error_count: usize,
-) -> bool {
-    let mut visitor = RecoveredSyntaxErrorIndexVisitor {
-        error_count,
-        indices_in_range: true,
-    };
-    generated_model::recovered::TreeNode::visit_in_order(parse_tree, &mut visitor);
-    visitor.indices_in_range
 }
 
 #[invariant(true)]
@@ -2687,7 +2677,7 @@ fn merge_expectations_by_reason(expectations: &[SyntaxExpectation]) -> Vec<Synta
     merged
 }
 
-#[requires(true)]
+#[requires(expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
 #[ensures(expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
 fn retain_innermost_continue_expectations(expectations: &mut Vec<SyntaxExpectation>) {
     let keep = expectations

@@ -14,12 +14,13 @@ expensive_contracts = []
 # IDE tests freeze the continuation deadline. Normal builds leave this off.
 continuation_test_clock = []
 # Tool tests count parser continuation checks. Normal builds leave this off.
-parse_stop_counter = []
+parse_stop_counter = ["dep:jbotci-budget"]
 # IDE tests read parser work counts. Normal builds leave this off.
-parser_work_counters = []
+parser_work_counters = ["dep:jbotci-budget"]
 
 [dependencies]
 bityzba.workspace = true
+jbotci-budget = { workspace = true, optional = true, features = ["test_work_counter"] }
 jbotci-diagnostics.workspace = true
 jbotci-dialect.workspace = true
 jbotci-interrupt.workspace = true
@@ -35,6 +36,7 @@ rustc-hash.workspace = true
 vec1.workspace = true
 
 [dev-dependencies]
+jbotci-budget = { workspace = true, features = ["test_work_counter"] }
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 xtask-common.workspace = true
 

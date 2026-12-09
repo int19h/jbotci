@@ -23,7 +23,7 @@ pub(super) fn vlacku_jvozba_available() -> bool {
 #[ensures(true)]
 pub(super) fn update_vlacku_jvozba_availability(mut available: Signal<bool>) {
     let next = vlacku_jvozba_available();
-    if *available.read() != next {
+    if *available.peek() != next {
         available.set(next);
     }
 }
@@ -50,7 +50,7 @@ pub(super) fn cukta_toc_forced_autohide_active() -> bool {
 #[ensures(true)]
 pub(super) fn update_cukta_toc_forced_autohide(mut forced_autohide: Signal<bool>) {
     let next = cukta_toc_forced_autohide_active();
-    if *forced_autohide.read() != next {
+    if *forced_autohide.peek() != next {
         forced_autohide.set(next);
     }
 }
@@ -537,6 +537,10 @@ const DESKTOP_VLACKU_CONTROLS_MESSAGE: &str = "vlacku-controls";
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 const DESKTOP_GENTUFA_TOOLBAR_MESSAGE: &str = "gentufa-toolbar";
 
+/// What the message asking for a fresh arrow measurement is called.
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+const DESKTOP_REFERENCE_OVERLAY_MESSAGE: &str = "reference-overlay";
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -743,13 +747,13 @@ pub(super) fn update_topbar_layout(
     mut nav_layout: Signal<TopbarNavLayout>,
     next_layout: TopbarLayout,
 ) {
-    if *settings_layout.read() != next_layout.settings {
+    if *settings_layout.peek() != next_layout.settings {
         settings_layout.set(next_layout.settings);
     }
-    if *nav_layout.read() != next_layout.nav {
+    if *nav_layout.peek() != next_layout.nav {
         nav_layout.set(next_layout.nav);
     }
-    if next_layout.settings == TopbarSettingsLayout::BothInline && *settings_open.read() {
+    if next_layout.settings == TopbarSettingsLayout::BothInline && *settings_open.peek() {
         settings_open.set(false);
     }
 }
@@ -2356,11 +2360,11 @@ pub(super) fn configure_compute_worker_url(worker_url: &str) {
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn refresh_embedding_settings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     match embedding_status_json().await {
         Ok(json) => settings.set(embedding_settings_from_json(&json, "Embeddings are ready.")),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(
                 &previous,
                 "unavailable",
@@ -2373,11 +2377,11 @@ pub(super) async fn refresh_embedding_settings(mut settings: Signal<EmbeddingSet
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn setup_embeddings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     let corpus_json = match embedding_setup_corpus_json().await {
         Ok(json) => json,
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
             return;
         }
@@ -2385,7 +2389,7 @@ pub(super) async fn setup_embeddings(mut settings: Signal<EmbeddingSettingsState
     match embedding_setup_json(&corpus_json).await {
         Ok(json) => settings.set(embedding_settings_from_json(&json, "Embeddings are ready.")),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
         }
     }
@@ -2494,7 +2498,7 @@ pub(super) async fn poll_embedding_settings_while_busy(
 ) {
     loop {
         platform::sleep_ms(350).await;
-        if !settings.read().busy {
+        if !settings.peek().busy {
             break;
         }
         if let Ok(json) = embedding_status_json().await {
@@ -2508,14 +2512,14 @@ pub(super) async fn poll_embedding_settings_while_busy(
 #[requires(true)]
 #[ensures(true)]
 pub(super) async fn remove_embeddings(mut settings: Signal<EmbeddingSettingsState>) {
-    configure_embedding_model_key(&settings.read().selected_model_key);
+    configure_embedding_model_key(&settings.peek().selected_model_key);
     match embedding_remove_json().await {
         Ok(json) => settings.set(embedding_settings_from_json(
             &json,
             "Embeddings were removed.",
         )),
         Err(error) => {
-            let previous = settings.read().clone();
+            let previous = settings.peek().clone();
             settings.set(embedding_settings_error_state(&previous, "error", error));
         }
     }
@@ -2838,7 +2842,7 @@ pub(super) fn gimfihi_cached_result_for_state(
         errors: cached.result.errors.clone(),
     };
     Some(GimfihiAsyncResultState {
-        state: Some(normalized.clone()),
+        state: Some(state.clone()),
         result,
         meta: Some(build_gimfihi_page_meta_from_output(
             base_path,
@@ -4377,6 +4381,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     let should_install = BROWSER_STATE_HANDLERS_INSTALLED.with(|installed| {
         if installed.get() {
@@ -4437,6 +4442,7 @@ pub(super) fn install_browser_dom_handlers(
     let resize_jvozba_available = jvozba_available;
     let resize_cukta_toc_forced_autohide = cukta_toc_forced_autohide;
     let resize_cukta_edition_release_fits = cukta_edition_release_fits;
+    let _ = reference_hover;
     let resize_closure = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         schedule_gentufa_block_reference_layout();
         schedule_gentufa_tree_layout();
@@ -4538,6 +4544,7 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     if DESKTOP_DOM_HANDLERS_INSTALLED.set(()).is_err() {
         return;
@@ -4591,6 +4598,70 @@ pub(super) fn install_browser_dom_handlers(
                 }
             };
             const scheduleLayout = () => requestAnimationFrame(sendLayout);
+            let referenceOverlayScheduled = false;
+            const arrowsShowing = () =>
+                document.querySelector(".parse-page .arrow-overlay path.arrow-path") !== null;
+            const scheduleReferenceOverlay = () => {
+                // While no arrow shows there is no re-measure
+                // message and no frame work; the small query below
+                // on each event is the whole idle cost.
+                if (!arrowsShowing()) {
+                    return;
+                }
+                if (referenceOverlayScheduled) {
+                    return;
+                }
+                referenceOverlayScheduled = true;
+                requestAnimationFrame(() => {
+                    referenceOverlayScheduled = false;
+                    try {
+                        dioxus.send("reference-overlay");
+                    } catch (_error) {
+                    }
+                });
+            };
+            // A capturing scroll listener sees the scroll of every
+            // element. The resize observer watches the boxes whose
+            // layout actually holds the labels (the body box is
+            // locked to the viewport and never fires for them),
+            // because the block and tree layout passes resize those
+            // boxes after the fact.
+            document.addEventListener("scroll", scheduleReferenceOverlay, true);
+            if (window.ResizeObserver && document.body) {
+                const referenceObserver = new ResizeObserver(scheduleReferenceOverlay);
+                // A WeakSet, so replaced boxes can be collected
+                // instead of being kept for the window's life.
+                const observedReferenceBoxes = new WeakSet();
+                const observeReferenceBoxes = () => {
+                    for (const element of document.querySelectorAll(
+                        "main.spa-main, .parse-page .page-container, .blocks-grid, table.parse-table",
+                    )) {
+                        if (!observedReferenceBoxes.has(element)) {
+                            observedReferenceBoxes.add(element);
+                            referenceObserver.observe(element);
+                        }
+                    }
+                };
+                observeReferenceBoxes();
+                // Looking for new boxes only matters while arrows
+                // show, so the mutation callback does nothing
+                // while none do.
+                new MutationObserver(() => {
+                    if (arrowsShowing()) {
+                        observeReferenceBoxes();
+                    }
+                }).observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                });
+            }
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener("resize", scheduleReferenceOverlay);
+                window.visualViewport.addEventListener("scroll", scheduleReferenceOverlay);
+            }
+            if (document.fonts && document.fonts.addEventListener) {
+                document.fonts.addEventListener("loadingdone", scheduleReferenceOverlay);
+            }
             window.addEventListener("resize", scheduleLayout);
             window.addEventListener("load", sendLayout);
             for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"]'))) {
@@ -4618,7 +4689,12 @@ pub(super) fn install_browser_dom_handlers(
                 schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
                 continue;
             }
+            if message == DESKTOP_REFERENCE_OVERLAY_MESSAGE {
+                schedule_reference_overlay_remeasure(reference_hover);
+                continue;
+            }
             schedule_gentufa_toolbar_layout_measure(gentufa_toolbar_layout);
+            schedule_reference_overlay_remeasure(reference_hover);
             schedule_gentufa_block_reference_layout();
             schedule_gentufa_tree_layout();
             schedule_topbar_settings_layout_measure(
@@ -4649,8 +4725,10 @@ pub(super) fn install_browser_dom_handlers(
     cukta_edition_release_fits: CuktaEditionReleaseFitState,
     vlacku_controls: VlackuControlsState,
     gentufa_toolbar_layout: Signal<GentufaToolbarLayout>,
+    reference_hover: Signal<ReferenceInteractionState>,
 ) {
     let _ = (
+        reference_hover,
         jvozba_available,
         topbar_settings_layout,
         topbar_settings_open,
@@ -6009,7 +6087,7 @@ pub(super) fn hide_dictionary_tooltip_immediately(host: &web_sys::Element) {
         return;
     };
     if tooltip
-        .closest("[data-reference-tooltip-mode='pinned']")
+        .closest("[data-reference-tooltip-mode='label-click']")
         .ok()
         .flatten()
         .is_some()
@@ -6262,7 +6340,7 @@ pub(super) fn install_desktop_tooltip_bridge() {
                 if (!tooltip) {
                     return;
                 }
-                if (tooltip.closest("[data-reference-tooltip-mode='pinned']")) {
+                if (tooltip.closest("[data-reference-tooltip-mode='label-click']")) {
                     return;
                 }
                 tooltip.removeAttribute("data-jbotci-position-ready");
@@ -6339,8 +6417,7 @@ pub(super) fn install_desktop_tooltip_bridge() {
             const scheduleMeasure = (event) => {
                 const target = event.target;
                 const host = target instanceof Element ? target.closest(".reference-tooltip-host") : null;
-                if (host && (event.type === "click" || (event.type === "mouseover"
-                    && !document.querySelector("[data-reference-tooltip-mode='pinned']")))) {
+                if (host && event.type === "click") {
                     for (const anchor of document.querySelectorAll("[data-reference-tooltip-anchor]")) {
                         anchor.removeAttribute("data-reference-tooltip-anchor");
                     }

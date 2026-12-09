@@ -64,10 +64,10 @@ impl RecognitionText {
 #[cfg(test)]
 thread_local! {
     pub(super) static CACHE_CONSTRUCTIONS: Cell<usize> = const { Cell::new(0) };
-    static BODY_COUNT: Cell<u64> = const { Cell::new(0) };
-    static BODY_CAP: Cell<u64> = const { Cell::new(u64::MAX) };
-    static SYLLABLE_STEPS: Cell<u64> = const { Cell::new(0) };
-    static SYLLABLE_CAP: Cell<u64> = const { Cell::new(u64::MAX) };
+    static RECOGNITION_BODIES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("morphology recognition body") };
+    static SYLLABLE_STEPS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("syllable scan") };
     static LIVE_SLOTS: Cell<u64> = const { Cell::new(0) };
     static PEAK_SLOTS: Cell<u64> = const { Cell::new(0) };
 }
@@ -115,19 +115,7 @@ fn note_recognition_body() {
     // the moment a body finishes: an exponential run fails there instead of
     // continuing. It is not a limit on the recognizer.
     #[cfg(test)]
-    {
-        let next = BODY_COUNT.with(|count| {
-            let next = count.get().saturating_add(1);
-            count.set(next);
-            next
-        });
-        let cap = BODY_CAP.with(|cap| cap.get());
-        if next > cap {
-            panic!(
-                "morphology recognition executed {next} memoized bodies, above the polynomial cap {cap}"
-            );
-        }
-    }
+    RECOGNITION_BODIES.with(jbotci_budget::WorkCounter::charge);
 }
 
 /// Counts one index visited by the descending syllable scan.
@@ -142,101 +130,27 @@ pub(crate) fn note_syllable_step() {
         return;
     }
     #[cfg(test)]
-    {
-        let next = SYLLABLE_STEPS.with(|count| {
-            let next = count.get().saturating_add(1);
-            count.set(next);
-            next
-        });
-        let cap = SYLLABLE_CAP.with(|cap| cap.get());
-        if next > cap {
-            panic!("syllable scan visited {next} indexes, above the polynomial cap {cap}");
-        }
-    }
+    SYLLABLE_STEPS.with(jbotci_budget::WorkCounter::charge);
 }
 
-/// Test guard for the body-execution counter.
+/// Start a test guard for the body-execution counter.
 ///
-/// The cap is restored when the guard drops, including after a panic, so a
-/// later test on the same thread is not held to this test's budget.
+/// The previous count and cap are restored when the guard drops, including
+/// after a panic, so a later test on the same thread is not held to this
+/// test's budget.
 #[cfg(test)]
-#[invariant(true)]
-#[derive(Debug)]
-pub(crate) struct RecognitionBodyCount {
-    previous_cap: u64,
+#[requires(true)]
+#[ensures(ret.count() == 0)]
+pub(crate) fn begin_recognition_body_budget(cap: u64) -> jbotci_budget::WorkCounterGuard {
+    jbotci_budget::WorkCounterGuard::begin(&RECOGNITION_BODIES, Some(cap))
 }
 
+/// Start a test guard for the syllable-scan counter.
 #[cfg(test)]
-impl RecognitionBodyCount {
-    #[requires(true)]
-    #[ensures(ret.get() == 0)]
-    pub(crate) fn begin(cap: u64) -> Self {
-        let previous_cap = BODY_CAP.with(|cap_cell| {
-            let previous = cap_cell.get();
-            cap_cell.set(cap);
-            previous
-        });
-        BODY_COUNT.with(|count| count.set(0));
-        // `#[invariant(true)]` leaves this as an ordinary struct: every saved cap is valid.
-        Self { previous_cap }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    pub(crate) fn get(&self) -> u64 {
-        BODY_COUNT.with(|count| count.get())
-    }
-}
-
-#[cfg(test)]
-impl Drop for RecognitionBodyCount {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        let previous_cap = self.previous_cap;
-        BODY_CAP.with(|cap| cap.set(previous_cap));
-        BODY_COUNT.with(|count| count.set(0));
-    }
-}
-
-/// Test guard for the syllable-scan counter.
-#[cfg(test)]
-#[invariant(true)]
-#[derive(Debug)]
-pub(crate) struct SyllableStepCount {
-    previous_cap: u64,
-}
-
-#[cfg(test)]
-impl SyllableStepCount {
-    #[requires(true)]
-    #[ensures(ret.get() == 0)]
-    pub(crate) fn begin(cap: u64) -> Self {
-        let previous_cap = SYLLABLE_CAP.with(|cap_cell| {
-            let previous = cap_cell.get();
-            cap_cell.set(cap);
-            previous
-        });
-        SYLLABLE_STEPS.with(|count| count.set(0));
-        Self { previous_cap }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    pub(crate) fn get(&self) -> u64 {
-        SYLLABLE_STEPS.with(|count| count.get())
-    }
-}
-
-#[cfg(test)]
-impl Drop for SyllableStepCount {
-    #[requires(true)]
-    #[ensures(true)]
-    fn drop(&mut self) {
-        let previous_cap = self.previous_cap;
-        SYLLABLE_CAP.with(|cap| cap.set(previous_cap));
-        SYLLABLE_STEPS.with(|count| count.set(0));
-    }
+#[requires(true)]
+#[ensures(ret.count() == 0)]
+pub(crate) fn begin_syllable_step_budget(cap: u64) -> jbotci_budget::WorkCounterGuard {
+    jbotci_budget::WorkCounterGuard::begin(&SYLLABLE_STEPS, Some(cap))
 }
 
 /// Test guard for the live table entries of every cache on this thread.

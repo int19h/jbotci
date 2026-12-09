@@ -680,8 +680,8 @@ impl MatrixCapacity {
             // The count over all plain maps. The bounds below give 37 * p
             // in all, which this bound covers. The count stays apart from
             // the counts of the single maps. The polynomial test guard in
-            // the cache reads BODY_COUNT, a separate counter. This count is
-            // for the whole-request totals here.
+            // the cache reads RECOGNITION_BODIES, a separate counter. This
+            // count is for the whole-request totals here.
             MemoizedBody => match operation {
                 Evaluate => 2 * 32 * p,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint

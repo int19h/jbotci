@@ -1,149 +1,127 @@
 use super::*;
 
-#[invariant(true)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReferenceTooltipMode {
-    Hover,
-    Pinned,
-}
-
 // The shell owns the card so that scrolling panels cannot clip it.
+// It exists only while the cards are open by label click.
 #[invariant(true)]
 #[derive(Clone)]
 pub(super) struct ActiveReferenceTooltip {
     marker: HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: String,
-    mode: ReferenceTooltipMode,
 }
 
+/// Toggle the cards for one label. This is the only way to open
+/// them: a click, a tap, or Enter or Space on the focused label all
+/// arrive here as a button click. It returns true when the cards
+/// are open after the call. Closing goes through
+/// `close_reference_cards`, the one close function.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn show_reference_tooltip(
+#[ensures(ret == state.peek().cards_open.is_label_click_for(marker))]
+pub(super) fn toggle_reference_cards(
     event: &MouseEvent,
-    open: Signal<Option<HoveredReference>>,
+    state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: &str,
-    mode: ReferenceTooltipMode,
-) {
-    if change_reference_tooltip(open, marker, tooltip, base_path, mode) {
+) -> bool {
+    if toggle_reference_cards_state(state, marker, tooltip, base_path) {
         mark_reference_tooltip_anchor(event);
-        if mode == ReferenceTooltipMode::Pinned {
-            focus_reference_tooltip_anchor();
-        }
+        focus_reference_tooltip_anchor();
+        true
+    } else {
+        false
     }
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn change_reference_tooltip(
-    open: Signal<Option<HoveredReference>>,
+#[ensures(ret == state.peek().cards_open.is_label_click_for(marker))]
+pub(super) fn toggle_reference_cards_state(
+    state: Signal<ReferenceInteractionState>,
     marker: &HoveredReference,
     tooltip: Rc<ReferenceTooltip>,
     base_path: &str,
-    mode: ReferenceTooltipMode,
 ) -> bool {
     let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
         return false;
     };
-    let current = active.peek();
-    if mode == ReferenceTooltipMode::Hover
-        && current
-            .as_ref()
-            .is_some_and(|active| active.mode == ReferenceTooltipMode::Pinned)
-    {
-        return false;
-    }
-    let close = mode == ReferenceTooltipMode::Pinned
-        && current.as_ref().is_some_and(|active| {
-            active.mode == ReferenceTooltipMode::Pinned && &active.marker == marker
-        });
-    drop(current);
-    if close {
-        close_reference_tooltip(open, true);
+    if state.peek().cards_open.is_label_click_for(marker) {
+        close_reference_cards(state, true);
         return false;
     }
     active.set(Some(ActiveReferenceTooltip {
         marker: marker.clone(),
         tooltip,
         base_path: base_path.to_owned(),
-        mode,
     }));
-    set_reference_tooltip_open(open, marker.role, marker.label.clone());
+    let pointer_hovered = state.peek().pointer_hovered.clone();
+    commit_reference_interaction(
+        state,
+        pointer_hovered,
+        ReferenceCardsOpen::LabelClick {
+            marker: marker.clone(),
+        },
+    );
     true
 }
 
+/// The one close function for the reference cards, for
+/// dismissals that happen while the labels stay mounted: a second
+/// click, Enter, Space, or tap on the same label, a click
+/// elsewhere in the page, and Escape. It closes the cards and
+/// re-derives the arrows from pointer hover, so no dismissal can
+/// leave arrows that only the cards were keeping. Changes that
+/// can unmount labels (route, view, text, dialect, display, and
+/// parse changes, including history navigation) do not call this
+/// function; they run `reset_reference_interaction` instead.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn leave_reference_tooltip(open: Signal<Option<HoveredReference>>) {
-    let Some(active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
-        return;
-    };
-    let hovered = active
-        .peek()
-        .as_ref()
-        .is_some_and(|active| active.mode == ReferenceTooltipMode::Hover);
-    if hovered {
-        close_reference_tooltip(open, false);
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-pub(super) fn close_reference_tooltip(open: Signal<Option<HoveredReference>>, restore_focus: bool) {
-    let was_open = open.peek().is_some();
-    let active = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>();
-    let pinned = active.as_ref().is_some_and(|active| {
-        active
-            .peek()
-            .as_ref()
-            .is_some_and(|card| card.mode == ReferenceTooltipMode::Pinned)
-    });
-    if restore_focus && was_open && pinned {
+#[ensures(state.peek().cards_open == ReferenceCardsOpen::Closed)]
+pub(super) fn close_reference_cards(state: Signal<ReferenceInteractionState>, restore_focus: bool) {
+    let was_open = state.peek().cards_open.marker().is_some();
+    if restore_focus && was_open {
         focus_reference_tooltip_anchor();
     }
-    if was_open {
-        clear_reference_tooltip_open(open);
+    if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
+        && active.peek().is_some()
+    {
+        active.set(None);
     }
-    if let Some(mut active) = active {
-        let has_active = active.peek().is_some();
-        if has_active {
-            active.set(None);
-        }
+    if was_open {
+        let pointer_hovered = state.peek().pointer_hovered.clone();
+        commit_reference_interaction(state, pointer_hovered, ReferenceCardsOpen::Closed);
     }
 }
 
+/// The full reset for changes that can unmount labels: a route,
+/// view, text, or parse change. Unlike `close_reference_cards`,
+/// which keeps pointer hover because its labels are still on the
+/// page, this clears pointer hover, the open cards, the overlay,
+/// and the active card data in one validated write (through the
+/// commit helper, with a new measurement id). A hovered label
+/// that is not in the new layout is dropped here, because no
+/// `pointerleave` will ever fire for its removed node.
 #[requires(true)]
-#[ensures(true)]
-pub(super) fn pin_reference_tooltip() {
-    let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
-        return;
-    };
-    let hovered = active
-        .peek()
-        .as_ref()
-        .is_some_and(|card| card.mode == ReferenceTooltipMode::Hover);
-    if hovered && let Some(card) = active.write().as_mut() {
-        card.mode = ReferenceTooltipMode::Pinned;
+#[ensures(state.peek().pointer_hovered.is_none() && state.peek().cards_open == ReferenceCardsOpen::Closed && state.peek().overlay.is_none())]
+pub(super) fn reset_reference_interaction(state: Signal<ReferenceInteractionState>) {
+    if let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>()
+        && active.peek().is_some()
+    {
+        active.set(None);
     }
+    commit_reference_interaction(state, None, ReferenceCardsOpen::Closed);
 }
 
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn focus_reference_tooltip_card(marker: &HoveredReference) -> bool {
-    let Some(mut active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
+    let Some(active) = try_consume_context::<Signal<Option<ActiveReferenceTooltip>>>() else {
         return false;
     };
+    if active
+        .peek()
+        .as_ref()
+        .is_none_or(|card| &card.marker != marker)
     {
-        let mut value = active.write();
-        let Some(card) = value.as_mut() else {
-            return false;
-        };
-        if &card.marker != marker {
-            return false;
-        }
-        card.mode = ReferenceTooltipMode::Pinned;
+        return false;
     }
     #[cfg(any(target_arch = "wasm32", feature = "desktop"))]
     spawn(async move {
@@ -211,33 +189,27 @@ fn mark_reference_tooltip_anchor(_event: &MouseEvent) {}
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn ReferenceTooltipLayer(
-    open: Signal<Option<HoveredReference>>,
+    state: Signal<ReferenceInteractionState>,
     route: AppRoute,
     script: GentufaScript,
 ) -> Element {
     let active = use_context::<Signal<Option<ActiveReferenceTooltip>>>();
     use_effect(move || {
         let _ = active.read();
-        let _ = open.read();
+        let _ = state.read();
         schedule_reference_tooltip_position();
     });
     let active = active.read();
-    let open = open.read();
+    let state = state.read();
     if route != AppRoute::Gentufa {
         return rsx! {};
     }
     match active.as_ref() {
-        Some(active) if open.as_ref() == Some(&active.marker) => {
-            let mode = match active.mode {
-                ReferenceTooltipMode::Hover => "hover",
-                ReferenceTooltipMode::Pinned => "pinned",
-            };
-            rsx! {
-                div { class: "reference-tooltip-interaction", "data-reference-tooltip-mode": mode,
-                    { render_reference_tooltip(&active.tooltip, &active.base_path, script) }
-                }
+        Some(active) if state.cards_open.is_label_click_for(&active.marker) => rsx! {
+            div { class: "reference-tooltip-interaction", "data-reference-tooltip-mode": "label-click",
+                { render_reference_tooltip(&active.tooltip, &active.base_path, script) }
             }
-        }
+        },
         _ => rsx! {},
     }
 }
@@ -284,13 +256,15 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn clicked_cards_survive_leave_and_hover_but_toggle_and_dismiss() {
+    fn label_click_opens_cards_and_a_second_click_or_dismiss_closes_them() {
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active =
             dom.in_runtime(|| Signal::new_in_scope(None::<ActiveReferenceTooltip>, ScopeId::ROOT));
-        let open = dom.in_runtime(|| Signal::new_in_scope(None::<HoveredReference>, ScopeId::ROOT));
+        let state = dom.in_runtime(|| {
+            Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
+        });
         dom.insert_any_root_context(Box::new(active));
-        dom.insert_any_root_context(Box::new(open));
+        dom.insert_any_root_context(Box::new(state));
         let tooltip = Rc::new(new!(ReferenceTooltip {
             card: None,
             missing_word: Some("klama".to_owned()),
@@ -308,68 +282,51 @@ mod tests {
             ..marker.clone()
         };
         dom.in_scope(ScopeId::ROOT, || {
-            assert!(change_reference_tooltip(
-                open,
+            // Closed is the start: pointer hover never writes cards.
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+            assert!(toggle_reference_cards_state(
+                state,
                 &marker,
                 Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Hover
+                ""
             ));
-            leave_reference_tooltip(open);
-            assert!(open.peek().is_none());
-            assert!(change_reference_tooltip(
-                open,
-                &marker,
-                Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Hover
-            ));
-            pin_reference_tooltip();
-            leave_reference_tooltip(open);
-            assert_eq!(open.peek().as_ref(), Some(&marker));
-            close_reference_tooltip(open, false);
-            assert!(change_reference_tooltip(
-                open,
-                &marker,
-                Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Hover
-            ));
-            assert!(change_reference_tooltip(
-                open,
-                &marker,
-                Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Pinned
-            ));
+            assert!(state.peek().cards_open.is_label_click_for(&marker));
+            // The arrows follow the open cards, with no pointer hover.
+            assert_eq!(state.peek().arrow_target(), Some(&marker));
             assert!(!focus_reference_tooltip_card(&other));
             assert!(focus_reference_tooltip_card(&marker));
-            leave_reference_tooltip(open);
-            assert!(!change_reference_tooltip(
-                open,
+            // A click on another label moves the cards to that label.
+            assert!(toggle_reference_cards_state(
+                state,
                 &other,
                 Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Hover
+                ""
             ));
-            assert_eq!(open.peek().as_ref(), Some(&marker));
-            assert!(!change_reference_tooltip(
-                open,
+            assert!(state.peek().cards_open.is_label_click_for(&other));
+            // A second click on the same label closes the cards, and
+            // with no pointer hover there are no arrows left.
+            assert!(!toggle_reference_cards_state(
+                state,
+                &other,
+                Rc::clone(&tooltip),
+                ""
+            ));
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+            assert_eq!(state.peek().arrow_target(), None);
+            assert!(active.peek().is_none());
+            // The one close function closes the cards and re-derives
+            // the arrows from pointer hover alone.
+            assert!(toggle_reference_cards_state(
+                state,
                 &marker,
                 Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Pinned
+                ""
             ));
-            assert!(open.peek().is_none());
-            assert!(change_reference_tooltip(
-                open,
-                &other,
-                Rc::clone(&tooltip),
-                "",
-                ReferenceTooltipMode::Pinned
-            ));
-            close_reference_tooltip(open, false);
-            assert!(open.peek().is_none());
+            let cards_open = state.peek().cards_open.clone();
+            commit_reference_interaction(state, Some(other.clone()), cards_open);
+            close_reference_cards(state, false);
+            assert_eq!(state.peek().cards_open, ReferenceCardsOpen::Closed);
+            assert_eq!(state.peek().arrow_target(), Some(&other));
             assert!(active.peek().is_none());
         });
     }
@@ -392,11 +349,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn ShellLayerPage() -> Element {
-        let open = consume_context::<Signal<Option<HoveredReference>>>();
+        let state = consume_context::<Signal<ReferenceInteractionState>>();
         rsx! {
             div { id: "shell",
                 div { id: "panel", "reference label" }
-                ReferenceTooltipLayer { open, route: AppRoute::Gentufa, script: GentufaScript::Latin }
+                ReferenceTooltipLayer { state, route: AppRoute::Gentufa, script: GentufaScript::Latin }
             }
         }
     }
@@ -420,26 +377,34 @@ mod tests {
                 rows: Vec::new(),
             })),
             base_path: String::new(),
-            mode: ReferenceTooltipMode::Hover,
         };
         let mut dom = VirtualDom::new(ShellLayerTest);
         let active = dom.in_runtime(|| Signal::new_in_scope(Some(presentation), ScopeId::ROOT));
-        let mut open =
-            dom.in_runtime(|| Signal::new_in_scope(None::<HoveredReference>, ScopeId::ROOT));
+        let state = dom.in_runtime(|| {
+            Signal::new_in_scope(ReferenceInteractionState::default(), ScopeId::ROOT)
+        });
         dom.insert_any_root_context(Box::new(active));
-        dom.insert_any_root_context(Box::new(open));
+        dom.insert_any_root_context(Box::new(state));
         dom.rebuild_in_place();
-        for state in [
-            Some(marker.clone()),
-            Some(HoveredReference {
-                role: ReferenceMarkerRole::Referent,
-                ..marker.clone()
-            }),
-            Some(marker.clone()),
-            None,
+        for cards_open in [
+            ReferenceCardsOpen::LabelClick {
+                marker: marker.clone(),
+            },
+            ReferenceCardsOpen::LabelClick {
+                marker: HoveredReference {
+                    role: ReferenceMarkerRole::Referent,
+                    ..marker.clone()
+                },
+            },
+            ReferenceCardsOpen::LabelClick {
+                marker: marker.clone(),
+            },
+            ReferenceCardsOpen::Closed,
         ] {
-            let visible = state.as_ref() == Some(&marker);
-            dom.in_runtime(|| open.set(state));
+            let visible = cards_open.marker() == Some(&marker);
+            dom.in_runtime(|| {
+                commit_reference_interaction(state, None, cards_open);
+            });
             dom.render_immediate_to_vec();
             let html = dioxus::ssr::render(&dom);
             assert_eq!(
