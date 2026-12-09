@@ -10,10 +10,10 @@ description = "E1: final LinkargsSyntax.first_link is Error(MissingRequiredField
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [11, 11], "source-text" = "", "message" = "incomplete selbri" }]
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [11, 11], source-text = "", message = "incomplete selbri" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "300c005673d64eb5c84ebf3fc3285c9f103f1c4df25a0a13e1d086992875bb10" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [11, 11], "source-text" = "", "message" = "incomplete selbri" }]
-tree = { "valid-tokens" = ["mi", "bróda", "be"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[11, 11]] }] }
+raw = { sha256 = "91b227582ed9164c75f983e82993a37b9c5c46818b1863cb7f58b09a3191c9de" }
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [11, 11], source-text = "", message = "incomplete selbri" }]
+tree = { valid-tokens = ["mi", "bróda", "be"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[11, 11]] }] }

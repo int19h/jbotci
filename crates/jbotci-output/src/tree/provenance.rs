@@ -186,7 +186,7 @@ impl ProvenanceSlot {
                 0,
                 *field_index,
                 1,
-                sequence_index.unwrap_or(0),
+                sequence_index.unwrap_or(usize::MAX),
                 1 + modifier_index.unwrap_or(0),
             ),
             data!(ProvenanceSlot::SyntaxNodeTrailing { trailing_index, .. }) => {

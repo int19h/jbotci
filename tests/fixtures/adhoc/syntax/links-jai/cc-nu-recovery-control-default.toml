@@ -10,10 +10,10 @@ description = "No-JAI control for PM ruling msg_20260912T171312373960Z_79190f2f4
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [21, 21], "source-text" = "", "message" = "incomplete selbri" }]
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [21, 21], source-text = "", message = "incomplete selbri" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "957df54102073f45f0162c9658399f5ae5d7d2ae677bf0b1c3e61d87e882f94b" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [21, 21], "source-text" = "", "message" = "incomplete selbri" }]
-tree = { "valid-tokens" = ["mi", "nu", "do", "kláma", "keĭ", "be"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[21, 21]] }] }
+raw = { sha256 = "d1dea60a5b55799a0a61e98e36ec48e882a6deb858aa92e17e073e3fbe68bc25" }
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [21, 21], source-text = "", message = "incomplete selbri" }]
+tree = { valid-tokens = ["mi", "nu", "do", "kláma", "keĭ", "be"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[21, 21]] }] }

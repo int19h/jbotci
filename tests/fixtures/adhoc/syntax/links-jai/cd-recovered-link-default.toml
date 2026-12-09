@@ -9,10 +9,10 @@ description = "Malformed winning MEhOI atom with a missing first BE payload. Exa
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [17, 17], "source-text" = "", "message" = "incomplete selbri" }]
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [17, 17], source-text = "", message = "incomplete selbri" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "678f8bbb4b124d27549a1c47cc01c97a34d776d7d76bda4d9646c98a2ffdf657" }
-diagnostics = [{ "severity" = "warning", "code" = "syntax.warning.experimental-meh-oi-selbri-unit", "byte-span" = [3, 14], "source-text" = "me'oi broda", "message" = "experimental syntax: MEhOI stage-0 fu'ivla selbri unit", "word-index" = 1 }, { "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [17, 17], "source-text" = "", "message" = "incomplete selbri" }]
-tree = { "valid-tokens" = ["mi", "me'oĭ-\"broda\"", "be"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[17, 17]] }] }
+raw = { sha256 = "f27675230cfc311667551f6b3a527372ad6536058ca41b3bb0ad2f4714552ca4" }
+diagnostics = [{ severity = "warning", code = "syntax.warning.experimental-meh-oi-selbri-unit", byte-span = [3, 14], source-text = "me'oi broda", message = "experimental syntax: MEhOI stage-0 fu'ivla selbri unit", word-index = 1 }, { severity = "error", code = "syntax.incomplete-selbri", byte-span = [17, 17], source-text = "", message = "incomplete selbri" }]
+tree = { valid-tokens = ["mi", """me'oĭ-"broda"""", "be"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[17, 17]] }] }

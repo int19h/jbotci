@@ -756,6 +756,10 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
                     .filter(|(_, _, val)| !val.is_omitted_compact())
                     .map(|(_, name, val)| (name, val))
                     .collect();
+                if let Some(pos) = entries.iter().position(|(k, _)| k == "leading_indicators") {
+                    let li = entries.swap_remove(pos);
+                    entries.push(li);
+                }
                 if !trailing.is_empty() {
                     entries.push(("trailing".to_owned(), OrderedJsonValue::array_val(trailing)));
                 }

@@ -659,11 +659,15 @@ fn compact_json_shape(value: Value) -> Value {
                     (!is_omitted_compact_value(&value)).then_some((key, value))
                 })
                 .collect::<serde_json::Map<_, _>>();
+            let trailing = compacted.remove("trailing");
             if let Some(leading_indicators) = compacted.remove("leading_indicators") {
                 let leading_indicators = compact_leading_indicators(leading_indicators);
                 if !is_omitted_compact_value(&leading_indicators) {
                     compacted.insert("leading_indicators".to_owned(), leading_indicators);
                 }
+            }
+            if let Some(trailing) = trailing {
+                compacted.insert("trailing".to_owned(), trailing);
             }
             if let Some(value) = compact_constructor_object(&compacted) {
                 return value;

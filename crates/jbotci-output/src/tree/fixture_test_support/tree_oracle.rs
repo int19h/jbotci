@@ -1784,7 +1784,7 @@ fn verify_trace_position_matches_provenance_leaf(
             }),
         ) if expected.owner_raw_constructor == *raw_constructor
             && *ef == *af
-            && es.unwrap_or(0) == as_idx.unwrap_or(0)
+            && *es == *as_idx
             && *em == am.unwrap_or(0) => {}
         (
             data!(TraceOwnerPosition::NodeTrailing {

@@ -10,10 +10,10 @@ description = "The outer and inner JaiModal products both retain Valid(TanruUnit
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [19, 19], "source-text" = "", "message" = "incomplete selbri" }]
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [19, 19], source-text = "", message = "incomplete selbri" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "6dcb8748fc13e26f9b59287f52fa025b07f2ebb474c356682b2ebd16943ca113" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.incomplete-selbri", "byte-span" = [19, 19], "source-text" = "", "message" = "incomplete selbri" }]
-tree = { "valid-tokens" = ["mi", "jaĭ", "jaĭ", "bróda", "be"], "recovery-items" = [{ "kind" = "missing", "error-index" = 0, "byte-spans" = [[19, 19]] }] }
+raw = { sha256 = "46ffa5d059b59d1c0ed45aefd30e64e0cee145431739d3434db09b66f240debb" }
+diagnostics = [{ severity = "error", code = "syntax.incomplete-selbri", byte-span = [19, 19], source-text = "", message = "incomplete selbri" }]
+tree = { valid-tokens = ["mi", "jaĭ", "jaĭ", "bróda", "be"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[19, 19]] }] }

@@ -14,6 +14,6 @@ diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "4887bf1c2f4b0256018f54a4d3da762bf4ae75fa81767cd19055eadec059f176" }
+raw = { sha256 = "f43be37a77de701716a84708c5bf3bb233d1d65c6c229c9638160eeae6214072" }
 diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [8, 12], source-text = "ke'e", message = "unexpected cmavo" }, { severity = "error", code = "syntax.unexpected-brivla", byte-span = [13, 18], source-text = "broda", message = "unexpected brivla" }]
-tree = { valid-tokens = ["ko'a", "ke", "ke'e"], recovery-items = [{ kind = "invalid", error-index = 1, byte-spans = [[13, 18]] }, { kind = "missing", error-index = 0, byte-spans = [[8, 8]] }, { kind = "missing", error-index = 1, byte-spans = [[13, 13]] }] }
+tree = { valid-tokens = ["ko'a", "ke", "ke'e"], recovery-items = [{ kind = "missing", error-index = 0, byte-spans = [[8, 8]] }, { kind = "invalid", error-index = 1, byte-spans = [[13, 18]] }, { kind = "missing", error-index = 1, byte-spans = [[13, 13]] }] }

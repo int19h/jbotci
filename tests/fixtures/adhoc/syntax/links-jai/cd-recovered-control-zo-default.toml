@@ -9,10 +9,10 @@ description = "Unchanged non-MEhOI quote control: all complete strict/reference/
 
 [expectations.syntax]
 status = "failure"
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [18, 20], "source-text" = "be", "message" = "unexpected cmavo" }]
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [18, 20], source-text = "be", message = "unexpected cmavo" }]
 
 [expectations.syntax.recovered]
 status = "failure"
-raw = { sha256 = "541d41e0b8dd3e95059bef4c94d5f2cf80449a058362cae0d92e248a8a5ba2b1" }
-diagnostics = [{ "severity" = "error", "code" = "syntax.unexpected-cmavo", "byte-span" = [18, 20], "source-text" = "be", "message" = "unexpected cmavo" }]
-tree = { "valid-tokens" = ["mi", "távla", "zo-<<gismu:bróda>>"], "recovery-items" = [{ "kind" = "invalid", "error-index" = 0, "byte-spans" = [[18, 20]] }, { "kind" = "missing", "error-index" = 0, "byte-spans" = [[18, 18]] }] }
+raw = { sha256 = "5b7fe3953803c8aa1ae247c3d38efdf28c84ac8e74c9635b85c8db0f3940a1b1" }
+diagnostics = [{ severity = "error", code = "syntax.unexpected-cmavo", byte-span = [18, 20], source-text = "be", message = "unexpected cmavo" }]
+tree = { valid-tokens = ["mi", "távla", "zo-<<gismu:bróda>>"], recovery-items = [{ kind = "invalid", error-index = 0, byte-spans = [[18, 20]] }, { kind = "missing", error-index = 0, byte-spans = [[18, 18]] }] }

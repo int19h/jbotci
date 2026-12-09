@@ -1385,6 +1385,77 @@ fn mutation_json_writer_order_and_duplicate_keys_fail() {
     });
 }
 
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
+    on_large_stack(|| {
+        for source in [
+            "bu si",
+            "ui mi klama",
+            "lu ui mi klama li'u",
+            "na'i .i mi na djuno",
+            "do tolci'o doi paf uiliam sei le citnau cu cusku",
+        ] {
+            let (strict, recovered) = parse_strict_and_recovered_default(source);
+            for show_elided in [false, true] {
+                let tree_opts = TreeRenderOptions {
+                    show_spans: true,
+                    show_elided,
+                    ..TreeRenderOptions::default()
+                };
+                verify_strict_tree_grammar_order(&strict, source, tree_opts)
+                    .expect("strict tree oracle");
+                let opts = JsonRenderOptions {
+                    indent: Indentation::compact(),
+                    show_elided,
+                    ..JsonRenderOptions::default()
+                };
+                verify_strict_and_recovered_json_parity(&strict, &recovered, opts)
+                    .expect("strict/recovered parity with leading_indicators");
+            }
+        }
+
+        // Also check skipped `LerfuWord` (`.abu`) inside `SyntaxRecoveryItem::SkippedTokens`:
+        let skipped_lerfu = parse_recovered_default("mi klama cu .abu");
+        assert!(!skipped_lerfu.errors.is_empty());
+        verify_direct_recovered_json_order(
+            &skipped_lerfu,
+            JsonRenderOptions {
+                indent: Indentation::compact(),
+                ..JsonRenderOptions::default()
+            },
+        )
+        .expect("skipped LerfuWord decodes and verifies cleanly");
+
+        // Counterexample check: damaged `TextSyntax` with BOTH `leading_indicators` (+ `leading_i_statements`)
+        // AND `trailing` (via `max_recovery_errors = 1` degraded recovery) MUST keep `"trailing"` strictly LAST!
+        for degraded_src in [
+            "ui gleki ku klama zei klama",
+            "na'i .i gleki ku klama zei klama",
+        ] {
+            let words =
+                jbotci_morphology::segment_words_with_modifiers(degraded_src).expect("segment");
+            let degraded = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+                &words,
+                degraded_src,
+                &jbotci_syntax::ParseOptions::default().with_max_recovery_errors(1),
+            )
+            .expect("degraded parse");
+            assert!(!degraded.parse_tree.trailing.is_empty());
+            for show_elided in [false, true] {
+                let opts = JsonRenderOptions {
+                    indent: Indentation::compact(),
+                    show_elided,
+                    ..JsonRenderOptions::default()
+                };
+                verify_direct_recovered_json_order(&degraded, opts)
+                    .expect("degraded TextSyntax with leading_indicators keeps trailing last");
+            }
+        }
+    });
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn reverse_keys_of_constructor(val: &mut Value, target_ctor: &str, done: &mut bool) {
