@@ -338,7 +338,7 @@ fn build_best_jvozba_with_evaluator(
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
 ) -> Result<JvozbaBuildResult, JvozbaError> {
     let recognition = RafsiSpellingSession::new(cancellation);
-    let _plan_stage =
+    let plan_stage =
         jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.plan"));
     let mut plans = Vec::with_capacity(raw_inputs.len().min(limits.max_pieces));
     let mut count = Some(0usize);
@@ -384,7 +384,7 @@ fn build_best_jvozba_with_evaluator(
             plans.push(plan);
         }
     }
-    drop(_plan_stage);
+    drop(plan_stage);
     let Some(count) = count.filter(|count| *count <= limits.max_pieces) else {
         return Err(JvozbaError::TooMuchWork {
             measure: JvozbaWorkMeasure::Pieces,
@@ -5946,21 +5946,27 @@ mod tests {
     fn a_stage_trigger_stops_inside_the_candidate_evaluator() {
         let dictionary = jbotci_dictionary_data::english();
         let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
-        let stage = jbotci_interrupt::CancellationStage::new("jvozba.evaluate");
-        let source = jbotci_interrupt::CancellationSource::new();
-        let token = source.token();
-        let observer = jbotci_interrupt::StageObserver::begin();
-        observer.arm_at_first_work(&source, stage);
-        let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
-        assert!(observer.trigger_fired(), "the evaluate trigger must fire");
-        assert!(
-            observer.work_saw(stage, &token),
-            "evaluate work must see the root flag"
-        );
-        assert!(
-            matches!(result, Err(JvozbaError::Interrupted)),
-            "the stage trip must be an interrupt, not a finished word"
-        );
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new("jvozba.evaluate");
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(observer.trigger_fired(), "the evaluate trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "evaluate work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(JvozbaError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished word"
+            );
+        }
     }
 
     /// Cancellation inside the blocked-joint diagnosis and the second
@@ -5969,7 +5975,8 @@ mod tests {
     /// `jbobau` before `onji` fails the first candidate pass, so the
     /// search diagnoses blocked kept joints and searches again with a
     /// switched joint. The stage observer cancels the real source inside
-    /// each of those stages in turn.
+    /// each of those stages in turn, both at the first work checkpoint
+    /// and immediately after the first clear work checkpoint.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -5988,22 +5995,28 @@ mod tests {
         .expect("clear flag builds the switched word");
         assert_eq!(clear.word, "jbobany'onji");
         for stage_name in ["jvozba.diagnosis", "jvozba.search"] {
-            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
-            let source = jbotci_interrupt::CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            observer.arm_at_first_work(&source, stage);
-            let stopped =
-                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
-            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "{stage_name} work must see the root flag"
-            );
-            assert!(
-                matches!(stopped, Err(JvozbaError::Interrupted)),
-                "{stage_name} must return the interrupted result"
-            );
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let stopped =
+                    build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(stopped, Err(JvozbaError::Interrupted)),
+                    "{stage_name} must return the interrupted result"
+                );
+            }
         }
     }
 
@@ -6012,14 +6025,14 @@ mod tests {
     #[ensures(true)]
     fn a_stage_trigger_stops_a_long_zbasu_query() {
         let dictionary = jbotci_dictionary_data::english();
-        let inputs = [JvozbaInput::Word(format!(
-            "{}y",
-            "zbasu".repeat(SLOW_ZBASU_COPIES)
-        ))];
-        // The plan loop's first productive poll runs on iteration zero
-        // behind an entry poll (typed Entry), so both trigger kinds
-        // are exercised: at first work, and right after the first
-        // clear work poll inside the decomposition.
+        let inputs = [
+            JvozbaInput::FixedRafsi("kla".to_owned()),
+            JvozbaInput::Word(format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES))),
+        ];
+        // The first input is a fixed rafsi, so the decomposition runs on
+        // the second plan-loop item behind the typed Entry poll. Both
+        // trigger kinds are exercised: at first work, and right after
+        // the first clear work poll inside the decomposition.
         for after_first_clear in [false, true] {
             let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
             let source = jbotci_interrupt::CancellationSource::new();

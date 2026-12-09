@@ -22,6 +22,7 @@ use bityzba::{data, ensures, invariant, new, requires};
 
 #[cfg(feature = "cancellation_test_hook")]
 use crate::CancellationSource;
+#[cfg(feature = "cancellation_test_hook")]
 use crate::CancellationToken;
 
 /// A named semantic stage, such as one builder or rendering pass.
@@ -40,9 +41,10 @@ impl CancellationStage {
 }
 
 /// Why a checkpoint was recorded.
+#[cfg(feature = "cancellation_test_hook")]
 #[invariant(true)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckpointPurpose {
+pub(crate) enum CheckpointPurpose {
     Entry,
     Work,
     Exit,
@@ -53,15 +55,16 @@ pub enum CheckpointPurpose {
 /// allocation), and whether it saw cancellation. Work checkpoints
 /// always poll a real flag in their innermost stage; entry and exit
 /// checkpoints never report a cancellation sighting.
+#[cfg(feature = "cancellation_test_hook")]
 #[invariant(*purpose != CheckpointPurpose::Work || (*flag != 0 && stack.last().is_some_and(|top| *top == *stage)), "a work checkpoint polls a flag in its innermost stage")]
 #[invariant(*purpose == CheckpointPurpose::Work || !*saw_cancelled, "entry and exit checkpoints never report a sighting")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StageEvent {
-    pub stage: CancellationStage,
-    pub stack: Vec<CancellationStage>,
-    pub purpose: CheckpointPurpose,
-    pub flag: usize,
-    pub saw_cancelled: bool,
+struct StageEvent {
+    stage: CancellationStage,
+    stack: Vec<CancellationStage>,
+    purpose: CheckpointPurpose,
+    flag: usize,
+    saw_cancelled: bool,
 }
 
 #[cfg(feature = "cancellation_test_hook")]
@@ -192,7 +195,7 @@ pub struct StageObserver {
 #[cfg(feature = "cancellation_test_hook")]
 impl StageObserver {
     #[requires(true)]
-    #[ensures(!ret.trigger_fired() && ret.events().is_empty())]
+    #[ensures(!ret.trigger_fired() && ret.state.borrow().events.is_empty())]
     pub fn begin() -> Self {
         let state = Rc::new(RefCell::new(new!(ObserverState {
             stages: Vec::new(),
@@ -248,21 +251,11 @@ impl StageObserver {
         self.state.borrow().fired
     }
 
+    #[cfg(test)]
     #[requires(true)]
     #[ensures(true)]
-    pub fn events(&self) -> Vec<StageEvent> {
-        self.state.borrow().events.clone()
-    }
-
-    /// Some work checkpoint ran while `stage` was innermost.
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn stage_reached(&self, stage: CancellationStage) -> bool {
-        self.state
-            .borrow()
-            .events
-            .iter()
-            .any(|event| event.stage == stage && event.purpose == CheckpointPurpose::Work)
+    fn with_events<R>(&self, inspect: impl FnOnce(&[StageEvent]) -> R) -> R {
+        inspect(&self.state.borrow().events)
     }
 
     /// A work checkpoint inside `stage`'s productive scope polled
@@ -281,16 +274,6 @@ impl StageObserver {
                 && event.saw_cancelled
         })
     }
-}
-
-#[cfg(feature = "cancellation_test_hook")]
-impl StageObserver {
-    /// End this observer early and restore the one it replaced, if any.
-    /// Dropping the observer performs the same cleanup automatically,
-    /// including during panic unwind.
-    #[requires(true)]
-    #[ensures(true)]
-    pub fn end(self) {}
 }
 
 #[cfg(feature = "cancellation_test_hook")]
@@ -425,37 +408,6 @@ impl Drop for StageGuard {
     #[requires(true)]
     #[ensures(true)]
     fn drop(&mut self) {}
-}
-
-/// Record an entry or exit checkpoint for `token` in the current
-/// stage. Work checkpoints are recorded by the flag load itself, so
-/// this function refuses the `Work` purpose and never loads the flag.
-#[cfg(feature = "cancellation_test_hook")]
-#[requires(purpose != CheckpointPurpose::Work)]
-#[ensures(true)]
-pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
-    if let Some(state) = active_observer() {
-        mutate_state(&state, |data| {
-            if let Some(entry) = data.stages.last().copied() {
-                data.events.push(new!(StageEvent {
-                    stage: entry.stage,
-                    stack: stage_stack(&data.stages),
-                    purpose: purpose,
-                    flag: Arc::as_ptr(&token.flag) as usize,
-                    saw_cancelled: false,
-                }));
-            }
-        });
-    }
-}
-
-/// Record an entry or exit checkpoint. Without the test feature this
-/// is a no-op and records nothing.
-#[cfg(not(feature = "cancellation_test_hook"))]
-#[requires(purpose != CheckpointPurpose::Work)]
-#[ensures(true)]
-pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
-    let _ = (purpose, token);
 }
 
 /// Record an entry or exit boundary poll. Boundary loads never fire a
@@ -594,12 +546,13 @@ mod tests {
             }
             let _ = token.is_cancelled();
         }
-        let stages: Vec<CancellationStage> = observer
-            .events()
-            .into_iter()
-            .filter(|event| event.purpose == CheckpointPurpose::Work)
-            .map(|event| event.stage)
-            .collect();
+        let stages: Vec<CancellationStage> = observer.with_events(|events| {
+            events
+                .iter()
+                .filter(|event| event.purpose == CheckpointPurpose::Work)
+                .map(|event| event.stage)
+                .collect()
+        });
         assert_eq!(
             stages,
             vec![
@@ -630,12 +583,13 @@ mod tests {
         })();
         assert!(matches!(stopped, Err(Interrupted)));
         let _ = token.is_cancelled();
-        let stages: Vec<CancellationStage> = observer
-            .events()
-            .into_iter()
-            .filter(|event| event.purpose == CheckpointPurpose::Work)
-            .map(|event| event.stage)
-            .collect();
+        let stages: Vec<CancellationStage> = observer.with_events(|events| {
+            events
+                .iter()
+                .filter(|event| event.purpose == CheckpointPurpose::Work)
+                .map(|event| event.stage)
+                .collect()
+        });
         assert_eq!(stages.last(), Some(&CancellationStage::new("outer")));
     }
 
@@ -655,16 +609,17 @@ mod tests {
         }
         assert!(observer.trigger_fired());
         assert!(observer.work_saw(CancellationStage::new("work"), &token));
-        let events = observer.events();
-        let boundary: Vec<&StageEvent> = events
-            .iter()
-            .filter(|event| event.purpose != CheckpointPurpose::Work)
-            .collect();
-        assert!(
-            boundary
+        observer.with_events(|events| {
+            let boundary: Vec<&StageEvent> = events
                 .iter()
-                .all(|event| event.purpose != CheckpointPurpose::Work && !event.saw_cancelled)
-        );
+                .filter(|event| event.purpose != CheckpointPurpose::Work)
+                .collect();
+            assert!(
+                boundary
+                    .iter()
+                    .all(|event| event.purpose != CheckpointPurpose::Work && !event.saw_cancelled)
+            );
+        });
     }
 
     #[test]
@@ -729,11 +684,12 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn work_event_count(observer: &StageObserver) -> usize {
-        observer
-            .events()
-            .into_iter()
-            .filter(|event| event.purpose == CheckpointPurpose::Work)
-            .count()
+        observer.with_events(|events| {
+            events
+                .iter()
+                .filter(|event| event.purpose == CheckpointPurpose::Work)
+                .count()
+        })
     }
 
     #[test]
@@ -750,7 +706,10 @@ mod tests {
         assert_eq!(work_event_count(&first), 1);
         {
             let second = StageObserver::begin();
-            assert!(second.events().is_empty(), "a new observer starts empty");
+            assert!(
+                second.with_events(<[StageEvent]>::is_empty),
+                "a new observer starts empty"
+            );
             assert!(!second.trigger_fired());
         }
         {
@@ -995,35 +954,36 @@ mod tests {
         drop(guard_b);
         let _ = token.is_cancelled();
 
-        let events = observer.events();
-        assert_eq!(events.len(), 5);
-        assert_eq!(events[0].purpose, CheckpointPurpose::Entry);
-        assert_eq!(events[0].stage, a_stage);
-        assert_eq!(events[1].purpose, CheckpointPurpose::Entry);
-        assert_eq!(events[1].stage, b_stage);
-        assert_eq!(
-            events[2].purpose,
-            CheckpointPurpose::Exit,
-            "dropping guard_a must record an exit event"
-        );
-        assert_eq!(
-            events[2].stage, a_stage,
-            "dropping guard_a first must exit a-stage, not b-stage"
-        );
-        assert_eq!(
-            events[2].stack,
-            vec![b_stage],
-            "b-stage must remain on the active stack after guard_a drops"
-        );
-        assert_eq!(events[3].purpose, CheckpointPurpose::Work);
-        assert_eq!(
-            events[3].stage, b_stage,
-            "a poll after guard_a drops must attribute work to b-stage"
-        );
-        assert_eq!(events[3].stack, vec![b_stage]);
-        assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
-        assert_eq!(events[4].stage, b_stage);
-        assert!(events[4].stack.is_empty());
+        observer.with_events(|events| {
+            assert_eq!(events.len(), 5);
+            assert_eq!(events[0].purpose, CheckpointPurpose::Entry);
+            assert_eq!(events[0].stage, a_stage);
+            assert_eq!(events[1].purpose, CheckpointPurpose::Entry);
+            assert_eq!(events[1].stage, b_stage);
+            assert_eq!(
+                events[2].purpose,
+                CheckpointPurpose::Exit,
+                "dropping guard_a must record an exit event"
+            );
+            assert_eq!(
+                events[2].stage, a_stage,
+                "dropping guard_a first must exit a-stage, not b-stage"
+            );
+            assert_eq!(
+                events[2].stack,
+                vec![b_stage],
+                "b-stage must remain on the active stack after guard_a drops"
+            );
+            assert_eq!(events[3].purpose, CheckpointPurpose::Work);
+            assert_eq!(
+                events[3].stage, b_stage,
+                "a poll after guard_a drops must attribute work to b-stage"
+            );
+            assert_eq!(events[3].stack, vec![b_stage]);
+            assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
+            assert_eq!(events[4].stage, b_stage);
+            assert!(events[4].stack.is_empty());
+        });
 
         // Re-entrant guards with the same stage name also carry distinct
         // identities, so dropping the outer duplicate leaves the inner one live.
@@ -1033,15 +993,17 @@ mod tests {
         drop(first_dup);
         let _ = token.is_cancelled();
         drop(second_dup);
-        let tail = &observer.events()[5..];
-        assert_eq!(tail.len(), 5);
-        assert_eq!(tail[2].purpose, CheckpointPurpose::Exit);
-        assert_eq!(tail[2].stage, dup);
-        assert_eq!(tail[2].stack, vec![dup]);
-        assert_eq!(tail[3].purpose, CheckpointPurpose::Work);
-        assert_eq!(tail[3].stage, dup);
-        assert_eq!(tail[4].purpose, CheckpointPurpose::Exit);
-        assert!(tail[4].stack.is_empty());
+        observer.with_events(|events| {
+            let tail = &events[5..];
+            assert_eq!(tail.len(), 5);
+            assert_eq!(tail[2].purpose, CheckpointPurpose::Exit);
+            assert_eq!(tail[2].stage, dup);
+            assert_eq!(tail[2].stack, vec![dup]);
+            assert_eq!(tail[3].purpose, CheckpointPurpose::Work);
+            assert_eq!(tail[3].stage, dup);
+            assert_eq!(tail[4].purpose, CheckpointPurpose::Exit);
+            assert!(tail[4].stack.is_empty());
+        });
     }
 
     #[test]
@@ -1059,20 +1021,21 @@ mod tests {
             drop(guard_x);
             let _ = token.is_cancelled();
             assert!(
-                inner.events().is_empty(),
+                inner.with_events(<[StageEvent]>::is_empty),
                 "dropping an outer guard while inner is active must record nothing on inner"
             );
-            let outer_events = outer.events();
-            assert_eq!(
-                outer_events.len(),
-                2,
-                "dropping guard_x must immediately record Exit on outer"
-            );
-            assert_eq!(outer_events[0].purpose, CheckpointPurpose::Entry);
-            assert_eq!(outer_events[0].stage, stage_x);
-            assert_eq!(outer_events[1].purpose, CheckpointPurpose::Exit);
-            assert_eq!(outer_events[1].stage, stage_x);
-            assert!(outer_events[1].stack.is_empty());
+            outer.with_events(|outer_events| {
+                assert_eq!(
+                    outer_events.len(),
+                    2,
+                    "dropping guard_x must immediately record Exit on outer"
+                );
+                assert_eq!(outer_events[0].purpose, CheckpointPurpose::Entry);
+                assert_eq!(outer_events[0].stage, stage_x);
+                assert_eq!(outer_events[1].purpose, CheckpointPurpose::Exit);
+                assert_eq!(outer_events[1].stage, stage_x);
+                assert!(outer_events[1].stack.is_empty());
+            });
         }
 
         let _ = token.is_cancelled();
@@ -1106,19 +1069,20 @@ mod tests {
         let _ = token.is_cancelled();
         drop(second);
 
-        let events = outer.events();
-        assert_eq!(events.len(), 5);
-        assert_eq!(events[2].purpose, CheckpointPurpose::Exit);
-        assert_eq!(
-            events[2].stage, first_stage,
-            "unwinding `first` must exit `first`, leaving `second` active"
-        );
-        assert_eq!(events[2].stack, vec![second_stage]);
-        assert_eq!(events[3].purpose, CheckpointPurpose::Work);
-        assert_eq!(events[3].stage, second_stage);
-        assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
-        assert_eq!(events[4].stage, second_stage);
-        assert!(events[4].stack.is_empty());
+        outer.with_events(|events| {
+            assert_eq!(events.len(), 5);
+            assert_eq!(events[2].purpose, CheckpointPurpose::Exit);
+            assert_eq!(
+                events[2].stage, first_stage,
+                "unwinding `first` must exit `first`, leaving `second` active"
+            );
+            assert_eq!(events[2].stack, vec![second_stage]);
+            assert_eq!(events[3].purpose, CheckpointPurpose::Work);
+            assert_eq!(events[3].stage, second_stage);
+            assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
+            assert_eq!(events[4].stage, second_stage);
+            assert!(events[4].stack.is_empty());
+        });
 
         // 2. Cross-observer guard drop during panic unwind: `inner` is bound
         // before `_unwound_outer_guard`, so Rust unwinds `_unwound_outer_guard`
@@ -1141,16 +1105,18 @@ mod tests {
             "nested observer must record no events when an outer stage guard unwinds"
         );
         let _ = token.is_cancelled();
-        let tail = &outer.events()[5..];
-        assert_eq!(
-            tail.len(),
-            2,
-            "outer-held must have exited during unwind and recorded no post-unwind work"
-        );
-        assert_eq!(tail[0].purpose, CheckpointPurpose::Entry);
-        assert_eq!(tail[0].stage, outer_held_stage);
-        assert_eq!(tail[1].purpose, CheckpointPurpose::Exit);
-        assert_eq!(tail[1].stage, outer_held_stage);
-        assert!(tail[1].stack.is_empty());
+        outer.with_events(|events| {
+            let tail = &events[5..];
+            assert_eq!(
+                tail.len(),
+                2,
+                "outer-held must have exited during unwind and recorded no post-unwind work"
+            );
+            assert_eq!(tail[0].purpose, CheckpointPurpose::Entry);
+            assert_eq!(tail[0].stage, outer_held_stage);
+            assert_eq!(tail[1].purpose, CheckpointPurpose::Exit);
+            assert_eq!(tail[1].stage, outer_held_stage);
+            assert!(tail[1].stack.is_empty());
+        });
     }
 }

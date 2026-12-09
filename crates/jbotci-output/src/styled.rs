@@ -294,8 +294,9 @@ impl StyledText {
         cancellation: Option<&jbotci_interrupt::CancellationToken>,
     ) -> io::Result<()> {
         for line in &self.lines {
-            poll(cancellation)?;
-            if color {
+            if line.segments.is_empty() {
+                poll(cancellation)?;
+            } else if color {
                 let mut current = TextStyle::default();
                 for segment in &line.segments {
                     poll(cancellation)?;

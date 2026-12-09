@@ -856,17 +856,13 @@ pub fn compose_gismu(
         let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "gimfihi.compose",
         ));
-        for (candidate_index, word) in generate_candidates(
+        for word in generate_candidates(
             &resolved_sources,
             &shapes,
             request.all_letters || request.scorer == GimfihiScorer::Phonetic,
-        )
-        .into_iter()
-        .enumerate()
-        {
-            if candidate_index > 0 && cancellation.is_cancelled() {
-                return Err(GimfihiError::Interrupted);
-            }
+        ) {
+            // `valid_gismu_candidate` loads this token. A load before that call
+            // only skips one segmentation after the flag is already set.
             if !valid_gismu_candidate(&word, cancellation) {
                 // A rejected shape is "not a gismu" only while the flag is clear.
                 // Segmentation reports a set flag the same way it reports a bad word.
@@ -3325,19 +3321,25 @@ mod tests {
             ..small_scoring_request()
         };
         let stage = jbotci_interrupt::CancellationStage::new("gimfihi.compose");
-        let source = jbotci_interrupt::CancellationSource::new();
-        let token = source.token();
-        let observer = jbotci_interrupt::StageObserver::begin();
-        observer.arm_at_first_work(&source, stage);
-        let result = compose_gismu(dictionary, &request, &token);
-        assert!(observer.trigger_fired(), "the compose trigger must fire");
-        assert!(
-            observer.work_saw(stage, &token),
-            "compose work must see the root flag"
-        );
-        assert!(
-            matches!(result, Err(GimfihiError::Interrupted)),
-            "the stage trip must be an interrupt, not a finished score"
-        );
+        for after_first_clear in [false, true] {
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = compose_gismu(dictionary, &request, &token);
+            assert!(observer.trigger_fired(), "the compose trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "compose work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(GimfihiError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished score"
+            );
+        }
     }
 }

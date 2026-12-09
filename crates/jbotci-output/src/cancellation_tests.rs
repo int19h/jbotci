@@ -454,40 +454,28 @@ fn a_stage_trigger_stops_inside_each_renderer() {
     ];
 
     for (name, stage_name, render) in &cases {
-        let stage = jbotci_interrupt::CancellationStage::new(stage_name);
-        let source = CancellationSource::new();
-        let token = source.token();
-        let observer = jbotci_interrupt::StageObserver::begin();
-        observer.arm_at_first_work(&source, stage);
-        let stopped = render(&token);
-        assert!(observer.trigger_fired(), "{name}: trigger must fire");
-        assert!(
-            observer.work_saw(stage, &token),
-            "{name}: work must see the root flag"
-        );
-        assert!(
-            matches!(stopped, Err(OutputError::Interrupted)),
-            "{name}: must return the interrupted result"
-        );
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let stopped = render(&token);
+            assert!(observer.trigger_fired(), "{name}: trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{name}: work must see the root flag"
+            );
+            assert!(
+                matches!(stopped, Err(OutputError::Interrupted)),
+                "{name}: must return the interrupted result"
+            );
+        }
     }
-
-    // One after-first-clear case: the trip lands just after a poll.
-    let stage = jbotci_interrupt::CancellationStage::new("output.document-build");
-    let source = CancellationSource::new();
-    let token = source.token();
-    let observer = jbotci_interrupt::StageObserver::begin();
-    observer.arm_after_first_clear(&source, stage);
-    let stopped = pretty_generated_model_text_with_limit(
-        parse.parse_tree.as_ref(),
-        &text,
-        TextLayout::Plain,
-        BracketRenderOptions::default(),
-        limit,
-        &token,
-    );
-    assert!(observer.trigger_fired());
-    assert!(observer.work_saw(stage, &token));
-    assert!(matches!(stopped, Err(OutputError::Interrupted)));
     // The raw renderer has no stage instrumentation: it formats an
     // already-built list under a byte budget, so its exit check in the
     // late-trip test above remains its proof.

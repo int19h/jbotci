@@ -3038,36 +3038,7 @@ fn segment_words_attempt_with_cache(
     source_id: Option<SourceId>,
     cache: Option<segment::MorphologyRecognitionCache>,
 ) -> MorphologySegmentAttempt {
-    segment_words_attempt_with_cache_scoped(input, options, source_id, cache, false)
-}
-
-/// The same attempt as a sub-operation of a caller's own stage; see
-/// `grammar::segment_words_with_modifiers_attempt_within`.
-#[requires(true)]
-#[ensures(true)]
-pub(crate) fn segment_words_attempt_with_cache_within(
-    input: &str,
-    options: &MorphologyOptions,
-    source_id: Option<SourceId>,
-    cache: Option<segment::MorphologyRecognitionCache>,
-) -> MorphologySegmentAttempt {
-    segment_words_attempt_with_cache_scoped(input, options, source_id, cache, true)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn segment_words_attempt_with_cache_scoped(
-    input: &str,
-    options: &MorphologyOptions,
-    source_id: Option<SourceId>,
-    cache: Option<segment::MorphologyRecognitionCache>,
-    within: bool,
-) -> MorphologySegmentAttempt {
-    let attempt = if within {
-        grammar::segment_words_with_modifiers_attempt_within(input, options, source_id, cache)
-    } else {
-        grammar::segment_words_with_modifiers_attempt(input, options, source_id, cache)
-    };
+    let attempt = grammar::segment_words_with_modifiers_attempt(input, options, source_id, cache);
     let data = attempt.into_data();
     let result = data
         .result

@@ -241,36 +241,6 @@ pub enum GentufaExportError {
     Interrupted,
 }
 
-#[cfg(any(test, feature = "render_poll_counter"))]
-thread_local! {
-    static RENDER_POLLS: jbotci_budget::WorkCounter =
-        const { jbotci_budget::WorkCounter::new("render poll") };
-}
-
-/// Run one test with a limit on the number of diagram checkpoints it visits.
-/// Return the result and the number of visits. Every render loop reaches a
-/// checkpoint, so a loop that stops loading the flag walks past the limit
-/// and panics instead of finishing. Outside a budget scope the counter is
-/// uncapped and unread; a normal build leaves this hook off.
-#[cfg(any(test, feature = "render_poll_counter"))]
-#[requires(true)]
-#[ensures(ret.1 <= limit)]
-pub fn with_render_poll_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    jbotci_budget::WorkCounter::with_usize_budget(&RENDER_POLLS, limit, run)
-}
-
-#[cfg(any(test, feature = "render_poll_counter"))]
-#[requires(true)]
-#[ensures(true)]
-fn note_render_poll() {
-    RENDER_POLLS.with(jbotci_budget::WorkCounter::charge);
-}
-
-#[cfg(not(any(test, feature = "render_poll_counter")))]
-#[requires(true)]
-#[ensures(true)]
-fn note_render_poll() {}
-
 /// One acquire load at a diagram checkpoint.
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
@@ -278,7 +248,6 @@ fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), Gentuf
     if cancellation.is_cancelled() {
         Err(GentufaExportError::Interrupted)
     } else {
-        note_render_poll();
         Ok(())
     }
 }
@@ -783,7 +752,7 @@ impl PositionedBlocks {
         measurer: &mut TextMeasurer,
         cancellation: &CancellationToken,
     ) -> Result<Self, GentufaExportError> {
-        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        let stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
             "gentufa.layout",
         ));
         let column_count = layout.max_col.max(1);
@@ -822,7 +791,7 @@ impl PositionedBlocks {
         } else {
             None
         };
-        drop(_stage);
+        drop(stage);
         let width = OUTER_PADDING * 2.0
             + column_widths.iter().sum::<f32>()
             + BLOCK_GAP * column_count.saturating_sub(1) as f32;
@@ -2566,10 +2535,12 @@ mod tests {
 
     /// Cancellation inside each render stage, through the export entries.
     ///
-    /// The stage observer cancels the real source inside a named stage.
-    /// Each case asserts that the trigger fired, that a work checkpoint
-    /// in that stage saw the root flag, and that the render returned its
-    /// interrupted result instead of a finished document.
+    /// The stage observer cancels the real source inside a named stage,
+    /// both at the first work checkpoint and immediately after the first
+    /// clear work checkpoint. Each case asserts that the trigger fired,
+    /// that a work checkpoint in that stage saw the root flag, and that
+    /// the render returned its interrupted result instead of a finished
+    /// document.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -2584,116 +2555,59 @@ mod tests {
         let options = GentufaSvgOptions::default();
         let fonts = EmbeddedGentufaFonts::get();
         for stage_name in ["gentufa.layout", "gentufa.document", "gentufa.gloss"] {
-            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
-            let source = jbotci_interrupt::CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            observer.arm_at_first_work(&source, stage);
-            let svg =
-                render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token);
-            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "{stage_name} work must see the root flag"
-            );
-            assert!(
-                matches!(svg, Err(GentufaExportError::Interrupted)),
-                "{stage_name} must return the interrupted result"
-            );
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let svg =
+                    render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token);
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(svg, Err(GentufaExportError::Interrupted)),
+                    "{stage_name} must return the interrupted result"
+                );
+            }
         }
         let png_options = GentufaPngOptions::default();
         for stage_name in ["gentufa.layout", "gentufa.document"] {
-            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
-            let source = jbotci_interrupt::CancellationSource::new();
-            let token = source.token();
-            let observer = jbotci_interrupt::StageObserver::begin();
-            observer.arm_at_first_work(&source, stage);
-            let png =
-                render_gentufa_blocks_png_with_limits(&layout, &png_options, fonts, limits, &token);
-            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
-            assert!(
-                observer.work_saw(stage, &token),
-                "{stage_name} work must see the root flag"
-            );
-            assert!(
-                matches!(png, Err(GentufaExportError::Interrupted)),
-                "{stage_name} must stop the png render before the raster"
-            );
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let png = render_gentufa_blocks_png_with_limits(
+                    &layout,
+                    &png_options,
+                    fonts,
+                    limits,
+                    &token,
+                );
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(png, Err(GentufaExportError::Interrupted)),
+                    "{stage_name} must stop the png render before the raster"
+                );
+            }
         }
-    }
-
-    #[test]
-    #[requires(true)]
-    #[ensures(true)]
-    fn render_poll_budget_counts_exact_visits_and_panics_at_its_exact_cap() {
-        let layout = two_row_layout();
-        let limits = new!(GentufaRenderLimits {
-            max_blocks: 8,
-            max_columns: 8,
-            max_pixels: 4_000_000,
-            max_bytes: 4_000_000,
-        });
-        let options = GentufaSvgOptions::default();
-        let fonts = EmbeddedGentufaFonts::get();
-        let never = CancellationToken::never();
-
-        let (svg, exact_visits) = with_render_poll_budget(usize::MAX, || {
-            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
-        });
-        assert!(svg.expect("uncapped render").contains("<svg"));
-        assert!(
-            exact_visits >= 2,
-            "two-row layout must visit multiple render polls"
-        );
-
-        let (at_cap, capped_visits) = with_render_poll_budget(exact_visits, || {
-            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
-        });
-        assert!(at_cap.expect("render at exact cap").contains("<svg"));
-        assert_eq!(capped_visits, exact_visits);
-
-        let mut finished_past_cap = false;
-        let below_cap = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = with_render_poll_budget(exact_visits - 1, || {
-                let rendered =
-                    render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never);
-                finished_past_cap = true;
-                rendered
-            });
-        }))
-        .expect_err("one below exact cap must panic in flight");
-        assert!(
-            !finished_past_cap,
-            "render poll cap must panic inside note_render_poll before finishing"
-        );
-        let below_cap_message =
-            jbotci_interrupt::panic_message(below_cap.as_ref(), "render poll cap panic");
-        assert_eq!(
-            below_cap_message,
-            format!(
-                "render poll budget exceeded: {exact_visits} > {}",
-                exact_visits - 1
-            )
-        );
-
-        let zero_cap = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = with_render_poll_budget(0, || {
-                render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
-            });
-        }))
-        .expect_err("zero cap must panic on the first render poll");
-        let zero_cap_message =
-            jbotci_interrupt::panic_message(zero_cap.as_ref(), "zero render poll cap panic");
-        assert_eq!(zero_cap_message, "render poll budget exceeded: 1 > 0");
-
-        let (restored, restored_visits) = with_render_poll_budget(exact_visits, || {
-            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
-        });
-        assert!(restored.expect("restored render").contains("<svg"));
-        assert_eq!(restored_visits, exact_visits);
-        eprintln!(
-            "RENDER_POLL_CAP_PROOF exact_visits={exact_visits} below_cap_panic=\"{below_cap_message}\" zero_cap_panic=\"{zero_cap_message}\""
-        );
     }
 }
 

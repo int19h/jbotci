@@ -10,14 +10,11 @@ repository.workspace = true
 
 [features]
 expensive_contracts = []
-# Web-core tests count diagram checkpoints in one render. Normal builds leave this off.
-render_poll_counter = ["dep:jbotci-budget"]
 
 [dependencies]
 base64.workspace = true
 bityzba.workspace = true
 fontdb.workspace = true
-jbotci-budget = { workspace = true, optional = true, features = ["test_work_counter"] }
 jbotci-interrupt.workspace = true
 jbotci-morphology.workspace = true
 jbotci-orthography.workspace = true
@@ -35,7 +32,6 @@ tiny-skia.workspace = true
 usvg.workspace = true
 
 [dev-dependencies]
-jbotci-budget = { workspace = true, features = ["test_work_counter"] }
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 
 [build-dependencies]

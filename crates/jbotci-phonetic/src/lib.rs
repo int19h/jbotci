@@ -4252,12 +4252,11 @@ mod tests {
         );
     }
 
-    /// A trip inside the expansion rows, not only at the last row.
+    /// Cancellation inside the expansion rows of `prepare_sound_query`.
     ///
     /// A 200-phone query builds 200 rows and each row loads the flag first.
-    /// A token that trips after 10 loads stops at an early row. If the row
-    /// loop stopped loading the flag, the same token would finish the table
-    /// and this test would see a prepared query instead of an interrupt.
+    /// Both stage triggers run: at the first row poll, and right after row 0's
+    /// clear poll so row 0 finishes and row 1 observes the set flag.
     #[test]
     #[requires(true)]
     #[ensures(true)]
@@ -4267,22 +4266,28 @@ mod tests {
         ));
         let prepared = prepare_sound_query(&query, &CancellationToken::never())
             .expect("a clear flag prepares a long query");
-        assert!(prepared.query_len > 10);
+        assert_eq!(prepared.query_len, 200);
         let stage = jbotci_interrupt::CancellationStage::new("phonetic.prepare");
-        let source = jbotci_interrupt::CancellationSource::new();
-        let token = source.token();
-        let observer = jbotci_interrupt::StageObserver::begin();
-        observer.arm_at_first_work(&source, stage);
-        let stopped = prepare_sound_query(&query, &token);
-        assert!(observer.trigger_fired(), "the prepare trigger must fire");
-        assert!(
-            observer.work_saw(stage, &token),
-            "prepare work must see the root flag"
-        );
-        assert!(
-            matches!(stopped, Err(jbotci_interrupt::Interrupted)),
-            "the stage trip must be an interrupt, not a finished table"
-        );
+        for after_first_clear in [false, true] {
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let stopped = prepare_sound_query(&query, &token);
+            assert!(observer.trigger_fired(), "the prepare trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "prepare work must see the root flag"
+            );
+            assert!(
+                matches!(stopped, Err(jbotci_interrupt::Interrupted)),
+                "the stage trip must be an interrupt, not a finished table"
+            );
+        }
     }
 }
 

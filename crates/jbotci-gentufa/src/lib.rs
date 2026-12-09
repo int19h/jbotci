@@ -52,8 +52,6 @@ use jbotci_syntax::{WithIndicators, WithIndicatorsData, elidable_terminator_for_
 use jbotci_tree::{RecoveryItemState, RecoveryProjection, TreeVisitor};
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(test, feature = "render_poll_counter"))]
-pub use render::with_render_poll_budget;
 pub use render::{
     DEFAULT_GENTUFA_PNG_SCALE, EmbeddedGentufaFonts, GentufaExportError, GentufaFontData,
     GentufaLimit, GentufaLimitData, GentufaPngOptions, GentufaRasterPlan, GentufaRenderLimits,

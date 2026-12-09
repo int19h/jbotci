@@ -313,9 +313,7 @@ pub fn assert_exit_check<T: fmt::Debug, E: fmt::Debug>(
 mod stage;
 #[cfg(feature = "cancellation_test_hook")]
 pub use stage::StageObserver;
-pub use stage::{
-    CancellationStage, CheckpointPurpose, StageEvent, StageGuard, enter_stage, note_checkpoint,
-};
+pub use stage::{CancellationStage, StageGuard, enter_stage};
 
 mod support;
 pub use support::{panic_message, read_retrying_interrupt};

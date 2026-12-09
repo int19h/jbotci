@@ -4182,8 +4182,9 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
         }
     };
     let parsed = {
-        let _stage =
-            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.plain-parse",
+        ));
         generated::generated_model::parse_entry_attempt(entry, &tokens, options)
     };
     // No completion limit is armed here. `parse_stop_exit` still owns the read so a
@@ -4273,8 +4274,9 @@ pub(crate) fn expected_continuations(
     let (tokens, cut) = prepare_continuation_tokens(words);
 
     let tracked_attempt = {
-        let _stage =
-            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.continuations",
+        ));
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
             &tokens, options, cut, time_limit,
         )
@@ -4453,8 +4455,9 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
 
     // The checkpoint-producing retry replaces the failed strict report.
     let tracked_attempt = {
-        let _stage =
-            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.tracked-parse",
+        ));
         generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options)
     };
     let data!(
@@ -4558,8 +4561,8 @@ fn recover_after_strict_failure(
     let reachability_filter_enabled =
         recovery_reachability_filter_enabled(options, continuation_time_limit);
 
-    let _recovery_stage =
-        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
+    let recovery_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.recovery"));
     'recovery_errors: while errors.len() < global_hard_cap {
         if observe_parse_stop(
             &options.cancellation,
@@ -5019,7 +5022,7 @@ fn recover_after_strict_failure(
         ) {
             return recovered;
         }
-        drop(_recovery_stage);
+        drop(recovery_stage);
         let _ = observe_parse_stop_exit(
             &options.cancellation,
             continuation_time_limit,
@@ -5027,7 +5030,7 @@ fn recover_after_strict_failure(
             &mut cancelled,
         );
     } else {
-        drop(_recovery_stage);
+        drop(recovery_stage);
     }
 
     // One more shared check. A flag set after the last trial must not become a
