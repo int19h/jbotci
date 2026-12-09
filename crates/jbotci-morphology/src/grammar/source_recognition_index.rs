@@ -190,8 +190,9 @@ impl SourceRecognitionIndex {
 }
 
 /// The end and the boundary mode of a source slice. All suffixes of one whole
-/// conversion share them.
-#[invariant(true)]
+/// conversion share them. A source query is never empty, so the end is after
+/// the first character.
+#[invariant(end.0 > 0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ConversionEnd {
     end: SourcePosition,
@@ -202,10 +203,10 @@ impl ConversionEnd {
     #[requires(true)]
     #[ensures(ret.end == query.end && ret.mode == query.mode)]
     fn of(query: SourceQuery) -> Self {
-        ConversionEnd {
+        bityzba::new!(ConversionEnd {
             end: query.end,
             mode: query.mode,
-        }
+        })
     }
 }
 

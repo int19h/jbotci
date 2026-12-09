@@ -26,24 +26,12 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The source position and the shared letter offset are keys in different coordinates.",
     ),
     (
-        "crates/jbotci-morphology/src/grammar/source_recognition_index.rs:ConversionEnd",
-        "Every end and boundary mode is a valid key.",
-    ),
-    (
-        "crates/jbotci-morphology/src/segment/cmavo_tail.rs:ChainCursor",
-        "The cursor is relative to the form start, which the enumerator holds.",
-    ),
-    (
         "crates/jbotci-morphology/src/segment/nucleus.rs:StressMemo",
         "The tables memoize the stress walk, which computes every stored entry.",
     ),
     (
         "crates/jbotci-morphology/tests/recognition_generator.rs:Random",
         "Every state of the generator is valid.",
-    ),
-    (
-        "crates/jbotci-morphology/tests/recognition_generator.rs:Segmenter",
-        "The segmenter holds the three option sets and an optional output file.",
     ),
     (
         "crates/jbotci-morphology/src/segment/nucleus.rs:IndexedNuclei",

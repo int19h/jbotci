@@ -193,10 +193,18 @@ fn modes() -> [MorphologyOptions; 3] {
 const MODE_NAMES: [&str; 3] = ["strict", "permissive", "unmarked-upper-case"];
 
 /// Segments each input, and writes it to the input file if there is one.
-#[invariant(true)]
+///
+/// Slot `mode` of `modes` is the option set that `MODE_NAMES[mode]` names
+/// in the input file.
+#[invariant(modes.iter().all(|options| options.max_recovery_errors.get() == usize::MAX), "each run reads every recovery error")]
+#[invariant(!modes[0].permissive_lexer && modes[0].uppercase_marks_stress, "slot 0 is strict")]
+#[invariant(modes[1].permissive_lexer && modes[1].uppercase_marks_stress, "slot 1 is permissive")]
+#[invariant(!modes[2].permissive_lexer && !modes[2].uppercase_marks_stress, "slot 2 is strict with upper case that does not mark stress")]
 struct Segmenter {
     modes: [MorphologyOptions; 3],
-    inputs: Option<std::io::BufWriter<std::fs::File>>,
+    /// The input file. The cell lets `segment` write through the validated
+    /// wrapper, which gives only shared access to its fields.
+    inputs: Option<std::cell::RefCell<std::io::BufWriter<std::fs::File>>>,
 }
 
 impl Segmenter {
@@ -204,17 +212,19 @@ impl Segmenter {
     #[ensures(true)]
     fn new() -> Self {
         let inputs = std::env::var_os("JBOTCI_RECOGNITION_GENERATOR_INPUTS").map(|path| {
-            std::io::BufWriter::new(std::fs::File::create(path).expect("the input file opens"))
+            std::cell::RefCell::new(std::io::BufWriter::new(
+                std::fs::File::create(path).expect("the input file opens"),
+            ))
         });
-        Self {
+        bityzba::new!(Segmenter {
             modes: modes(),
-            inputs,
-        }
+            inputs: inputs,
+        })
     }
 
     #[requires(mode < 3)]
     #[ensures(true)]
-    fn segment(&mut self, input: &str, mode: usize) {
+    fn segment(&self, input: &str, mode: usize) {
         use std::io::Write;
 
         let _ = segment_words_with_modifiers_recovered_with_options_and_source_id(
@@ -222,8 +232,9 @@ impl Segmenter {
             &self.modes[mode],
             None,
         );
-        if let Some(inputs) = &mut self.inputs {
-            writeln!(inputs, "{}\t{input}", MODE_NAMES[mode]).expect("the input file writes");
+        if let Some(inputs) = &self.inputs {
+            writeln!(inputs.borrow_mut(), "{}\t{input}", MODE_NAMES[mode])
+                .expect("the input file writes");
         }
     }
 }
@@ -248,7 +259,7 @@ fn every_string(tokens: &[&str], length: u32, inputs: &mut Vec<String>) {
 #[requires(true)]
 #[ensures(true)]
 fn generated_inputs_pass_the_recognition_contracts() {
-    let mut segmenter = Segmenter::new();
+    let segmenter = Segmenter::new();
     let mut random = Random {
         state: 0x1253_1253_1253_1253,
     };

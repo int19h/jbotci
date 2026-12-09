@@ -441,8 +441,9 @@ fn read_chain_step(
 }
 
 /// A position in one nucleus chain of a cmavo, and the canonical length of
-/// the chain before it.
-#[invariant(true)]
+/// the chain before it. Each letter of the chain adds at most one to the
+/// canonical length, so the length is never more than the position.
+#[invariant(*len_before <= *at)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ChainCursor {
     at: usize,
@@ -521,13 +522,17 @@ impl FormEndCursor {
             start: start,
             limit: limit,
             special: special,
-            onset: (chains && onset_letter && start + 1 < limit).then_some(ChainCursor {
-                at: start + 1,
-                len_before: 0,
+            onset: (chains && onset_letter && start + 1 < limit).then(|| {
+                bityzba::new!(ChainCursor {
+                    at: start + 1,
+                    len_before: 0,
+                })
             }),
-            plain: (chains && !is_consonant(first)).then_some(ChainCursor {
-                at: start,
-                len_before: 0,
+            plain: (chains && !is_consonant(first)).then(|| {
+                bityzba::new!(ChainCursor {
+                    at: start,
+                    len_before: 0,
+                })
             }),
         })
     }
@@ -605,9 +610,11 @@ impl FormEndCursor {
         current: Option<ChainCursor>,
     ) -> Option<ChainCursor> {
         match step {
-            Some((chain, step)) if step.end() == end => step.next.map(|at| ChainCursor {
-                at,
-                len_before: chain.len_before + step.nucleus_len + 1,
+            Some((chain, step)) if step.end() == end => step.next.map(|at| {
+                bityzba::new!(ChainCursor {
+                    at: at,
+                    len_before: chain.len_before + step.nucleus_len + 1,
+                })
             }),
             _ => current,
         }
