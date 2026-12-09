@@ -243,52 +243,27 @@ pub enum GentufaExportError {
 
 #[cfg(any(test, feature = "render_poll_counter"))]
 thread_local! {
-    static RENDER_POLLS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "render_poll_counter"))]
-#[invariant(true)]
-struct RestoreRenderPollBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(any(test, feature = "render_poll_counter"))]
-impl Drop for RestoreRenderPollBudget {
-    #[requires(true)]
-    #[ensures(RENDER_POLLS_LEFT.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        RENDER_POLLS_LEFT.with(|remaining| remaining.set(self.previous));
-    }
+    static RENDER_POLLS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("render poll") };
 }
 
 /// Run one test with a limit on the number of diagram checkpoints it visits.
 /// Return the result and the number of visits. Every render loop reaches a
 /// checkpoint, so a loop that stops loading the flag walks past the limit
-/// and panics instead of finishing. Normal builds do not compile this hook.
+/// and panics instead of finishing. Outside a budget scope the counter is
+/// uncapped and unread; a normal build leaves this hook off.
 #[cfg(any(test, feature = "render_poll_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
-#[ensures(RENDER_POLLS_LEFT.with(std::cell::Cell::get) == old(RENDER_POLLS_LEFT.with(std::cell::Cell::get)))]
 pub fn with_render_poll_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = RENDER_POLLS_LEFT.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreRenderPollBudget { previous };
-    let result = run();
-    let remaining = RENDER_POLLS_LEFT
-        .with(|remaining| remaining.get())
-        .expect("the render poll budget is set for the test");
-    (result, limit - remaining)
+    jbotci_budget::WorkCounter::with_usize_budget(&RENDER_POLLS, limit, run)
 }
 
 #[cfg(any(test, feature = "render_poll_counter"))]
 #[requires(true)]
 #[ensures(true)]
 fn note_render_poll() {
-    RENDER_POLLS_LEFT.with(|remaining| {
-        if let Some(left) = remaining.get() {
-            assert!(left > 0, "render poll budget exceeded");
-            remaining.set(Some(left - 1));
-        }
-    });
+    RENDER_POLLS.with(jbotci_budget::WorkCounter::charge);
 }
 
 #[cfg(not(any(test, feature = "render_poll_counter")))]
@@ -2645,6 +2620,80 @@ mod tests {
                 "{stage_name} must stop the png render before the raster"
             );
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn render_poll_budget_counts_exact_visits_and_panics_at_its_exact_cap() {
+        let layout = two_row_layout();
+        let limits = new!(GentufaRenderLimits {
+            max_blocks: 8,
+            max_columns: 8,
+            max_pixels: 4_000_000,
+            max_bytes: 4_000_000,
+        });
+        let options = GentufaSvgOptions::default();
+        let fonts = EmbeddedGentufaFonts::get();
+        let never = CancellationToken::never();
+
+        let (svg, exact_visits) = with_render_poll_budget(usize::MAX, || {
+            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
+        });
+        assert!(svg.expect("uncapped render").contains("<svg"));
+        assert!(
+            exact_visits >= 2,
+            "two-row layout must visit multiple render polls"
+        );
+
+        let (at_cap, capped_visits) = with_render_poll_budget(exact_visits, || {
+            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
+        });
+        assert!(at_cap.expect("render at exact cap").contains("<svg"));
+        assert_eq!(capped_visits, exact_visits);
+
+        let mut finished_past_cap = false;
+        let below_cap = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_render_poll_budget(exact_visits - 1, || {
+                let rendered =
+                    render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never);
+                finished_past_cap = true;
+                rendered
+            });
+        }))
+        .expect_err("one below exact cap must panic in flight");
+        assert!(
+            !finished_past_cap,
+            "render poll cap must panic inside note_render_poll before finishing"
+        );
+        let below_cap_message =
+            jbotci_interrupt::panic_message(below_cap.as_ref(), "render poll cap panic");
+        assert_eq!(
+            below_cap_message,
+            format!(
+                "render poll budget exceeded: {exact_visits} > {}",
+                exact_visits - 1
+            )
+        );
+
+        let zero_cap = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_render_poll_budget(0, || {
+                render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
+            });
+        }))
+        .expect_err("zero cap must panic on the first render poll");
+        let zero_cap_message =
+            jbotci_interrupt::panic_message(zero_cap.as_ref(), "zero render poll cap panic");
+        assert_eq!(zero_cap_message, "render poll budget exceeded: 1 > 0");
+
+        let (restored, restored_visits) = with_render_poll_budget(exact_visits, || {
+            render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &never)
+        });
+        assert!(restored.expect("restored render").contains("<svg"));
+        assert_eq!(restored_visits, exact_visits);
+        eprintln!(
+            "RENDER_POLL_CAP_PROOF exact_visits={exact_visits} below_cap_panic=\"{below_cap_message}\" zero_cap_panic=\"{zero_cap_message}\""
+        );
     }
 }
 

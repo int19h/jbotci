@@ -2394,10 +2394,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "diagnostic incomplete-kind candidates are copied ranking tuples built only from syntax metadata",
     ),
     (
-        "crates/jbotci-gentufa/src/render.rs:RestoreRenderPollBudget",
-        "The test guard saves any prior render-poll budget and restores it on drop.",
-    ),
-    (
         "crates/jbotci-syntax/src/lib.rs:ContinuationTestClock",
         "test clock stores the previous elapsed value so Drop can restore it; every duration is valid",
     ),
