@@ -119,7 +119,7 @@ mod continuation_clock_tests {
     }
 }
 
-/// Parser work counts recorded since the last read.
+/// Parser work counts recorded during one budget scope.
 ///
 /// `trials` counts recovery trials. `recovery_memo_stores` counts stores into
 /// the recovery memo. `syntax_memo_stores` counts strict and recovered
@@ -159,9 +159,6 @@ pub struct ParserWorkRun<R> {
     pub work: ParserWork,
 }
 
-#[cfg(any(test, feature = "parser_work_counters"))]
-#[doc(hidden)]
-pub use grammar::take_parser_work;
 #[cfg(any(test, feature = "parser_work_counters"))]
 #[doc(hidden)]
 pub use grammar::with_parser_work_budget;

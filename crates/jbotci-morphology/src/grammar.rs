@@ -34,22 +34,8 @@ use source_recognition_index::SourceRecognitionIndex;
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 thread_local! {
-    static CMEVLA_BOUNDARIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "cmevla_boundary_counter"))]
-#[invariant(true)]
-struct RestoreCmevlaBoundaryBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(any(test, feature = "cmevla_boundary_counter"))]
-impl Drop for RestoreCmevlaBoundaryBudget {
-    #[requires(true)]
-    #[ensures(CMEVLA_BOUNDARIES_LEFT.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        CMEVLA_BOUNDARIES_LEFT.with(|remaining| remaining.set(self.previous));
-    }
+    static CMEVLA_BOUNDARIES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("cmevla boundary") };
 }
 
 /// Run one test with a limit on the number of cmevla boundaries it visits.
@@ -57,15 +43,8 @@ impl Drop for RestoreCmevlaBoundaryBudget {
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
-#[ensures(CMEVLA_BOUNDARIES_LEFT.with(std::cell::Cell::get) == old(CMEVLA_BOUNDARIES_LEFT.with(std::cell::Cell::get)))]
 pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = CMEVLA_BOUNDARIES_LEFT.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreCmevlaBoundaryBudget { previous };
-    let result = run();
-    let remaining = CMEVLA_BOUNDARIES_LEFT
-        .with(|remaining| remaining.get())
-        .expect("the boundary budget is set for the test");
-    (result, limit - remaining)
+    jbotci_budget::WorkCounter::with_usize_budget(&CMEVLA_BOUNDARIES, limit, run)
 }
 
 #[requires(true)]
@@ -2298,15 +2277,7 @@ impl<'a> Segmenter<'a> {
                 return None;
             }
             #[cfg(any(test, feature = "cmevla_boundary_counter"))]
-            CMEVLA_BOUNDARIES_LEFT.with(|budget| {
-                if let Some(remaining) = budget.get() {
-                    budget.set(Some(
-                        remaining
-                            .checked_sub(1)
-                            .expect("cmevla boundary budget exceeded"),
-                    ));
-                }
-            });
+            CMEVLA_BOUNDARIES.with(jbotci_budget::WorkCounter::charge);
             let end = start + boundary.relative_end();
             if !self.pause_at(end) {
                 continue;
