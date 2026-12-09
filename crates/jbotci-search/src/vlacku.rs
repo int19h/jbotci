@@ -2229,7 +2229,7 @@ fn rank_sound_entries<'dictionary>(
     let mut unfiltered = Vec::new();
     let track_unfiltered = options.min_votes.is_some();
     for sound_entry in sound_index {
-        if options.cancellation.is_cancelled_entry() {
+        if options.cancellation.is_cancelled() {
             return Err(jbotci_interrupt::Interrupted);
         }
         let Some(entry) = entries.get(sound_entry.entry_index.get()) else {
