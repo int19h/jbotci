@@ -616,6 +616,7 @@ fn recovery_error_tree_value(item: &RecoveryRenderItem) -> TreeValue {
             diagnostic_code: item.diagnostic_code.clone(),
             expected: item.expected.clone(),
         }),
+        provenance_leaf: None,
     }
 }
 
@@ -669,6 +670,7 @@ struct RecoveredBracketBuilder<'source, 'errors> {
     errors: &'errors [SyntaxError],
     stack: Vec<RecoveredBracketFrame>,
     root: Option<sexpr::SExpr>,
+    last_byte_end: Option<usize>,
     render_error: Option<OutputError>,
     recovery_projection: RecoveryProjection,
 }
@@ -693,6 +695,7 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
             errors,
             stack: Vec::new(),
             root: None,
+            last_byte_end: None,
             render_error: None,
             recovery_projection: RecoveryProjection::default(),
         }
@@ -722,12 +725,7 @@ impl<'source, 'errors> RecoveredBracketBuilder<'source, 'errors> {
     #[requires(!self.stack.is_empty())]
     #[ensures(true)]
     fn pop(&mut self) {
-        let mut frame = self.stack.pop().expect("entered bracket frame exists");
-        frame.children.sort_by_key(|child| {
-            sexpr::expr_range(child)
-                .map(|range| range.byte_start)
-                .unwrap_or(usize::MAX)
-        });
+        let frame = self.stack.pop().expect("entered bracket frame exists");
         self.push(sexpr::node_with_constructs(
             frame.children,
             frame.constructs,
@@ -790,11 +788,31 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
     #[ensures(true)]
     fn visit_atom(&mut self, atom: Self::Atom) {
         let jbotci_syntax::generated_model::recovered::AtomRef::Token(token) = atom;
+        if let Some(span) = token.source_spans().into_iter().last() {
+            self.last_byte_end = Some(span.byte_end);
+        }
         self.recovery_projection.separate();
         match brackets::word(token, &self.context) {
             Ok(value) => self.push(value),
             Err(error) => self.render_error = Some(error),
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn visit_absent_optional_field(&mut self, field: FieldRef) {
+        if self.render_error.is_some() || !self.context.options.show_elided {
+            return;
+        }
+        let Some(cmavo) = jbotci_syntax::elidable_terminator_for_absent_field_ref(field) else {
+            return;
+        };
+        self.recovery_projection.separate();
+        self.push(brackets::elided_terminator_leaf_at_byte_end(
+            cmavo,
+            self.last_byte_end,
+            &self.context,
+        ));
     }
 
     #[requires(true)]
@@ -810,7 +828,10 @@ impl<'tree> TreeVisitor<'tree> for RecoveredBracketBuilder<'_, '_> {
             &self.context.leaf_budget,
             LeafEncoding::Terminal,
         ) {
-            Ok(item) => self.push(recovery_error_sexpr(&item)),
+            Ok(item) => {
+                self.last_byte_end = self.last_byte_end.max(Some(item.span.byte_end));
+                self.push(recovery_error_sexpr(&item));
+            }
             Err(error) => self.render_error = Some(error),
         }
     }
@@ -979,6 +1000,39 @@ pub fn pretty_recovered_syntax_tree_with_limit(
     tree::pretty_recovered_generated_model_tree_with_limit(recovered, source, options, limit)
 }
 
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
+pub fn compact_recovered_model_json_string_with_options(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+) -> Result<String, OutputError> {
+    compact_recovered_model_json_string_with_limits(
+        recovered,
+        options,
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+        ByteLimit::new(usize::MAX).expect("positive unlimited limit"),
+    )
+}
+
+#[doc(hidden)]
+#[requires(true)]
+#[ensures(ret.as_ref().is_ok_and(|text| text.len() <= limit.get()) || ret.is_err())]
+pub fn compact_recovered_model_json_string_with_limits(
+    recovered: &RecoveredSyntaxParse,
+    options: JsonRenderOptions,
+    limit: ByteLimit,
+    projection_limit: ByteLimit,
+) -> Result<String, OutputError> {
+    let mut value =
+        crate::compact_json_value_with_limit(recovered.parse_tree.as_ref(), projection_limit)?;
+    if options.show_elided {
+        json::insert_generated_model_elided_terminators(&mut value, options);
+    }
+    json::render_phoneme_fields_in_json_value(&mut value, options.phonemes);
+    crate::render_compact_json_value_with_limit(&value, options, limit)
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|text| !text.is_empty()) || ret.is_err())]
 pub fn compact_recovered_syntax_json_string_with_options(
@@ -1083,6 +1137,7 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
             phonemes,
             span,
             elided,
+            ..
         } => {
             let mut fields = Map::new();
             fields.insert("phonemes".to_owned(), Value::String(phonemes.clone()));
@@ -1108,7 +1163,7 @@ fn recovered_tree_json_value(value: &TreeValue) -> Value {
             }
             json::constructor_value("Verbatim", Value::Object(fields))
         }
-        TreeValue::Error { error } => {
+        TreeValue::Error { error, .. } => {
             let mut fields = Map::new();
             if let Some((start, end)) = error.span {
                 fields.insert(

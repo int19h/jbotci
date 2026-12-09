@@ -1,7 +1,27 @@
-//! Renderings for the corpus parity test in xtask-full.
+//! Renderings and grammar-order verification oracles for unit tests and xtask-full corpus gates.
 
-use bityzba::{invariant, new, requires};
+#[allow(unused_imports)]
+use bityzba::{ensures, invariant, new, requires};
 use jbotci_syntax::{RecoveredSyntaxParse, generated_model::TextSyntax};
+
+pub mod grammar_trace;
+pub mod json_oracle;
+pub mod tree_oracle;
+
+pub use grammar_trace::{
+    IndependentGrammarTrace, LexicalConstructorSchema, LexicalFieldSchema, TraceLeafKind,
+    TraceLeafRecord, TraceNodeId, TraceNodeRecord, TraceOwnerPosition, display_name_for_schema,
+    find_lexical_schema, find_syntax_field_by_index, find_syntax_schema,
+    find_syntax_schemas_by_display_name, syntax_schema_has_single_primary,
+};
+pub use json_oracle::{
+    JsonOrderAuditStats, OrderedJsonValue, parse_ordered_json, verify_direct_recovered_json_order,
+    verify_direct_recovered_json_string, verify_strict_and_recovered_json_parity,
+};
+pub use tree_oracle::{
+    TreeOrderAuditStats, verify_rendered_pretty_tree_text_schema, verify_strict_tree_grammar_order,
+    verify_tree_grammar_order,
+};
 
 use super::{
     projected_generated_syntax_tree_value_with_index,
