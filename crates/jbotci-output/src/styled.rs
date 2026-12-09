@@ -7,68 +7,17 @@ use std::io::{self, Write};
 
 #[cfg(test)]
 thread_local! {
-    static LINE_BREAK_CHAR_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static LINE_BREAK_CHAR_LIMIT: std::cell::Cell<Option<u64>> =
-        const { std::cell::Cell::new(None) };
+    static LINE_BREAK_CHAR_VISITS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("line-break scan") };
 }
 
+/// Run one test with a limit on line-break character visits.
+/// Return the result and the number of visited characters.
 #[cfg(test)]
 #[requires(true)]
-#[ensures({
-    let previous = old(LINE_BREAK_CHAR_VISITS.with(std::cell::Cell::get));
-    let next = LINE_BREAK_CHAR_VISITS.with(std::cell::Cell::get);
-    let previous_limit = old(LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get));
-    let current_limit = LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get);
-    next == previous.saturating_add(1)
-        && current_limit == previous_limit
-        && current_limit.is_none_or(|cap| next <= cap)
-})]
-fn charge_line_break_char() {
-    let next = LINE_BREAK_CHAR_VISITS.with(|count| {
-        let next = count.get().saturating_add(1);
-        count.set(next);
-        next
-    });
-    if let Some(limit) = LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get) {
-        if next > limit {
-            panic!(
-                "line-break scan budget exceeded: {next} > {limit}. A scan that restarts over earlier characters is not linear"
-            );
-        }
-    }
-}
-
-/// Return line-break character visits since the last read.
-/// The count is then zero.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(LINE_BREAK_CHAR_VISITS.with(std::cell::Cell::get) == 0)]
-pub(crate) fn take_line_break_char_visits() -> u64 {
-    LINE_BREAK_CHAR_VISITS.with(|count| count.replace(0))
-}
-
-#[cfg(test)]
-#[invariant(true)]
-pub(crate) struct LineBreakCharLimitGuard {
-    previous: Option<u64>,
-}
-
-#[cfg(test)]
-impl Drop for LineBreakCharLimitGuard {
-    #[requires(true)]
-    #[ensures(LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get) == self.previous)]
-    fn drop(&mut self) {
-        LINE_BREAK_CHAR_LIMIT.with(|limit| limit.set(self.previous));
-    }
-}
-
-/// Fail a later scan that visits more characters than `limit`.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(LINE_BREAK_CHAR_LIMIT.with(std::cell::Cell::get) == Some(limit))]
-pub(crate) fn set_line_break_char_limit(limit: u64) -> LineBreakCharLimitGuard {
-    let previous = LINE_BREAK_CHAR_LIMIT.with(|current| current.replace(Some(limit)));
-    LineBreakCharLimitGuard { previous }
+#[ensures(ret.1 <= limit)]
+pub(crate) fn with_line_break_char_budget<R>(limit: u64, run: impl FnOnce() -> R) -> (R, u64) {
+    jbotci_budget::WorkCounter::with_budget(&LINE_BREAK_CHAR_VISITS, Some(limit), run)
 }
 
 #[allow(unused_imports)]
@@ -883,7 +832,7 @@ pub(crate) fn escaped_byte_len_within(text: &str, room: usize) -> Option<usize> 
 fn split_first_line_break(text: &str) -> Option<(&str, LineBreak, &str)> {
     for (index, character) in text.char_indices() {
         #[cfg(test)]
-        charge_line_break_char();
+        LINE_BREAK_CHAR_VISITS.with(jbotci_budget::WorkCounter::charge);
         match character {
             '\n' => return Some((&text[..index], LineBreak::Lf, &text[index + 1..])),
             '\r' => {

@@ -10,14 +10,15 @@ repository.workspace = true
 exclude = ["/tests/**", "/benches/**", "/examples/**"]
 
 [features]
-cmevla_boundary_counter = []
+cmevla_boundary_counter = ["dep:jbotci-budget"]
 expensive_contracts = []
-lujvo_search_counter = []
+lujvo_search_counter = ["dep:jbotci-budget"]
 morphology_work_test_hook = []
 
 [dependencies]
 unicode-normalization.workspace = true
 bityzba.workspace = true
+jbotci-budget = { workspace = true, optional = true, features = ["test_work_counter"] }
 jbotci-diagnostics.workspace = true
 jbotci-dialect.workspace = true
 jbotci-interrupt.workspace = true
@@ -31,6 +32,7 @@ unicode-properties.workspace = true
 vec1.workspace = true
 
 [dev-dependencies]
+jbotci-budget = { workspace = true, features = ["test_work_counter"] }
 jbotci-interrupt = { workspace = true, features = ["cancellation_test_hook"] }
 
 [build-dependencies]
