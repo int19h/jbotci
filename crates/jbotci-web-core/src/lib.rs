@@ -4027,7 +4027,7 @@ pub fn render_gentufa_blocks_web_export_with_limits(
     limits: Option<jbotci_gentufa::GentufaRenderLimits>,
     cancellation: &CancellationToken,
 ) -> Result<GentufaWebExport, WebComputeError> {
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(WebComputeError::interrupted());
     }
     match format {

@@ -254,10 +254,15 @@ pub fn pretty_generated_model_tree_with_limit(
         &crate::budget::OutputBudget::new(limit),
         syntax_index,
     )?;
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_entry()
+        .map_err(|_| OutputError::Interrupted)?;
     let references = reference_analysis
         .as_ref()
         .map(|analysis| ReferenceDisplayModel::new_generated(analysis, &value, source, options));
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "output.tree-render",
+    ));
     render_tree_value_with_limit(&value, options, references.as_ref(), limit, cancellation)
 }
 #[doc(hidden)]
@@ -1751,7 +1756,7 @@ struct TreeRenderer<'references> {
 impl TreeRenderer<'_> {
     /// One acquire load. The writer turns it into [`OutputError::Interrupted`].
     #[requires(true)]
-    #[ensures(ret.is_ok() || self.cancellation.is_cancelled())]
+    #[ensures(ret.is_ok() || self.cancellation.is_cancelled_uninstrumented())]
     fn stop_if_cancelled(&self) -> std::io::Result<()> {
         if self.cancellation.is_cancelled() {
             Err(std::io::Error::new(

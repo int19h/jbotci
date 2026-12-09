@@ -79,7 +79,7 @@ fn compute_deadline() -> OperationError {
 
 /// The deadline outcome when a job sees the admission flag already set.
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn stop_if_cancelled(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<(), OperationError> {

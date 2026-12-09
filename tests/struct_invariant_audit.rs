@@ -1378,6 +1378,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The value has no fields. It names one cancelled computation.",
     ),
     (
+        "crates/jbotci-interrupt/src/stage.rs:ObserverGuard",
+        "The guard pops its observer from the thread-local observer stack when it drops.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:StageGuard",
+        "With cancellation_test_hook enabled, the Drop guard holds its optional StageRegistration; without the hook it holds no state. StageRegistration carries its own invariant and StageGuard::drop removes its exact entry by id.",
+    ),
+    (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionCancellationToken",
         "completion cancellation token is a shared atomic flag whose only valid state transition is enforced by cancel",
     ),

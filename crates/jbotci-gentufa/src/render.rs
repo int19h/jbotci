@@ -243,9 +243,35 @@ pub enum GentufaExportError {
 
 /// One acquire load at a diagram checkpoint.
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn ensure_diagram_running(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
     if cancellation.is_cancelled() {
+        Err(GentufaExportError::Interrupted)
+    } else {
+        Ok(())
+    }
+}
+
+/// The entry form of [`ensure_diagram_running`]: the load is an entry
+/// poll, so it never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn ensure_diagram_running_entry(
+    cancellation: &CancellationToken,
+) -> Result<(), GentufaExportError> {
+    if cancellation.is_cancelled_entry() {
+        Err(GentufaExportError::Interrupted)
+    } else {
+        Ok(())
+    }
+}
+
+/// The exit form of [`ensure_diagram_running`]: the load is an exit
+/// poll, so it never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn ensure_diagram_running_exit(cancellation: &CancellationToken) -> Result<(), GentufaExportError> {
+    if cancellation.is_cancelled_exit() {
         Err(GentufaExportError::Interrupted)
     } else {
         Ok(())
@@ -360,7 +386,7 @@ fn render_gentufa_blocks_svg_with_options<Tooltip, ReferenceTooltip>(
     byte_limit: Option<ByteLimit>,
     cancellation: &CancellationToken,
 ) -> Result<String, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     let mut measurer = TextMeasurer::with_limit(usvg_options, byte_limit);
     let positioned = PositionedBlocks::new(layout, options, &mut measurer, cancellation)?;
     let document = svg_document(
@@ -425,7 +451,7 @@ pub fn render_gentufa_blocks_svg_with_limits<T, R>(
     limits: GentufaRenderLimits,
     cancellation: &CancellationToken,
 ) -> Result<String, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     limits.check_layout(layout)?;
     let options_usvg = usvg_options(fonts);
     let svg = render_gentufa_blocks_svg_with_options(
@@ -454,7 +480,7 @@ pub fn render_gentufa_blocks_png_with_limits<T, R>(
     limits: GentufaRenderLimits,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>, GentufaExportError> {
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_entry(cancellation)?;
     limits.check_layout(layout)?;
     let options_usvg = usvg_options(fonts);
     let svg = render_gentufa_blocks_svg_with_options(
@@ -476,7 +502,7 @@ pub fn render_gentufa_blocks_png_with_limits<T, R>(
         options.scale,
         limits.max_pixels,
     )?;
-    ensure_diagram_running(cancellation)?;
+    ensure_diagram_running_exit(cancellation)?;
     let mut pixmap =
         tiny_skia::Pixmap::new(plan.width, plan.height).ok_or(GentufaExportError::InvalidSize)?;
     resvg::render(
@@ -726,6 +752,9 @@ impl PositionedBlocks {
         measurer: &mut TextMeasurer,
         cancellation: &CancellationToken,
     ) -> Result<Self, GentufaExportError> {
+        let stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.layout",
+        ));
         let column_count = layout.max_col.max(1);
         let row_count = layout.max_row.max(1);
         let mut column_widths = vec![MIN_COLUMN_WIDTH; column_count];
@@ -762,6 +791,7 @@ impl PositionedBlocks {
         } else {
             None
         };
+        drop(stage);
         let width = OUTER_PADDING * 2.0
             + column_widths.iter().sum::<f32>()
             + BLOCK_GAP * column_count.saturating_sub(1) as f32;
@@ -1295,17 +1325,25 @@ fn svg_document<Tooltip, ReferenceTooltip>(
     background.attr("height", &format_float(positioned.height));
     background.attr("fill", "#ffffff");
     root.child(background);
-    for block in &layout.blocks {
-        ensure_diagram_running(cancellation)?;
-        root.child(block_element(
-            block,
-            options,
-            positioned,
-            measurer,
-            budget.clone(),
-        )?);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.document",
+        ));
+        for block in &layout.blocks {
+            ensure_diagram_running(cancellation)?;
+            root.child(block_element(
+                block,
+                options,
+                positioned,
+                measurer,
+                budget.clone(),
+            )?);
+        }
     }
     if options.show_glosses {
+        let _gloss_stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gentufa.gloss",
+        ));
         for block in layout.blocks.iter().filter(|block| block.is_leaf) {
             ensure_diagram_running(cancellation)?;
             if block_gloss_text(block).is_some() {
@@ -2471,6 +2509,105 @@ mod tests {
             |error| matches!(error, GentufaExportError::Interrupted),
         );
         assert!(!png.is_empty());
+    }
+
+    /// One root over 48 leaf blocks in a 48 by 2 grid. Each leaf reaches a
+    /// diagram checkpoint in layout and in the document walk.
+    #[requires(true)]
+    #[ensures(ret.blocks.len() == 49)]
+    fn many_block_layout() -> GentufaBlocksLayout<()> {
+        let root = test_wide_nonleaf_block(0, 1, 48, 0);
+        let root_id = root.block_id.clone();
+        let mut blocks = vec![root];
+        blocks.extend((0..48).map(|col| {
+            test_gentufa_block(1, 1, 0).with_data(data! {
+                block_id: format!("test-{col}"),
+                parent_block_id: Some(root_id.clone()),
+                col: col,
+            })
+        }));
+        new!(GentufaBlocksLayout {
+            blocks,
+            max_col: 48,
+            max_row: 2,
+        })
+    }
+
+    /// Cancellation inside each render stage, through the export entries.
+    ///
+    /// The stage observer cancels the real source inside a named stage,
+    /// both at the first work checkpoint and immediately after the first
+    /// clear work checkpoint. Each case asserts that the trigger fired,
+    /// that a work checkpoint in that stage saw the root flag, and that
+    /// the render returned its interrupted result instead of a finished
+    /// document.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_inside_svg_and_png_rendering() {
+        let layout = many_block_layout();
+        let limits = new!(GentufaRenderLimits {
+            max_blocks: 64,
+            max_columns: 64,
+            max_pixels: 4_000_000,
+            max_bytes: 4_000_000,
+        });
+        let options = GentufaSvgOptions::default();
+        let fonts = EmbeddedGentufaFonts::get();
+        for stage_name in ["gentufa.layout", "gentufa.document", "gentufa.gloss"] {
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let svg =
+                    render_gentufa_blocks_svg_with_limits(&layout, &options, fonts, limits, &token);
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(svg, Err(GentufaExportError::Interrupted)),
+                    "{stage_name} must return the interrupted result"
+                );
+            }
+        }
+        let png_options = GentufaPngOptions::default();
+        for stage_name in ["gentufa.layout", "gentufa.document"] {
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let png = render_gentufa_blocks_png_with_limits(
+                    &layout,
+                    &png_options,
+                    fonts,
+                    limits,
+                    &token,
+                );
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(png, Err(GentufaExportError::Interrupted)),
+                    "{stage_name} must stop the png render before the raster"
+                );
+            }
+        }
     }
 }
 
