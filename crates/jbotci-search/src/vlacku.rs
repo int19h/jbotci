@@ -7681,39 +7681,113 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn vote_filter_flag_sound_request_in_batch_reports_the_combined_page() {
+        // Sound requests ride the same batch combiner: one hidden sound
+        // request must not mark a combined page that another request
+        // filled.
+        let dictionary = jbotci_dictionary_data::english();
+        let high = VlackuSearchOptions::default()
+            .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
+        let hidden_sound = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::sound("klama")),
+            &high,
+        );
+        assert!(hidden_sound.cards.is_empty(), "votes hide every match");
+        assert!(
+            hidden_sound.vote_filter_hid_results,
+            "the single hidden sound request reports the filter"
+        );
+        let filled = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("lojbangirzu")),
+            &high,
+        );
+        assert!(
+            !filled.cards.is_empty(),
+            "the exemption keeps the exact word"
+        );
+        let mixed = search(
+            dictionary,
+            &[
+                VlackuRequest::sound("klama"),
+                VlackuRequest::valsi("lojban*"),
+                VlackuRequest::valsi("lojbangirzu"),
+            ],
+            &high,
+        );
+        assert!(
+            !mixed.cards.is_empty(),
+            "the last request fills the combined page"
+        );
+        assert!(
+            !mixed.vote_filter_hid_results,
+            "a filled page reports no hidden results"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn vote_filter_flag_counts_the_window_not_any_match() {
         // The flag answers whether the same window without `min_votes`
         // would hold a card. The oracle is a real second lookup with the
-        // filter off, the same check the web UI used to run.
+        // filter off, the same check the web UI used to run. The pattern
+        // query reaches `cards_for_matching_entries_with_builder`; the
+        // plain rafsi query reaches `cards_for_candidates`.
         let dictionary = jbotci_dictionary_data::english();
-        for skip in [0, 1, 4, 5, 100] {
-            let filtered = search(
+        let requests = [VlackuRequest::valsi("lojban*"), VlackuRequest::rafsi("kla")];
+        // Collect every disagreement so one run pins both builders.
+        let mut mismatches: Vec<(String, Vec<usize>)> = Vec::new();
+        for request in &requests {
+            let plain_unfiltered = search(
                 dictionary,
-                std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
-                &VlackuSearchOptions::default().with_data(data! {
-                    min_votes: Some(i32::MAX),
-                    decompose_lujvo: true,
-                    skip: skip,
-                }),
-            );
-            let unfiltered = search(
-                dictionary,
-                std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
+                std::slice::from_ref(request),
                 &VlackuSearchOptions::default().with_data(data! {
                     decompose_lujvo: true,
-                    skip: skip,
                 }),
             );
             assert!(
-                filtered.cards.is_empty(),
-                "skip {skip}: votes hide every match"
+                !plain_unfiltered.cards.is_empty(),
+                "{request:?}: the unfiltered first page is non-empty"
             );
-            assert_eq!(
-                filtered.vote_filter_hid_results,
-                !unfiltered.cards.is_empty(),
-                "skip {skip}: the flag answers for the unfiltered window"
-            );
+            // Collect every disagreement so one run pins both builders:
+            // the loop must not stop at the first failing skip.
+            let mut bad_skips = Vec::new();
+            for skip in [0, 1, 4, 5, 100] {
+                let filtered = search(
+                    dictionary,
+                    std::slice::from_ref(request),
+                    &VlackuSearchOptions::default().with_data(data! {
+                        min_votes: Some(i32::MAX),
+                        decompose_lujvo: true,
+                        skip: skip,
+                    }),
+                );
+                let unfiltered = search(
+                    dictionary,
+                    std::slice::from_ref(request),
+                    &VlackuSearchOptions::default().with_data(data! {
+                        decompose_lujvo: true,
+                        skip: skip,
+                    }),
+                );
+                assert!(
+                    filtered.cards.is_empty(),
+                    "{request:?} skip {skip}: votes hide every match"
+                );
+                if filtered.vote_filter_hid_results != !unfiltered.cards.is_empty() {
+                    bad_skips.push(skip);
+                }
+            }
+            if !bad_skips.is_empty() {
+                mismatches.push((format!("{request:?}"), bad_skips));
+            }
         }
+        assert!(
+            mismatches.is_empty(),
+            "the flag disagrees with the oracle at {mismatches:?}"
+        );
     }
 
     #[test]

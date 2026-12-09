@@ -350,7 +350,7 @@ impl MorphologyOptions {
 
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
 #[invariant(trace.as_ref().is_none_or(|trace| trace.phase == TracePhase::Morphology))]
-#[bityzba::expensive_invariant(result.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
+#[expensive_invariant(result.as_ref().map_or(true, |words| words_have_ordered_source_attribution(words)))]
 #[derive(Debug, Clone)]
 pub struct MorphologySegmentAttempt {
     pub result: Result<Vec<WordLike>, MorphologyError>,
@@ -360,12 +360,18 @@ pub struct MorphologySegmentAttempt {
 
 #[invariant(recovered_morphology_errors_match_regions(&errors, &error_regions))]
 #[invariant(warnings.iter().all(|warning| warning.char_start < warning.char_end))]
-#[bityzba::expensive_invariant(recovered_morphology_words_disjoint_from_error_regions(&words, &error_regions))]
+#[expensive_invariant(words.iter().all(|word| {
+    word.source_spans().into_iter().all(|span| {
+        error_regions.iter().all(|region| {
+            span.char_end <= region.char_start || region.char_end <= span.char_start
+        })
+    })
+}), "recovered morphology words are disjoint from error regions")]
 // Every producer of a recovered segmentation must emit words with ordered
 // source attribution. This invariant is the contract for those producers.
 // Consumers that turn the words into syntax tokens can rely on it. A
 // malformed sequence is a contract violation here, not a typed error.
-#[bityzba::expensive_invariant(words_have_ordered_source_attribution(&words))]
+#[expensive_invariant(words_have_ordered_source_attribution(&words))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredMorphologySegmentation {
     pub words: Vec<WordLike>,
@@ -439,21 +445,6 @@ fn recovered_morphology_errors_match_regions(
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn recovered_morphology_words_disjoint_from_error_regions(
-    words: &[WordLike],
-    error_regions: &[SourceSpan],
-) -> bool {
-    words.iter().all(|word| {
-        word.source_spans().into_iter().all(|span| {
-            error_regions.iter().all(|region| {
-                span.char_end <= region.char_start || region.char_end <= span.char_start
-            })
-        })
-    })
-}
-
-#[requires(true)]
 #[ensures(ret.is_none() == matches!(error, MorphologyError::SourceSpan(_) | MorphologyError::Interrupted))]
 fn morphology_error_recovery_start(error: &MorphologyError) -> Option<usize> {
     match error {
@@ -492,7 +483,7 @@ pub struct ValsiAnalysis {
 #[invariant(matches!(status, ValsiAnalysisStatus::Valid) == word.is_some())]
 #[invariant(word.is_some() == classification.is_some())]
 #[invariant(word.as_ref().zip(classification.as_ref()).is_none_or(|(unit, class)| unit.category() == class.category()))]
-#[bityzba::expensive_invariant(word.as_ref().zip(classification.as_ref()).is_none_or(|(unit, class)| unit.classification() == *class))]
+#[expensive_invariant(word.as_ref().zip(classification.as_ref()).is_none_or(|(unit, class)| unit.classification() == *class))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Invalid) == error.as_ref().is_some_and(|error| !error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::Interrupted) == error.as_ref().is_some_and(|error| error.is_interrupted()))]
 #[invariant(matches!(status, ValsiAnalysisStatus::NotSingleWord) == (word.is_none() && classification.is_none() && error.is_none()))]
@@ -536,7 +527,7 @@ define_string_enum_metadata! {
         && y.span().byte_end <= bu.span().byte_start)
         && bu.span().byte_len() > 0 && bu.span().source_id == span.source_id
         && bu.span().byte_end == span.byte_end && bu.span().char_end == span.char_end))]
-#[bityzba::expensive_invariant(match self.as_data() {
+#[expensive_invariant(match self.as_data() {
     data!(ValsiUnit::PlainWord(word)) => !word.is_hesitation(),
     data!(ValsiUnit::Hesitation { phonemes, .. }) => canonical_text_is_all(phonemes.as_str(), 'y'),
     data!(ValsiUnit::YLetterWord { word, .. }) => matches!(word.as_data(), data!(WordLike::LerfuWord { base, .. })
@@ -655,8 +646,8 @@ impl ValsiCategory {
 
 /// The fields that describe a lexical unit.
 #[invariant(::PlainWord(_) => true)]
-#[bityzba::expensive_invariant(::YLetterWord => canonical_text_is_all(y.as_str(), 'y') && canonical_text_eq(bu.as_str(), "bu"))]
-#[bityzba::expensive_invariant(::Hesitation(run) => canonical_text_is_all(run.as_str(), 'y'))]
+#[expensive_invariant(::YLetterWord => canonical_text_is_all(y.as_str(), 'y') && canonical_text_eq(bu.as_str(), "bu"))]
+#[expensive_invariant(::Hesitation(run) => canonical_text_is_all(run.as_str(), 'y'))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValsiClassification {
     PlainWord(PlainWordClassification),
@@ -1680,15 +1671,34 @@ pub(crate) fn replacement_quote_spans_in_source_order(
     byte_end <= lehai.span().byte_start && char_end <= lehai.span().char_start
 }
 
-// The mapper is an opaque closure, so no precondition can state that it
-// keeps spans ordered. This function checks the mapped word instead: a
-// mapper that breaks the order, or that makes a part impossible to build,
-// gets a typed `Err`, never a panic. That check is what makes the
-// postcondition below true in every build.
+/// Map every span in a word through a fallible span mapper.
+///
+/// The mapper is an opaque closure, so no precondition can state that it
+/// keeps spans ordered. This function checks the mapped word instead: a
+/// mapper that breaks the order, or that makes a part impossible to build,
+/// gets a typed `Err`, never a panic. That check is what makes the
+/// postcondition below true in every build. The check runs once on the
+/// mapped word; the recursion below does not repeat it.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, word_like_has_ordered_source_attribution))]
 pub fn map_word_like_spans<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
+where
+    F: Fn(SourceSpan) -> Result<SourceSpan, String>,
+{
+    let mapped = map_word_like_spans_inner(word_like, map_span)?;
+    if !word_like_has_ordered_source_attribution(&mapped) {
+        return Err("Source spans in the mapped word are out of order.".to_owned());
+    }
+    Ok(mapped)
+}
+
+/// Map every span in a word without the order check.
+///
+/// The public [`map_word_like_spans`] runs the check once on the mapped word.
+#[requires(true)]
+#[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
+fn map_word_like_spans_inner<F>(word_like: WordLike, map_span: &F) -> Result<WordLike, String>
 where
     F: Fn(SourceSpan) -> Result<SourceSpan, String>,
 {
@@ -1749,7 +1759,7 @@ where
                         .words
                         .into_iter()
                         .map(|word| {
-                            let word = map_word_like_spans(word.into_data().word, map_span)?;
+                            let word = map_word_like_spans_inner(word.into_data().word, map_span)?;
                             Ok(new!(ReplacementQuoteWord { word }))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -1765,21 +1775,21 @@ where
             .map_err(|_| "Source spans in the replacement quote are out of order.".to_owned())?
         }
         data!(WordLike::LerfuWord { base, bu }) => WordLike::letter(
-            map_word_like_spans(*base, map_span)?,
+            map_word_like_spans_inner(*base, map_span)?,
             map_word_spans(*bu, map_span)?,
         ),
         data!(WordLike::ZeiCompound { left, zei, right }) => WordLike::zei_lujvo(
-            map_word_like_spans(*left, map_span)?,
+            map_word_like_spans_inner(*left, map_span)?,
             map_word_spans(*zei, map_span)?,
             map_word_spans(*right, map_span)?,
         ),
     };
-    if !word_like_has_ordered_source_attribution(&mapped) {
-        return Err("Source spans in the mapped word are out of order.".to_owned());
-    }
     Ok(mapped)
 }
 
+/// Map the span of one word through a fallible span mapper.
+///
+/// A mapper that returns an empty span gets a typed `Err`, never a panic.
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|message| !message.is_empty()))]
 pub fn map_word_spans<F>(word: Word, map_span: &F) -> Result<Word, String>
@@ -2782,7 +2792,7 @@ pub fn lex_single_word_shape_with_cache(
 }
 
 /// The lexical words and warnings from one pass over the input.
-#[bityzba::expensive_invariant(result.as_ref().is_ok_and(|words|
+#[expensive_invariant(result.as_ref().is_ok_and(|words|
     words.iter().all(|word| word.span().byte_len() > 0)
         && words.windows(2).all(|pair| pair[0].span().byte_end <= pair[1].span().byte_start
             && pair[0].span().char_end <= pair[1].span().char_start)) || result.is_err())]
@@ -3009,7 +3019,7 @@ pub fn segment_words_with_modifiers_with_options_and_source_id(
 
 #[expensive_invariant(faho_terminator.as_ref().is_none_or(|span| source_spans.contains(span)))]
 #[expensive_invariant(source_spans.windows(2).all(|pair| pair[0].byte_start < pair[1].byte_start), "source spans are sorted and unique")]
-#[bityzba::expensive_invariant(words_have_ordered_source_attribution(&words))]
+#[expensive_invariant(words_have_ordered_source_attribution(&words))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModifierSegmentation {
     pub words: Vec<WordLike>,
@@ -3242,17 +3252,6 @@ pub(crate) fn word_like_has_ordered_source_attribution(word_like: &WordLike) -> 
 
 #[requires(true)]
 #[ensures(true)]
-fn word_append_keeps_ordered_source_attribution(output: &[WordLike], word_like: &WordLike) -> bool {
-    let mut order = SourceAttributionOrder::new();
-    for word in output {
-        order.observe_word(word);
-    }
-    order.observe_word(word_like);
-    order.conflict().is_none()
-}
-
-#[requires(true)]
-#[ensures(true)]
 fn words_have_ordered_source_attribution(words: &[WordLike]) -> bool {
     let mut order = SourceAttributionOrder::new();
     for word in words {
@@ -3281,15 +3280,27 @@ impl<'a> DialectApplication<'a> {
     }
 
     #[requires(self.dialect.entries.is_empty() || match word_like.as_data() {
-        data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()),
+        data!(WordLike::PlainWord(word)) => word.span().char_start < word.span().char_end && self.source.get(word.span().byte_start..word.span().byte_end).is_some_and(|text| !text.is_empty()) && word.dialect_origin().is_none(),
         _ => true,
     })]
-    // Every word stream producer calls this function to append one word.
-    // The caller must keep the stream ordered. The result stays ordered.
-    #[bityzba::expensive_requires(word_append_keeps_ordered_source_attribution(output, &word_like))]
+    // The recovered segmenter appends every surviving word here, in stream
+    // order. The strict paths reach this function only for a dialect with
+    // entries: with no entries, `apply_compiled_dialect_entries` returns the
+    // words unchanged. Both checks look only at the tail boundary: the last
+    // word of `output` against the newly appended words. That keeps each call
+    // constant contract work. The full-stream guarantee holds by induction,
+    // and the finished stream still passes one linear test downstream.
+    #[bityzba::expensive_requires({
+        let mut order = SourceAttributionOrder::new();
+        if let Some(previous) = output.last() {
+            order.observe_word(previous);
+        }
+        order.observe_word(&word_like);
+        order.conflict().is_none()
+    })]
     #[ensures(ret.is_err() || (output.len() > old(output.len()) && output.len() - old(output.len()) <= DialectExpansionLimit::default().words))]
     #[ensures(ret.is_ok() || output.len() == old(output.len()))]
-    #[bityzba::expensive_ensures(ret.is_err() || words_have_ordered_source_attribution(output))]
+    #[bityzba::expensive_ensures(ret.is_err() || words_have_ordered_source_attribution(&output[old(output.len()).saturating_sub(1)..]))]
     fn append_word(
         &self,
         word_like: WordLike,

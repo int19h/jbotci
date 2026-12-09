@@ -339,19 +339,15 @@ impl StreamUnit {
 }
 
 #[requires(true)]
-#[ensures(true)]
-fn stream_word_items_have_ordered_source_attribution(units: &[StreamUnit]) -> bool {
+#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || {
     let mut order = crate::SourceAttributionOrder::new();
-    for unit in units {
-        if let StreamUnit::Word(word) = unit {
+    for unit in &units {
+        if let Some(word) = unit.word() {
             order.observe_word(word);
         }
     }
     order.conflict().is_none()
-}
-
-#[requires(true)]
-#[bityzba::expensive_requires(units.iter().any(|unit| matches!(unit, StreamUnit::Fault(_))) || stream_word_items_have_ordered_source_attribution(&units))]
+})]
 #[ensures(ret.as_ref().is_ok_and(|words| words.len() <= old(units.len())) || ret.is_err())]
 #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
 fn finish_stream(units: Vec<StreamUnit>) -> Result<Vec<WordLike>, MorphologyError> {
@@ -2519,7 +2515,40 @@ impl<'a> Segmenter<'a> {
     /// When a comma has no word break beyond it, the comma stays in the payload.
     #[requires(true)]
     #[ensures(ret.as_ref().map_or(true, |words| zoi_quote_span_is_ordered(&self.chars(), words)))]
-    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| zoi_quote_span_matches_edge(&self.chars(), words, self.boundary_mode.is_permissive())))]
+    #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| {
+        let chars = &self.chars();
+        let permissive = self.boundary_mode.is_permissive();
+        (|| {
+            if !zoi_quote_span_is_ordered(chars, words) {
+                return false;
+            }
+            let Some((open_end, quote_start, quote_end, close_start)) =
+                zoi_quote_span_indexes(chars, words)
+            else {
+                return false;
+            };
+            // With no word break, the edge stays on the word.
+            let opening = zoi_quote_edge(chars, open_end, true, permissive);
+            if quote_start != opening.quote_bound
+                || (opening.separator.is_none() && opening.quote_bound != open_end)
+            {
+                return false;
+            }
+            if close_start <= quote_start {
+                return quote_end == quote_start;
+            }
+            let closing = zoi_quote_edge(chars, close_start, false, permissive);
+            let closing_bound = if closing.separator.is_none() {
+                if closing.quote_bound != close_start {
+                    return false;
+                }
+                close_start
+            } else {
+                closing.quote_bound
+            };
+            quote_end == closing_bound.max(quote_start).min(close_start)
+        })()
+    }))]
     fn zoi_quote(
         &mut self,
         zoi_word_with_modifiers: WordLike,
@@ -4647,7 +4676,47 @@ struct ZoiQuoteEdge {
     && ret.separator.is_none_or(|separator| separator < chars.len()
         && ((forward && origin <= separator && separator < ret.quote_bound)
             || (!forward && ret.quote_bound <= separator && separator < origin))))]
-#[bityzba::expensive_ensures(zoi_quote_edge_follows_rule(chars, origin, forward, permissive, &ret))]
+#[bityzba::expensive_ensures({
+    let edge = &ret;
+    (|| {
+        if edge.forward != forward || edge.quote_bound > chars.len() {
+            return false;
+        }
+        let Some(separator) = edge.separator else {
+            // A word break stands after the commas on this side.
+            let mut cursor = origin;
+            let breaks = loop {
+                match quote_edge_char(chars, cursor, forward) {
+                    Some(',') => cursor = step_quote_edge(cursor, forward),
+                    other => break other.is_some_and(|value| is_quote_word_break(value, permissive)),
+                }
+            };
+            return edge.quote_bound == origin && !breaks;
+        };
+        if separator >= chars.len() || !is_quote_word_break(chars[separator].value, permissive) {
+            return false;
+        }
+        if forward {
+            return separator >= origin
+                && chars[origin..separator]
+                    .iter()
+                    .all(|source_char| source_char.value == ',')
+                && chars[separator + 1..edge.quote_bound]
+                    .iter()
+                    .all(|source_char| source_char.value.is_whitespace())
+                && (edge.quote_bound == chars.len() || !chars[edge.quote_bound].value.is_whitespace());
+        }
+        separator < origin
+            && edge.quote_bound <= separator
+            && chars[separator + 1..origin]
+                .iter()
+                .all(|source_char| source_char.value == ',')
+            && chars[edge.quote_bound..separator]
+                .iter()
+                .all(|source_char| source_char.value.is_whitespace())
+            && (edge.quote_bound == 0 || !chars[edge.quote_bound - 1].value.is_whitespace())
+    })()
+})]
 fn zoi_quote_edge(
     chars: &[SourceChar],
     origin: usize,
@@ -4721,69 +4790,6 @@ fn adjacent_zoi_quote_edge(forward: bool, origin: usize) -> ZoiQuoteEdge {
     })
 }
 
-/// True when `edge` is the one word break, or the explicit no-break case.
-#[requires(origin <= chars.len())]
-#[ensures(true)]
-fn zoi_quote_edge_follows_rule(
-    chars: &[SourceChar],
-    origin: usize,
-    forward: bool,
-    permissive: bool,
-    edge: &ZoiQuoteEdge,
-) -> bool {
-    if edge.forward != forward || edge.quote_bound > chars.len() {
-        return false;
-    }
-    let Some(separator) = edge.separator else {
-        return edge.quote_bound == origin
-            && !quote_break_follows_commas(chars, origin, forward, permissive);
-    };
-    if separator >= chars.len() || !is_quote_word_break(chars[separator].value, permissive) {
-        return false;
-    }
-    if forward {
-        return separator >= origin
-            && chars[origin..separator]
-                .iter()
-                .all(|source_char| source_char.value == ',')
-            && chars[separator + 1..edge.quote_bound]
-                .iter()
-                .all(|source_char| source_char.value.is_whitespace())
-            && (edge.quote_bound == chars.len() || !chars[edge.quote_bound].value.is_whitespace());
-    }
-    separator < origin
-        && edge.quote_bound <= separator
-        && chars[separator + 1..origin]
-            .iter()
-            .all(|source_char| source_char.value == ',')
-        && chars[edge.quote_bound..separator]
-            .iter()
-            .all(|source_char| source_char.value.is_whitespace())
-        && (edge.quote_bound == 0 || !chars[edge.quote_bound - 1].value.is_whitespace())
-}
-
-/// True when a word break stands after the commas on this side.
-#[requires(origin <= chars.len())]
-#[ensures(true)]
-fn quote_break_follows_commas(
-    chars: &[SourceChar],
-    origin: usize,
-    forward: bool,
-    permissive: bool,
-) -> bool {
-    let mut cursor = origin;
-    loop {
-        let Some(value) = quote_edge_char(chars, cursor, forward) else {
-            return false;
-        };
-        if value == ',' {
-            cursor = step_quote_edge(cursor, forward);
-            continue;
-        }
-        return is_quote_word_break(value, permissive);
-    }
-}
-
 /// True when the quote spans sit in order and do not keep edge whitespace.
 #[requires(true)]
 #[ensures(true)]
@@ -4800,45 +4806,6 @@ fn zoi_quote_span_is_ordered(chars: &[SourceChar], words: &[WordLike]) -> bool {
         && (quote_start == quote_end
             || (!chars[quote_start].value.is_whitespace()
                 && !chars[quote_end - 1].value.is_whitespace()))
-}
-
-/// True when the stored span is the two edge results, including no word break.
-///
-/// When the opening edge eats no word break, the payload starts at the word.
-/// When the closing edge eats no word break, the payload ends at the word.
-/// A shared break leaves an empty span. The comparison does not substitute a
-/// missing edge.
-#[requires(true)]
-#[ensures(true)]
-fn zoi_quote_span_matches_edge(chars: &[SourceChar], words: &[WordLike], permissive: bool) -> bool {
-    if !zoi_quote_span_is_ordered(chars, words) {
-        return false;
-    }
-    let Some((open_end, quote_start, quote_end, close_start)) =
-        zoi_quote_span_indexes(chars, words)
-    else {
-        return false;
-    };
-    // With no word break, the edge stays on the word.
-    let opening = zoi_quote_edge(chars, open_end, true, permissive);
-    if quote_start != opening.quote_bound
-        || (opening.separator.is_none() && opening.quote_bound != open_end)
-    {
-        return false;
-    }
-    if close_start <= quote_start {
-        return quote_end == quote_start;
-    }
-    let closing = zoi_quote_edge(chars, close_start, false, permissive);
-    let closing_bound = if closing.separator.is_none() {
-        if closing.quote_bound != close_start {
-            return false;
-        }
-        close_start
-    } else {
-        closing.quote_bound
-    };
-    quote_end == closing_bound.max(quote_start).min(close_start)
 }
 
 /// The stored quote indexes, or nothing when `words` is not one delimited quote.
