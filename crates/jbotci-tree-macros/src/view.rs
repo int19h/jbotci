@@ -292,7 +292,6 @@ pub(super) fn expand(
     nodes: &BTreeSet<String>,
     aliases: &BTreeMap<String, Type>,
     atoms: &BTreeMap<String, Type>,
-    use_recovered_fields: bool,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let mut projectors = Vec::new();
     let mut definitions = Vec::new();
@@ -328,11 +327,10 @@ pub(super) fn expand(
         let mut walk_cases = Vec::new();
         let mut accessors = Vec::new();
         for (variant, fields) in cases {
-            let has_recovered_fields = use_recovered_fields
-                && match variant {
-                    None => true,
-                    Some(_) => variant_has_recovered_fields(fields),
-                };
+            let has_recovered_fields = match variant {
+                None => true,
+                Some(_) => variant_has_recovered_fields(fields),
+            };
             let bindings = fields
                 .iter()
                 .enumerate()
@@ -527,23 +525,21 @@ pub(super) fn expand(
                 recovered_cases.push(
                     quote!(super::recovered::#ident::#variant #recovered_pattern => #view::#variant #r_value),
                 );
-                if use_recovered_fields {
-                    let trailing_arm = match fields {
-                        Fields::Named(_) if has_recovered_fields => {
-                            quote!(super::recovered::#ident::#variant { trailing, .. } => trailing.as_slice())
-                        }
-                        Fields::Unnamed(_) => {
-                            quote!(super::recovered::#ident::#variant(..) => &[])
-                        }
-                        Fields::Named(_) => {
-                            quote!(super::recovered::#ident::#variant { .. } => &[])
-                        }
-                        Fields::Unit => {
-                            quote!(super::recovered::#ident::#variant => &[])
-                        }
-                    };
-                    recovered_trailing_cases.push(trailing_arm);
-                }
+                let trailing_arm = match fields {
+                    Fields::Named(_) if has_recovered_fields => {
+                        quote!(super::recovered::#ident::#variant { trailing, .. } => trailing.as_slice())
+                    }
+                    Fields::Unnamed(_) => {
+                        quote!(super::recovered::#ident::#variant(..) => &[])
+                    }
+                    Fields::Named(_) => {
+                        quote!(super::recovered::#ident::#variant { .. } => &[])
+                    }
+                    Fields::Unit => {
+                        quote!(super::recovered::#ident::#variant => &[])
+                    }
+                };
+                recovered_trailing_cases.push(trailing_arm);
                 walk_cases.push(quote! {
                     #view::#variant #view_pattern => {
                         #(Walkable::walk_with(#walked, walker);)*
@@ -562,21 +558,19 @@ pub(super) fn expand(
                 strict_cases.push(quote!(#strict_case_pat => #view #s_value));
                 recovered_cases
                     .push(quote!(super::recovered::#ident #recovered_pattern => #view #r_value));
-                if use_recovered_fields {
-                    let trailing_arm = match fields {
-                        Fields::Named(_) => {
-                            quote!(super::recovered::#ident { trailing, .. } => trailing.as_slice())
-                        }
-                        Fields::Unnamed(_) => {
-                            let wildcards = (0..fields.len()).map(|_| quote!(_));
-                            quote!(super::recovered::#ident(#(#wildcards,)* trailing) => trailing.as_slice())
-                        }
-                        Fields::Unit => {
-                            quote!(super::recovered::#ident => &[])
-                        }
-                    };
-                    recovered_trailing_cases.push(trailing_arm);
-                }
+                let trailing_arm = match fields {
+                    Fields::Named(_) => {
+                        quote!(super::recovered::#ident { trailing, .. } => trailing.as_slice())
+                    }
+                    Fields::Unnamed(_) => {
+                        let wildcards = (0..fields.len()).map(|_| quote!(_));
+                        quote!(super::recovered::#ident(#(#wildcards,)* trailing) => trailing.as_slice())
+                    }
+                    Fields::Unit => {
+                        quote!(super::recovered::#ident => &[])
+                    }
+                };
+                recovered_trailing_cases.push(trailing_arm);
                 walk_cases.push(quote! {
                     #view #view_pattern => {
                         #(Walkable::walk_with(#walked, walker);)*
@@ -585,19 +579,17 @@ pub(super) fn expand(
                 });
             }
         }
-        let trailing_method = use_recovered_fields.then(|| {
-            quote! {
-                #[bityzba::requires(true)]
-                #[bityzba::ensures(matches!(self, Self::Strict(_)) -> ret.is_empty())]
-                #[inline(always)]
-                pub fn trailing(self) -> TrailingSlice<'tree> {
-                    match self {
-                        Self::Strict(_) => &[],
-                        Self::Recovered(value) => match value { #(#recovered_trailing_cases,)* },
-                    }
+        let trailing_method = quote! {
+            #[bityzba::requires(true)]
+            #[bityzba::ensures(matches!(self, Self::Strict(_)) -> ret.is_empty())]
+            #[inline(always)]
+            pub fn trailing(self) -> TrailingSlice<'tree> {
+                match self {
+                    Self::Strict(_) => &[],
+                    Self::Recovered(value) => match value { #(#recovered_trailing_cases,)* },
                 }
             }
-        });
+        };
         let definition = if matches!(item, Item::Enum(_)) {
             quote!(pub enum #view<'tree> { #(#view_cases,)* })
         } else {
@@ -715,16 +707,34 @@ pub(super) fn expand(
         })
     }).collect::<syn::Result<Vec<_>>>()?;
     let projectors = projectors.iter().map(|(_, definition)| definition);
-    let recovered_field_exports = use_recovered_fields.then(|| {
-        quote! {
+    Ok(quote! {
+        /// Shallow read-only projections shared by strict and recovered nodes.
+        pub mod view {
+            use super::*;
+            pub use ::jbotci_tree::view::{Slot, Sequence, ChainView, WithFreeModifiersView};
             pub type FieldView<'tree, V> =
                 ::jbotci_tree::view::FieldView<'tree, V, super::RecoveryTreeItem>;
             pub type TrailingSlice<'tree> =
                 &'tree [::jbotci_tree::RecoveryError<super::RecoveryTreeItem>];
-        }
-    });
-    let valid_fn = if use_recovered_fields {
-        quote! {
+            #[bityzba::requires(true)]
+            #[bityzba::ensures(ret.valid().is_some() == matches!(value, super::recovered::Recovered::Valid(_)))]
+            #[inline]
+            pub fn slot<'tree, T, V: Copy>(value: &'tree super::recovered::Recovered<T>, project: impl FnOnce(&'tree T) -> V) -> Slot<V> {
+                match value {
+                    super::recovered::Recovered::Valid(value) => Slot::Valid(project(value)),
+                    super::recovered::Recovered::Prefix(prefix) => Slot::Prefix(project(&prefix.value)),
+                    super::recovered::Recovered::Error(_) => Slot::Error,
+                }
+            }
+            #[bityzba::contract_trait]
+            pub trait Inspect: Copy {
+                type View;
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn inspect(self) -> Self::View;
+                /// Strict nodes and parsed atomic values need no recovery proof.
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn needs_recovery_evidence(self) -> bool;
+            }
             #[bityzba::contract_trait]
             pub trait ValidSlot {
                 type Value: Inspect;
@@ -759,58 +769,6 @@ pub(super) fn expand(
             pub fn valid<S: ValidSlot>(value: S) -> Option<<S::Value as Inspect>::View> {
                 value.valid_slot().map(Inspect::inspect)
             }
-        }
-    } else {
-        quote! {
-            /// Project a valid child slot. Prefix and Error give no view.
-            #[bityzba::requires(true)]
-            #[bityzba::ensures(ret.is_some() == value.borrow().valid().is_some())]
-            #[inline(always)]
-            pub fn valid<V: Inspect>(value: impl ::std::borrow::Borrow<Slot<V>>) -> Option<V::View> {
-                value.borrow().valid().map(Inspect::inspect)
-            }
-        }
-    };
-    let walkable_field_view = use_recovered_fields.then(|| {
-        quote! {
-            #[bityzba::contract_trait]
-            impl<'tree, V: Walkable<'tree>> Walkable<'tree> for FieldView<'tree, V> {
-                #[bityzba::requires(true)] #[bityzba::ensures(true)]
-                fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
-                    for _ in self.prefix {
-                        walker.walk_error();
-                    }
-                    self.payload.walk_with(walker);
-                }
-            }
-        }
-    });
-    Ok(quote! {
-        /// Shallow read-only projections shared by strict and recovered nodes.
-        pub mod view {
-            use super::*;
-            pub use ::jbotci_tree::view::{Slot, Sequence, ChainView, WithFreeModifiersView};
-            #recovered_field_exports
-            #[bityzba::requires(true)]
-            #[bityzba::ensures(ret.valid().is_some() == matches!(value, super::recovered::Recovered::Valid(_)))]
-            #[inline]
-            pub fn slot<'tree, T, V: Copy>(value: &'tree super::recovered::Recovered<T>, project: impl FnOnce(&'tree T) -> V) -> Slot<V> {
-                match value {
-                    super::recovered::Recovered::Valid(value) => Slot::Valid(project(value)),
-                    super::recovered::Recovered::Prefix(prefix) => Slot::Prefix(project(&prefix.value)),
-                    super::recovered::Recovered::Error(_) => Slot::Error,
-                }
-            }
-            #[bityzba::contract_trait]
-            pub trait Inspect: Copy {
-                type View;
-                #[bityzba::requires(true)] #[bityzba::ensures(true)]
-                fn inspect(self) -> Self::View;
-                /// Strict nodes and parsed atomic values need no recovery proof.
-                #[bityzba::requires(true)] #[bityzba::ensures(true)]
-                fn needs_recovery_evidence(self) -> bool;
-            }
-            #valid_fn
             #[bityzba::contract_trait]
             pub trait AsView<'tree> {
                 type Ref: Walkable<'tree>;
@@ -842,7 +800,16 @@ pub(super) fn expand(
                     }
                 }
             }
-            #walkable_field_view
+            #[bityzba::contract_trait]
+            impl<'tree, V: Walkable<'tree>> Walkable<'tree> for FieldView<'tree, V> {
+                #[bityzba::requires(true)] #[bityzba::ensures(true)]
+                fn walk_with<W: Walker<'tree> + ?Sized>(self, walker: &mut W) {
+                    for _ in self.prefix {
+                        walker.walk_error();
+                    }
+                    self.payload.walk_with(walker);
+                }
+            }
             #[bityzba::contract_trait]
             impl<'tree, V: Walkable<'tree>> Walkable<'tree> for Option<V> {
                 #[bityzba::requires(true)] #[bityzba::ensures(true)]
@@ -915,53 +882,50 @@ mod tests {
                 Full(usize),
             }
         };
-        for use_recovered_fields in [false, true] {
-            let expanded = expand(
-                &file.items,
-                &BTreeSet::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                use_recovered_fields,
-            )
-            .expect("view expansion");
-            let parsed = syn::parse2::<syn::File>(quote!(#expanded)).expect("view tokens parse");
-            let mut saw_struct = false;
-            let mut saw_enum = false;
-            let mut saw_reference = false;
-            visit_generated_items(&parsed.items, &mut |item| match item {
-                Item::Struct(item) if unraw(&item.ident).to_string().ends_with("View") => {
-                    let (whole_true, variant_arm) = invariant_shape(&item.attrs);
-                    assert!(
-                        whole_true && !variant_arm,
-                        "struct view `{}` keeps the sole true marker",
-                        item.ident
-                    );
-                    saw_struct = true;
-                }
-                Item::Enum(item) if unraw(&item.ident).to_string().ends_with("View") => {
-                    let (whole_true, variant_arm) = invariant_shape(&item.attrs);
-                    assert!(
-                        !whole_true && variant_arm,
-                        "enum view `{}` has variant arms and no global true marker",
-                        item.ident
-                    );
-                    saw_enum = true;
-                }
-                Item::Enum(item) if unraw(&item.ident).to_string().ends_with("Ref") => {
-                    let (whole_true, variant_arm) = invariant_shape(&item.attrs);
-                    assert!(
-                        !whole_true && variant_arm,
-                        "reference enum `{}` has Strict and Recovered arms and no global true marker",
-                        item.ident
-                    );
-                    saw_reference = true;
-                }
-                _ => {}
-            });
-            assert!(saw_struct, "a struct view is generated");
-            assert!(saw_enum, "an enum view is generated");
-            assert!(saw_reference, "a reference enum is generated");
-        }
+        let expanded = expand(
+            &file.items,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect("view expansion");
+        let parsed = syn::parse2::<syn::File>(quote!(#expanded)).expect("view tokens parse");
+        let mut saw_struct = false;
+        let mut saw_enum = false;
+        let mut saw_reference = false;
+        visit_generated_items(&parsed.items, &mut |item| match item {
+            Item::Struct(item) if unraw(&item.ident).to_string().ends_with("View") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    whole_true && !variant_arm,
+                    "struct view `{}` keeps the sole true marker",
+                    item.ident
+                );
+                saw_struct = true;
+            }
+            Item::Enum(item) if unraw(&item.ident).to_string().ends_with("View") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    !whole_true && variant_arm,
+                    "enum view `{}` has variant arms and no global true marker",
+                    item.ident
+                );
+                saw_enum = true;
+            }
+            Item::Enum(item) if unraw(&item.ident).to_string().ends_with("Ref") => {
+                let (whole_true, variant_arm) = invariant_shape(&item.attrs);
+                assert!(
+                    !whole_true && variant_arm,
+                    "reference enum `{}` has Strict and Recovered arms and no global true marker",
+                    item.ident
+                );
+                saw_reference = true;
+            }
+            _ => {}
+        });
+        assert!(saw_struct, "a struct view is generated");
+        assert!(saw_enum, "an enum view is generated");
+        assert!(saw_reference, "a reference enum is generated");
     }
 
     #[requires(true)]

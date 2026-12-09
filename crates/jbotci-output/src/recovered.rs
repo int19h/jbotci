@@ -1271,7 +1271,7 @@ mod tests {
                 "mi klama to mi cadzu toi li'u le le cu cu",
                 &[
                     "WithFreeModifiers {",
-                    "RecoveredPrefix {",
+                    "PrefixedField {",
                     "SkippedTokens {",
                     "Valid(",
                 ],
@@ -1347,9 +1347,8 @@ mod tests {
         )
         .expect("recovered JSON");
         let json: Value = serde_json::from_str(&json).expect("JSON value");
-        assert_eq!(json.as_array().expect("recovery items").len(), 1);
-        assert_eq!(json[0]["Error"]["text"], "toi");
-        assert_eq!(json[0]["Error"]["span"], serde_json::json!([0, 3]));
+        assert_eq!(json["Error"]["text"], "toi");
+        assert_eq!(json["Error"]["span"], serde_json::json!([0, 3]));
     }
 
     #[test]
@@ -1619,7 +1618,7 @@ mod tests {
             BracketRenderOptions::default(),
         )
         .expect("brackets");
-        assert_eq!(brackets, "([mi ‼ku‼] [.i do])");
+        assert_eq!(brackets, "(mi [‼ku‼ {.i do}])");
 
         let leaves = crate::budget::OutputBudget::unlimited();
         let mut bracket_builder = RecoveredBracketBuilder::new(
@@ -1670,27 +1669,26 @@ mod tests {
             .get("ParagraphStatementSequence")
             .and_then(Value::as_object)
             .expect("paragraph statement sequence");
-        let initial = root
-            .get("value")
-            .and_then(Value::as_array)
-            .expect("initial statement values");
-        assert_eq!(initial[0]["Cmavo"]["phonemes"], "mi");
-        assert_eq!(initial[1]["Error"]["span"], serde_json::json!([3, 5]));
-        assert_eq!(initial[1]["Error"]["text"], "ku");
+        assert_eq!(root["value"]["Cmavo"]["phonemes"], "mi");
         let following = root["following"].as_array().expect("following statements");
-        assert_eq!(following.len(), 1);
+        assert_eq!(following.len(), 2);
+        assert_eq!(following[0]["Error"]["span"], serde_json::json!([3, 5]));
+        assert_eq!(following[0]["Error"]["text"], "ku");
         assert_eq!(
-            following[0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
+            following[1][0]["ParagraphStatement"]["i"]["Cmavo"]["phonemes"],
             "i"
         );
         assert_eq!(
-            following[0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
+            following[1][0]["ParagraphStatement"]["value"]["Cmavo"]["phonemes"],
             "do"
         );
 
         let raw = pretty_recovered_syntax_raw(&recovered, Some(Indentation::compact()));
         assert!(raw.starts_with("TextSyntax {"), "{raw}");
-        assert!(raw.contains("Prefix(RecoveredPrefix { errors: [SkippedTokens { error_index: 0"));
+        assert!(
+            raw.contains("Prefixed(PrefixedField { prefix: [RecoveryError { item: SkippedTokens { error_index: 0"),
+            "{raw}"
+        );
         assert!(raw.contains("byte_start: 3, byte_end: 5"));
         assert!(raw.contains("FollowingParagraphStatementSyntax"));
         assert!(raw.contains("text: \"mi\""));
@@ -1934,7 +1932,8 @@ mod tests {
         let json: Value = serde_json::from_str(&json).expect("JSON value");
         let quote = &json[0]["ParentheticalText"];
         assert_eq!(quote["text"]["Text"], serde_json::json!({}));
-        assert_eq!(quote["toi"][1]["Error"]["span"], serde_json::json!([7, 10]));
+        assert_eq!(quote["toi"]["Cmavo"]["span"], serde_json::json!([3, 6]));
+        assert_eq!(quote["value"]["Error"]["span"], serde_json::json!([7, 10]));
     }
 
     #[requires(!source.is_empty() && !expected.is_empty())]
@@ -2001,8 +2000,21 @@ mod tests {
     fn elided_lihu_follows_the_missing_quote_body() {
         assert_elided_recovered_order(
             "lu toi li'u toi",
-            &["text: Error @[3‥3)", "lihu: Cmavo @[15‥15)"],
-            &[r#""TextQuote""#, r#""text": {"Error""#, r#""lihu":"#],
+            &[
+                "lu: Cmavo @[0‥2)",
+                "text: [",
+                "Error @[3‥15)",
+                "Error @[3‥3)",
+                "lihu: Cmavo @[15‥15)",
+            ],
+            &[
+                r#""TextQuote""#,
+                r#""lu":"#,
+                r#""text": ["#,
+                r#""Error""#,
+                r#""Error""#,
+                r#""lihu":"#,
+            ],
         );
     }
 
@@ -2034,8 +2046,18 @@ mod tests {
     fn elided_ku_follows_the_value_and_its_trailing_error() {
         assert_elided_recovered_order(
             "reverse it",
-            &["Gismu @[2‥7)", "Error @[8‥10)", "ku: Cmavo @[10‥10)"],
-            &[r#""DescriptorWithoutGadriSumti""#, r#""Error""#, r#""ku":"#],
+            &[
+                "Gismu @[2‥7)",
+                "ku: [",
+                "Error @[8‥10)",
+                "Cmavo @[10‥10) \"ku\"",
+            ],
+            &[
+                r#""DescriptorWithoutGadriSumti""#,
+                r#""ku": ["#,
+                r#""Error""#,
+                r#""Cmavo""#,
+            ],
         );
     }
 
@@ -2070,17 +2092,17 @@ mod tests {
             "mi klama .e to broda toi nai .i do cadzu",
             &[
                 "ExpSentenceTrailer",
-                "Error @[25‥28)",
                 "ParentheticalText @[12‥24)",
                 "vau: Cmavo @[20‥20)",
                 "toi: Cmavo @[21‥24)",
+                "tag_bo: Error @[25‥28)",
             ],
             &[
                 r#""ExpSentenceTrailer""#,
-                r#""Error""#,
                 r#""ParentheticalText""#,
                 r#""vau":"#,
                 r#""toi":"#,
+                r#""tag_bo": {"Error""#,
             ],
         );
     }
@@ -2099,7 +2121,7 @@ mod tests {
             BracketRenderOptions::default(),
         )
         .expect("brackets");
-        assert_eq!(brackets, "([mi ‼ku‼] [{.i do} ‼ku‼ {.i (mi kláma)}])");
+        assert_eq!(brackets, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])");
 
         let tree = pretty_recovered_syntax_tree_with_options(
             &recovered,
@@ -2135,7 +2157,7 @@ mod tests {
             assert_eq!(error["text"], "ku");
         }
         assert_eq!(
-            json["ParagraphStatementSequence"]["following"][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
+            json["ParagraphStatementSequence"]["following"][1][2]["ParagraphStatement"]["value"]["BridiWithLeadingTerms"]
                 ["bridi_tail"]["Gismu"]["phonemes"],
             "kláma"
         );

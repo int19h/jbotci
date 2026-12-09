@@ -167,13 +167,17 @@ fn recovered_baseline_continuation_into_continuation(
     let recovered::BaselineTermConnectedTenseModalContinuationSyntax {
         connective,
         tense_modal,
+        trailing,
     } = value;
     recovered::ConnectedTenseModalContinuationSyntax {
         connective,
-        tense_modal: Arc::new(map_recovered(
-            Arc::unwrap_or_clone(tense_modal),
-            recovered_baseline_atom_into_tense_modal_atom,
-        )),
+        tense_modal: tense_modal.map(|tense_modal| {
+            Arc::new(map_recovered(
+                Arc::unwrap_or_clone(tense_modal),
+                recovered_baseline_atom_into_tense_modal_atom,
+            ))
+        }),
+        trailing,
     }
 }
 
@@ -185,19 +189,25 @@ fn recovered_baseline_connected_into_connected(
     let recovered::BaselineTermConnectedTenseModalSyntax {
         first,
         continuations,
+        trailing,
     } = value;
-    let continuations = continuations.mapped(|value| {
-        Arc::new(map_recovered(
-            Arc::unwrap_or_clone(value),
-            recovered_baseline_continuation_into_continuation,
-        ))
+    let continuations = continuations.map(|continuations| {
+        continuations.mapped(|value| {
+            Arc::new(map_recovered(
+                Arc::unwrap_or_clone(value),
+                recovered_baseline_continuation_into_continuation,
+            ))
+        })
     });
     recovered::ConnectedTenseModalSyntax {
-        first: Arc::new(map_recovered(
-            Arc::unwrap_or_clone(first),
-            recovered_baseline_atom_into_tense_modal_atom,
-        )),
+        first: first.map(|first| {
+            Arc::new(map_recovered(
+                Arc::unwrap_or_clone(first),
+                recovered_baseline_atom_into_tense_modal_atom,
+            ))
+        }),
         continuations,
+        trailing,
     }
 }
 
@@ -228,10 +238,13 @@ impl From<recovered::Recovered<recovered::BaselineTermTenseModalSyntax>>
     #[requires(true)]
     #[ensures(true)]
     fn from(value: recovered::Recovered<recovered::BaselineTermTenseModalSyntax>) -> Self {
-        Self(Arc::new(map_recovered(
-            value,
-            recovered_baseline_body_into_body,
-        )))
+        Self(
+            recovered::RecoveredField::clean(Arc::new(map_recovered(
+                value,
+                recovered_baseline_body_into_body,
+            ))),
+            recovered::NodeTrailing::empty(),
+        )
     }
 }
 
@@ -304,10 +317,69 @@ where
 
 #[requires(true)]
 #[ensures(true)]
+fn clean_opt_wf<'tree, K: jbotci_tree::view::SourceKind, V: view::Inspect, S, R, P>(
+    field: view::FieldView<
+        'tree,
+        Option<
+            view::WithFreeModifiersView<
+                view::Slot<V>,
+                jbotci_tree::view::Sequence<
+                    'tree,
+                    S,
+                    R,
+                    view::Slot<view::FreeModifierSyntaxRef<'tree>>,
+                    P,
+                >,
+            >,
+        >,
+    >,
+) -> Option<bool>
+where
+    P: jbotci_tree::view::Projection<
+            'tree,
+            S,
+            R,
+            View = view::Slot<view::FreeModifierSyntaxRef<'tree>>,
+        >,
+{
+    if !field.is_clean() {
+        return None;
+    }
+    match field.payload {
+        Some(value) if valid_wf::<K, _, _, _, _>(&value) => Some(true),
+        Some(_) => None,
+        None => Some(false),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn clean_opt_slot<V: view::Inspect>(
+    field: view::FieldView<'_, Option<view::Slot<V>>>,
+) -> Option<bool> {
+    if !field.is_clean() {
+        return None;
+    }
+    match field.payload {
+        Some(slot) if slot.valid().is_some() => Some(true),
+        Some(_) => None,
+        None => Some(false),
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
 fn exp_number_is_baseline(number: view::ExpNumberSyntaxView<'_>) -> bool {
-    let view::ExpNumberSyntaxView { first, additional } = number;
-    valid(first).is_some_and(exp_number_atom_is_pa)
+    let view::ExpNumberSyntaxView {
+        first,
+        additional,
+        trailing,
+    } = number;
+    trailing.is_empty()
+        && additional.is_clean()
+        && valid(first).is_some_and(exp_number_atom_is_pa)
         && additional
+            .payload
             .iter()
             .all(|atom| valid(atom).is_some_and(exp_number_atom_is_pa))
 }
@@ -317,13 +389,16 @@ fn exp_number_is_baseline(number: view::ExpNumberSyntaxView<'_>) -> bool {
 fn exp_number_atom_is_pa(atom: view::ExpNumberAtomSyntaxView<'_>) -> bool {
     match atom {
         view::ExpNumberAtomSyntaxView::ExpPaNumberAtom(atom) => {
-            valid(atom).is_some_and(|view::ExpPaNumberAtomSyntaxView(pa)| pa.valid().is_some())
+            valid(atom).is_some_and(|view::ExpPaNumberAtomSyntaxView(pa, trailing)| {
+                trailing.is_empty() && pa.valid().is_some()
+            })
         }
         view::ExpNumberAtomSyntaxView::ExpNiheNumberAtom(atom) => valid(atom).is_some_and(
             |view::ExpNiheNumberAtomSyntaxView {
                  nihe: _,
                  selbri: _,
                  tehu: _,
+                 trailing: _,
              }| false,
         ),
         view::ExpNumberAtomSyntaxView::ExpMoheNumberAtom(atom) => valid(atom).is_some_and(
@@ -331,6 +406,7 @@ fn exp_number_atom_is_pa(atom: view::ExpNumberAtomSyntaxView<'_>) -> bool {
                  mohe: _,
                  sumti: _,
                  tehu: _,
+                 trailing: _,
              }| false,
         ),
     }
@@ -346,20 +422,18 @@ fn classify_atom<K: jbotci_tree::view::SourceKind>(
                  nahe: _,
                  se: _,
                  atom: _,
+                 trailing: _,
              }: view::ExpPrefixedTagAtomSyntaxView<'_>| ();
-    let nahe = atom.field_nahe();
-    let se = atom.field_se();
+    if !atom.trailing().is_empty() {
+        return None;
+    }
+    let nahe = clean_opt_wf::<K, _, _, _, _>(atom.field_nahe())?;
+    let se = clean_opt_wf::<K, _, _, _, _>(atom.field_se())?;
     let atom = atom.field_atom();
-    let nahe = match nahe {
-        Some(nahe) if valid_wf::<K, _, _, _, _>(&nahe) => true,
-        Some(_) => return None,
-        None => false,
-    };
-    let se = match se {
-        Some(se) if valid_wf::<K, _, _, _, _>(&se) => true,
-        Some(_) => return None,
-        None => false,
-    };
+    if !atom.is_clean() {
+        return None;
+    }
+    let atom = atom.payload;
     if !K::STRICT
         && !atom
             .free_modifiers
@@ -370,61 +444,63 @@ fn classify_atom<K: jbotci_tree::view::SourceKind>(
     }
     let kind = match valid(&atom.value)? {
         view::ExpTagAtomSyntaxView::ExpBaiTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpBaiTagAtomSyntaxView(bai)| {
-                bai.valid().is_some().then_some(AtomKind::Bai)
+            valid(atom).and_then(|view::ExpBaiTagAtomSyntaxView(bai, trailing)| {
+                (trailing.is_empty() && bai.valid().is_some()).then_some(AtomKind::Bai)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpCahaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpCahaTagAtomSyntaxView(caha)| {
-                caha.valid().is_some().then_some(AtomKind::Caha)
+            valid(atom).and_then(|view::ExpCahaTagAtomSyntaxView(caha, trailing)| {
+                (trailing.is_empty() && caha.valid().is_some()).then_some(AtomKind::Caha)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpCuheTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpCuheTagAtomSyntaxView(cuhe)| {
-                cuhe.valid().is_some().then_some(AtomKind::Cuhe)
+            valid(atom).and_then(|view::ExpCuheTagAtomSyntaxView(cuhe, trailing)| {
+                (trailing.is_empty() && cuhe.valid().is_some()).then_some(AtomKind::Cuhe)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpKiTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpKiTagAtomSyntaxView(ki)| {
-                ki.valid().is_some().then_some(AtomKind::Ki)
+            valid(atom).and_then(|view::ExpKiTagAtomSyntaxView(ki, trailing)| {
+                (trailing.is_empty() && ki.valid().is_some()).then_some(AtomKind::Ki)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpZiTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpZiTagAtomSyntaxView(zi)| {
-                zi.valid().is_some().then_some(AtomKind::Zi)
+            valid(atom).and_then(|view::ExpZiTagAtomSyntaxView(zi, trailing)| {
+                (trailing.is_empty() && zi.valid().is_some()).then_some(AtomKind::Zi)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpPuTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpPuTagAtomSyntaxView(pu)| {
-                pu.valid().is_some().then_some(AtomKind::Pu)
+            valid(atom).and_then(|view::ExpPuTagAtomSyntaxView(pu, trailing)| {
+                (trailing.is_empty() && pu.valid().is_some()).then_some(AtomKind::Pu)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpVaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpVaTagAtomSyntaxView(va)| {
-                va.valid().is_some().then_some(AtomKind::Va)
+            valid(atom).and_then(|view::ExpVaTagAtomSyntaxView(va, trailing)| {
+                (trailing.is_empty() && va.valid().is_some()).then_some(AtomKind::Va)
             })?
         }
-        view::ExpTagAtomSyntaxView::ExpFahaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpFahaTagAtomSyntaxView { mohi, faha }| {
-                (mohi.as_ref().is_none_or(|mohi| mohi.valid().is_some()) && faha.valid().is_some())
-                    .then_some(AtomKind::Faha {
-                        mohi: mohi.is_some(),
-                    })
-            })?
-        }
+        view::ExpTagAtomSyntaxView::ExpFahaTagAtom(atom) => valid(atom).and_then(
+            |view::ExpFahaTagAtomSyntaxView {
+                 mohi,
+                 faha,
+                 trailing,
+             }| {
+                let mohi = clean_opt_slot(mohi)?;
+                (trailing.is_empty() && faha.valid().is_some()).then_some(AtomKind::Faha { mohi })
+            },
+        )?,
         view::ExpTagAtomSyntaxView::ExpZehaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpZehaTagAtomSyntaxView(zeha)| {
-                zeha.valid().is_some().then_some(AtomKind::Zeha)
+            valid(atom).and_then(|view::ExpZehaTagAtomSyntaxView(zeha, trailing)| {
+                (trailing.is_empty() && zeha.valid().is_some()).then_some(AtomKind::Zeha)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpVehaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpVehaTagAtomSyntaxView(veha)| {
-                veha.valid().is_some().then_some(AtomKind::Veha)
+            valid(atom).and_then(|view::ExpVehaTagAtomSyntaxView(veha, trailing)| {
+                (trailing.is_empty() && veha.valid().is_some()).then_some(AtomKind::Veha)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpVihaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpVihaTagAtomSyntaxView(viha)| {
-                viha.valid().is_some().then_some(AtomKind::Viha)
+            valid(atom).and_then(|view::ExpVihaTagAtomSyntaxView(viha, trailing)| {
+                (trailing.is_empty() && viha.valid().is_some()).then_some(AtomKind::Viha)
             })?
         }
         view::ExpTagAtomSyntaxView::ExpRoiTagAtom(atom) => valid(atom).and_then(
@@ -432,7 +508,11 @@ fn classify_atom<K: jbotci_tree::view::SourceKind>(
                  fehe,
                  interval,
                  roi,
+                 trailing,
              }| {
+                if !trailing.is_empty() {
+                    return None;
+                }
                 let interval = valid(interval)?;
                 let baseline_number = match interval {
                     view::ExpRoiIntervalSyntaxView::ExpParenthesizedRoiInterval(interval) => {
@@ -440,10 +520,13 @@ fn classify_atom<K: jbotci_tree::view::SourceKind>(
                             vei,
                             expression,
                             veho,
+                            trailing,
                         } = valid(interval)?;
-                        if !valid_wf::<K, _, _, _, _>(&vei)
+                        if !trailing.is_empty()
+                            || !vei.is_clean()
+                            || !valid_wf::<K, _, _, _, _>(&vei.payload)
                             || expression.valid().is_none()
-                            || !veho.as_ref().is_none_or(valid_wf::<K, _, _, _, _>)
+                            || clean_opt_wf::<K, _, _, _, _>(veho).is_none()
                         {
                             return None;
                         }
@@ -453,57 +536,73 @@ fn classify_atom<K: jbotci_tree::view::SourceKind>(
                         valid(number).is_some_and(exp_number_is_baseline)
                     }
                 };
-                (fehe.as_ref().is_none_or(|fehe| fehe.valid().is_some()) && roi.valid().is_some())
-                    .then_some(AtomKind::Roi {
-                        fehe: fehe.is_some(),
-                        baseline_number,
-                    })
+                let fehe = clean_opt_slot(fehe)?;
+                roi.valid().is_some().then_some(AtomKind::Roi {
+                    fehe,
+                    baseline_number,
+                })
             },
         )?,
-        view::ExpTagAtomSyntaxView::ExpTaheTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpTaheTagAtomSyntaxView { fehe, tahe }| {
-                (fehe.as_ref().is_none_or(|fehe| fehe.valid().is_some()) && tahe.valid().is_some())
-                    .then_some(AtomKind::Tahe {
-                        fehe: fehe.is_some(),
-                    })
-            })?
-        }
-        view::ExpTagAtomSyntaxView::ExpZahoTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpZahoTagAtomSyntaxView { fehe, zaho }| {
-                (fehe.as_ref().is_none_or(|fehe| fehe.valid().is_some()) && zaho.valid().is_some())
-                    .then_some(AtomKind::Zaho {
-                        fehe: fehe.is_some(),
-                    })
-            })?
-        }
-        view::ExpTagAtomSyntaxView::ExpFihoTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpFihoTagAtomSyntaxView { fiho, selbri, fehu }| {
-                (valid_wf::<K, _, _, _, _>(&fiho)
+        view::ExpTagAtomSyntaxView::ExpTaheTagAtom(atom) => valid(atom).and_then(
+            |view::ExpTaheTagAtomSyntaxView {
+                 fehe,
+                 tahe,
+                 trailing,
+             }| {
+                let fehe = clean_opt_slot(fehe)?;
+                (trailing.is_empty() && tahe.valid().is_some()).then_some(AtomKind::Tahe { fehe })
+            },
+        )?,
+        view::ExpTagAtomSyntaxView::ExpZahoTagAtom(atom) => valid(atom).and_then(
+            |view::ExpZahoTagAtomSyntaxView {
+                 fehe,
+                 zaho,
+                 trailing,
+             }| {
+                let fehe = clean_opt_slot(fehe)?;
+                (trailing.is_empty() && zaho.valid().is_some()).then_some(AtomKind::Zaho { fehe })
+            },
+        )?,
+        view::ExpTagAtomSyntaxView::ExpFihoTagAtom(atom) => valid(atom).and_then(
+            |view::ExpFihoTagAtomSyntaxView {
+                 fiho,
+                 selbri,
+                 fehu,
+                 trailing,
+             }| {
+                (trailing.is_empty()
+                    && fiho.is_clean()
+                    && valid_wf::<K, _, _, _, _>(&fiho.payload)
                     && selbri.valid().is_some()
-                    && fehu.as_ref().is_none_or(valid_wf::<K, _, _, _, _>))
+                    && clean_opt_wf::<K, _, _, _, _>(fehu).is_some())
                 .then_some(AtomKind::Fiho)
-            })?
-        }
+            },
+        )?,
         view::ExpTagAtomSyntaxView::ExpFaTagAtom(atom) => {
-            valid(atom).and_then(|view::ExpFaTagAtomSyntaxView(fa)| {
-                fa.valid().is_some().then_some(AtomKind::Fa)
+            valid(atom).and_then(|view::ExpFaTagAtomSyntaxView(fa, trailing)| {
+                (trailing.is_empty() && fa.valid().is_some()).then_some(AtomKind::Fa)
             })?
         }
     };
     Some(ClassifiedAtom { nahe, se, kind })
 }
 
-#[requires(index <= run.additional.len())]
+#[requires(index <= run.additional.payload.len())]
 #[ensures(true)]
 fn classified<K: jbotci_tree::view::SourceKind>(
     run: view::ExpTagAtomRunBodySyntaxView<'_>,
     index: usize,
 ) -> Option<ClassifiedAtom> {
-    let view::ExpTagAtomRunBodySyntaxView { first, additional } = run;
+    let view::ExpTagAtomRunBodySyntaxView {
+        first,
+        additional,
+        trailing: _,
+    } = run;
     if index == 0 {
         first.valid().and_then(classify_atom::<K>)
     } else {
         additional
+            .payload
             .get(index - 1)
             .expect("index is within the run")
             .valid()
@@ -512,21 +611,47 @@ fn classified<K: jbotci_tree::view::SourceKind>(
 }
 
 #[requires(start <= end)]
-#[requires(end <= run.additional.len() + 1)]
+#[requires(end <= run.additional.payload.len() + 1)]
 #[ensures(true)]
 fn all_unprefixed(run: view::ExpTagAtomRunBodySyntaxView<'_>, start: usize, end: usize) -> bool {
     // The accepted composite already proves each atom. This pass only checks prefixes.
     (start..end).all(|index| {
-        let atom = if index == 0 {
-            run.first
+        if index == 0 {
+            valid(run.first).is_some_and(
+                |view::ExpPrefixedTagAtomSyntaxView {
+                     nahe,
+                     se,
+                     atom: _,
+                     trailing,
+                 }| {
+                    trailing.is_empty()
+                        && nahe.is_clean()
+                        && nahe.payload.is_none()
+                        && se.is_clean()
+                        && se.payload.is_none()
+                },
+            )
         } else {
-            run.additional
+            let atom = run
+                .additional
+                .payload
                 .get(index - 1)
-                .expect("index is within the run")
-        };
-        valid(atom).is_some_and(|view::ExpPrefixedTagAtomSyntaxView { nahe, se, atom: _ }| {
-            nahe.is_none() && se.is_none()
-        })
+                .expect("index is within the run");
+            valid(atom).is_some_and(
+                |view::ExpPrefixedTagAtomSyntaxView {
+                     nahe,
+                     se,
+                     atom: _,
+                     trailing,
+                 }| {
+                    trailing.is_empty()
+                        && nahe.is_clean()
+                        && nahe.payload.is_none()
+                        && se.is_clean()
+                        && se.payload.is_none()
+                },
+            )
+        }
     })
 }
 
@@ -549,7 +674,7 @@ fn take_kind(
 }
 
 #[requires(start < end)]
-#[requires(end <= run.additional.len() + 1)]
+#[requires(end <= run.additional.payload.len() + 1)]
 #[ensures(true)]
 fn time_slice<K: jbotci_tree::view::SourceKind>(
     run: view::ExpTagAtomRunBodySyntaxView<'_>,
@@ -577,7 +702,7 @@ fn time_slice<K: jbotci_tree::view::SourceKind>(
 }
 
 #[requires(start < end)]
-#[requires(end <= run.additional.len() + 1)]
+#[requires(end <= run.additional.payload.len() + 1)]
 #[ensures(true)]
 fn space_slice<K: jbotci_tree::view::SourceKind>(
     run: view::ExpTagAtomRunBodySyntaxView<'_>,
@@ -670,7 +795,10 @@ fn is_single_composite(kind: AtomKind) -> bool {
 fn is_baseline_tag<K: jbotci_tree::view::SourceKind>(
     run: view::ExpTagAtomRunBodySyntaxView<'_>,
 ) -> bool {
-    let len = run.additional.len() + 1;
+    if !run.trailing.is_empty() || !run.additional.is_clean() {
+        return false;
+    }
+    let len = run.additional.payload.len() + 1;
     let Some(first) = classified::<K>(run, 0) else {
         return false;
     };
@@ -738,7 +866,10 @@ fn atom_is_extension(atom: view::TenseModalAtomSyntaxView<'_>) -> bool {
 fn tense_modal_is_extension<K: jbotci_tree::view::SourceKind>(
     output: view::TenseModalSyntaxView<'_>,
 ) -> bool {
-    let view::TenseModalSyntaxView(body) = output;
+    let view::TenseModalSyntaxView(body, trailing) = output;
+    if !trailing.is_empty() {
+        return false;
+    }
     let Some(body) = valid(body) else {
         return false;
     };
@@ -748,10 +879,16 @@ fn tense_modal_is_extension<K: jbotci_tree::view::SourceKind>(
                 let view::ConnectedTenseModalSyntaxView {
                     first,
                     continuations,
+                    trailing,
                 } = connected;
+                if !trailing.is_empty() || !continuations.is_clean() {
+                    return false;
+                }
                 let starts_with_baseline_term = valid(first).is_some_and(|first| match first {
                     view::TenseModalAtomSyntaxView::ExpTagAtomRun(run) => valid(run)
-                        .and_then(|view::ExpTagAtomRunSyntaxView(body)| valid(body))
+                        .and_then(|view::ExpTagAtomRunSyntaxView(body, trailing)| {
+                            trailing.is_empty().then(|| valid(body)).flatten()
+                        })
                         .is_some_and(exp_run_starts_with_baseline_term::<K>),
                     view::TenseModalAtomSyntaxView::CompositeTense(_)
                     | view::TenseModalAtomSyntaxView::FihoTense(_)
@@ -760,23 +897,25 @@ fn tense_modal_is_extension<K: jbotci_tree::view::SourceKind>(
                 });
                 starts_with_baseline_term
                     && (valid(first).is_some_and(atom_is_extension)
-                        || continuations.iter().any(|continuation| {
+                        || continuations.payload.iter().any(|continuation| {
                             valid(continuation).is_some_and(|continuation| {
-                                valid({
-                                    let view::ConnectedTenseModalContinuationSyntaxView {
-                                        connective: _,
-                                        tense_modal,
-                                    } = continuation;
-                                    tense_modal
-                                })
-                                .is_some_and(atom_is_extension)
+                                let view::ConnectedTenseModalContinuationSyntaxView {
+                                    connective,
+                                    tense_modal,
+                                    trailing,
+                                } = continuation;
+                                connective.is_clean()
+                                    && trailing.is_empty()
+                                    && valid(tense_modal).is_some_and(atom_is_extension)
                             })
                         }))
             }),
         view::TenseModalBodySyntaxView::TenseModalAtom(atom) => {
             valid(atom).is_some_and(|atom| match atom {
                 view::TenseModalAtomSyntaxView::ExpTagAtomRun(run) => valid(run)
-                    .and_then(|view::ExpTagAtomRunSyntaxView(body)| valid(body))
+                    .and_then(|view::ExpTagAtomRunSyntaxView(body, trailing)| {
+                        trailing.is_empty().then(|| valid(body)).flatten()
+                    })
                     .is_some_and(exp_run_starts_with_baseline_term::<K>),
                 view::TenseModalAtomSyntaxView::CompositeTense(_)
                 | view::TenseModalAtomSyntaxView::FihoTense(_)
@@ -790,9 +929,12 @@ fn tense_modal_is_extension<K: jbotci_tree::view::SourceKind>(
 #[requires(true)]
 #[ensures(true)]
 fn is_elided_nahe_fiho_tense_modal(tense_modal: view::Slot<view::TenseModalSyntaxRef<'_>>) -> bool {
-    let Some(view::TenseModalSyntaxView(body)) = valid(tense_modal) else {
+    let Some(view::TenseModalSyntaxView(body, trailing)) = valid(tense_modal) else {
         return false;
     };
+    if !trailing.is_empty() {
+        return false;
+    }
     let atom = match valid(body) {
         Some(view::TenseModalBodySyntaxView::TenseModalAtom(atom)) => atom,
         Some(view::TenseModalBodySyntaxView::ConnectedTenseModal(_)) | None => return false,
@@ -807,13 +949,32 @@ fn is_elided_nahe_fiho_tense_modal(tense_modal: view::Slot<view::TenseModalSynta
         )
         | None => return false,
     };
-    let Some(run) = valid(run).and_then(|view::ExpTagAtomRunSyntaxView(body)| valid(body)) else {
+    let Some(run) = valid(run).and_then(|view::ExpTagAtomRunSyntaxView(body, trailing)| {
+        trailing.is_empty().then(|| valid(body)).flatten()
+    }) else {
         return false;
     };
-    let view::ExpTagAtomRunBodySyntaxView { first, additional } = run;
-    let Some(view::ExpPrefixedTagAtomSyntaxView { nahe, se, atom }) = valid(first) else {
+    let view::ExpTagAtomRunBodySyntaxView {
+        first,
+        additional,
+        trailing,
+    } = run;
+    if !trailing.is_empty() || !additional.is_clean() || !additional.payload.is_empty() {
+        return false;
+    }
+    let Some(view::ExpPrefixedTagAtomSyntaxView {
+        nahe,
+        se,
+        atom,
+        trailing,
+    }) = valid(first)
+    else {
         return false;
     };
+    if !trailing.is_empty() || !nahe.is_clean() || !se.is_clean() || !atom.is_clean() {
+        return false;
+    }
+    let atom = atom.payload;
     let fiho = match valid(atom.value) {
         Some(view::ExpTagAtomSyntaxView::ExpFihoTagAtom(fiho)) => fiho,
         Some(
@@ -837,21 +998,27 @@ fn is_elided_nahe_fiho_tense_modal(tense_modal: view::Slot<view::TenseModalSynta
     };
     let Some(view::ExpFihoTagAtomSyntaxView {
         fiho,
-        selbri: _,
+        selbri,
         fehu,
+        trailing,
     }) = valid(fiho)
     else {
         return false;
     };
-    nahe.as_ref()
-        .is_some_and(|nahe| nahe.value.valid().is_some() && nahe.free_modifiers.is_empty())
-        && se.is_none()
+    trailing.is_empty()
+        && selbri.is_clean()
+        && nahe
+            .payload
+            .as_ref()
+            .is_some_and(|nahe| nahe.value.valid().is_some() && nahe.free_modifiers.is_empty())
+        && se.payload.is_none()
         && atom.value.valid().is_some()
         && atom.free_modifiers.is_empty()
-        && additional.is_empty()
-        && fiho.value.valid().is_some()
-        && fiho.free_modifiers.is_empty()
-        && fehu.is_none()
+        && fiho.is_clean()
+        && fiho.payload.value.valid().is_some()
+        && fiho.payload.free_modifiers.is_empty()
+        && fehu.is_clean()
+        && fehu.payload.is_none()
 }
 
 #[contract_trait]
@@ -893,9 +1060,13 @@ where
             view::SelbriSyntaxView::TaggedSelbri(tagged) => valid(tagged).is_some_and(|tagged| {
                 let view::TaggedSelbriSyntaxView {
                     tense_modal,
-                    inner_selbri: _,
+                    inner_selbri,
+                    trailing,
                 } = tagged;
-                valid(tense_modal).is_some_and(tense_modal_is_extension::<<T as AsView<'_>>::Kind>)
+                inner_selbri.is_clean()
+                    && trailing.is_empty()
+                    && valid(tense_modal)
+                        .is_some_and(tense_modal_is_extension::<<T as AsView<'_>>::Kind>)
             }),
             view::SelbriSyntaxView::UntaggedSelbri(_) => false,
         })

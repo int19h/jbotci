@@ -55,8 +55,9 @@ impl<'tree> view::Walker<'tree> for ReferenceMexFinder {
             operator: _,
             operands: _,
             kuhe: _,
+            trailing: _,
         } = node.get();
-        if peho.is_none() {
+        if peho.payload.is_none() {
             self.found = true;
         }
         view::walk::forethought_call_mekso(self, node);

@@ -244,10 +244,13 @@ mod tests {
             panic!("`mi` must be exactly one word");
         };
         recovered::SumtiBaseSyntax::ProSumti(Arc::new(recovered::Recovered::valid(
-            recovered::ProSumtiSyntax(recovered::WithFreeModifiers {
-                value: recovered::Recovered::valid(token.clone()),
-                free_modifiers: Vec::new(),
-            }),
+            recovered::ProSumtiSyntax(
+                recovered::RecoveredField::clean(recovered::WithFreeModifiers {
+                    value: recovered::Recovered::valid(token.clone()),
+                    free_modifiers: Vec::new(),
+                }),
+                recovered::NodeTrailing::empty(),
+            ),
         )))
     }
 

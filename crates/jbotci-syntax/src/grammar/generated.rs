@@ -7177,17 +7177,18 @@ pub mod generated_model {
         paragraphs: recovered::TextNihoParagraphsSyntax,
     ) -> recovered::TextSyntax {
         recovered::TextSyntax {
-            leading_nai: Vec::new(),
-            leading_cmevla: Vec::new(),
-            leading_indicators: Vec::new(),
-            leading_free_modifiers: Vec::new(),
-            leading_connective: None,
-            leading_i_statements: Vec::new(),
-            paragraphs: Some(std::sync::Arc::new(recovered::Recovered::valid(
-                recovered::TextParagraphsSyntax::TextNihoParagraphs(std::sync::Arc::new(
-                    recovered::Recovered::valid(paragraphs),
+            leading_nai: recovered::RecoveredField::clean(Vec::new()),
+            leading_cmevla: recovered::RecoveredField::clean(Vec::new()),
+            leading_indicators: recovered::RecoveredField::clean(Vec::new()),
+            leading_free_modifiers: recovered::RecoveredField::clean(Vec::new()),
+            leading_connective: recovered::RecoveredField::clean(None),
+            leading_i_statements: recovered::RecoveredField::clean(Vec::new()),
+            paragraphs: recovered::RecoveredField::clean(Some(std::sync::Arc::new(
+                recovered::Recovered::valid(recovered::TextParagraphsSyntax::TextNihoParagraphs(
+                    std::sync::Arc::new(recovered::Recovered::valid(paragraphs)),
                 )),
             ))),
+            trailing: recovered::NodeTrailing::empty(),
         }
     }
 }

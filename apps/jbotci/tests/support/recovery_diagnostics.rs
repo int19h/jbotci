@@ -200,7 +200,7 @@ fn gentufa_renders_both_syntax_errors_exactly() {
     let run = capture_cli(&["jbotci", "gentufa", SYNTAX_MULTI_ERROR_SOURCE]);
 
     assert_eq!(run.status, CliStatus::Failure);
-    assert_eq!(run.stdout, "([mi ‼ku‼] [{.i do} ‼ku‼ {.i (mi kláma)}])\n");
+    assert_eq!(run.stdout, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])\n");
     assert_eq!(
         run.stderr,
         expected_syntax_stderr(DiagnosticDetailMode::Summary, 2)
@@ -437,7 +437,7 @@ fn assert_recovered_blocks_svg(svg: &str) {
 fn assert_recovered_tool_stdout(format: ToolGentufaFormat, stdout: &str) {
     match format {
         ToolGentufaFormat::Brackets => {
-            assert_eq!(stdout, "([mi ‼ku‼] [{.i do} ‼ku‼ {.i (mi kláma)}])\n")
+            assert_eq!(stdout, "(mi [‼ku‼ {(.i do) ‼ku‼ (.i [mi kláma])}])\n")
         }
         ToolGentufaFormat::Plain => {
             assert_eq!(stdout, "mi ‼ku‼ .i do ‼ku‼ .i mi kláma\n")
@@ -472,7 +472,7 @@ fn assert_recovered_tool_stdout(format: ToolGentufaFormat, stdout: &str) {
             assert_eq!(errors[1]["span"], serde_json::json!([11, 13]));
             assert_eq!(errors[1]["diagnostic_code"], "syntax.unexpected-cmavo");
             assert_eq!(
-                value["ParagraphStatementSequence"]["following"][2]["ParagraphStatement"]["value"]
+                value["ParagraphStatementSequence"]["following"][1][2]["ParagraphStatement"]["value"]
                     ["BridiWithLeadingTerms"]["bridi_tail"]["Gismu"]["phonemes"],
                 "kláma"
             );

@@ -5999,7 +5999,7 @@ fn recovery_anchor_matches_cmavo(
 }
 
 #[requires(!errors.is_empty())]
-#[ensures(true)]
+#[ensures(ret.trailing.len() == 1)]
 fn degraded_recovered_text(
     tokens: &[Token],
     source: Option<&str>,
@@ -6008,7 +6008,10 @@ fn degraded_recovered_text(
     let mut tree = empty_recovered_text();
     let item = all_tokens_recovery_item(0, tokens)
         .unwrap_or_else(|| fallback_recovery_item(tokens, source, 0, &errors[0]));
-    insert_leading_recovery_item(&mut tree, item);
+    tree.trailing
+        .push(generated::generated_model::recovered::RecoveryError::new(
+            item,
+        ));
     tree
 }
 
@@ -6102,29 +6105,35 @@ fn recovery_byte_at(tokens: &[Token], index: TokenLocation) -> usize {
 }
 
 #[requires(true)]
-#[ensures(ret.leading_nai.is_empty() && ret.leading_cmevla.is_empty() && ret.leading_indicators.is_empty() && ret.leading_free_modifiers.is_empty() && ret.leading_connective.is_none() && ret.leading_i_statements.is_empty() && ret.paragraphs.is_none())]
+#[ensures(
+    ret.leading_nai.is_clean()
+        && ret.leading_nai.payload().is_empty()
+        && ret.leading_cmevla.is_clean()
+        && ret.leading_cmevla.payload().is_empty()
+        && ret.leading_indicators.is_clean()
+        && ret.leading_indicators.payload().is_empty()
+        && ret.leading_free_modifiers.is_clean()
+        && ret.leading_free_modifiers.payload().is_empty()
+        && ret.leading_connective.is_clean()
+        && ret.leading_connective.payload().is_none()
+        && ret.leading_i_statements.is_clean()
+        && ret.leading_i_statements.payload().is_empty()
+        && ret.paragraphs.is_clean()
+        && ret.paragraphs.payload().is_none()
+        && ret.trailing.is_empty()
+)]
 fn empty_recovered_text() -> generated::generated_model::recovered::TextSyntax {
+    use generated::generated_model::recovered::{NodeTrailing, RecoveredField};
     generated::generated_model::recovered::TextSyntax {
-        leading_nai: Vec::new(),
-        leading_cmevla: Vec::new(),
-        leading_indicators: Vec::new(),
-        leading_free_modifiers: Vec::new(),
-        leading_connective: None,
-        leading_i_statements: Vec::new(),
-        paragraphs: None,
+        leading_nai: RecoveredField::clean(Vec::new()),
+        leading_cmevla: RecoveredField::clean(Vec::new()),
+        leading_indicators: RecoveredField::clean(Vec::new()),
+        leading_free_modifiers: RecoveredField::clean(Vec::new()),
+        leading_connective: RecoveredField::clean(None),
+        leading_i_statements: RecoveredField::clean(Vec::new()),
+        paragraphs: RecoveredField::clean(None),
+        trailing: NodeTrailing::empty(),
     }
-}
-
-#[requires(true)]
-#[ensures(tree.leading_nai.len() == old(tree.leading_nai.len()) + 1)]
-fn insert_leading_recovery_item(
-    tree: &mut generated::generated_model::recovered::TextSyntax,
-    item: SyntaxRecoveryItem,
-) {
-    tree.leading_nai
-        .push(generated::generated_model::recovered::Recovered::error(
-            item,
-        ));
 }
 
 #[requires(true)]
@@ -8240,8 +8249,9 @@ mod tests {
             )
             .expect("an uninterrupted recovered parse returns a tree");
             assert_eq!(recovered.errors.len(), 1);
-            assert!(recovered.parse_tree.leading_nai.is_empty());
-            assert!(recovered.parse_tree.paragraphs.is_some());
+            assert!(recovered.parse_tree.leading_nai.is_clean());
+            assert!(recovered.parse_tree.leading_nai.payload().is_empty());
+            assert!(recovered.parse_tree.paragraphs.payload().is_some());
             assert!(!recovered.warnings.iter().any(|warning| {
                 warning.kind == ExperimentalConstruct::ExperimentalSpaceBeforeTimeTense
             }));
@@ -9912,18 +9922,28 @@ mod tests {
             expected: "paragraphs".to_owned(),
         });
 
-        let skipped_slot =
-            generated::generated_model::recovered::Recovered::error(skipped_item.clone());
         let missing_paragraphs =
             generated::generated_model::recovered::Recovered::error(missing_item.clone());
         let tree = generated::generated_model::recovered::TextSyntax {
-            leading_nai: vec![skipped_slot],
-            leading_cmevla: Vec::new(),
-            leading_indicators: Vec::new(),
-            leading_free_modifiers: Vec::new(),
-            leading_connective: None,
-            leading_i_statements: Vec::new(),
-            paragraphs: Some(Arc::new(missing_paragraphs)),
+            leading_nai: generated::generated_model::recovered::RecoveredField::clean(Vec::new()),
+            leading_cmevla: generated::generated_model::recovered::RecoveredField::clean(Vec::new()),
+            leading_indicators: generated::generated_model::recovered::RecoveredField::clean(
+                Vec::new(),
+            ),
+            leading_free_modifiers: generated::generated_model::recovered::RecoveredField::clean(
+                Vec::new(),
+            ),
+            leading_connective: generated::generated_model::recovered::RecoveredField::clean(None),
+            leading_i_statements: generated::generated_model::recovered::RecoveredField::clean(
+                Vec::new(),
+            ),
+            paragraphs: generated::generated_model::recovered::RecoveredField::prefixed(
+                vec1::vec1![generated::generated_model::recovered::RecoveryError::new(
+                    skipped_item.clone()
+                )],
+                Some(Arc::new(missing_paragraphs)),
+            ),
+            trailing: generated::generated_model::recovered::NodeTrailing::empty(),
         };
         (tree, skipped_item, missing_item, missing_span)
     }
@@ -12336,3 +12356,6 @@ mod trace_selection_tests;
 
 #[cfg(test)]
 mod dialect_recovery_tests;
+
+#[cfg(test)]
+mod raw_order_tests;

@@ -72,15 +72,15 @@ pub(super) fn project_strict(
 #[requires(matches!(&quote.value, recovered::Recovered::Valid(token) if matches!(token.core_word().as_data(), data!(WordLike::ReplacementQuote { .. }))))]
 #[ensures((match &ret {
     recovered::TextReplacementFreeModifierSyntax::FullTextReplacementFreeModifier(node) => match node.as_ref() {
-        recovered::Recovered::Valid(node) => Some(node.lehai.free_modifiers.len()),
+        recovered::Recovered::Valid(node) => Some(node.lehai.payload().free_modifiers.len()),
         _ => None,
     },
     recovered::TextReplacementFreeModifierSyntax::NewOnlyTextReplacementFreeModifier(node) => match node.as_ref() {
-        recovered::Recovered::Valid(node) => Some(node.lehai.free_modifiers.len()),
+        recovered::Recovered::Valid(node) => Some(node.lehai.payload().free_modifiers.len()),
         _ => None,
     },
     recovered::TextReplacementFreeModifierSyntax::CloseOnlyTextReplacementFreeModifier(node) => match node.as_ref() {
-        recovered::Recovered::Valid(node) => Some(node.0.free_modifiers.len()),
+        recovered::Recovered::Valid(node) => Some(node.0.payload().free_modifiers.len()),
         _ => None,
     },
 }) == Some(old(quote.free_modifiers.len())))]
@@ -97,13 +97,13 @@ pub(super) fn project_recovered(
             let jbotci_tree::Recovered::Valid(inner) = Arc::make_mut(inner) else {
                 unreachable!("projection is valid")
             };
-            inner.lehai.free_modifiers = free;
+            inner.lehai.payload_mut().free_modifiers = free;
         }
         recovered::TextReplacementFreeModifierSyntax::NewOnlyTextReplacementFreeModifier(inner) => {
             let jbotci_tree::Recovered::Valid(inner) = Arc::make_mut(inner) else {
                 unreachable!("projection is valid")
             };
-            inner.lehai.free_modifiers = free;
+            inner.lehai.payload_mut().free_modifiers = free;
         }
         recovered::TextReplacementFreeModifierSyntax::CloseOnlyTextReplacementFreeModifier(
             inner,
@@ -111,7 +111,7 @@ pub(super) fn project_recovered(
             let jbotci_tree::Recovered::Valid(inner) = Arc::make_mut(inner) else {
                 unreachable!("projection is valid")
             };
-            inner.0.free_modifiers = free;
+            inner.0.payload_mut().free_modifiers = free;
         }
     }
     node

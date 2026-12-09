@@ -142,7 +142,7 @@ impl<'de, T: Deserialize<'de>, F: Deserialize<'de>> Deserialize<'de> for WithFre
 
 tree_model! {
     #![tree_with_free_modifiers]
-    #![tree_recovered_fields]
+    #![tree_recovered]
     #![tree_pretty_debug]
     #![tree_view]
 

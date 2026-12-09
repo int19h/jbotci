@@ -1982,10 +1982,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "any condition list and rule name form a splice entry; splice resolution rejects a rule name that is not an enum rule",
     ),
     (
-        "crates/jbotci-syntax-macros/src/lib.rs:GeneratedStructModel",
-        "syntax macro generated model state is assembled from typed grammar metadata",
-    ),
-    (
         "crates/jbotci-syntax-macros/src/lib.rs:GeneratedTreeModel",
         "syntax macro generated model state is assembled from typed grammar metadata",
     ),

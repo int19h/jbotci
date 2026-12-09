@@ -2925,10 +2925,8 @@ mod tests {
             tree,
             concat!(
                 "CoiVocativeMarkerWords {\n",
-                "  first_coi: [\n",
-                "    Cmavo \"coĭ\",\n",
-                "    Error \"toi\",\n",
-                "  ],\n",
+                "  first_coi: Cmavo \"coĭ\",\n",
+                "  first_nai: Error \"toi\",\n",
                 "}",
             ),
         );
@@ -2940,16 +2938,16 @@ mod tests {
         )
         .expect("recovered JSON");
         let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        let field = value[0]["CoiVocativeMarkerWords"]["first_coi"]
-            .as_array()
-            .expect("terminal field");
-        assert_eq!(field.len(), 2);
+        let vocative = &value[0]["CoiVocativeMarkerWords"];
         assert_eq!(
-            field[0]["Cmavo"],
+            vocative["first_coi"]["Cmavo"],
             serde_json::json!({"phonemes": "coĭ", "span": [0, 3]})
         );
-        assert_eq!(field[1]["Error"]["text"], "toi");
-        assert_eq!(field[1]["Error"]["span"], serde_json::json!([4, 7]));
+        assert_eq!(vocative["first_nai"]["Error"]["text"], "toi");
+        assert_eq!(
+            vocative["first_nai"]["Error"]["span"],
+            serde_json::json!([4, 7])
+        );
     }
 
     #[test]

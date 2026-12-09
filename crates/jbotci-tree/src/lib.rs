@@ -1692,7 +1692,8 @@ mod tests {
     #[ensures(matches!(ret, recovered::Recovered::Valid(_)))]
     fn recovered_leaf(text: &str) -> recovered::Recovered<recovered::LeafNode> {
         recovered::Recovered::valid(recovered::LeafNode {
-            text: recovered::Recovered::valid(text.to_owned()),
+            text: recovered::RecoveredField::clean(recovered::Recovered::valid(text.to_owned())),
+            trailing: recovered::NodeTrailing::empty(),
         })
     }
 
@@ -2081,7 +2082,10 @@ mod tests {
         let tree = recovered::Recovered::prefix(
             vec![RecoveryTreeItem::Missing, RecoveryTreeItem::Invalid],
             recovered::LeafNode {
-                text: recovered::Recovered::valid("leaf".to_owned()),
+                text: recovered::RecoveredField::clean(recovered::Recovered::valid(
+                    "leaf".to_owned(),
+                )),
+                trailing: recovered::NodeTrailing::empty(),
             },
         );
         let mut walker = RecoveredRecordingWalker::default();
@@ -2176,12 +2180,12 @@ mod tests {
     #[ensures(true)]
     fn recovered_conversion_reports_first_error_path() {
         let mut recovered = recovered::PairNode::from_valid(sample_pair_node());
-        recovered
-            .many
-            .push(recovered::Recovered::error(RecoveryTreeItem::Missing));
-        recovered
-            .aliases
-            .push(recovered::Recovered::error(RecoveryTreeItem::Invalid));
+        let mut many = recovered.many.into_parts().1;
+        many.push(recovered::Recovered::error(RecoveryTreeItem::Missing));
+        recovered.many = recovered::RecoveredField::clean(many);
+        let mut aliases = recovered.aliases.into_parts().1;
+        aliases.push(recovered::Recovered::error(RecoveryTreeItem::Invalid));
+        recovered.aliases = recovered::RecoveredField::clean(aliases);
 
         assert_eq!(recovered.recovery_error_slots(), 2);
         assert_eq!(recovered.missing_error_slots(), 1);
@@ -2207,14 +2211,19 @@ mod tests {
     #[ensures(true)]
     fn recovered_tree_traversal_visits_valid_fields_in_order() {
         let tree = recovered::PairNode {
-            first: recovered_leaf("first"),
-            ignored: recovered::Recovered::valid("ignored".to_owned()),
-            rest: None,
-            many: vec![recovered_leaf("many")],
-            aliases: vec![recovered_leaf("aliases")],
-            alias: Some(recovered_leaf("alias")),
-            vec1: Vec1::new(recovered_leaf("vec1")),
-            small: SmallVec::from_vec(vec![recovered_leaf("small")]),
+            first: recovered::RecoveredField::clean(recovered_leaf("first")),
+            ignored: recovered::RecoveredField::clean(recovered::Recovered::valid(
+                "ignored".to_owned(),
+            )),
+            rest: recovered::RecoveredField::clean(None),
+            many: recovered::RecoveredField::clean(vec![recovered_leaf("many")]),
+            aliases: recovered::RecoveredField::clean(vec![recovered_leaf("aliases")]),
+            alias: recovered::RecoveredField::clean(Some(recovered_leaf("alias"))),
+            vec1: recovered::RecoveredField::clean(Vec1::new(recovered_leaf("vec1"))),
+            small: recovered::RecoveredField::clean(SmallVec::from_vec(vec![recovered_leaf(
+                "small",
+            )])),
+            trailing: recovered::NodeTrailing::empty(),
         };
         let mut visitor = RecoveredRecordingVisitor::default();
         recovered::TreeNode::visit_in_order(&tree, &mut visitor);

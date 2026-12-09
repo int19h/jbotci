@@ -868,6 +868,18 @@ pub(crate) fn strict_greedy_many1_parser<
     )
 }
 
+#[requires(true)]
+#[ensures(ret.0.is_clean() && ret.1.is_none())]
+#[inline(always)]
+pub(crate) fn clean_recovered_field_pair<O>(
+    value: O,
+) -> (
+    jbotci_tree::RecoveredField<O, SyntaxRecoveryItem>,
+    Option<SyntaxRecoveryItem>,
+) {
+    (jbotci_tree::RecoveredField::clean(value), None)
+}
+
 #[requires(!rule.is_empty())]
 #[ensures(true)]
 pub(crate) fn recovery_checkpoint_field_parser<'tokens, O, P>(
@@ -1442,10 +1454,6 @@ pub(crate) trait RecoveredSyntaxSlot: Sized {
     #[requires(true)]
     #[ensures(true)]
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self;
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self;
 }
 
 #[contract_trait]
@@ -1454,20 +1462,6 @@ impl<T> RecoveredSyntaxSlot for jbotci_tree::Recovered<T, SyntaxRecoveryItem> {
     #[ensures(true)]
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         Self::error(item)
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        match self {
-            Self::Valid(value) => Self::prefix_boxed(vec![item], value),
-            Self::Prefix(jbotci_tree::RecoveredPrefix { errors, value }) => {
-                let mut errors = errors.into_vec();
-                errors.insert(0, item);
-                Self::prefix_boxed(errors, value)
-            }
-            Self::Error(existing) => Self::error(existing),
-        }
     }
 }
 
@@ -1492,19 +1486,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         vec![T::from_recovery_item(item)]
     }
-
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    fn prepend_recovery_item(mut self, item: SyntaxRecoveryItem) -> Self {
-        if let Some(first) = self.first_mut() {
-            let placeholder = T::from_recovery_item(item.clone());
-            let previous = std::mem::replace(first, placeholder);
-            *first = previous.prepend_recovery_item(item);
-        } else {
-            self.push(T::from_recovery_item(item));
-        }
-        self
-    }
 }
 
 impl<T> RecoveredSyntaxRequiredSlot for Vec<T> where T: RecoveredSyntaxSlot {}
@@ -1518,19 +1499,6 @@ where
     #[ensures(true)]
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         vec1::Vec1::new(T::from_recovery_item(item))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        let mut values = self.into_vec();
-        let first = values
-            .first_mut()
-            .expect("Vec1 contains at least one value");
-        let placeholder = T::from_recovery_item(item.clone());
-        let previous = std::mem::replace(first, placeholder);
-        *first = previous.prepend_recovery_item(item);
-        vec1::Vec1::try_from_vec(values).expect("Vec1 recovery prefix preserves non-empty vector")
     }
 }
 
@@ -1553,19 +1521,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         smallvec::SmallVec::from_vec(vec![A::Item::from_recovery_item(item)])
     }
-
-    #[requires(true)]
-    #[ensures(!ret.is_empty())]
-    fn prepend_recovery_item(mut self, item: SyntaxRecoveryItem) -> Self {
-        if let Some(first) = self.first_mut() {
-            let placeholder = A::Item::from_recovery_item(item.clone());
-            let previous = std::mem::replace(first, placeholder);
-            *first = previous.prepend_recovery_item(item);
-        } else {
-            self.push(A::Item::from_recovery_item(item));
-        }
-        self
-    }
 }
 
 impl<A> RecoveredSyntaxRequiredSlot for smallvec::SmallVec<A>
@@ -1586,20 +1541,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         vec1::smallvec_v1::SmallVec1::try_from_vec(vec![A::Item::from_recovery_item(item)])
             .expect("one recovery item creates non-empty SmallVec1")
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        let mut values = self.into_vec();
-        let first = values
-            .first_mut()
-            .expect("SmallVec1 contains at least one value");
-        let placeholder = A::Item::from_recovery_item(item.clone());
-        let previous = std::mem::replace(first, placeholder);
-        *first = previous.prepend_recovery_item(item);
-        vec1::smallvec_v1::SmallVec1::try_from_vec(values)
-            .expect("SmallVec1 recovery prefix preserves non-empty vector")
     }
 }
 
@@ -1626,15 +1567,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         Some(T::from_recovery_item(item))
     }
-
-    #[requires(true)]
-    #[ensures(ret.is_some())]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        Some(match self {
-            Some(value) => value.prepend_recovery_item(item),
-            None => T::from_recovery_item(item),
-        })
-    }
 }
 
 #[contract_trait]
@@ -1646,12 +1578,6 @@ where
     #[ensures(true)]
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         Box::new(T::from_recovery_item(item))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        Box::new((*self).prepend_recovery_item(item))
     }
 }
 
@@ -1666,13 +1592,6 @@ where
     #[ensures(true)]
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         std::sync::Arc::new(T::from_recovery_item(item))
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        let value = std::sync::Arc::try_unwrap(self).unwrap_or_else(|value| (*value).clone());
-        std::sync::Arc::new(value.prepend_recovery_item(item))
     }
 }
 
@@ -1691,15 +1610,6 @@ where
             free_modifiers: Vec::new(),
         }
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        Self {
-            value: self.value.prepend_recovery_item(item),
-            free_modifiers: self.free_modifiers,
-        }
-    }
 }
 
 impl<T, F> RecoveredSyntaxRequiredSlot for WithFreeModifiers<T, F> where T: RecoveredSyntaxSlot {}
@@ -1715,15 +1625,6 @@ where
         Self {
             value: T::from_recovery_item(item),
             free_modifiers: Vec::new(),
-        }
-    }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        Self {
-            value: self.value.prepend_recovery_item(item),
-            free_modifiers: self.free_modifiers,
         }
     }
 }
@@ -1749,15 +1650,6 @@ where
             links: Links::default(),
         }
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        Self {
-            first: self.first.prepend_recovery_item(item),
-            links: self.links,
-        }
-    }
 }
 
 impl<E, Links> RecoveredSyntaxRequiredSlot for jbotci_tree::Chain<E, Links>
@@ -1778,15 +1670,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         (None, B::from_recovery_item(item))
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        match self.0 {
-            Some(first) => (Some(first.prepend_recovery_item(item)), self.1),
-            None => (None, self.1.prepend_recovery_item(item)),
-        }
-    }
 }
 
 #[contract_trait]
@@ -1800,12 +1683,6 @@ where
     fn from_recovery_item(item: SyntaxRecoveryItem) -> Self {
         (A::from_recovery_item(item), None)
     }
-
-    #[requires(true)]
-    #[ensures(true)]
-    fn prepend_recovery_item(self, item: SyntaxRecoveryItem) -> Self {
-        (self.0.prepend_recovery_item(item), self.1)
-    }
 }
 
 #[requires(!rule.is_empty())]
@@ -1814,7 +1691,13 @@ pub(crate) fn recovered_field_parser<'tokens, O, P>(
     rule: &'static str,
     field_index: usize,
     parser: P,
-) -> BoxedParser<'tokens, O>
+) -> BoxedParser<
+    'tokens,
+    (
+        jbotci_tree::RecoveredField<O, SyntaxRecoveryItem>,
+        Option<SyntaxRecoveryItem>,
+    ),
+>
 where
     O: RecoveredSyntaxSlot + 'tokens,
     P: Parser<'tokens, O> + Clone + 'tokens,
@@ -1836,22 +1719,29 @@ where
             location,
             empty_slot.is_some(),
         );
-        let item = match action.map(super::RecoveryFieldAction::into_parts) {
+        let mut prefix = Vec::new();
+        match action.map(super::RecoveryFieldAction::into_parts) {
             Some((super::RecoveryFieldActionKind::Abandon, item, _resume_token_index)) => {
                 if let Some(value) = empty_slot {
-                    return Ok(value);
+                    return Ok((jbotci_tree::RecoveredField::clean(value), None));
                 }
-                return Ok(O::from_recovery_item(item.expect(
-                    "required abandoned recovery fields carry a recovery item",
-                )));
+                return Ok((
+                    jbotci_tree::RecoveredField::clean(O::from_recovery_item(
+                        item.expect("required abandoned recovery fields carry a recovery item"),
+                    )),
+                    None,
+                ));
             }
             // Only a required field is handed a skipped region: an absent-capable field is abandoned
             // empty instead, so there is no empty slot to prefer here.
             Some((super::RecoveryFieldActionKind::SkipThrough, _, Some(resume_token_index))) => {
-                return Ok(O::from_recovery_item(skip_through(
-                    input,
-                    resume_token_index,
-                )));
+                return Ok((
+                    jbotci_tree::RecoveredField::clean(O::from_recovery_item(skip_through(
+                        input,
+                        resume_token_index,
+                    ))),
+                    None,
+                ));
             }
             Some((super::RecoveryFieldActionKind::SkipThrough, _, None)) => {
                 unreachable!("skip-through actions carry a resume token index")
@@ -1861,16 +1751,18 @@ where
             }
             Some((super::RecoveryFieldActionKind::Resume, item, Some(resume_token_index))) => {
                 advance_to_location(input, resume_token_index);
-                item
+                if let Some(item) = item {
+                    prefix.push(jbotci_tree::RecoveryError::new(item));
+                }
             }
             Some((super::RecoveryFieldActionKind::Resume, _, None)) => {
                 unreachable!("resume recovery actions carry a resume token index")
             }
-            None => None,
-        };
+            None => {}
+        }
         let parse_checkpoint = input.save();
         let parse_start_location = ParserInput::cursor_location(parse_checkpoint.cursor().inner());
-        let mut value = match input.parse(&parser) {
+        let value = match input.parse(&parser) {
             Ok(value) => value,
             Err(error) => {
                 if !input.state().boundary_resync_catches_field_failure(
@@ -1896,15 +1788,20 @@ where
                         Some(resume_token_index),
                     ) => {
                         advance_to_location(input, resume_token_index);
-                        return Ok(O::from_recovery_item(item));
+                        return Ok((
+                            jbotci_tree::RecoveredField::from_parts(
+                                prefix,
+                                O::from_recovery_item(item),
+                            ),
+                            None,
+                        ));
                     }
                     (super::RecoveryFieldActionKind::Resume, item, Some(resume_token_index)) => {
                         advance_to_location(input, resume_token_index);
-                        let mut value = input.parse(&parser)?;
                         if let Some(item) = item {
-                            value = value.prepend_recovery_item(item);
+                            prefix.push(jbotci_tree::RecoveryError::new(item));
                         }
-                        value
+                        input.parse(&parser)?
                     }
                     (super::RecoveryFieldActionKind::BoundaryResync, None, _) => {
                         unreachable!("boundary resync of a failed field carries a skipped item")
@@ -1926,9 +1823,6 @@ where
                 }
             }
         };
-        if let Some(item) = item {
-            value = value.prepend_recovery_item(item);
-        }
         let location = ParserInput::cursor_location(input.cursor().inner());
         input.state().record_recovery_checkpoint(
             instance,
@@ -1936,15 +1830,19 @@ where
             field_index,
             RecoveryCheckpointKind::Trailing,
         );
-        if let Some((item, resume_token_index)) =
-            input
-                .state()
-                .trailing_recovery_field_action(instance, field_index, location)
+        let trailing_item = if let Some((item, resume_token_index)) = input
+            .state()
+            .trailing_recovery_field_action(instance, field_index, location)
         {
             advance_to_location(input, resume_token_index);
-            value = value.prepend_recovery_item(item);
-        }
-        Ok(value)
+            Some(item)
+        } else {
+            None
+        };
+        Ok((
+            jbotci_tree::RecoveredField::from_parts(prefix, value),
+            trailing_item,
+        ))
     })
     .boxed()
 }
