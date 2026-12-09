@@ -49,3 +49,49 @@ fn a_late_trip_stops_inside_reference_analysis() {
     );
     assert!(analysis.syntax_index.node_count() > 0);
 }
+
+/// Cancellation inside each analysis builder, through the public entry.
+///
+/// The stage observer cancels the real source at a named builder stage.
+/// Each case asserts that the trigger fired, that a work checkpoint in
+/// that builder saw the root flag, and that the analysis returned its
+/// interrupted result instead of a finished one.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stage_trigger_stops_inside_each_reference_builder() {
+    let text = "lo prenu cu broda i ".repeat(40);
+    let words = jbotci_morphology::segment_words_with_modifiers(&text)
+        .expect("the repeated sentence is valid morphology");
+    let parse = parse_syntax_tree(&words).expect("the repeated sentence is valid syntax");
+    let tree = parse.parse_tree.as_ref();
+
+    for (stage, after_first_clear) in [
+        ("semantics.index", false),
+        ("semantics.place", false),
+        ("semantics.discourse", false),
+        ("semantics.index", true),
+        ("semantics.place", true),
+        ("semantics.discourse", true),
+    ] {
+        let stage = jbotci_interrupt::CancellationStage::new(stage);
+        let source = CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        if after_first_clear {
+            observer.arm_after_first_clear(&source, stage);
+        } else {
+            observer.arm_at_first_work(&source, stage);
+        }
+        let stopped = analyze_generated_references(tree, &token);
+        assert!(observer.trigger_fired(), "{stage:?} trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "{stage:?} work must see the root flag"
+        );
+        assert!(
+            matches!(stopped, Err(ReferenceAnalysisError::Interrupted)),
+            "{stage:?} must return the interrupted analysis result"
+        );
+    }
+}

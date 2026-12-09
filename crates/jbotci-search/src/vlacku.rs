@@ -545,7 +545,7 @@ impl std::error::Error for DictionaryCardLimitError {}
 /// and no stored definition answers it. The walk asks this once per
 /// target; the paged windows reuse the answer instead of asking again.
 #[requires(!target.lookup_text.is_empty())]
-#[ensures(true)]
+#[ensures(ret -> target.is_lujvo)]
 fn lookup_target_takes_lujvo_path(
     dictionary: &Dictionary<'_>,
     target: &ParsedWordLookupTarget,
@@ -870,6 +870,7 @@ fn dictionary_cards_for_lookup_target(
     )
 }
 #[requires(!target.lookup_text.is_empty())]
+#[expensive_requires(takes_lujvo_path == lookup_target_takes_lujvo_path(dictionary, target))]
 #[ensures(ret.as_ref().is_ok_and(|cards| cards.len() <= options.count) || ret.is_err())]
 fn dictionary_cards_for_lookup_target_with_options<'runtime>(
     dictionary: &Dictionary<'_>,
@@ -1128,7 +1129,7 @@ impl HeadwordAnalysis {
 
     /// Whether the headword has usable morphology: one of the valid cases.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret == !matches!(self.as_data(), data!(HeadwordAnalysis::Invalid)))]
     fn has_morphology(&self) -> bool {
         !matches!(self.as_data(), data!(HeadwordAnalysis::Invalid))
     }
@@ -1309,7 +1310,7 @@ fn cards_for_valsi<'runtime>(
     // interruption keeps propagating instead of turning into a result.
     let key_words = if raw_words.is_none()
         && query.contains(' ')
-        && (query != raw_query || options.cancellation.is_cancelled())
+        && (query != raw_query || options.cancellation.is_cancelled_entry())
     {
         exact_query_words(query, &options.cancellation)?
     } else {
@@ -2126,7 +2127,11 @@ fn cards_for_sound(
     // Preparation builds tables sized by the query. It loads the caller's
     // flag while it does that and returns before any dictionary comparison.
     let prepared_query = prepare_sound_query(&query_sound, &options.cancellation)?;
-    let (mut scored, unfiltered) = rank_sound_entries(&prepared_query, dictionary, options)?;
+    let (mut scored, unfiltered) = {
+        let _stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.rank"));
+        rank_sound_entries(&prepared_query, dictionary, options)?
+    };
     // Only the window becomes cards. Scored entries passed every filter, so
     // each one also survives without the vote filter; word-type survivors of
     // ranking join them below. The unfiltered window is non-empty exactly
@@ -2160,7 +2165,7 @@ fn cards_for_sound(
             });
             let mut scratch = AlineSimilarityScratch::default();
             for sound_entry in unfiltered {
-                if options.cancellation.is_cancelled() {
+                if options.cancellation.is_cancelled_entry() {
                     return Err(jbotci_interrupt::Interrupted);
                 }
                 let similarity = prepared_query
@@ -2224,7 +2229,7 @@ fn rank_sound_entries<'dictionary>(
     let mut unfiltered = Vec::new();
     let track_unfiltered = options.min_votes.is_some();
     for sound_entry in sound_index {
-        if options.cancellation.is_cancelled() {
+        if options.cancellation.is_cancelled_entry() {
             return Err(jbotci_interrupt::Interrupted);
         }
         let Some(entry) = entries.get(sound_entry.entry_index.get()) else {
@@ -2403,7 +2408,11 @@ fn with_query_diagnostic(
 }
 
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|output| options.decompose_lujvo
+        || output.cards.iter().all(|card| card.decomposition.is_empty()))
+        || ret.is_err()
+)]
 fn missing_exact_output<'runtime>(
     dictionary: &Dictionary<'_>,
     query: &str,
@@ -3107,7 +3116,7 @@ pub fn dictionary_entry_card(
 /// A dictionary entry card that reuses the headword analysis its lookup
 /// already computed instead of parsing the headword again.
 #[requires(true)]
-#[ensures(true)]
+#[expensive_ensures(ret.word == entry.word)]
 fn dictionary_entry_card_with_analysis(
     dictionary: &Dictionary<'_>,
     entry: &DictionaryEntry<'_>,
@@ -3528,7 +3537,7 @@ mod tests {
         CmavoSequenceIndexEntry, DefinitionId, DictionaryPatternEntry, DictionaryUser, Rafsi,
         RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, build_owned_indexes,
     };
-    use jbotci_interrupt::assert_exit_check;
+    use jbotci_interrupt::{CancellationSource, assert_exit_check};
     use jbotci_morphology::{
         is_period_character, is_separator_character, lex_single_word_shape,
         segment_words_with_modifiers, segment_words_with_modifiers_and_coverage_with_cache,
@@ -8370,42 +8379,110 @@ mod tests {
         );
     }
 
+    /// Cancellation inside sound query preparation, through the search entry.
+    ///
+    /// A bracketed query skips the Lojban scan, so the first long loop is
+    /// preparation: one flag load per phone row. The stage observer cancels
+    /// the real source inside `phonetic.prepare` (at row 0's poll and after
+    /// row 0's clear poll). If the search layer passed a fresh flag to
+    /// preparation, preparation would finish and ranking would start a
+    /// similarity table. No table starts here, so the stop is in
+    /// preparation, not in ranking.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_bracketed_sound_query() {
+    fn a_stage_trigger_stops_sound_query_preparation() {
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("[{}]", "a".repeat(200));
+        // Preparation's productive stage is phonetic preparation,
+        // reached through the search root.
+        let stage = jbotci_interrupt::CancellationStage::new("phonetic.prepare");
+        for after_first_clear in [false, true] {
+            let _ = super::take_sound_rank_tables();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options_with(&token),
+            );
+            let tables = super::take_sound_rank_tables();
+            assert!(observer.trigger_fired(), "the prepare trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "prepare work must see the root flag"
+            );
+            assert_eq!(tables, 0, "ranking must not start before preparation stops");
+            assert!(
+                matches!(result, Err(jbotci_interrupt::Interrupted)),
+                "the stage trip must be an interrupt, not a finished search"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_a_bracketed_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(SLOW_BRACKETED_A_COPIES));
-        let clear = CancellationToken::never();
-        let sequence =
-            sound_query_to_sequence(&query, &clear).expect("a bracketed run of a is a sound query");
-        let prepared =
-            prepare_sound_query(&sequence, &clear).expect("a clear token prepares the query");
-        let _ = super::take_sound_rank_tables();
-        let _ = jbotci_phonetic::take_aline_work();
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let options = VlackuSearchOptions::default().with_data(data! {
-            cancellation: token,
-        });
-        let result = super::rank_sound_entries(&prepared, dictionary, &options);
-        let tables = super::take_sound_rank_tables();
-        let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
-        assert!(
-            tables > 0 && tables <= SLOW_LOOP_TRIP,
-            "ranking started {tables} tables; the trip allows {SLOW_LOOP_TRIP}"
-        );
-        assert_eq!(
-            calls, tables as u64,
-            "each scored entry fills one similarity table"
-        );
-        assert!(
-            cells > 0 && cells == expected_cells,
-            "the table wrote {cells} cells; the shape predicts {expected_cells}"
-        );
-        assert!(
-            matches!(result, Err(jbotci_interrupt::Interrupted)),
-            "the early trip must be an interrupt, not an invalid-query card"
-        );
+        let stage = jbotci_interrupt::CancellationStage::new("search.rank");
+        for after_first_clear in [false, true] {
+            let _ = super::take_sound_rank_tables();
+            let _ = jbotci_phonetic::take_aline_work();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            // Through the public entry point, so the `cards_for_sound` handoff
+            // to ranking is the one under test, not only ranking itself.
+            let result = super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options_with(&token),
+            );
+            let tables = super::take_sound_rank_tables();
+            let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
+            assert!(observer.trigger_fired(), "the rank trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "rank work must see the root flag"
+            );
+            if after_first_clear {
+                assert_eq!(
+                    tables, 1,
+                    "after-first-clear scores the first entry and stops at the second"
+                );
+                assert!(cells > 0, "the first entry must write its similarity table");
+            } else {
+                assert_eq!(
+                    tables, 0,
+                    "at-first-work stops before the first entry is scored"
+                );
+            }
+            assert_eq!(
+                calls, tables as u64,
+                "each scored entry fills one similarity table"
+            );
+            assert_eq!(
+                cells, expected_cells,
+                "the tables wrote {cells} cells; the shape predicts {expected_cells}"
+            );
+            assert!(
+                matches!(result, Err(jbotci_interrupt::Interrupted)),
+                "the stage trip must be an interrupt, not an invalid-query card"
+            );
+        }
     }
 }
 

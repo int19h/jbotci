@@ -233,7 +233,7 @@ pub(crate) fn render_text_with_limit(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
     cancellation
-        .check()
+        .check_entry()
         .map_err(|_| crate::OutputError::Interrupted)?;
     let document =
         build_document(expr, layout, options, cancellation, Some(limit)).map_err(|error| {
@@ -254,6 +254,8 @@ fn write_document(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, crate::OutputError> {
+    let _stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("output.write"));
     document
         .write_limited(color, limit, cancellation)
         .map_err(|error| crate::OutputError::from_render_io(error, limit))
@@ -322,7 +324,7 @@ fn leaf_style(depth: usize, role: LeafRole) -> TextStyle {
 }
 
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_cancelled())]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 #[ensures(ret.as_ref().err().is_none_or(|error| error.kind() == std::io::ErrorKind::Interrupted))]
 fn check_cancellation(cancellation: &jbotci_interrupt::CancellationToken) -> std::io::Result<()> {
     if cancellation.is_cancelled() {
@@ -361,7 +363,12 @@ fn build_document(
     if let Some(limit) = budget {
         builder.set_byte_budget(limit.get(), options.color);
     }
-    append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.document-build",
+        ));
+        append_expr(&mut builder, 0, expr, layout, options, cancellation)?;
+    }
     builder.try_finish()
 }
 

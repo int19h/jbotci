@@ -51,7 +51,7 @@ impl Eq for CancellationToken {}
 
 impl Default for CancellationToken {
     #[requires(true)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented())]
     fn default() -> Self {
         Self::never()
     }
@@ -63,7 +63,7 @@ impl CancellationToken {
     /// The CLI, the browser compute worker, and tests pass this value. Their
     /// results stay the results of an uninterrupted computation.
     #[requires(true)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented())]
     pub fn never() -> Self {
         static FLAG: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
         Self {
@@ -79,25 +79,41 @@ impl CancellationToken {
     ///
     /// The next load then reports cancellation. A test picks N so that load is
     /// the checkpoint under test. Removing that load leaves the flag clear for
-    /// the return, and the test stops seeing an interrupted result.
+    /// the return, and the test stops seeing an interrupted result. The
+    /// constructor performs the first counted load so `checks == 1` starts
+    /// already tripped, matching [`assert_exit_check`].
     #[cfg(feature = "cancellation_test_hook")]
     #[requires(checks > 0)]
-    #[ensures(!ret.is_cancelled())]
+    #[ensures(ret.is_cancelled_uninstrumented() == (checks == 1))]
     pub fn trip_after_checks(checks: usize) -> Self {
         let mut token = CancellationSource::new().token();
         token.trip_after = Some(Arc::new(AtomicUsize::new(checks)));
+        let _ = token.load_counted();
         token
     }
 
     /// A clear token and a counter of its clear `is_cancelled` loads.
+    ///
+    /// The constructor performs one initial counted load so `N` starts at `1`,
+    /// matching [`Self::trip_after_checks`] and [`assert_exit_check`].
     #[cfg(feature = "cancellation_test_hook")]
     #[requires(true)]
-    #[ensures(!ret.0.is_cancelled())]
+    #[ensures(!ret.0.is_cancelled_uninstrumented())]
     pub fn counting() -> (Self, Arc<AtomicUsize>) {
         let seen = Arc::new(AtomicUsize::new(0));
         let mut token = CancellationSource::new().token();
         token.seen = Some(Arc::clone(&seen));
+        let _ = token.load_counted();
         (token, seen)
+    }
+
+    /// Read the shared flag directly without stage, counting, or trip
+    /// instrumentation. Contracts call this so postconditions never fire
+    /// triggers, record checkpoints, or consume trip budgets.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_uninstrumented(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
     }
 
     /// One acquire load of the shared flag.
@@ -108,6 +124,57 @@ impl CancellationToken {
     #[requires(true)]
     #[ensures(true)]
     pub fn is_cancelled(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::on_work(self);
+        let cancelled = self.load_counted();
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_work(self, cancelled);
+        cancelled
+    }
+
+    /// The interrupted outcome when the flag is set, otherwise success.
+    ///
+    /// A hot loop that only needs the load calls [`Self::is_cancelled`]. This
+    /// helper is for a checkpoint that leaves the function.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
+    pub fn check(&self) -> Result<(), Interrupted> {
+        if self.is_cancelled() {
+            Err(Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// One load for a stage's entry poll. Entry polls never fire a work
+    /// trigger and never record work; they only report the flag. They
+    /// still count for the counting and trip test hooks, so a final
+    /// check after them sees the same load total as any other load.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_entry(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_boundary(stage::CheckpointPurpose::Entry, self);
+        self.load_counted()
+    }
+
+    /// One load for a stage's exit poll. Exit polls never fire a work
+    /// trigger and never record work; they only report the flag. They
+    /// still count for the counting and trip test hooks, so a final
+    /// check after them sees the same load total as any other load.
+    #[requires(true)]
+    #[ensures(true)]
+    pub fn is_cancelled_exit(&self) -> bool {
+        #[cfg(feature = "cancellation_test_hook")]
+        stage::record_boundary(stage::CheckpointPurpose::Exit, self);
+        self.load_counted()
+    }
+
+    /// The flag load with its counting and trip bookkeeping, shared by
+    /// the work load and the boundary loads.
+    #[requires(true)]
+    #[ensures(true)]
+    fn load_counted(&self) -> bool {
         let cancelled = self.flag.load(Ordering::Acquire);
         #[cfg(feature = "cancellation_test_hook")]
         if !cancelled {
@@ -124,14 +191,22 @@ impl CancellationToken {
         cancelled
     }
 
-    /// The interrupted outcome when the flag is set, otherwise success.
-    ///
-    /// A hot loop that only needs the load calls [`Self::is_cancelled`]. This
-    /// helper is for a checkpoint that leaves the function.
+    /// The interrupted outcome of an entry poll.
     #[requires(true)]
-    #[ensures(ret.is_ok() || self.is_cancelled())]
-    pub fn check(&self) -> Result<(), Interrupted> {
-        if self.is_cancelled() {
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
+    pub fn check_entry(&self) -> Result<(), Interrupted> {
+        if self.is_cancelled_entry() {
+            Err(Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The interrupted outcome of an exit poll.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || self.is_cancelled_uninstrumented())]
+    pub fn check_exit(&self) -> Result<(), Interrupted> {
+        if self.is_cancelled_exit() {
             Err(Interrupted)
         } else {
             Ok(())
@@ -161,7 +236,7 @@ impl CancellationSource {
     }
 
     #[requires(true)]
-    #[ensures(!ret.is_cancelled() || self.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented() || self.is_cancelled())]
     pub fn token(&self) -> CancellationToken {
         CancellationToken {
             flag: Arc::clone(&self.flag),
@@ -234,6 +309,11 @@ pub fn assert_exit_check<T: fmt::Debug, E: fmt::Debug>(
     assert!(interrupted(&error));
     run(&CancellationToken::trip_after_checks(n)).expect("one more clear load finishes the call")
 }
+
+mod stage;
+#[cfg(feature = "cancellation_test_hook")]
+pub use stage::StageObserver;
+pub use stage::{CancellationStage, StageGuard, enter_stage};
 
 mod support;
 pub use support::{panic_message, read_retrying_interrupt};

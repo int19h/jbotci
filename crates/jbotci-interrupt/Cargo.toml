@@ -22,6 +22,9 @@ bityzba.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[dev-dependencies]
+jbotci-interrupt = { path = ".", features = ["cancellation_test_hook"] }
+
 [build-dependencies]
 bityzba = { workspace = true, features = ["contract_scanner"] }
 
