@@ -20,8 +20,11 @@
 //!
 //! The audit reads the source text, so it has gaps. It does not see work
 //! inside a function that the contract calls, a comparison of two slices
-//! with `==`, or a `ret` that is a view of the input. Review must still look
-//! for those.
+//! with `==`, or a `ret` that is a view of the input. It also misses walking
+//! methods outside `WALKING_METHODS` (such as `fold`, `max` and `is_ascii`),
+//! it lets one allowed receiver cover every scan of that receiver in the same
+//! item, and it reads no crate other than `jbotci-morphology` (for example,
+//! not `jbotci-jvozba`). Review must still look for those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -235,6 +238,32 @@ fn cheap_recognition_contracts_scan_only_allowed_data() {
     );
 }
 
+/// A turbofish between a method name and its arguments still marks a scan,
+/// and a turbofish earlier in the chain does not hide the receiver.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_turbofish_call_is_a_scan_of_its_receiver() {
+    let cases = [
+        ("items.collect::<Vec<_>>()", "items"),
+        ("text.chars().sum::<usize>()", "text"),
+        (
+            "chars.get(0).map::<u8, fn(&char) -> u8>(f).iter().all(g)",
+            "chars",
+        ),
+        ("ret.collect::<Vec<_>>()", ""),
+    ];
+    for (expression, expected) in cases {
+        let mut receivers = BTreeSet::new();
+        walking_receivers(
+            expression.parse().expect("the case is Rust"),
+            &mut receivers,
+        );
+        let expected = BTreeSet::from_iter((!expected.is_empty()).then(|| expected.to_owned()));
+        assert_eq!(receivers, expected, "{expression}");
+    }
+}
+
 #[requires(true)]
 #[ensures(ret.len() == ALLOWED_SCANS.len())]
 fn allowed_scan_keys() -> BTreeSet<String> {
@@ -405,10 +434,12 @@ fn walking_receivers(tokens: TokenStream, receivers: &mut BTreeSet<String>) {
         if let TokenTree::Group(group) = token {
             walking_receivers(group.stream(), receivers);
         }
+        // A turbofish such as `::<Vec<_>>` can stand between the name and
+        // the arguments, as in `.collect::<Vec<_>>()`.
         let is_walking_call = matches!(token, TokenTree::Punct(dot) if dot.as_char() == '.')
             && matches!(tokens.get(index + 1), Some(TokenTree::Ident(method))
                 if WALKING_METHODS.contains(&method.to_string().as_str()))
-            && matches!(tokens.get(index + 2), Some(TokenTree::Group(arguments))
+            && matches!(tokens.get(turbofish_end(&tokens, index + 2)), Some(TokenTree::Group(arguments))
                 if arguments.delimiter() == Delimiter::Parenthesis);
         if !is_walking_call {
             continue;
@@ -444,6 +475,13 @@ fn receiver_root(tokens: &[TokenTree]) -> String {
                 root = None;
                 index -= 1;
             }
+            TokenTree::Punct(close) if close.as_char() == '>' => {
+                // The turbofish of a method name, as in `.map::<T, _>(f)`.
+                match turbofish_start(tokens, index) {
+                    Some(start) => index = start,
+                    None => break,
+                }
+            }
             TokenTree::Ident(name) => {
                 root = Some(name.to_string());
                 index -= 1;
@@ -463,4 +501,64 @@ fn receiver_root(tokens: &[TokenTree]) -> String {
         }
     }
     root.unwrap_or_else(|| "(group)".to_owned())
+}
+
+/// The index after the turbofish `::<...>` that starts at `at`, or `at` when
+/// no turbofish starts there. The `>` of an arrow `->` does not close an
+/// angle bracket.
+#[requires(at <= tokens.len())]
+#[ensures(ret >= at && ret <= tokens.len())]
+fn turbofish_end(tokens: &[TokenTree], at: usize) -> usize {
+    let punct = |index: usize| match tokens.get(index) {
+        Some(TokenTree::Punct(punct)) => Some(punct.as_char()),
+        _ => None,
+    };
+    if punct(at) != Some(':') || punct(at + 1) != Some(':') || punct(at + 2) != Some('<') {
+        return at;
+    }
+    let mut depth = 0_usize;
+    for index in at + 2..tokens.len() {
+        match punct(index) {
+            Some('<') => depth += 1,
+            Some('>') if index == 0 || punct(index - 1) != Some('-') => {
+                depth -= 1;
+                if depth == 0 {
+                    return index + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    at
+}
+
+/// The index of the first `:` of the turbofish `::<...>` that ends just
+/// before `end`, or `None` when no turbofish ends there.
+#[requires(end <= tokens.len())]
+#[ensures(ret.is_none_or(|start| start + 3 < end && turbofish_end(tokens, start) == end))]
+fn turbofish_start(tokens: &[TokenTree], end: usize) -> Option<usize> {
+    let punct = |index: usize| match tokens.get(index) {
+        Some(TokenTree::Punct(punct)) => Some(punct.as_char()),
+        _ => None,
+    };
+    let mut depth = 0_usize;
+    for index in (0..end).rev() {
+        match punct(index) {
+            Some('>') if index == 0 || punct(index - 1) != Some('-') => depth += 1,
+            Some('<') => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (index >= 2
+                        && punct(index - 2) == Some(':')
+                        && punct(index - 1) == Some(':'))
+                    .then(|| index - 2);
+                }
+            }
+            _ => {}
+        }
+        if depth == 0 {
+            return None;
+        }
+    }
+    None
 }
