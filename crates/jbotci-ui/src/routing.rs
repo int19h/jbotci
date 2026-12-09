@@ -554,7 +554,7 @@ pub(super) fn app_route_update_needed(current: AppRoute, next: AppRoute) -> bool
 #[requires(true)]
 #[ensures(true)]
 pub(super) fn set_app_route_if_changed(route: &mut Signal<AppRoute>, next: AppRoute) {
-    let current = *route.read();
+    let current = *route.peek();
     if app_route_update_needed(current, next) {
         route.set(next);
     }

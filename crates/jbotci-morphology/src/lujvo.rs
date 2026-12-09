@@ -5,23 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 thread_local! {
-    static LUJVO_SEARCHES_LEFT: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "lujvo_search_counter"))]
-#[invariant(true)]
-struct RestoreLujvoSearchBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(any(test, feature = "lujvo_search_counter"))]
-impl Drop for RestoreLujvoSearchBudget {
-    #[requires(true)]
-    #[ensures(LUJVO_SEARCHES_LEFT.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        LUJVO_SEARCHES_LEFT.with(|remaining| remaining.set(self.previous));
-    }
+    static LUJVO_SEARCHES: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("lujvo search") };
 }
 
 /// Run one test with a limit on completed lujvo spellings.
@@ -29,31 +14,15 @@ impl Drop for RestoreLujvoSearchBudget {
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
-#[ensures(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get) == old(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get)))]
 pub fn with_lujvo_search_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = LUJVO_SEARCHES_LEFT.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreLujvoSearchBudget { previous };
-    let result = run();
-    let remaining = LUJVO_SEARCHES_LEFT
-        .with(|remaining| remaining.get())
-        .expect("the lujvo search budget is set for the test");
-    (result, limit - remaining)
+    jbotci_budget::WorkCounter::with_usize_budget(&LUJVO_SEARCHES, limit, run)
 }
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[requires(true)]
-#[ensures(match old(LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get)) {
-    None => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get).is_none(),
-    Some(left) => LUJVO_SEARCHES_LEFT.with(std::cell::Cell::get) == left.checked_sub(1),
-})]
+#[ensures(true)]
 pub(crate) fn charge_lujvo_search() {
-    LUJVO_SEARCHES_LEFT.with(|budget| {
-        if let Some(remaining) = budget.get() {
-            budget.set(Some(remaining.checked_sub(1).expect(
-                "lujvo search budget exceeded. The placement limit must refuse before the spelling search",
-            )));
-        }
-    });
+    LUJVO_SEARCHES.with(jbotci_budget::WorkCounter::charge);
 }
 
 pub use crate::segment::ConsonantPairClass;

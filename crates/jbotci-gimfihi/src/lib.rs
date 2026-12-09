@@ -815,23 +815,8 @@ pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
 
 #[cfg(test)]
 thread_local! {
-    static CANDIDATE_VISITS_LEFT: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-#[invariant(true)]
-struct RestoreCandidateVisitBudget {
-    previous: Option<usize>,
-}
-
-#[cfg(test)]
-impl Drop for RestoreCandidateVisitBudget {
-    #[requires(true)]
-    #[ensures(CANDIDATE_VISITS_LEFT.with(|remaining| remaining.get() == self.previous))]
-    fn drop(&mut self) {
-        CANDIDATE_VISITS_LEFT.with(|remaining| remaining.set(self.previous));
-    }
+    static CANDIDATE_VISITS: jbotci_budget::WorkCounter =
+        const { jbotci_budget::WorkCounter::new("candidate visit") };
 }
 
 /// Run one test with a limit on candidate visits.
@@ -839,15 +824,8 @@ impl Drop for RestoreCandidateVisitBudget {
 #[cfg(test)]
 #[requires(true)]
 #[ensures(ret.1 <= limit)]
-#[ensures(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get) == old(CANDIDATE_VISITS_LEFT.with(std::cell::Cell::get)))]
 pub(crate) fn with_candidate_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    let previous = CANDIDATE_VISITS_LEFT.with(|remaining| remaining.replace(Some(limit)));
-    let _restore = RestoreCandidateVisitBudget { previous };
-    let result = run();
-    let remaining = CANDIDATE_VISITS_LEFT
-        .with(|remaining| remaining.get())
-        .expect("the candidate visit budget is set for the test");
-    (result, limit - remaining)
+    jbotci_budget::WorkCounter::with_usize_budget(&CANDIDATE_VISITS, limit, run)
 }
 
 #[requires(true)]
@@ -896,15 +874,7 @@ pub fn compose_gismu(
         // Count that call. The test budget fails when the call receives a
         // token that stays clear.
         #[cfg(test)]
-        CANDIDATE_VISITS_LEFT.with(|budget| {
-            if let Some(remaining) = budget.get() {
-                budget.set(Some(
-                    remaining.checked_sub(1).expect(
-                        "candidate visit budget exceeded. A token that stays clear walks the full shape set",
-                    ),
-                ));
-            }
-        });
+        CANDIDATE_VISITS.with(jbotci_budget::WorkCounter::charge);
         if !valid_gismu_candidate(&word, cancellation) {
             // A rejected shape is "not a gismu" only while the flag is clear.
             // Segmentation reports a set flag the same way it reports a bad word.

@@ -521,22 +521,20 @@ where
 #[cfg(target_arch = "wasm32")]
 #[requires(true)]
 #[ensures(true)]
-async fn wait_animation_frame() {
+pub async fn wait_animation_frame() {
     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
         let Some(window) = web_sys::window() else {
             let _ = resolve.call0(&JsValue::NULL);
             return;
         };
         let resolve_now = resolve.clone();
-        let closure = Closure::once(move |_timestamp: f64| {
+        let callback = Closure::once_into_js(move |_timestamp: f64| {
             let _ = resolve_now.call0(&JsValue::NULL);
         });
         if window
-            .request_animation_frame(closure.as_ref().unchecked_ref())
-            .is_ok()
+            .request_animation_frame(callback.unchecked_ref())
+            .is_err()
         {
-            closure.forget();
-        } else {
             let _ = resolve.call0(&JsValue::NULL);
         }
     });
@@ -546,7 +544,7 @@ async fn wait_animation_frame() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 #[requires(true)]
 #[ensures(true)]
-async fn wait_animation_frame() {
+pub async fn wait_animation_frame() {
     sleep_ms(16).await;
 }
 

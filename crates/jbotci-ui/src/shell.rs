@@ -276,6 +276,13 @@ pub(super) fn AppShell() -> Element {
     let gimfihi_draft_state = use_signal(|| initial_gimfihi.clone());
     let gimfihi_committed_state = use_signal(|| initial_gimfihi);
     let gimfihi_result = use_signal(GimfihiAsyncResultState::default);
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<std::rc::Rc<std::cell::Cell<GimfihiTestSlot>>>() {
+        slot.set(GimfihiTestSlot {
+            committed: Some(gimfihi_committed_state),
+            result: Some(gimfihi_result),
+        });
+    }
     let gimfihi_result_cache = use_signal(BTreeMap::<String, GimfihiAsyncResultState>::new);
     let gimfihi_result_task = use_signal(|| None::<LatestAsyncTask>);
     let cukta_semantic_result = use_signal(CuktaSemanticResultState::default);
@@ -299,15 +306,17 @@ pub(super) fn AppShell() -> Element {
     let parsed_text = use_signal(move || initial_parsed_text.clone());
     let dialect = use_signal(move || initial_dialect.clone());
     let parsed_dialect = use_signal(move || initial_parsed_dialect.clone());
-    let reference_hover = use_signal(ReferenceHoverState::default);
-    let reference_tooltip_open = use_signal(|| None::<HoveredReference>);
+    let reference_hover = use_signal(ReferenceInteractionState::default);
+    // Tests capture the real shell state through the same slot
+    // pattern as the navigator, so App-level DOM tests can drive
+    // the interaction the shell actually owns.
+    #[cfg(test)]
+    if let Some(slot) = try_consume_context::<
+        std::rc::Rc<std::cell::Cell<Option<Signal<ReferenceInteractionState>>>>,
+    >() {
+        slot.set(Some(reference_hover));
+    }
     let gentufa_page = use_signal(GentufaAsyncPageState::default);
-    use_effect(move || {
-        let _ = gentufa_page.read();
-        let _ = view_mode.read();
-        let _ = route.read();
-        close_reference_tooltip(reference_tooltip_open, false);
-    });
     let gentufa_page_task = use_signal(|| None::<LatestAsyncTask>);
     let gentufa_diagnostics_open = use_signal(|| true);
     let gentufa_active_diagnostic = use_signal(|| None::<ActiveDiagnosticTarget>);
@@ -330,6 +339,16 @@ pub(super) fn AppShell() -> Element {
     let parsed_text_explicit_value = *parsed_text_explicit.read();
     let gentufa_url_write_intent_value = *gentufa_url_write_intent.read();
     let gentufa_page_value = gentufa_page.read().clone();
+    use_effect(use_reactive(
+        (&gentufa_page_value, &view_mode_value, &route_value),
+        move |_| {
+            // A new page, view, or route can unmount the labels, so
+            // this is a full reset, not a card dismissal. Depend
+            // only on these three values, so interaction writes do
+            // not re-trigger it.
+            reset_reference_interaction(reference_hover);
+        },
+    ));
     let document_meta_value = document_meta.read().clone();
     let document_title = document_title_from_meta(&document_meta_value);
     let result = gentufa_page_value.result.clone();
@@ -428,17 +447,18 @@ pub(super) fn AppShell() -> Element {
         cukta_edition_release_fits,
         vlacku_controls,
         toolbar_layout,
+        reference_hover,
     );
     let scroll_base_path = base_path.clone();
     let scroll_route_location = current_route_location.clone();
     use_effect(use_reactive(
         (&scroll_route_location,),
         move |(location,)| {
-            let previous = last_route_for_scroll.read().clone();
+            let previous = last_route_for_scroll.peek().clone();
             if previous == location {
                 return;
             }
-            let scroll_already_pending = pending_cukta_scroll.read().is_some();
+            let scroll_already_pending = pending_cukta_scroll.peek().is_some();
             if !scroll_already_pending {
                 if let Some(scroll) =
                     cukta_pending_scroll_for_route_change(&scroll_base_path, &location)
@@ -486,9 +506,8 @@ pub(super) fn AppShell() -> Element {
             gentufa_display,
         );
     }));
-    use_effect(move || {
-        let current = *route.read();
-        let previous = *last_page_find_route.read();
+    use_effect(use_reactive((&route_value,), move |(current,)| {
+        let previous = *last_page_find_route.peek();
         if previous == current {
             return;
         }
@@ -497,7 +516,7 @@ pub(super) fn AppShell() -> Element {
             reset_page_find_active(state.route_state_mut(current));
         });
         last_page_find_route.set(current);
-    });
+    }));
     let page_find_signature = page_find_index.signature;
     let page_find_match_count = page_find_index.matches.len();
     use_effect(use_reactive(
@@ -548,7 +567,7 @@ pub(super) fn AppShell() -> Element {
             visible.set(false);
             return;
         }
-        if *visible.read() || delay_task.read().is_some() {
+        if *visible.peek() || delay_task.peek().is_some() {
             return;
         }
         let activity_for_delay = activity;
@@ -556,7 +575,7 @@ pub(super) fn AppShell() -> Element {
         let mut delay_task_for_delay = delay_task;
         let task = spawn(async move {
             platform::sleep_ms(ASYNC_ACTIVITY_INDICATOR_DELAY_MS).await;
-            if activity_for_delay.read().is_active() {
+            if activity_for_delay.peek().is_active() {
                 visible_for_delay.set(true);
             }
             delay_task_for_delay.set(None);
@@ -755,7 +774,7 @@ pub(super) fn AppShell() -> Element {
             return;
         }
         let cache_key = gimfihi_generation_cache_key(&state);
-        if let Some(cached) = gimfihi_result_cache.read().get(&cache_key).cloned()
+        if let Some(cached) = gimfihi_result_cache.peek().get(&cache_key).cloned()
             && let Some(cached_result) =
                 gimfihi_cached_result_for_state(&gimfihi_page_base_path, &state, cached)
         {
@@ -1023,8 +1042,6 @@ pub(super) fn AppShell() -> Element {
             settings.read().theme,
             settings.read().script,
             activity.read().is_active(),
-            *topbar_settings_layout.read(),
-            *topbar_nav_layout.read(),
         );
         schedule_topbar_settings_layout_measure(
             topbar_settings_layout,
@@ -1074,10 +1091,10 @@ pub(super) fn AppShell() -> Element {
         document::Link { rel: "shortcut icon", r#type: "image/png", href: "{favicon_href}" }
         document::Link { rel: "apple-touch-icon", href: "{apple_touch_icon_href}" }
         div { class: "{app_class}",
-            onclick: move |_| close_reference_tooltip(reference_tooltip_open, false),
+            onclick: move |_| close_reference_cards(reference_hover, false),
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    close_reference_tooltip(reference_tooltip_open, true);
+                    close_reference_cards(reference_hover, true);
                 }
             },
             { render_topbar(
@@ -1128,7 +1145,6 @@ pub(super) fn AppShell() -> Element {
                                     display_value: gentufa_display_value,
                                     settings: settings_value,
                                     reference_hover,
-                                    reference_tooltip_open,
                                     activity,
                                     export_task,
                                     toolbar_layout,
@@ -1195,7 +1211,7 @@ pub(super) fn AppShell() -> Element {
                     }
                 }
             }
-            ReferenceTooltipLayer { open: reference_tooltip_open, route: route_value, script: settings_value.script }
+            ReferenceTooltipLayer { state: reference_hover, route: route_value, script: settings_value.script }
         }
     }
 }

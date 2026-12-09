@@ -3154,6 +3154,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "the tooltip DOM test router has one payload-free page and no route parameters to constrain",
     ),
     (
+        "crates/jbotci-ui/src/tooltip_dom_tests.rs:LabelCardsRoute::LabelCardsPage",
+        "the label-card DOM test router has one payload-free page and no route parameters to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ReferenceCardsOpen::Closed",
+        "the closed reference-card state carries no marker, so there is no data to constrain",
+    ),
+    (
+        "crates/jbotci-ui/src/lib.rs:ReferenceCardsOpen::LabelClick",
+        "the label-click marker is a validated HoveredReference, so its label and role need no further constraint",
+    ),
+    (
         "crates/jbotci-ui/src/diagnostics.rs:ActiveDiagnosticTarget::Context",
         "diagnostic hover context target validity depends on the current diagnostics and is guarded at use sites",
     ),

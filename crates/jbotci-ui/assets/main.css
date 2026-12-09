@@ -2295,8 +2295,14 @@ body::-webkit-scrollbar-thumb:hover,
 .parse-page .arrow-overlay {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  /* An explicit size, as percentages of the fixed containing
+     block: an <svg> is a replaced element, so without one its box
+     would shrink to its viewBox aspect ratio instead of filling
+     the viewport. The viewBox is taken from this element's own
+     rect, so the two always describe the same space, whatever the
+     browser chrome does to `vh`. */
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   z-index: 8;
   overflow: visible;
@@ -4821,11 +4827,6 @@ body::-webkit-scrollbar-thumb:hover,
 .reference-tooltip-overlay[data-jbotci-position-ready="true"] > .rich-dictionary-tooltip {
   visibility: visible;
   pointer-events: auto;
-}
-
-.reference-tooltip-interaction[data-reference-tooltip-mode="hover"] .reference-tooltip-overlay,
-.reference-tooltip-interaction[data-reference-tooltip-mode="hover"] .rich-dictionary-tooltip {
-  pointer-events: none;
 }
 
 .tooltip-indexed-place {
