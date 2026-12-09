@@ -5908,12 +5908,8 @@ mod tests {
     ///
     /// 500 copies plus `y` are 2,501 letters, and each letter is one word
     /// end. The cmevla scan visits only the end of the run (claims A0 and A1
-    /// of #1253), so a scan of every end would exceed the visit budget.
+    /// of #1253).
     const SLOW_ZBASU_COPIES: usize = 500;
-
-    /// The cmevla scan visits one end for each word start that it reads,
-    /// and this query has few word starts.
-    const SLOW_LOOP_VISIT_BUDGET: usize = 8;
 
     #[test]
     #[requires(true)]
@@ -5940,18 +5936,18 @@ mod tests {
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        // Trip the flag at half of the polls of a query that is not
-        // stopped, so that the trip lands inside the query.
-        let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
-        let _ = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &counting);
-        let polls = seen.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(polls > 1, "the query must poll the flag");
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(polls / 2);
-        let (result, visits) =
-            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_VISIT_BUDGET, || {
-                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
-            });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        let token = jbotci_morphology::trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, token);
+        });
+        // A lost token lets the query finish or visit a second boundary, and
+        // this budget rejects the second visit.
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(1, || {
+            build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
+        });
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
             "the early trip must be an interrupt, not a finished refusal"

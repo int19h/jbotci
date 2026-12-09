@@ -2868,7 +2868,7 @@ mod tests {
     use jbotci_interrupt::assert_exit_check;
     use jbotci_morphology::{
         is_period_character, is_separator_character, segment_words_with_modifiers,
-        with_cmevla_boundary_budget,
+        trip_after_the_first_cmevla_boundary_visit, with_cmevla_boundary_budget,
     };
 
     #[requires(true)]
@@ -6838,42 +6838,6 @@ mod tests {
     /// The clear polls that the trip of the sound-ranking test allows.
     const SLOW_LOOP_TRIP: usize = 1_000;
 
-    /// A token that reports cancellation at the first poll after the first
-    /// cmevla boundary visit of `run`.
-    ///
-    /// The scan of #1253 visits few boundaries, so no test can trip a long
-    /// boundary loop. These tests check that a caller token reaches the
-    /// query, and that a trip after the scan starts gives an interrupt and
-    /// not a card.
-    ///
-    /// A probe runs `run` with a counting token and a budget of no visits, so
-    /// it panics at the first visit. The scan loop polls the token just
-    /// before it counts a visit, so `seen` counts the constructor load of the
-    /// counting token and every poll up to that visit. The trip token spends
-    /// one load in its own constructor, so a trip after `seen` checks reports
-    /// cancellation at the next poll after the visit. A postcondition that
-    /// reads the token would spend one more load and move the trip, so the
-    /// postcondition is `true`.
-    #[requires(true)]
-    #[ensures(true)]
-    fn trip_after_the_first_boundary_visit(
-        run: impl FnOnce(&CancellationToken),
-    ) -> CancellationToken {
-        let (counting, seen) = CancellationToken::counting();
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_cmevla_boundary_budget(0, || run(&counting))
-        }));
-        let payload = caught.expect_err("the query reaches the boundary scan");
-        let message = jbotci_interrupt::panic_message(payload.as_ref(), "the probe panicked");
-        assert!(
-            message.contains("cmevla boundary budget exceeded"),
-            "{message}"
-        );
-        let seen = seen.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(seen > 1, "the probe polls before the visit");
-        CancellationToken::trip_after_checks(seen)
-    }
-
     #[requires(true)]
     #[ensures(ret.cancellation == *token)]
     fn options_with(token: &CancellationToken) -> VlackuSearchOptions {
@@ -6913,7 +6877,7 @@ mod tests {
                 &options_with(token),
             )
         };
-        let token = trip_after_the_first_boundary_visit(|token| {
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
             let _ = run(token);
         });
         // A lost token lets the query finish, so the result is not an
@@ -6946,7 +6910,7 @@ mod tests {
                 &options,
             )
         };
-        let token = trip_after_the_first_boundary_visit(|token| {
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
             let _ = run(token);
         });
         // A lost token lets the query finish, so the result is not an
@@ -6978,7 +6942,7 @@ mod tests {
                 &options,
             )
         };
-        let token = trip_after_the_first_boundary_visit(|token| {
+        let token = trip_after_the_first_cmevla_boundary_visit(|token| {
             let _ = run(token);
         });
         // A lost token lets the query finish, so the result is not an

@@ -48,6 +48,45 @@ pub fn with_cmevla_boundary_budget<R>(limit: usize, run: impl FnOnce() -> R) -> 
     jbotci_budget::WorkCounter::with_usize_budget(&CMEVLA_BOUNDARIES, limit, run)
 }
 
+/// A token that reports cancellation at the first poll after the first
+/// cmevla boundary visit of `run`.
+///
+/// A probe runs `run` with a counting token and a budget of no visits, so it
+/// panics at the first visit, before any later pass of the same run. The
+/// scan polls the token just before it counts a visit, so `seen` counts the
+/// constructor load of the counting token and every poll up to that visit.
+/// The trip token spends one load in its own constructor, so a trip after
+/// `seen` checks reports cancellation at the next poll after the visit.
+/// A caller then runs `run` with this token and a budget of one visit, and
+/// expects one visit and an interrupt.
+///
+/// The cmevla scan of #1253 visits only the end of a run, so these tests
+/// check that a caller token reaches the scan and that a trip there is an
+/// interrupt. They do not pin one poll inside the scan, and a later poll in
+/// the same pass can report the trip. A postcondition that reads the token
+/// would spend one more load and move the trip, so the postcondition is
+/// `true`.
+#[cfg(any(test, feature = "cmevla_boundary_counter"))]
+#[requires(true)]
+#[ensures(true)]
+pub fn trip_after_the_first_cmevla_boundary_visit(
+    run: impl FnOnce(&jbotci_interrupt::CancellationToken),
+) -> jbotci_interrupt::CancellationToken {
+    let (counting, seen) = jbotci_interrupt::CancellationToken::counting();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_cmevla_boundary_budget(0, || run(&counting))
+    }));
+    let payload = caught.expect_err("the run reaches the cmevla boundary scan");
+    let message = jbotci_interrupt::panic_message(payload.as_ref(), "the probe panicked");
+    assert!(
+        message.contains("cmevla boundary budget exceeded"),
+        "{message}"
+    );
+    let seen = seen.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(seen > 1, "the run polls before the first visit");
+    jbotci_interrupt::CancellationToken::trip_after_checks(seen)
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok() || ret.as_ref().err().is_some_and(MorphologyError::is_interrupted))]
 pub(crate) fn lex_single_word_shape(
