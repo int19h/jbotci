@@ -2783,7 +2783,7 @@ pub fn lex_single_word_shape(
             .err()
             .is_some_and(MorphologyError::is_interrupted)
 )]
-#[ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
+#[expensive_ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
 pub fn lex_single_word_shape_with_cache(
     input: &str,
     options: &MorphologyOptions,
@@ -3030,7 +3030,7 @@ pub struct ModifierSegmentation {
 /// Segment with coverage, reusing the caches a previous read filled wherever
 /// a region's spelling matches.
 #[requires(true)]
-#[ensures(
+#[expensive_ensures(
     ret.as_ref().is_ok_and(|ok| {
         ok.1
             .iter()

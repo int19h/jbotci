@@ -423,7 +423,7 @@ pub struct ParsedWordDictionaryMatch {
 #[invariant(!lookup_text.is_empty())]
 #[invariant(byte_start <= byte_end)]
 #[invariant(char_start <= char_end)]
-#[invariant(word.as_ref().is_none_or(|word| Some(word.key()) == *word_key))]
+#[expensive_invariant(word.as_ref().is_none_or(|word| Some(word.key()) == *word_key))]
 #[invariant(word.as_ref().is_none_or(|word| (word.kind() == WordKind::Lujvo) == *is_lujvo))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedWordLookupTarget {
@@ -541,6 +541,21 @@ impl std::fmt::Display for DictionaryCardLimitError {
     }
 }
 impl std::error::Error for DictionaryCardLimitError {}
+/// Whether a parsed word takes the lujvo lookup path: it reads as a lujvo
+/// and no stored definition answers it. The walk asks this once per
+/// target; the paged windows reuse the answer instead of asking again.
+#[requires(!target.lookup_text.is_empty())]
+#[ensures(true)]
+fn lookup_target_takes_lujvo_path(
+    dictionary: &Dictionary<'_>,
+    target: &ParsedWordLookupTarget,
+) -> bool {
+    target.is_lujvo
+        && !dictionary
+            .lookup_words(&LookupKey::from_stored(&target.lookup_text))
+            .any(|entry| !entry.definition.trim().is_empty())
+}
+
 #[requires(true)]
 #[ensures(ret.as_ref().is_ok_and(|cards| cards.len() <= limit.get()) || ret.is_err())]
 pub fn dictionary_cards_for_word_likes_with_limit(
@@ -562,10 +577,7 @@ pub fn dictionary_cards_for_word_likes_with_limit(
             // returned card. Other paths read a runtime only under
             // `options.decompose_lujvo`, which this walk never sets, so
             // computing one for them would only add a plan nothing reads.
-            let takes_lujvo_path = target.is_lujvo
-                && !dictionary
-                    .lookup_words(&LookupKey::from_stored(&target.lookup_text))
-                    .any(|entry| !entry.definition.trim().is_empty());
+            let takes_lujvo_path = lookup_target_takes_lujvo_path(dictionary, &target);
             let runtime = if takes_lujvo_path {
                 decompose_query(
                     dictionary,
@@ -588,6 +600,7 @@ pub fn dictionary_cards_for_word_likes_with_limit(
                 let next = dictionary_cards_for_lookup_target_with_options(
                     dictionary,
                     &target,
+                    takes_lujvo_path,
                     &options,
                     runtime.as_ref(),
                 )
@@ -848,23 +861,27 @@ fn dictionary_cards_for_lookup_target(
     let options = parsed_word_vlacku_options().with_data(data! {
         show_entry_decomposition: true,
     });
-    dictionary_cards_for_lookup_target_with_options(dictionary, target, &options, None)
+    dictionary_cards_for_lookup_target_with_options(
+        dictionary,
+        target,
+        lookup_target_takes_lujvo_path(dictionary, target),
+        &options,
+        None,
+    )
 }
 #[requires(!target.lookup_text.is_empty())]
 #[ensures(ret.as_ref().is_ok_and(|cards| cards.len() <= options.count) || ret.is_err())]
 fn dictionary_cards_for_lookup_target_with_options<'runtime>(
     dictionary: &Dictionary<'_>,
     target: &ParsedWordLookupTarget,
+    takes_lujvo_path: bool,
     options: &VlackuSearchOptions,
     runtime: Option<&LujvoDecomposition<'runtime>>,
 ) -> Result<Vec<VlackuCard>, jbotci_interrupt::Interrupted> {
-    let exact_definition_found = dictionary
-        .lookup_words(&LookupKey::from_stored(&target.lookup_text))
-        .any(|entry| !entry.definition.trim().is_empty());
     // The target already holds the parsed word, so the lookup below reuses
     // that parse instead of reading the same text again. The memo shares one
     // runtime decomposition across the paged windows of a repeated lookup.
-    let output = if target.is_lujvo && !exact_definition_found {
+    let output = if takes_lujvo_path {
         cards_for_lujvo(
             dictionary,
             &target.lookup_text,
@@ -1770,9 +1787,21 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 entry,
                 headword,
                 ..
-            }) => Some(headword.get_or_init(|| analyze_headword(entry.word))),
+            }) => Some(Self::analyzed_headword(headword, entry.word)),
             data!(VlackuCandidate::Missing { .. }) => None,
         }
+    }
+
+    /// The headword analysis for a candidate's entry, parsed on first
+    /// read. Cards and filter decisions share this one source instead
+    /// of parsing the headword again each.
+    #[requires(true)]
+    #[ensures(true)]
+    fn analyzed_headword<'headword>(
+        headword: &'headword std::sync::OnceLock<HeadwordAnalysis>,
+        entry_word: &str,
+    ) -> &'headword HeadwordAnalysis {
+        headword.get_or_init(|| analyze_headword(entry_word))
     }
 
     /// The same candidate with votes ignored. The owned form moves the
@@ -1914,7 +1943,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 entry,
                 similarity,
                 decompose_lujvo,
-                headword.get_or_init(|| analyze_headword(entry.word)),
+                Self::analyzed_headword(&headword, entry.word),
             ),
             data!(VlackuCandidate::Entry {
                 entry,
@@ -1927,7 +1956,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 entry,
                 similarity,
                 dictionary_lujvo_decomposition_for_entry(dictionary, entry),
-                headword.get_or_init(|| analyze_headword(entry.word)),
+                Self::analyzed_headword(&headword, entry.word),
             ),
             data!(VlackuCandidate::Missing { card }) => card,
         }
@@ -7901,10 +7930,6 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn vote_filter_flag_finds_candidates_behind_a_skip() {
-        // A missing lujvo expands into its source entries through
-        // `cards_for_candidates`. Votes hide every source, but the
-        // unfiltered window past the skip still holds a card, so the flag
-        // stays true there and only there.
         let dictionary = jbotci_dictionary_data::english();
         // `lojbangirzu` is a stored lujvo with three stored sources, so the
         // candidates are four known cards and no vote-exempt missing card:
@@ -8032,6 +8057,63 @@ mod tests {
             batch.vote_filter_hid_results,
             "an empty combined page reports the filter"
         );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_batch_with_invalid_request_reports_the_filter() {
+        // `xyzzy` is not a word, so its request is invalid and holds no
+        // cards. Next to a hidden `lojban*` request the combined page is
+        // empty either way, and the vote filter hid the other request's
+        // matches. Request order must not matter.
+        let dictionary = jbotci_dictionary_data::english();
+        let high = VlackuSearchOptions::default()
+            .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
+        let invalid = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("xyzzy")),
+            &high,
+        );
+        assert_eq!(
+            invalid.outcome,
+            VlackuOutcome::Invalid,
+            "xyzzy is not a word"
+        );
+        assert!(
+            invalid.cards.is_empty(),
+            "the invalid request holds no cards"
+        );
+        let hidden = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("lojban*")),
+            &high,
+        );
+        assert!(hidden.cards.is_empty(), "votes hide every match");
+        assert!(
+            hidden.vote_filter_hid_results,
+            "the single hidden request reports the filter"
+        );
+        for requests in [
+            [
+                VlackuRequest::valsi("lojban*"),
+                VlackuRequest::valsi("xyzzy"),
+            ],
+            [
+                VlackuRequest::valsi("xyzzy"),
+                VlackuRequest::valsi("lojban*"),
+            ],
+        ] {
+            let batch = search(dictionary, &requests, &high);
+            assert!(
+                batch.cards.is_empty(),
+                "{requests:?}: the combined page is empty"
+            );
+            assert!(
+                batch.vote_filter_hid_results,
+                "{requests:?}: an empty combined page reports the filter"
+            );
+        }
     }
 
     #[test]

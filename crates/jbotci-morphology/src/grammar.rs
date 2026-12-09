@@ -75,7 +75,7 @@ pub struct WordRegionCache {
 /// recognizing the text again. The smallest holding region is that word's
 /// own tables; a wider region holds another span's tables and never serves.
 #[requires(byte_start <= byte_end)]
-#[ensures(
+#[expensive_ensures(
     ret.is_none()
         || ret.is_some_and(|cache| {
             regions.iter().any(|region| {
@@ -113,7 +113,7 @@ pub fn warm_cache_for_span(
             .err()
             .is_some_and(MorphologyError::is_interrupted)
 )]
-#[ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
+#[expensive_ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
 pub(crate) fn lex_single_word_shape_with_cache(
     input: &str,
     options: &MorphologyOptions,
@@ -159,7 +159,7 @@ pub(crate) fn segment_words_with_modifiers_attempt(
 /// adopt it instead of recognizing the text again. Reads that a later
 /// top-level read cleared stay here: only the live vector is cleared.
 #[requires(true)]
-#[ensures(
+#[expensive_ensures(
     ret.as_ref().is_ok_and(|ok| {
         ok.1
             .iter()

@@ -44,7 +44,7 @@ type JointKey = (
 ///
 /// Every stored cache polls this session's token: `adopt_cache` and
 /// `for_plan` rebind each cache with `with_cancellation_of`.
-#[invariant(inputs.borrow().values().all(|cache| cache.polls(cancellation)))]
+#[bityzba::expensive_invariant(inputs.borrow().values().all(|cache| cache.polls(cancellation)))]
 #[derive(Debug)]
 pub struct RafsiSpellingSession<'token> {
     pub(super) cancellation: &'token CancellationToken,
@@ -87,11 +87,11 @@ impl<'token> RafsiSpellingSession<'token> {
     /// session's cancellation token with `with_cancellation_of`, so the plan
     /// polls this session's token and no token from an earlier parse.
     #[requires(true)]
-    #[ensures(self.inputs.borrow().contains_key(&cache.chars().to_vec()))]
-    #[ensures(
+    #[bityzba::expensive_ensures(self.inputs.borrow().contains_key(cache.chars()))]
+    #[bityzba::expensive_ensures(
         self.inputs
             .borrow()
-            .get(&cache.chars().to_vec())
+            .get(cache.chars())
             .is_some_and(|stored| stored.polls(self.cancellation))
     )]
     pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
