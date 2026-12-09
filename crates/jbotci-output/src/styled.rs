@@ -294,8 +294,9 @@ impl StyledText {
         cancellation: Option<&jbotci_interrupt::CancellationToken>,
     ) -> io::Result<()> {
         for line in &self.lines {
-            poll(cancellation)?;
-            if color {
+            if line.segments.is_empty() {
+                poll(cancellation)?;
+            } else if color {
                 let mut current = TextStyle::default();
                 for segment in &line.segments {
                     poll(cancellation)?;
@@ -939,7 +940,7 @@ fn write_escaped_with(
 }
 
 #[requires(true)]
-#[ensures(ret.is_ok() || cancellation.is_some_and(|token| token.is_cancelled()))]
+#[ensures(ret.is_ok() || cancellation.is_some_and(|token| token.is_cancelled_uninstrumented()))]
 #[ensures(ret.as_ref().err().is_none_or(|error| error.kind() == io::ErrorKind::Interrupted))]
 fn poll(cancellation: Option<&jbotci_interrupt::CancellationToken>) -> io::Result<()> {
     if let Some(token) = cancellation {

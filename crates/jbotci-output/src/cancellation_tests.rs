@@ -20,6 +20,7 @@ use crate::{
     pretty_morphology_tree_with_limit, pretty_recovered_morphology_brackets_with_limit,
     pretty_recovered_morphology_raw_with_limit, pretty_recovered_morphology_tree_with_limit,
     pretty_recovered_syntax_brackets_with_limit, pretty_recovered_syntax_text_with_limit,
+    pretty_valsi_brackets_with_limit,
 };
 
 #[test]
@@ -264,4 +265,218 @@ fn a_late_trip_stops_inside_each_renderer() {
         is_interrupted,
     );
     assert!(!recovered_morphology_raw.is_empty());
+}
+
+/// Cancellation inside each rendering stage, through the public roots.
+///
+/// The stage observer cancels the real source inside a named stage of
+/// each renderer. Each case asserts that the trigger fired, that a work
+/// checkpoint in that stage saw the root flag, and that the renderer
+/// returned its interrupted result instead of a finished document.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stage_trigger_stops_inside_each_renderer() {
+    let text = "lo prenu cu broda i ".repeat(24);
+    let words = segment_words_with_modifiers(&text).expect("valid morphology");
+    let valsi_units = jbotci_morphology::analyze_valsi(&text)
+        .into_data()
+        .result
+        .into_data()
+        .words;
+    assert!(!valsi_units.is_empty());
+    let parse = parse_syntax_tree(&words).expect("valid syntax");
+    let limit = ByteLimit::new(2_000_000).expect("positive limit");
+
+    let bad = "mi klama le ??? ".repeat(24);
+    let bad_words = segment_words_with_modifiers(&bad).expect("bad morphology");
+    let recovered = jbotci_syntax::parse_syntax_tree_recovered_with_source_and_options(
+        &bad_words,
+        &bad,
+        &jbotci_syntax::ParseOptions::default(),
+    )
+    .expect("an uninterrupted recovered parse returns a tree");
+    assert!(!recovered.errors.is_empty());
+
+    let tree_refs = TreeRenderOptions {
+        show_refs: true,
+        ..TreeRenderOptions::default()
+    };
+
+    type Render<'a> =
+        dyn Fn(&jbotci_interrupt::CancellationToken) -> Result<String, OutputError> + 'a;
+    let cases: Vec<(&str, &str, Box<Render>)> = vec![
+        (
+            "generated brackets sexpr-build",
+            "output.sexpr-build",
+            Box::new(|t| {
+                pretty_generated_model_brackets_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated brackets document-build",
+            "output.document-build",
+            Box::new(|t| {
+                pretty_generated_model_brackets_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated brackets write",
+            "output.write",
+            Box::new(|t| {
+                pretty_generated_model_brackets_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated text document-build",
+            "output.document-build",
+            Box::new(|t| {
+                pretty_generated_model_text_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    TextLayout::Plain,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated text write",
+            "output.write",
+            Box::new(|t| {
+                pretty_generated_model_text_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    TextLayout::Plain,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "morphology brackets word-loop",
+            "output.word-loop",
+            Box::new(|t| {
+                pretty_morphology_brackets_with_limit(
+                    &words,
+                    &text,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "valsi brackets word-loop",
+            "output.word-loop",
+            Box::new(|t| {
+                pretty_valsi_brackets_with_limit(
+                    &valsi_units,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated tree render",
+            "output.tree-render",
+            Box::new(|t| {
+                pretty_generated_model_tree_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    TreeRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "generated tree analysis",
+            "semantics.index",
+            Box::new(|t| {
+                pretty_generated_model_tree_with_limit(
+                    parse.parse_tree.as_ref(),
+                    &text,
+                    tree_refs,
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "recovered syntax document-build",
+            "output.document-build",
+            Box::new(|t| {
+                pretty_recovered_syntax_brackets_with_limit(
+                    &recovered,
+                    &bad,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+        (
+            "recovered syntax write",
+            "output.write",
+            Box::new(|t| {
+                pretty_recovered_syntax_text_with_limit(
+                    &recovered,
+                    &bad,
+                    TextLayout::Plain,
+                    BracketRenderOptions::default(),
+                    limit,
+                    t,
+                )
+            }),
+        ),
+    ];
+
+    for (name, stage_name, render) in &cases {
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let stopped = render(&token);
+            assert!(observer.trigger_fired(), "{name}: trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{name}: work must see the root flag"
+            );
+            assert!(
+                matches!(stopped, Err(OutputError::Interrupted)),
+                "{name}: must return the interrupted result"
+            );
+        }
+    }
+    // The raw renderer has no stage instrumentation: it formats an
+    // already-built list under a byte budget, so its exit check in the
+    // late-trip test above remains its proof.
 }

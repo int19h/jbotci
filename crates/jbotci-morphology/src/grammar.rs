@@ -752,8 +752,11 @@ impl<'a> Segmenter<'a> {
     fn segment_words(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
         let result: Result<(), MorphologyError> = (|| {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "morphology.segment",
+            ));
             while self.skip_magic_noise(true)? {
-                if self.options.cancellation.is_cancelled() {
+                if self.options.cancellation.is_cancelled_entry() {
                     return Err(MorphologyError::Interrupted);
                 }
                 if self.index == self.chars().len() {
@@ -771,7 +774,7 @@ impl<'a> Segmenter<'a> {
                 // recognizer that only answered "no" because the flag was set
                 // during the last word also arrives here with a normal
                 // accumulator. Match the recovered path and refuse that result.
-                if self.options.cancellation.is_cancelled() {
+                if self.options.cancellation.is_cancelled_exit() {
                     Err(MorphologyError::Interrupted)
                 } else {
                     finish_stream(acc)
@@ -795,8 +798,11 @@ impl<'a> Segmenter<'a> {
         let mut words = Vec::new();
         let mut errors = Vec::new();
         let mut error_regions = Vec::new();
+        let stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "morphology.recover",
+        ));
         loop {
-            if self.options.cancellation.is_cancelled() {
+            if self.options.cancellation.is_cancelled_entry() {
                 return interrupted_segmentation(self.source_id.clone());
             }
             let checkpoint = self.recovery_checkpoint(&words);
@@ -845,6 +851,7 @@ impl<'a> Segmenter<'a> {
                 Ok(_) => {}
             }
         }
+        drop(stage);
         self.push_ignored_characters_advice();
         let mut surviving_words = Vec::with_capacity(words.len());
         let mut failures: Vec<_> = errors
@@ -875,7 +882,7 @@ impl<'a> Segmenter<'a> {
             }
         }
         self.append_recovered_failures(failures, &mut errors, &mut error_regions);
-        if self.options.cancellation.is_cancelled()
+        if self.options.cancellation.is_cancelled_exit()
             || errors.iter().any(MorphologyError::is_interrupted)
         {
             return interrupted_segmentation(self.source_id.clone());
@@ -953,20 +960,25 @@ impl<'a> Segmenter<'a> {
     #[bityzba::expensive_ensures(ret.as_ref().map_or(true, |words| crate::words_have_ordered_source_attribution(words)))]
     fn segment_display(&mut self) -> Result<Vec<WordLike>, MorphologyError> {
         let mut acc = Vec::new();
-        loop {
-            if self.options.cancellation.is_cancelled() {
-                return Err(MorphologyError::Interrupted);
+        {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "morphology.display",
+            ));
+            loop {
+                if self.options.cancellation.is_cancelled_entry() {
+                    return Err(MorphologyError::Interrupted);
+                }
+                self.skip_separators();
+                if self.index == self.chars().len() {
+                    break;
+                }
+                acc.extend(self.next_segment(SegmentMode::Display)?);
             }
-            self.skip_separators();
-            if self.index == self.chars().len() {
-                break;
-            }
-            acc.extend(self.next_segment(SegmentMode::Display)?);
         }
         // The loop breaks once the index is at the end, after its own load.
         // A flag set while the last segment was recognized is still clear at
         // that load when the recognizer only returned a negative answer.
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_exit() {
             return Err(MorphologyError::Interrupted);
         }
         Ok(acc)
@@ -1219,11 +1231,11 @@ impl<'a> Segmenter<'a> {
         &mut self,
         trace_label: Option<MorphologyTraceLabel>,
     ) -> Result<SmallVec<[Word; 1]>, MorphologyError> {
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_entry() {
             return Err(MorphologyError::Interrupted);
         }
         self.skip_separators();
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_entry() {
             return Err(MorphologyError::Interrupted);
         }
         let start = self.index;
@@ -1472,7 +1484,7 @@ impl<'a> Segmenter<'a> {
         };
         self.skip_separators();
         // Recognition can finish after cancellation. Recheck before either Ok result.
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_exit() {
             return Err(MorphologyError::Interrupted);
         }
         if self.index != self.chars().len() {
@@ -1516,7 +1528,7 @@ impl<'a> Segmenter<'a> {
     #[requires(self.index <= self.chars().len())]
     #[ensures(ret.is_err() || self.index > old(self.index))]
     fn next_raw_word(&mut self) -> Result<Word, MorphologyError> {
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_entry() {
             return Err(MorphologyError::Interrupted);
         }
         self.skip_separators();
@@ -1553,7 +1565,7 @@ impl<'a> Segmenter<'a> {
             return self.build_word(start, end, kind, phonemes);
         }
         // A cancelled search returns no candidate. That is not an unrecognized word.
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_exit() {
             return Err(MorphologyError::Interrupted);
         }
 
@@ -1935,7 +1947,7 @@ impl<'a> Segmenter<'a> {
             .map(Rc::new);
         // A cancelled search did not prove that this index is not a word.
         // Leave the per-call memo without a Done(None) answer.
-        if self.options.cancellation.is_cancelled() {
+        if self.options.cancellation.is_cancelled_exit() {
             return None;
         }
         word_start.finish(result.clone());
@@ -2596,7 +2608,7 @@ impl<'a> Segmenter<'a> {
             .closer
         else {
             // A cancelled trial reads no word. The quote can still have a closer.
-            if self.options.cancellation.is_cancelled() {
+            if self.options.cancellation.is_cancelled_exit() {
                 return Err(MorphologyError::Interrupted);
             }
             return Err(MorphologyError::UnterminatedZoiQuote {
@@ -3534,7 +3546,7 @@ impl<'a> Segmenter<'a> {
             .any(|(to, _)| {
                 self.indicator_cmavo_ends_at(start, from, to, candidate_end, normalized)
             });
-        if !self.options.cancellation.is_cancelled() {
+        if !self.options.cancellation.is_cancelled_exit() {
             let regions = self.word_regions.borrow();
             let region = regions.last().expect("word region");
             region.indicators.borrow_mut().insert(key, answer);

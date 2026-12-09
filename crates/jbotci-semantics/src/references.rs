@@ -494,7 +494,7 @@ pub fn analyze_generated_references<'tree>(
     cancellation: &CancellationToken,
 ) -> Result<GeneratedReferenceAnalysis<'tree>, ReferenceAnalysisError> {
     // A flag that is already set must not start the index walk.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(ReferenceAnalysisError::Interrupted);
     }
     let syntax_index = GeneratedSyntaxIndex::new(syntax, cancellation)?;
@@ -533,8 +533,16 @@ impl PlaceAnalysis {
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
+        if cancellation.is_cancelled_entry() {
+            return Err(ReferenceAnalysisError::Interrupted);
+        }
         let mut builder = GeneratedPlaceAnalysisBuilder::new(index, cancellation);
-        GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
+        {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "semantics.place",
+            ));
+            GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
+        }
         builder.finish()
     }
 
@@ -1008,11 +1016,16 @@ impl DiscourseReferences {
         syntax: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         let mut builder = GeneratedDiscourseReferenceBuilder::new(index, places, cancellation);
-        GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
+        {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "semantics.discourse",
+            ));
+            GeneratedSyntaxTreeWalkable::walk_with(syntax, &mut builder);
+        }
         builder.finish()
     }
 
@@ -4264,11 +4277,16 @@ impl<'tree> GeneratedSyntaxIndex<'tree> {
         root: &'tree GeneratedTextSyntax,
         cancellation: &CancellationToken,
     ) -> Result<Self, ReferenceAnalysisError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         let mut builder = GeneratedSyntaxIndexBuilder::new(cancellation);
-        root.visit_in_order(&mut builder);
+        {
+            let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+                "semantics.index",
+            ));
+            root.visit_in_order(&mut builder);
+        }
         if builder.cancelled {
             return Err(ReferenceAnalysisError::Interrupted);
         }
@@ -4850,11 +4868,11 @@ impl<'index, 'tree> GeneratedDiscourseReferenceBuilder<'index, 'tree> {
     fn finish(mut self) -> Result<DiscourseReferences, ReferenceAnalysisError> {
         // A cancelled walk must not flush partial utterance state into edges
         // that a caller could read as a finished analysis.
-        if self.stopped || self.cancellation.is_cancelled() {
+        if self.stopped || self.cancellation.is_cancelled_exit() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         self.flush_unresolved_pending_next_utterance_sources();
-        if self.cancellation.is_cancelled() {
+        if self.cancellation.is_cancelled_exit() {
             return Err(ReferenceAnalysisError::Interrupted);
         }
         Ok(DiscourseReferences { edges: self.edges })

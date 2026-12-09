@@ -2357,7 +2357,7 @@ mod cancellation_tests {
     ///
     /// The probe uses a budget of one. The second continuation panics.
     /// `seen` then holds `PROBE_LOOP_LOADS` plus the loads before the loop.
-    /// `trip_after_checks` spends one load in its postcondition.
+    /// `trip_after_checks` spends one initial load in its constructor.
     /// The trip allows the loads before the loop, then `LOOP_MARGIN` continuations.
     /// The next load reports cancellation.
     /// A missing token keeps returning a continuation. The budget then panics.

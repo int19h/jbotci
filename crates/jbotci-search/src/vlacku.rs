@@ -1669,7 +1669,11 @@ fn cards_for_sound(
     // Preparation builds tables sized by the query. It loads the caller's
     // flag while it does that and returns before any dictionary comparison.
     let prepared_query = prepare_sound_query(&query_sound, &options.cancellation)?;
-    let mut scored = rank_sound_entries(&prepared_query, dictionary, options)?;
+    let mut scored = {
+        let _stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("search.rank"));
+        rank_sound_entries(&prepared_query, dictionary, options)?
+    };
     // The window's own end is what has to be ranked; the scored entries are
     // an index and a score, and only the window becomes cards.
     retain_best_sound_scores(&mut scored, options.skip.saturating_add(options.count));
@@ -2865,7 +2869,7 @@ mod tests {
         CmavoSequenceIndexEntry, DefinitionId, DictionaryPatternEntry, DictionaryUser, Rafsi,
         RafsiClaimKind, RafsiIndexEntry, Score, WordIndexEntry, build_owned_indexes,
     };
-    use jbotci_interrupt::assert_exit_check;
+    use jbotci_interrupt::{CancellationSource, assert_exit_check};
     use jbotci_morphology::{
         is_period_character, is_separator_character, segment_words_with_modifiers,
         trip_after_the_first_cmevla_boundary_visit, with_cmevla_boundary_budget,
@@ -6822,21 +6826,19 @@ mod tests {
     ///
     /// 700 copies plus `y` are 3,501 letters, as in the lujvo test.
     const SLOW_SOUND_ZBASU_COPIES: usize = 700;
-    /// Copies of `a` inside brackets in the sound-ranking test.
+    /// Copies of `a` inside brackets in the bracketed sound test.
     ///
     /// One `a` is one IPA phone. The English sound index has 31,384 entries.
     /// The loop polls once per entry and counts a table when the entry is
     /// scored. The entry filter does not read the query length, so one `a`
-    /// scores the same entries as a long query. A missing poll counts more
-    /// tables than `SLOW_LOOP_TRIP`. One phone still writes cells, so the
-    /// cell count stays above zero.
+    /// scores the same entries as a long query. A missing poll scores more
+    /// entries than the stage test expects. One phone still writes cells,
+    /// so the cell count stays above zero.
     const SLOW_BRACKETED_A_COPIES: usize = 1;
     /// Copies of `zbasu` before the closing `y` in the vote-filter test.
     ///
     /// 900 copies plus `y` are 4,501 letters, as in the lujvo test.
     const SLOW_VALSI_ZBASU_COPIES: usize = 900;
-    /// The clear polls that the trip of the sound-ranking test allows.
-    const SLOW_LOOP_TRIP: usize = 1_000;
 
     #[requires(true)]
     #[ensures(ret.cancellation == *token)]
@@ -6975,42 +6977,110 @@ mod tests {
         );
     }
 
+    /// Cancellation inside sound query preparation, through the search entry.
+    ///
+    /// A bracketed query skips the Lojban scan, so the first long loop is
+    /// preparation: one flag load per phone row. The stage observer cancels
+    /// the real source inside `phonetic.prepare` (at row 0's poll and after
+    /// row 0's clear poll). If the search layer passed a fresh flag to
+    /// preparation, preparation would finish and ranking would start a
+    /// similarity table. No table starts here, so the stop is in
+    /// preparation, not in ranking.
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_a_bracketed_sound_query() {
+    fn a_stage_trigger_stops_sound_query_preparation() {
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("[{}]", "a".repeat(200));
+        // Preparation's productive stage is phonetic preparation,
+        // reached through the search root.
+        let stage = jbotci_interrupt::CancellationStage::new("phonetic.prepare");
+        for after_first_clear in [false, true] {
+            let _ = super::take_sound_rank_tables();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options_with(&token),
+            );
+            let tables = super::take_sound_rank_tables();
+            assert!(observer.trigger_fired(), "the prepare trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "prepare work must see the root flag"
+            );
+            assert_eq!(tables, 0, "ranking must not start before preparation stops");
+            assert!(
+                matches!(result, Err(jbotci_interrupt::Interrupted)),
+                "the stage trip must be an interrupt, not a finished search"
+            );
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_a_bracketed_sound_query() {
         let dictionary = jbotci_dictionary_data::english();
         let query = format!("[{}]", "a".repeat(SLOW_BRACKETED_A_COPIES));
-        let clear = CancellationToken::never();
-        let sequence =
-            sound_query_to_sequence(&query, &clear).expect("a bracketed run of a is a sound query");
-        let prepared =
-            prepare_sound_query(&sequence, &clear).expect("a clear token prepares the query");
-        let _ = super::take_sound_rank_tables();
-        let _ = jbotci_phonetic::take_aline_work();
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let options = VlackuSearchOptions::default().with_data(data! {
-            cancellation: token,
-        });
-        let result = super::rank_sound_entries(&prepared, dictionary, &options);
-        let tables = super::take_sound_rank_tables();
-        let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
-        assert!(
-            tables > 0 && tables <= SLOW_LOOP_TRIP,
-            "ranking started {tables} tables; the trip allows {SLOW_LOOP_TRIP}"
-        );
-        assert_eq!(
-            calls, tables as u64,
-            "each scored entry fills one similarity table"
-        );
-        assert!(
-            cells > 0 && cells == expected_cells,
-            "the table wrote {cells} cells; the shape predicts {expected_cells}"
-        );
-        assert!(
-            matches!(result, Err(jbotci_interrupt::Interrupted)),
-            "the early trip must be an interrupt, not an invalid-query card"
-        );
+        let stage = jbotci_interrupt::CancellationStage::new("search.rank");
+        for after_first_clear in [false, true] {
+            let _ = super::take_sound_rank_tables();
+            let _ = jbotci_phonetic::take_aline_work();
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            // Through the public entry point, so the `cards_for_sound` handoff
+            // to ranking is the one under test, not only ranking itself.
+            let result = super::run_vlacku_requests(
+                dictionary,
+                &[VlackuRequest::sound(query.as_str())],
+                &options_with(&token),
+            );
+            let tables = super::take_sound_rank_tables();
+            let (cells, expected_cells, calls) = jbotci_phonetic::take_aline_work();
+            assert!(observer.trigger_fired(), "the rank trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "rank work must see the root flag"
+            );
+            if after_first_clear {
+                assert_eq!(
+                    tables, 1,
+                    "after-first-clear scores the first entry and stops at the second"
+                );
+                assert!(cells > 0, "the first entry must write its similarity table");
+            } else {
+                assert_eq!(
+                    tables, 0,
+                    "at-first-work stops before the first entry is scored"
+                );
+            }
+            assert_eq!(
+                calls, tables as u64,
+                "each scored entry fills one similarity table"
+            );
+            assert_eq!(
+                cells, expected_cells,
+                "the tables wrote {cells} cells; the shape predicts {expected_cells}"
+            );
+            assert!(
+                matches!(result, Err(jbotci_interrupt::Interrupted)),
+                "the stage trip must be an interrupt, not an invalid-query card"
+            );
+        }
     }
 }
 
