@@ -1146,7 +1146,14 @@ impl HeadwordAnalysis {
 /// on the parsed span, so separator noise still fails the whole analysis.
 /// Anything else falls back to analyzing the headword, which parses it once.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.as_ref().is_none_or(|analysis| match analysis.as_data() {
+    data!(HeadwordAnalysis::ValidSingleWord { word }) => {
+        word.span().byte_start == 0
+            && word.span().byte_end == parsed_text.len()
+            && entry_word.len() == parsed_text.len()
+    }
+    _ => false,
+}))]
 fn headword_for_parsed_text(
     entry_word: &str,
     word: &Word,
@@ -1749,7 +1756,10 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     /// An entry as the lookup found it. The headword parses on first read,
     /// so building more candidates than the page shows costs no parses.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(match ret.as_data() {
+        data!(VlackuCandidate::Entry { similarity, ignore_votes, .. }) => similarity.is_some() && !*ignore_votes,
+        data!(VlackuCandidate::Missing { .. }) => false,
+    })]
     fn entry(entry: &'dictionary DictionaryEntry<'dictionary>) -> Self {
         new!(VlackuCandidate::Entry {
             entry,
@@ -1763,7 +1773,10 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     /// An entry candidate whose headword a lookup already analyzed, so the
     /// headword text parses once for the lookup and its card.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(match ret.as_data() {
+        data!(VlackuCandidate::Entry { ignore_votes, headword, .. }) => !*ignore_votes && headword.get().is_some(),
+        data!(VlackuCandidate::Missing { .. }) => false,
+    })]
     fn entry_with_headword(
         entry: &'dictionary DictionaryEntry<'dictionary>,
         headword: HeadwordAnalysis,
@@ -1781,7 +1794,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     /// before filtering and deduplication, so an entry the page never
     /// shows never parses its headword.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_some() == matches!(self.as_data(), data!(VlackuCandidate::Entry { .. })))]
     fn headword(&self) -> Option<&HeadwordAnalysis> {
         match self.as_data() {
             data!(VlackuCandidate::Entry {
@@ -1797,7 +1810,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
     /// read. Cards and filter decisions share this one source instead
     /// of parsing the headword again each.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(headword.get().is_some_and(|stored| std::ptr::eq(ret, stored)))]
     fn analyzed_headword<'headword>(
         headword: &'headword std::sync::OnceLock<HeadwordAnalysis>,
         entry_word: &str,
@@ -2165,7 +2178,7 @@ fn cards_for_sound(
             });
             let mut scratch = AlineSimilarityScratch::default();
             for sound_entry in unfiltered {
-                if options.cancellation.is_cancelled_entry() {
+                if options.cancellation.is_cancelled() {
                     return Err(jbotci_interrupt::Interrupted);
                 }
                 let similarity = prepared_query
@@ -2769,7 +2782,7 @@ impl ExactQueryAnalysis {
 
     /// The one bare word of one parse, when the query is one word.
     #[requires(true)]
-    #[ensures(true)]
+    #[ensures(ret.is_some() -> self.words().is_some_and(|segmentation| segmentation.words.len() == 1))]
     fn single_word(&self) -> Option<&Word> {
         single_segmentation_word(self.words())
     }
@@ -2793,7 +2806,8 @@ impl ExactQueryAnalysis {
 
 /// The one bare word of a segmentation, when it holds exactly one word.
 #[requires(true)]
-#[ensures(true)]
+#[ensures((words.is_none() -> ret.is_none())
+    && (ret.is_some() -> words.is_some_and(|segmentation| segmentation.words.len() == 1)))]
 fn single_segmentation_word(words: Option<&ModifierSegmentation>) -> Option<&Word> {
     let words = words?;
     let [word_like] = words.words.as_slice() else {

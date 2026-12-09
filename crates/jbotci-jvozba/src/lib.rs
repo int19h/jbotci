@@ -586,7 +586,7 @@ fn decompose_lujvo_like_with_session<'borrow, 'dictionary>(
 /// spelling; otherwise the normalized spelling gets its own single pass
 /// through the session, exactly as the text path would parse it.
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.is_err() || (ret.as_ref().is_ok_and(|decomposition| decomposition.is_some()) -> matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla)))]
 pub fn decompose_lujvo_word<'borrow, 'dictionary>(
     dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,
@@ -617,8 +617,8 @@ pub fn decompose_lujvo_word<'borrow, 'dictionary>(
     }
 }
 
-#[requires(true)]
-#[ensures(true)]
+#[requires(cancellation == recognition.cancellation())]
+#[ensures(ret.is_err() || (ret.as_ref().is_ok_and(|decomposition| decomposition.is_some()) -> matches!(word.kind(), WordKind::Lujvo | WordKind::Cmevla)))]
 fn decompose_word_with_session<'borrow, 'dictionary>(
     dictionary: &'borrow Dictionary<'dictionary>,
     word: &Word,
