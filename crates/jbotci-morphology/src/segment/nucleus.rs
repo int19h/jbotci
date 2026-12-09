@@ -591,6 +591,13 @@ pub(crate) enum ExplicitStress {
 }
 
 /// Stress at every possible prefix end, with lookahead stopped at that end.
+///
+/// Product code does not use this table. The brivla loops read stress through
+/// `StressMemo` and `PenultimateEnds`. Only reference walks build it: the
+/// contracts compare the product answers with `every_brivla_word_end` in
+/// `grammar.rs`, with `fresh_cvcy_fuhivla_core_before_end` and
+/// `fresh_prefix_brivla_word_before_end` in `segment.rs`, and with the walk in
+/// the contract of `penultimate_stress_ends`. Tests build it too.
 #[invariant(statuses.is_empty() || statuses.len() == *len + 1)]
 #[invariant(statuses.first().is_none_or(|status| *status == ExplicitStress::Unmarked))]
 #[derive(Debug)]

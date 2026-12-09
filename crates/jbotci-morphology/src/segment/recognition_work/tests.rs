@@ -1331,12 +1331,6 @@ fn assert_cmavo_witness(
 ) {
     let fresh = fresh_cmavo_form(cache, start, end, limit);
     let witness = cmavo_tail::form(cache, start, end, limit);
-    assert_eq!(
-        witness.as_ref().map(|witness| witness.canonical_len()),
-        fresh
-            .as_deref()
-            .map(|text| crate::canonical_text_chars(text).count()),
-    );
     assert_eq!(witness.map(|witness| witness.render()), fresh);
 }
 

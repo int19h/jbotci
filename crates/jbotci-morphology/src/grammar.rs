@@ -3567,7 +3567,8 @@ impl<'a> Segmenter<'a> {
     ) -> bool {
         normalized.boundaries_after(from).any(|to| {
             self.with_stripped_cmavo(start, normalized, from, to, |witness| {
-                witness.canonical_len() <= indicator_word_max_length()
+                crate::canonical_text_chars(&witness.render()).count()
+                    <= indicator_word_max_length()
             })
             .unwrap_or(false)
                 && self.indicator_cmavo_ends_at(start, from, to, candidate_end, normalized)

@@ -57,7 +57,6 @@ fn canonical_char_len(value: char) -> usize {
 pub(super) struct Tail {
     nucleus: NucleusPart,
     next: Option<RecognitionPos>,
-    canonical_len: usize,
 }
 
 #[invariant(true)]
@@ -95,18 +94,6 @@ pub(crate) struct Witness<'a> {
 }
 
 impl Witness<'_> {
-    #[requires(true)]
-    #[ensures(true)]
-    pub(crate) fn canonical_len(&self) -> usize {
-        match self.form {
-            Form::Ys => self.bounds.span.end.0 - self.bounds.span.start.0,
-            Form::Digit(text) => crate::canonical_text_chars(text).count(),
-            Form::WithNuclei { onset, tail, .. } => {
-                onset.map_or(0, canonical_char_len) + tail.canonical_len
-            }
-        }
-    }
-
     #[requires(true)]
     #[ensures(!ret.is_empty())]
     pub(crate) fn render(&self) -> String {
@@ -239,7 +226,6 @@ fn recognize_form(cache: &MorphologyRecognitionCache, bounds: BoundedRecognition
                     Step::Complete(Some(Tail {
                         nucleus: previous.part,
                         next: Some(previous.next),
-                        canonical_len: previous.part.canonical_len() + 1 + tail.canonical_len,
                     }))
                 } else if previous.try_single {
                     try_single(cache, key)
@@ -324,7 +310,6 @@ fn follow_trial(
         return allowed.then_some(Step::Complete(Some(Tail {
             nucleus: trial.nucleus,
             next: None,
-            canonical_len: trial.nucleus.canonical_len(),
         })));
     }
     if cache.chars().get(trial.end) != Some(&'\'') {
