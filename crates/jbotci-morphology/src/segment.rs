@@ -3641,7 +3641,7 @@ fn cvcy_brivla_core_before_end(
 #[requires(index <= context_end && context_end <= cache.char_count())]
 #[bityzba::expensive_requires(cache.nuclei().is_comma_free(index, cache.char_count()))]
 #[ensures(true)]
-#[bityzba::expensive_ensures(reference_checks::compare(|| ret == fresh_cvcy_fuhivla_core_before_end(index, context_end, cache)), "the stress window keeps every passing end (K0, K, K2)")]
+#[bityzba::expensive_ensures(reference_checks::compare(|| { let fresh = fresh_cvcy_fuhivla_core_before_end(index, context_end, cache); cache.is_cancelled_uninstrumented() || ret == fresh }), "the stress window keeps every passing end (K0, K, K2)")]
 fn cvcy_fuhivla_core_before_end(
     index: usize,
     context_end: usize,
@@ -3824,7 +3824,7 @@ fn prefix_post_word_slice_with_cache(
 #[requires(start <= end && end <= cache.char_count())]
 #[bityzba::expensive_requires(cache.nuclei().is_comma_free(start, cache.char_count()))]
 #[ensures(true)]
-#[bityzba::expensive_ensures(reference_checks::compare(|| ret == fresh_prefix_brivla_word_before_end(start, end, cache)), "the stress window keeps every passing end (K0, K, K2)")]
+#[bityzba::expensive_ensures(reference_checks::compare(|| { let fresh = fresh_prefix_brivla_word_before_end(start, end, cache); cache.is_cancelled_uninstrumented() || ret == fresh }), "the stress window keeps every passing end (K0, K, K2)")]
 fn prefix_brivla_word_before_end(
     start: usize,
     end: usize,

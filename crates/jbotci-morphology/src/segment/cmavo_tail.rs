@@ -481,12 +481,16 @@ impl FormEndCursor {
             ends.push(found);
             cursor = next;
         }
-        ends.into_iter().eq((start + 1..=limit).filter_map(|end| {
-            super::fresh_cmavo_form(cache, start, end, limit).map(|text| bityzba::new!(FormEnd {
-                end: end,
-                canonical_len: crate::canonical_text_chars(&text).count(),
-            }))
-        }))
+        let reference = (start + 1..=limit)
+            .filter_map(|end| {
+                super::fresh_cmavo_form(cache, start, end, limit).map(|text| bityzba::new!(FormEnd {
+                    end: end,
+                    canonical_len: crate::canonical_text_chars(&text).count(),
+                }))
+            })
+            .collect::<Vec<_>>();
+        // Both walks poll the flag, so a cancellation stops either one early.
+        cache.is_cancelled_uninstrumented() || ends == reference
     }), "the cursor yields every form end and only those")]
     pub(crate) fn new(cache: &MorphologyRecognitionCache, start: usize, limit: usize) -> Self {
         let chars = cache.chars();
