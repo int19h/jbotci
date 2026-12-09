@@ -1708,7 +1708,7 @@ impl<'a> Segmenter<'a> {
     #[ensures(ret.is_none_or(|end| end > start && end <= candidate_end))]
     #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
         let reference = self.relaxed_cmevla_end_over(start, normalized, normalized.word_ends());
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the end is the first end of the walk over every boundary")]
     fn relaxed_cmevla_end(
         &self,
@@ -1772,7 +1772,7 @@ impl<'a> Segmenter<'a> {
             normalized,
             self.every_cmavo_word_end(start, normalized, normalized.start_boundary()),
         );
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the end is the first end of the walk over every boundary")]
     fn relaxed_cmavo_splits(
         &self,
@@ -1854,7 +1854,7 @@ impl<'a> Segmenter<'a> {
     #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
         let reference =
             self.relaxed_brivla_end_over(start, normalized, every_brivla_word_end(normalized));
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the end is the first end of the walk over every boundary")]
     fn relaxed_brivla_end(
         &self,
@@ -2105,7 +2105,7 @@ impl<'a> Segmenter<'a> {
             normalized,
             every_brivla_word_end(normalized),
         );
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_brivla_candidate(
         &self,
@@ -2223,7 +2223,7 @@ impl<'a> Segmenter<'a> {
     #[bityzba::expensive_ensures(crate::segment::reference_checks::compare(|| {
         let reference =
             self.streaming_cmevla_candidate_over(start, normalized, normalized.word_ends());
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_cmevla_candidate(
         &self,
@@ -2363,7 +2363,7 @@ impl<'a> Segmenter<'a> {
             normalized,
             self.every_cmavo_word_end(start, normalized, normalized.start_boundary()),
         );
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the candidate is the first one of the walk over every boundary")]
     fn streaming_cmavo_splits(
         &self,
@@ -3511,7 +3511,7 @@ impl<'a> Segmenter<'a> {
             index < candidate_end
                 && self.every_indicator_cmavo_end(start, from, candidate_end, normalized)
         });
-        self.options.cancellation.is_cancelled() || ret == reference
+        self.options.cancellation.is_cancelled_uninstrumented() || ret == reference
     }), "the answer is the walk over every boundary")]
     fn indicator_cmavo_starts_at(
         &self,

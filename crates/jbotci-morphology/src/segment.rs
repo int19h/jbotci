@@ -4311,7 +4311,7 @@ fn stressed_extended_rafsi_ends_until_with_cache(
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 #[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
     let every = stressed_extended_rafsi_end_list(index, end, cache, HyphenScan::Every);
-    cache.is_cancelled() || ret == every
+    cache.is_cancelled_uninstrumented() || ret == every
 }), "the first y letter ends every stressed extended rafsi (claim Y)")]
 fn stressed_extended_rafsi_end_list(
     index: usize,
@@ -4359,7 +4359,7 @@ fn extended_rafsi_ends_until_with_cache(
 #[ensures(ret.iter().all(|next| *next > index && *next <= end))]
 #[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
     let every = extended_rafsi_end_list(index, end, cache, HyphenScan::Every);
-    cache.is_cancelled() || ret == every
+    cache.is_cancelled_uninstrumented() || ret == every
 }), "the first y letter ends every extended rafsi (claim Y)")]
 fn extended_rafsi_end_list(
     index: usize,
@@ -4627,7 +4627,7 @@ fn fuhivla_rafsi_base_ends_until_with_cache(
 #[ensures(ret.iter().all(|end| *end > index && *end < lookahead_end))]
 #[bityzba::expensive_ensures(scan == HyphenScan::Every || reference_checks::compare(|| {
     let every = fuhivla_rafsi_base_end_list(index, lookahead_end, cache, HyphenScan::Every);
-    cache.is_cancelled() || ret == every
+    cache.is_cancelled_uninstrumented() || ret == every
 }), "the first y letter ends every fu'ivla rafsi base (claim Y)")]
 fn fuhivla_rafsi_base_end_list(
     index: usize,
