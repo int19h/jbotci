@@ -517,8 +517,12 @@ struct ActiveWordRegion {
     indicators: RefCell<HashMap<IndicatorQuery, bool>>,
 }
 
+// The suffix comparison reads every letter of the view, and a request calls
+// this function once for each word start. Cheap contracts run in release
+// builds, so only the length comparison is cheap (R1-H1 of #1253).
 #[requires(normalized.source_char_count == query.end.0 - query.start.0)]
-#[ensures(ret -> region.recognition.normalized().stripped_chars().ends_with(normalized.stripped_chars()))]
+#[ensures(ret -> normalized.stripped_chars().len() <= region.recognition.normalized().stripped_chars().len())]
+#[bityzba::expensive_ensures(ret -> region.recognition.normalized().stripped_chars().ends_with(normalized.stripped_chars()))]
 fn region_accepts_suffix(
     region: &ActiveWordRegion,
     query: SourceQuery,
@@ -4717,8 +4721,13 @@ mod candidate {
 
         /// Whether `other` is a view of the same conversion, and its letters are
         /// a suffix of the letters of this view.
+        ///
+        /// The suffix comparison reads every letter of `other`, so it is an
+        /// expensive contract, and the cheap one compares the lengths
+        /// (R1-H1 of #1253).
         #[requires(true)]
-        #[ensures(ret -> self.stripped_chars().ends_with(other.stripped_chars()))]
+        #[ensures(ret -> other.stripped_chars().len() <= self.stripped_chars().len())]
+        #[bityzba::expensive_ensures(ret -> self.stripped_chars().ends_with(other.stripped_chars()))]
         pub(super) fn contains_view(&self, other: &Self) -> bool {
             Rc::ptr_eq(&self.text, &other.text)
                 && self.shared_stripped_start() <= other.shared_stripped_start()

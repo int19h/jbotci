@@ -926,7 +926,10 @@ impl StressWindow {
         self.next_mark.len() + self.next_y.len()
     }
 
-    #[requires(!chars.contains(&','))]
+    // The comma check scans every letter, and cheap contracts run in release
+    // builds, so it is an expensive contract (R1-H1 of #1253).
+    #[requires(true)]
+    #[bityzba::expensive_requires(!chars.contains(&','))]
     #[ensures(ret.next_mark.len() == chars.len() + 1)]
     pub(super) fn new(chars: &[char]) -> Self {
         let end = chars.len();
@@ -1098,8 +1101,13 @@ impl StressMemo {
     /// then to the stop of that mark (claims K0, K and K2 of #1253). The walk
     /// to the mark is a loop with a heap stack, because it can pass many
     /// letters.
+    ///
+    /// The comma check scans the letters after `start`. A request calls this
+    /// function once for each word start, so a cheap check would read a
+    /// quadratic number of letters in release builds. It is an expensive
+    /// contract (R1-H1 of #1253).
     #[requires(start <= chars.len() && window.len() == chars.len())]
-    #[requires(!chars[start..].contains(&','))]
+    #[bityzba::expensive_requires(!chars[start..].contains(&','))]
     #[ensures(ret.as_slice().iter().all(|end| *end > start))]
     pub(super) fn ends(
         &self,
