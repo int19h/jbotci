@@ -1395,7 +1395,7 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     ),
     (
         "crates/jbotci-interrupt/src/stage.rs:StageGuard",
-        "The guard holds no state; dropping it pops the entered stage from the observer's stage stack.",
+        "With cancellation_test_hook enabled, the Drop guard holds its optional StageRegistration; without the hook it holds no state. StageRegistration carries its own invariant and StageGuard::drop removes its exact entry by id.",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionCancellationToken",

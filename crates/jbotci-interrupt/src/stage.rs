@@ -73,11 +73,40 @@ enum TriggerKind {
 }
 
 #[cfg(feature = "cancellation_test_hook")]
+#[invariant(*id > 0, "stage entries carry positive unique ids within their observer")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StageEntry {
+    id: u64,
+    stage: CancellationStage,
+}
+
+#[cfg(feature = "cancellation_test_hook")]
+#[requires(true)]
+#[ensures(ret.len() == stages.len())]
+fn stage_stack(stages: &[StageEntry]) -> Vec<CancellationStage> {
+    stages.iter().map(|entry| entry.stage).collect()
+}
+
+#[cfg(feature = "cancellation_test_hook")]
+#[requires(true)]
+#[ensures(true)]
+fn contains_stage(stages: &[StageEntry], stage: CancellationStage) -> bool {
+    stages.iter().any(|entry| entry.stage == stage)
+}
+
+#[cfg(feature = "cancellation_test_hook")]
 #[invariant(trigger_flag.is_some() == trigger_stage.is_some() && trigger_stage.is_some() == trigger_kind.is_some(), "the trigger flag, stage, and kind are armed together")]
 #[invariant(!fired || trigger_kind.is_some(), "a fired trigger stays armed")]
+#[invariant(
+    *next_stage_id > 0
+        && stages.windows(2).all(|pair| pair[0].id < pair[1].id)
+        && stages.last().is_none_or(|top| top.id < *next_stage_id),
+    "live stage entries stay strictly ordered by unique creation id below next_stage_id"
+)]
 #[derive(Debug, Clone)]
 struct ObserverState {
-    stages: Vec<CancellationStage>,
+    stages: Vec<StageEntry>,
+    next_stage_id: u64,
     events: Vec<StageEvent>,
     trigger_flag: Option<Arc<AtomicBool>>,
     trigger_stage: Option<CancellationStage>,
@@ -109,6 +138,7 @@ fn mutate_state(state: &Rc<RefCell<ObserverState>>, change: impl FnOnce(&mut Obs
         let mut guard = state.borrow_mut();
         let placeholder = ObserverState::from_data(ObserverStateData {
             stages: Vec::new(),
+            next_stage_id: 1,
             events: Vec::new(),
             trigger_flag: None,
             trigger_stage: None,
@@ -150,14 +180,12 @@ impl Drop for ObserverGuard {
 /// scope exits by error or panic unwind.
 #[cfg(feature = "cancellation_test_hook")]
 #[invariant(
-    Rc::ptr_eq(state, &guard.state)
-        && previous.as_ref().is_none_or(|previous| !Rc::ptr_eq(state, previous)),
-    "an observer owns its cleanup guard and never replaces itself"
+    Rc::ptr_eq(state, &guard.state),
+    "an observer owns the cleanup guard for its own state"
 )]
 #[derive(Debug)]
 pub struct StageObserver {
     state: Rc<RefCell<ObserverState>>,
-    previous: Option<Rc<RefCell<ObserverState>>>,
     guard: ObserverGuard,
 }
 
@@ -168,24 +196,21 @@ impl StageObserver {
     pub fn begin() -> Self {
         let state = Rc::new(RefCell::new(new!(ObserverState {
             stages: Vec::new(),
+            next_stage_id: 1,
             events: Vec::new(),
             trigger_flag: None,
             trigger_stage: None,
             trigger_kind: None,
             fired: false,
         })));
-        let previous = OBSERVERS.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            let previous = stack.last().cloned();
-            stack.push(Rc::clone(&state));
-            previous
+        OBSERVERS.with(|stack| {
+            stack.borrow_mut().push(Rc::clone(&state));
         });
         let guard = ObserverGuard {
             state: Rc::clone(&state),
         };
         new!(StageObserver {
             state: state,
-            previous: previous,
             guard: guard,
         })
     }
@@ -268,30 +293,74 @@ impl StageObserver {
     pub fn end(self) {}
 }
 
-/// Guard for one entered stage. Dropping it restores the stage that
-/// surrounded it, including on error or panic paths.
+#[cfg(feature = "cancellation_test_hook")]
+#[invariant(*entry_id > 0, "each entered stage registration has a positive entry id")]
+#[derive(Debug)]
+struct StageRegistration {
+    state: Rc<RefCell<ObserverState>>,
+    entry_id: u64,
+    stage: CancellationStage,
+}
+
+/// Guard for one entered stage registration.
+///
+/// Dropping the guard removes that exact `(observer, entry_id, stage)`
+/// registration from its position in the observer that entered it — even
+/// when guards drop out of order or while a different observer is active —
+/// and records the `Exit` event on that origin observer.
+// Reason for removing from position instead of rejecting out-of-order drops:
+// callers may bind, move, or drop `StageGuard` values in non-lexical order,
+// and `Drop` also executes during panic unwind where panicking on order
+// mismatch would double-panic (aborting the process) or force unwind drops to
+// diverge from normal drops. Removing by `(state, entry_id)` matches
+// `ObserverGuard`, keeps `ObserverState::stages` equal to the live stage
+// guards in creation order (`stages.contains` and `stages.last()` remain
+// exact), and never panics on any exit path.
 #[invariant(true)]
 #[derive(Debug)]
-pub struct StageGuard {}
+pub struct StageGuard {
+    #[cfg(feature = "cancellation_test_hook")]
+    registration: Option<StageRegistration>,
+}
 
 /// Enter `stage` until the returned guard drops.
 #[cfg(feature = "cancellation_test_hook")]
 #[requires(true)]
-#[ensures(true)]
+#[ensures(ret.registration.as_ref().is_none_or(|reg| {
+    reg.stage == stage
+        && reg.state.borrow().stages.last().is_some_and(|top| {
+            top.id == reg.entry_id && top.stage == stage
+        })
+}))]
 pub fn enter_stage(stage: CancellationStage) -> StageGuard {
-    if let Some(state) = active_observer() {
+    let registration = active_observer().map(|state| {
+        let mut assigned_id = 0;
         mutate_state(&state, |data| {
-            data.stages.push(stage);
+            let entry_id = data.next_stage_id;
+            data.next_stage_id = data
+                .next_stage_id
+                .checked_add(1)
+                .expect("stage entry id counter overflow");
+            assigned_id = entry_id;
+            data.stages.push(new!(StageEntry {
+                id: entry_id,
+                stage: stage,
+            }));
             data.events.push(new!(StageEvent {
                 stage: stage,
-                stack: data.stages.clone(),
+                stack: stage_stack(&data.stages),
                 purpose: CheckpointPurpose::Entry,
                 flag: 0,
                 saw_cancelled: false,
             }));
         });
-    }
-    StageGuard {}
+        new!(StageRegistration {
+            state: state,
+            entry_id: assigned_id,
+            stage: stage,
+        })
+    });
+    StageGuard { registration }
 }
 
 /// Enter `stage` until the returned guard drops. Without the test
@@ -306,15 +375,41 @@ pub fn enter_stage(stage: CancellationStage) -> StageGuard {
 
 #[cfg(feature = "cancellation_test_hook")]
 impl Drop for StageGuard {
-    #[requires(true)]
-    #[ensures(true)]
+    #[requires(self.registration.as_ref().is_none_or(|reg| {
+        reg.state
+            .borrow()
+            .stages
+            .iter()
+            .any(|live| live.id == reg.entry_id && live.stage == reg.stage)
+    }))]
+    #[ensures(
+        old(self
+            .registration
+            .as_ref()
+            .map(|reg| reg.state.borrow().stages.len()))
+            == self
+                .registration
+                .as_ref()
+                .map(|reg| reg.state.borrow().stages.len() + 1)
+    )]
+    #[ensures(self.registration.as_ref().is_none_or(|reg| {
+        let state = reg.state.borrow();
+        !state.stages.iter().any(|live| live.id == reg.entry_id)
+            && state.events.last().is_some_and(|event| {
+                event.purpose == CheckpointPurpose::Exit
+                    && event.stage == reg.stage
+                    && event.stack.len() == state.stages.len()
+            })
+    }))]
     fn drop(&mut self) {
-        if let Some(state) = active_observer() {
-            mutate_state(&state, |data| {
-                if let Some(stage) = data.stages.pop() {
+        if let Some(reg) = &self.registration {
+            mutate_state(&reg.state, |data| {
+                if let Some(index) = data.stages.iter().rposition(|live| live.id == reg.entry_id) {
+                    let removed = data.stages.remove(index);
+                    debug_assert_eq!(removed.stage, reg.stage);
                     data.events.push(new!(StageEvent {
-                        stage: stage,
-                        stack: data.stages.clone(),
+                        stage: removed.stage,
+                        stack: stage_stack(&data.stages),
                         purpose: CheckpointPurpose::Exit,
                         flag: 0,
                         saw_cancelled: false,
@@ -341,10 +436,10 @@ impl Drop for StageGuard {
 pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
     if let Some(state) = active_observer() {
         mutate_state(&state, |data| {
-            if let Some(stage) = data.stages.last().copied() {
+            if let Some(entry) = data.stages.last().copied() {
                 data.events.push(new!(StageEvent {
-                    stage: stage,
-                    stack: data.stages.clone(),
+                    stage: entry.stage,
+                    stack: stage_stack(&data.stages),
                     purpose: purpose,
                     flag: Arc::as_ptr(&token.flag) as usize,
                     saw_cancelled: false,
@@ -371,10 +466,10 @@ pub fn note_checkpoint(purpose: CheckpointPurpose, token: &CancellationToken) {
 pub(crate) fn record_boundary(purpose: CheckpointPurpose, token: &CancellationToken) {
     if let Some(state) = active_observer() {
         mutate_state(&state, |data| {
-            if let Some(stage) = data.stages.last().copied() {
+            if let Some(entry) = data.stages.last().copied() {
                 data.events.push(new!(StageEvent {
-                    stage: stage,
-                    stack: data.stages.clone(),
+                    stage: entry.stage,
+                    stack: stage_stack(&data.stages),
                     purpose: purpose,
                     flag: Arc::as_ptr(&token.flag) as usize,
                     saw_cancelled: false,
@@ -407,7 +502,7 @@ pub(crate) fn on_work(token: &CancellationToken) {
                 && !state.fired
                 && state
                     .trigger_stage
-                    .is_some_and(|stage| state.stages.contains(&stage))
+                    .is_some_and(|stage| contains_stage(&state.stages, stage))
                 && state
                     .trigger_flag
                     .as_ref()
@@ -435,10 +530,10 @@ pub(crate) fn record_work(token: &CancellationToken, saw_cancelled: bool) {
     if let Some(state) = active_observer() {
         let mut fire = false;
         mutate_state(&state, |data| {
-            if let Some(stage) = data.stages.last().copied() {
+            if let Some(entry) = data.stages.last().copied() {
                 data.events.push(new!(StageEvent {
-                    stage: stage,
-                    stack: data.stages.clone(),
+                    stage: entry.stage,
+                    stack: stage_stack(&data.stages),
                     purpose: CheckpointPurpose::Work,
                     flag: Arc::as_ptr(&token.flag) as usize,
                     saw_cancelled: saw_cancelled,
@@ -447,7 +542,7 @@ pub(crate) fn record_work(token: &CancellationToken, saw_cancelled: bool) {
                     && !data.fired
                     && data
                         .trigger_stage
-                        .is_some_and(|armed| data.stages.contains(&armed))
+                        .is_some_and(|armed| contains_stage(&data.stages, armed))
                     && data
                         .trigger_flag
                         .as_ref()
@@ -881,5 +976,181 @@ mod tests {
         assert!(matches!(stopped, Err(Interrupted)));
         assert!(observer.trigger_fired());
         assert!(observer.work_saw(CancellationStage::new("work"), &root));
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn out_of_order_stage_guard_drop_removes_its_own_entry() {
+        let observer = StageObserver::begin();
+        let source = CancellationSource::new();
+        let token = source.token();
+        let a_stage = CancellationStage::new("a-stage");
+        let b_stage = CancellationStage::new("b-stage");
+
+        let guard_a = enter_stage(a_stage);
+        let guard_b = enter_stage(b_stage);
+        drop(guard_a);
+        let _ = token.is_cancelled();
+        drop(guard_b);
+        let _ = token.is_cancelled();
+
+        let events = observer.events();
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0].purpose, CheckpointPurpose::Entry);
+        assert_eq!(events[0].stage, a_stage);
+        assert_eq!(events[1].purpose, CheckpointPurpose::Entry);
+        assert_eq!(events[1].stage, b_stage);
+        assert_eq!(
+            events[2].purpose,
+            CheckpointPurpose::Exit,
+            "dropping guard_a must record an exit event"
+        );
+        assert_eq!(
+            events[2].stage, a_stage,
+            "dropping guard_a first must exit a-stage, not b-stage"
+        );
+        assert_eq!(
+            events[2].stack,
+            vec![b_stage],
+            "b-stage must remain on the active stack after guard_a drops"
+        );
+        assert_eq!(events[3].purpose, CheckpointPurpose::Work);
+        assert_eq!(
+            events[3].stage, b_stage,
+            "a poll after guard_a drops must attribute work to b-stage"
+        );
+        assert_eq!(events[3].stack, vec![b_stage]);
+        assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
+        assert_eq!(events[4].stage, b_stage);
+        assert!(events[4].stack.is_empty());
+
+        // Re-entrant guards with the same stage name also carry distinct
+        // identities, so dropping the outer duplicate leaves the inner one live.
+        let dup = CancellationStage::new("dup-stage");
+        let first_dup = enter_stage(dup);
+        let second_dup = enter_stage(dup);
+        drop(first_dup);
+        let _ = token.is_cancelled();
+        drop(second_dup);
+        let tail = &observer.events()[5..];
+        assert_eq!(tail.len(), 5);
+        assert_eq!(tail[2].purpose, CheckpointPurpose::Exit);
+        assert_eq!(tail[2].stage, dup);
+        assert_eq!(tail[2].stack, vec![dup]);
+        assert_eq!(tail[3].purpose, CheckpointPurpose::Work);
+        assert_eq!(tail[3].stage, dup);
+        assert_eq!(tail[4].purpose, CheckpointPurpose::Exit);
+        assert!(tail[4].stack.is_empty());
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn cross_observer_stage_guard_drop_exits_the_origin_observer() {
+        let outer = StageObserver::begin();
+        let source = CancellationSource::new();
+        let token = source.token();
+        let stage_x = CancellationStage::new("x");
+
+        let guard_x = enter_stage(stage_x);
+        {
+            let inner = StageObserver::begin();
+            drop(guard_x);
+            let _ = token.is_cancelled();
+            assert!(
+                inner.events().is_empty(),
+                "dropping an outer guard while inner is active must record nothing on inner"
+            );
+            let outer_events = outer.events();
+            assert_eq!(
+                outer_events.len(),
+                2,
+                "dropping guard_x must immediately record Exit on outer"
+            );
+            assert_eq!(outer_events[0].purpose, CheckpointPurpose::Entry);
+            assert_eq!(outer_events[0].stage, stage_x);
+            assert_eq!(outer_events[1].purpose, CheckpointPurpose::Exit);
+            assert_eq!(outer_events[1].stage, stage_x);
+            assert!(outer_events[1].stack.is_empty());
+        }
+
+        let _ = token.is_cancelled();
+        assert_eq!(
+            work_event_count(&outer),
+            0,
+            "x already exited on outer, so a poll after inner ends must record no work in x"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn stage_guard_drop_during_panic_unwind_removes_only_its_own_entry() {
+        let outer = StageObserver::begin();
+        let source = CancellationSource::new();
+        let token = source.token();
+        let first_stage = CancellationStage::new("first");
+        let second_stage = CancellationStage::new("second");
+        let outer_held_stage = CancellationStage::new("outer-held");
+
+        // 1. Out-of-order guard drop during panic unwind: `first` unwinds
+        // inside `catch_unwind` while `second` stays live outside it.
+        let first = enter_stage(first_stage);
+        let second = enter_stage(second_stage);
+        let out_of_order_unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _unwound_first = first;
+            panic!("unwind drops outer stage guard while inner stage guard stays live");
+        }));
+        assert!(out_of_order_unwind.is_err());
+        let _ = token.is_cancelled();
+        drop(second);
+
+        let events = outer.events();
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[2].purpose, CheckpointPurpose::Exit);
+        assert_eq!(
+            events[2].stage, first_stage,
+            "unwinding `first` must exit `first`, leaving `second` active"
+        );
+        assert_eq!(events[2].stack, vec![second_stage]);
+        assert_eq!(events[3].purpose, CheckpointPurpose::Work);
+        assert_eq!(events[3].stage, second_stage);
+        assert_eq!(events[4].purpose, CheckpointPurpose::Exit);
+        assert_eq!(events[4].stage, second_stage);
+        assert!(events[4].stack.is_empty());
+
+        // 2. Cross-observer guard drop during panic unwind: `inner` is bound
+        // before `_unwound_outer_guard`, so Rust unwinds `_unwound_outer_guard`
+        // first while `inner` is still the active observer.
+        let outer_held = enter_stage(outer_held_stage);
+        let mut inner_state = None;
+        let cross_observer_unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let inner = StageObserver::begin();
+            inner_state = Some(Rc::clone(&inner.as_data().state));
+            let _unwound_outer_guard = outer_held;
+            panic!("unwind drops outer stage guard while nested observer is active");
+        }));
+        assert!(cross_observer_unwind.is_err());
+        assert!(
+            inner_state
+                .expect("inner state captured")
+                .borrow()
+                .events
+                .is_empty(),
+            "nested observer must record no events when an outer stage guard unwinds"
+        );
+        let _ = token.is_cancelled();
+        let tail = &outer.events()[5..];
+        assert_eq!(
+            tail.len(),
+            2,
+            "outer-held must have exited during unwind and recorded no post-unwind work"
+        );
+        assert_eq!(tail[0].purpose, CheckpointPurpose::Entry);
+        assert_eq!(tail[0].stage, outer_held_stage);
+        assert_eq!(tail[1].purpose, CheckpointPurpose::Exit);
+        assert_eq!(tail[1].stage, outer_held_stage);
+        assert!(tail[1].stack.is_empty());
     }
 }
