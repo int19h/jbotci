@@ -1878,14 +1878,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "ZEI member expectation has no payload; complete composite membership is checked against collected typed origins",
     ),
     (
-        "crates/jbotci-gentufa/src/lib.rs:BlockLayoutChild::Leaf",
-        "internal borrowed layout cursor delegates validity to the referenced leaf part",
-    ),
-    (
-        "crates/jbotci-gentufa/src/lib.rs:BlockLayoutChild::Node",
-        "internal borrowed layout cursor delegates validity to the referenced block tree node",
-    ),
-    (
         "crates/jbotci-gentufa/src/lib.rs:GeneratedBlockFrame::Chain",
         "chain frame wraps a Gentufa payload accumulating link elements in source order; audited by generated_chain_link_split_keeps_suffix_after_element_for_blocks",
     ),

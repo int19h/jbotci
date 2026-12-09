@@ -13,7 +13,7 @@ pub use morphology_reports::{
     vlatai_diagnostics, vlatai_not_single_word_diagnostic,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -1255,9 +1255,10 @@ fn gentufa_blocks_projection_with(
         &[GentufaBlockAnnotation<DictionaryTooltipCard>],
     ) -> GentufaBlocksLayout,
 ) -> GentufaBlocksProjection {
-    let mut annotations =
+    let word_annotations =
         dictionary_annotations_for_words(jbotci_dictionary_data::english(), words, "");
-    let bare = bare_layout(&annotations);
+    let bare = bare_layout(&[]);
+    let mut annotations = word_annotations.clone();
     annotations.extend(dictionary_annotations_for_elided_blocks(&bare.blocks, ""));
     let coalesced = options
         .show_compounds
@@ -1271,8 +1272,12 @@ fn gentufa_blocks_projection_with(
             if projection.applied.is_empty() {
                 return None;
             }
-            let compound_annotations =
-                compound_projection_annotations(&annotations, &matches, &projection.applied);
+            let mut compound_annotations =
+                compound_projection_annotations(&word_annotations, &matches, &projection.applied);
+            compound_annotations.extend(dictionary_annotations_for_elided_blocks(
+                &projection.layout.blocks,
+                "",
+            ));
             Some(attach_tooltips(projection.layout, &compound_annotations))
         })
         .flatten();
@@ -1432,13 +1437,13 @@ fn generated_model_tree_rows_from_blocks(layout: &GentufaBlocksLayout) -> Vec<Ge
     rows
 }
 
-#[requires(block_id.starts_with('n'))]
-#[ensures(true)]
+#[requires(block_id.strip_prefix('n').is_some_and(|suffix| suffix.parse::<usize>().is_ok()))]
+#[ensures(Some(ret) == block_id.strip_prefix('n').and_then(|suffix| suffix.parse::<usize>().ok()))]
 fn block_id_number(block_id: &str) -> usize {
     block_id
         .strip_prefix('n')
         .and_then(|suffix| suffix.parse::<usize>().ok())
-        .unwrap_or(0)
+        .expect("block_id_number precondition requires an `n<usize>` block ID")
 }
 
 #[requires(true)]
@@ -6223,10 +6228,10 @@ fn dictionary_annotations_for_words(
 /// inapplicable longer candidate cannot shadow an applicable shorter interval.
 #[requires(true)]
 #[ensures(true)]
-fn compounds_for_projection(
+fn compounds_for_projection<T, R>(
     source: &str,
     words: &[WordLike],
-    layout: &BareGentufaBlocksLayout,
+    layout: &jbotci_gentufa::GentufaBlocksLayout<T, R>,
 ) -> Vec<ParsedCompoundMatch> {
     let columns = compound_projection_columns(layout);
     let mut barriers = layout
@@ -6262,8 +6267,8 @@ fn compounds_for_projection(
 
 #[requires(true)]
 #[ensures(true)]
-fn compound_projection_columns(
-    layout: &BareGentufaBlocksLayout,
+fn compound_projection_columns<T, R>(
+    layout: &jbotci_gentufa::GentufaBlocksLayout<T, R>,
 ) -> BTreeMap<(usize, usize), Option<std::num::NonZeroUsize>> {
     let mut columns = BTreeMap::new();
     for block in layout
@@ -6283,9 +6288,9 @@ fn compound_projection_columns(
 
 #[requires(true)]
 #[ensures(ret.len() == matches.len())]
-fn compound_specs(
+fn compound_specs<T, R>(
     matches: &[ParsedCompoundMatch],
-    layout: &BareGentufaBlocksLayout,
+    layout: &jbotci_gentufa::GentufaBlocksLayout<T, R>,
 ) -> Vec<GentufaCompoundSpec> {
     let columns = compound_projection_columns(layout);
     matches
@@ -6343,13 +6348,16 @@ fn compound_projection_annotations(
     let mut annotations: Vec<_> = ordinary
         .iter()
         .filter(|annotation| {
+            let Some(ann_range) = annotation.range() else {
+                return true;
+            };
             !applied.iter().any(|item| {
-                item.spec.range == annotation.range()
+                item.spec.range == ann_range
                     || item
                         .spec
                         .members
                         .iter()
-                        .any(|member| member.range == annotation.range())
+                        .any(|member| member.range == ann_range)
             })
         })
         .cloned()
@@ -6370,7 +6378,8 @@ fn compound_projection_annotations(
         annotations.push(GentufaBlockAnnotation {
             target: new!(jbotci_gentufa::GentufaAnnotationTarget::Block {
                 block_id: applied.block_id.clone(),
-                range: applied.spec.range
+                range: Some(applied.spec.range),
+                text: None,
             }),
             glosses: card.glosses.clone(),
             definition: tooltip_definition_text(&card),
@@ -6390,11 +6399,11 @@ fn dictionary_annotations_for_elided_blocks(
         .iter()
         .filter(|block| block.is_leaf && block.role.is_elided())
         .filter_map(|block| {
-            let range = block.span?;
             let card = dictionary_tooltip_for_word(base_path, &block.display_text)?;
             Some(GentufaBlockAnnotation {
-                target: new!(jbotci_gentufa::GentufaAnnotationTarget::SourceRange {
-                    range,
+                target: new!(jbotci_gentufa::GentufaAnnotationTarget::Block {
+                    block_id: block.block_id.clone(),
+                    range: block.span,
                     text: Some(block.display_text.clone()),
                 }),
                 glosses: card.glosses.clone(),
@@ -6407,7 +6416,7 @@ fn dictionary_annotations_for_elided_blocks(
 
 #[requires(parsed_match.byte_start <= parsed_match.byte_end)]
 #[requires(parsed_match.char_start <= parsed_match.char_end)]
-#[ensures(ret.range().byte_start == old(parsed_match.byte_start))]
+#[ensures(ret.range().is_some_and(|range| range.byte_start == old(parsed_match.byte_start)))]
 fn dictionary_annotation_from_match(
     parsed_match: ParsedWordDictionaryMatch,
     base_path: &str,
@@ -6716,6 +6725,290 @@ fn reference_label_with_slot(label: &ReferenceLabel, slot: ReferenceSlotLabel) -
     ReferenceLabel::new(&label.stem, label.occurrence, Some(slot))
 }
 
+/// Indexed per-render lookup consuming bare leaf occurrences in emission order so repeated
+/// same-range/same-text leaves (such as nested elided closers, outer VAU after quote expansion,
+/// and dialect expansions) retain distinct colors and distinct tooltips, while leading spanless
+/// fragments never match ranged targets (`design.md:151, 202, 281`).
+#[invariant(blocks_layout.blocks.len() == recipients.len())]
+struct BareFragmentRecipientIndex<'a> {
+    blocks_layout: &'a GentufaBlocksLayout,
+    recipients: Vec<Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>>,
+    leaf_queues: std::cell::RefCell<
+        HashMap<
+            Option<(usize, usize)>,
+            HashMap<
+                &'a str,
+                std::collections::VecDeque<(
+                    &'a GentufaBlock,
+                    Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+                )>,
+            >,
+        >,
+    >,
+    minimal_container_queues: std::cell::RefCell<
+        HashMap<
+            (usize, usize),
+            std::collections::VecDeque<(
+                &'a GentufaBlock,
+                Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+            )>,
+        >,
+    >,
+}
+
+impl<'a> BareFragmentRecipientIndex<'a> {
+    #[requires(true)]
+    #[ensures(ret.blocks_layout.blocks.len() == ret.recipients.len())]
+    fn build(
+        blocks_layout: &'a GentufaBlocksLayout,
+        dictionary_annotations: &'a [GentufaBlockAnnotation<DictionaryTooltipCard>],
+    ) -> Self {
+        let recipients = block_annotation_recipients(&blocks_layout.blocks, dictionary_annotations);
+        let mut ordered_leaves: Vec<(
+            usize,
+            usize,
+            &'a GentufaBlock,
+            Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+        )> = blocks_layout
+            .blocks
+            .iter()
+            .enumerate()
+            .zip(recipients.iter().copied())
+            .filter_map(|((idx, block), recip)| {
+                block.is_leaf.then_some((block.col, idx, block, recip))
+            })
+            .collect();
+        ordered_leaves.sort_by_key(|&(col, idx, _, _)| (col, idx));
+
+        let mut leaf_queues: HashMap<
+            Option<(usize, usize)>,
+            HashMap<
+                &'a str,
+                std::collections::VecDeque<(
+                    &'a GentufaBlock,
+                    Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+                )>,
+            >,
+        > = HashMap::new();
+        for (_, _, block, recip) in ordered_leaves {
+            let byte_range = block.span.map(|s| (s.byte_start, s.byte_end));
+            leaf_queues
+                .entry(byte_range)
+                .or_default()
+                .entry(block.display_text.as_str())
+                .or_default()
+                .push_back((block, recip));
+        }
+
+        // Minimal non-leaf containers at a nonzero byte range `r` are non-leaf blocks with
+        // `span == r` that have no non-leaf child block also with `span == r` (e.g. each
+        // `"lerfu word"` composite container in `.abu` or `((x -> a bu a bu))`).
+        let non_leaf_ranges_by_parent: HashMap<&str, Vec<(usize, usize)>> = {
+            let mut map: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+            for block in &blocks_layout.blocks {
+                if !block.is_leaf
+                    && let (Some(pid), Some(span)) = (block.parent_block_id.as_deref(), block.span)
+                {
+                    map.entry(pid)
+                        .or_default()
+                        .push((span.byte_start, span.byte_end));
+                }
+            }
+            map
+        };
+
+        let mut minimal_containers: Vec<(
+            usize,
+            usize,
+            &'a GentufaBlock,
+            Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+        )> = blocks_layout
+            .blocks
+            .iter()
+            .enumerate()
+            .zip(recipients.iter().copied())
+            .filter_map(|((idx, block), recip)| {
+                let span = block.span?;
+                if block.is_leaf || span.byte_start >= span.byte_end {
+                    return None;
+                }
+                let r = (span.byte_start, span.byte_end);
+                let has_same_range_nonleaf_child = non_leaf_ranges_by_parent
+                    .get(block.block_id.as_str())
+                    .is_some_and(|child_ranges| child_ranges.contains(&r));
+                (!has_same_range_nonleaf_child).then_some((block.col, idx, block, recip))
+            })
+            .collect();
+        minimal_containers.sort_by_key(|&(col, idx, _, _)| (col, idx));
+
+        let mut minimal_container_queues: HashMap<
+            (usize, usize),
+            std::collections::VecDeque<(
+                &'a GentufaBlock,
+                Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+            )>,
+        > = HashMap::new();
+        for (_, _, block, recip) in minimal_containers {
+            if let Some(span) = block.span {
+                minimal_container_queues
+                    .entry((span.byte_start, span.byte_end))
+                    .or_default()
+                    .push_back((block, recip));
+            }
+        }
+
+        new!(BareFragmentRecipientIndex {
+            blocks_layout,
+            recipients,
+            leaf_queues: std::cell::RefCell::new(leaf_queues),
+            minimal_container_queues: std::cell::RefCell::new(minimal_container_queues),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn resolve_span_container(
+        &self,
+        range: Option<WebSourceRange>,
+        is_minimal_span: bool,
+    ) -> Option<(
+        String,
+        Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+    )> {
+        let r = range?;
+        if r.byte_start >= r.byte_end {
+            return None;
+        }
+        if is_minimal_span {
+            let mut cqueues = self.minimal_container_queues.borrow_mut();
+            if let Some(queue) = cqueues.get_mut(&(r.byte_start, r.byte_end))
+                && let Some((block, recip)) = queue.pop_front()
+            {
+                let tooltip = if block.role.is_error() { None } else { recip };
+                return Some((block.color.clone(), tooltip));
+            }
+        }
+
+        if let Some(idx) = self
+            .blocks_layout
+            .blocks
+            .iter()
+            .position(|b| b.span.is_some_and(|s| same_byte_range(s, r)))
+        {
+            let block = &self.blocks_layout.blocks[idx];
+            let recip = if block.role.is_error() || !is_minimal_span {
+                None
+            } else {
+                self.recipients[idx]
+            };
+            return Some((block.color.clone(), recip));
+        }
+
+        self.blocks_layout
+            .blocks
+            .iter()
+            .filter(|b| b.span.is_some_and(|s| byte_range_contains(s, r)))
+            .min_by_key(|b| b.span.map(byte_range_len).unwrap_or(usize::MAX))
+            .map(|b| (b.color.clone(), None))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn resolve_text_leaf(
+        &self,
+        range: Option<WebSourceRange>,
+        text: Option<&str>,
+        enclosing_span: Option<&(
+            String,
+            Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+        )>,
+    ) -> (
+        Option<String>,
+        Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+    ) {
+        let byte_range = range.map(|r| (r.byte_start, r.byte_end));
+        if let Some(t) = text {
+            let mut lqueues = self.leaf_queues.borrow_mut();
+            if let Some(by_text) = lqueues.get_mut(&byte_range) {
+                if let Some(queue) = by_text.get_mut(t)
+                    && let Some((leaf_block, recip)) = queue.pop_front()
+                {
+                    let tooltip = if leaf_block.role.is_error() {
+                        None
+                    } else {
+                        recip
+                    };
+                    return (Some(leaf_block.color.clone()), tooltip);
+                }
+                if let Some(inner) = t.strip_prefix('‼').and_then(|s| s.strip_suffix('‼'))
+                    && let Some(queue) = by_text.get_mut(inner)
+                    && let Some((leaf_block, _)) = queue.pop_front()
+                {
+                    return (Some(leaf_block.color.clone()), None);
+                }
+            }
+        }
+
+        if let Some(r) = range
+            && r.byte_start < r.byte_end
+        {
+            if let Some((color, recip)) = enclosing_span {
+                return (Some(color.clone()), *recip);
+            }
+            if let Some(idx) = self
+                .blocks_layout
+                .blocks
+                .iter()
+                .position(|b| b.span.is_some_and(|s| same_byte_range(s, r)))
+            {
+                let block = &self.blocks_layout.blocks[idx];
+                let recip = if block.role.is_error() {
+                    None
+                } else {
+                    self.recipients[idx]
+                };
+                return (Some(block.color.clone()), recip);
+            }
+            let enclosing_color = self
+                .blocks_layout
+                .blocks
+                .iter()
+                .filter(|b| b.span.is_some_and(|s| byte_range_contains(s, r)))
+                .min_by_key(|b| b.span.map(byte_range_len).unwrap_or(usize::MAX))
+                .map(|b| b.color.clone());
+            return (enclosing_color, None);
+        }
+
+        (None, None)
+    }
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn fragment_contains_descendant_span_at_range(
+    children: &[BracketSourceFragment],
+    target: Option<BracketSourceRange>,
+) -> bool {
+    let Some(t) = target else {
+        return false;
+    };
+    for child in children {
+        if let BracketSourceFragment::Span {
+            range,
+            children: grandchildren,
+            ..
+        } = child
+        {
+            if *range == Some(t)
+                || fragment_contains_descendant_span_at_range(grandchildren, target)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[requires(true)]
 #[ensures(true)]
 fn gentufa_bracket_fragments_from_source(
@@ -6723,22 +7016,21 @@ fn gentufa_bracket_fragments_from_source(
     blocks_layout: &GentufaBlocksLayout,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
 ) -> Vec<GentufaBracketFragment> {
+    let index = BareFragmentRecipientIndex::build(blocks_layout, dictionary_annotations);
     let mut output = Vec::new();
-    append_gentufa_bracket_fragments_from_source(
-        fragments,
-        blocks_layout,
-        dictionary_annotations,
-        &mut output,
-    );
+    append_gentufa_bracket_fragments_from_source(fragments, &index, None, &mut output);
     output
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn append_gentufa_bracket_fragments_from_source(
+fn append_gentufa_bracket_fragments_from_source<'a>(
     fragments: &[BracketSourceFragment],
-    blocks_layout: &GentufaBlocksLayout,
-    dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
+    index: &BareFragmentRecipientIndex<'a>,
+    enclosing_span: Option<&(
+        String,
+        Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+    )>,
     output: &mut Vec<GentufaBracketFragment>,
 ) {
     for fragment in fragments {
@@ -6758,15 +7050,20 @@ fn append_gentufa_bracket_fragments_from_source(
                     }],
                     bracket_source_range_to_web(*range),
                     Some(text),
-                    blocks_layout,
-                    dictionary_annotations,
+                    index,
+                    enclosing_span,
                 ));
             }
-            BracketSourceFragment::Span { children, .. } => {
+            BracketSourceFragment::Span {
+                range, children, ..
+            } => {
+                let is_minimal = !fragment_contains_descendant_span_at_range(children, *range);
+                let resolved =
+                    index.resolve_span_container(bracket_source_range_to_web(*range), is_minimal);
                 append_gentufa_bracket_fragments_from_source(
                     children,
-                    blocks_layout,
-                    dictionary_annotations,
+                    index,
+                    resolved.as_ref().or(enclosing_span),
                     output,
                 );
             }
@@ -6776,19 +7073,21 @@ fn append_gentufa_bracket_fragments_from_source(
 
 #[requires(true)]
 #[ensures(true)]
-fn decorated_bracket_fragment(
+fn decorated_bracket_fragment<'a>(
     children: Vec<GentufaBracketFragment>,
     range: Option<WebSourceRange>,
     text: Option<&str>,
-    blocks_layout: &GentufaBlocksLayout,
-    dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
+    index: &BareFragmentRecipientIndex<'a>,
+    enclosing_span: Option<&(
+        String,
+        Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>>,
+    )>,
 ) -> Vec<GentufaBracketFragment> {
     if children.is_empty() {
         return Vec::new();
     }
-    let color = bracket_color_for_range_and_text(blocks_layout, range, text);
-    let tooltip = annotation_for_range_and_text(dictionary_annotations, range, text)
-        .and_then(|annotation| annotation.tooltip.clone());
+    let (color, recipient) = index.resolve_text_leaf(range, text, enclosing_span);
+    let tooltip = recipient.and_then(|annotation| annotation.tooltip.clone());
     let href = tooltip.as_ref().map(|card| card.href.clone());
     if color.is_none() && tooltip.is_none() {
         return children;
@@ -6812,72 +7111,6 @@ fn bracket_source_range_to_web(range: Option<BracketSourceRange>) -> Option<WebS
             char_end: 0,
         })
     })
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn annotation_for_range_and_text<'a>(
-    dictionary_annotations: &'a [GentufaBlockAnnotation<DictionaryTooltipCard>],
-    range: Option<WebSourceRange>,
-    text: Option<&str>,
-) -> Option<&'a GentufaBlockAnnotation<DictionaryTooltipCard>> {
-    let Some(range) = range else {
-        let text = text?;
-        return dictionary_annotations.iter().find(|annotation| {
-            annotation.range().byte_start == annotation.range().byte_end
-                && annotation.text() == Some(text)
-        });
-    };
-    if let Some(text) = text {
-        let exact = dictionary_annotations.iter().find(|annotation| {
-            same_byte_range(annotation.range(), range) && annotation.text() == Some(text)
-        });
-        if exact.is_some() || range.byte_start == range.byte_end {
-            return exact;
-        }
-    }
-    dictionary_annotations
-        .iter()
-        .find(|annotation| same_byte_range(annotation.range(), range))
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn bracket_color_for_range_and_text(
-    blocks_layout: &GentufaBlocksLayout,
-    range: Option<WebSourceRange>,
-    text: Option<&str>,
-) -> Option<String> {
-    let range = range?;
-    if let Some(text) = text {
-        let exact = blocks_layout.blocks.iter().find(|block| {
-            block.span.is_some_and(|span| same_byte_range(span, range))
-                && block.display_text == text
-        });
-        if let Some(block) = exact {
-            return Some(block.color.clone());
-        }
-        if range.byte_start == range.byte_end {
-            return None;
-        }
-    }
-    if let Some(block) = blocks_layout
-        .blocks
-        .iter()
-        .find(|block| block.span.is_some_and(|span| same_byte_range(span, range)))
-    {
-        return Some(block.color.clone());
-    }
-    blocks_layout
-        .blocks
-        .iter()
-        .filter(|block| {
-            block
-                .span
-                .is_some_and(|span| byte_range_contains(span, range))
-        })
-        .min_by_key(|block| block.span.map(byte_range_len).unwrap_or(usize::MAX))
-        .map(|block| block.color.clone())
 }
 
 #[requires(left.byte_start <= left.byte_end)]
@@ -13372,3 +13605,6 @@ fn render_ipa_for_web_with_limits(
         },
     }
 }
+
+#[cfg(test)]
+mod blocks_acceptance_tests;
