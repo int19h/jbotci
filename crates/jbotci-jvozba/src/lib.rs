@@ -631,7 +631,7 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
         return Ok(decomposition_from_parts(
             dictionary,
             &plan.as_plan(),
-            parts.clone().into_vec(),
+            parts.as_slice(),
             None,
         ));
     }
@@ -643,7 +643,7 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
         .find_name_plan(normalized, |plan, final_form| {
             let binding = resolve_name_final_source(final_form, dictionary).ok()?;
             let decomposition =
-                decomposition_from_parts(dictionary, plan, plan.parts()?, Some(binding))?;
+                decomposition_from_parts(dictionary, plan, &plan.parts()?, Some(binding))?;
             match decomposition_pieces(dictionary, normalized, &decomposition, cancellation) {
                 Ok(_) => Some(Ok(decomposition)),
                 Err(JvozbaError::Interrupted) => Some(Err(JvozbaError::Interrupted)),
@@ -1892,7 +1892,7 @@ fn offending_spelling(raw: &str, normalized: &str) -> String {
 fn decomposition_from_parts<'a>(
     dictionary: &Dictionary<'a>,
     plan: &RafsiPlan<'_>,
-    parts: Vec<LujvoPart>,
+    parts: &[LujvoPart],
     final_source: Option<SourceBinding>,
 ) -> Option<LujvoDecomposition<'a>> {
     let mut roles = plan.pieces.iter().peekable();
@@ -1926,7 +1926,7 @@ fn decomposition_from_parts<'a>(
 #[ensures(true)]
 fn segment_with_sources<'a>(
     dictionary: &Dictionary<'a>,
-    segment: LujvoPart,
+    segment: &LujvoPart,
     role: Option<RafsiFormKind>,
     final_source: Option<SourceBinding>,
 ) -> Option<LujvoSegmentInfo<'a>> {
@@ -1970,7 +1970,7 @@ fn segment_with_sources<'a>(
         _ => unreachable!("segment and occurrence agree"),
     };
     Some(new!(LujvoSegmentInfo {
-        segment,
+        segment: segment.clone(),
         role,
         kind,
         sources
@@ -4718,7 +4718,7 @@ mod tests {
                         decompositions.extend(decomposition_from_parts(
                             dictionary,
                             plan,
-                            plan.parts()?,
+                            &plan.parts()?,
                             Some(binding),
                         ));
                         None::<()>

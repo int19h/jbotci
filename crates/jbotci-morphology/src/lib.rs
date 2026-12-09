@@ -3027,16 +3027,6 @@ pub struct ModifierSegmentation {
     pub faho_terminator: Option<SourceSpan>,
 }
 
-#[requires(true)]
-#[ensures(true)]
-pub fn segment_words_with_modifiers_and_coverage_with_options_and_source_id(
-    input: &str,
-    options: &MorphologyOptions,
-    source_id: Option<SourceId>,
-) -> Result<ModifierSegmentation, MorphologyError> {
-    Ok(segment_words_with_modifiers_and_coverage_with_cache(input, options, source_id, &[])?.0)
-}
-
 /// Segment with coverage, reusing the caches a previous read filled wherever
 /// a region's spelling matches.
 #[requires(true)]

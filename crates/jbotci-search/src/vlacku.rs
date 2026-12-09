@@ -557,19 +557,28 @@ pub fn dictionary_cards_for_word_likes_with_limit(
             }) {
                 continue;
             }
-            // One target shares one runtime decomposition across its windows:
-            // the plan runs once per target instead of once per returned card.
-            // The lookup text is short and canonical, so computing this
-            // eagerly costs one cheap parse where the paged walk needs it.
-            let runtime = decompose_query(
-                dictionary,
-                &target.lookup_text,
-                Some(&target.lookup_text),
-                target.word.as_ref(),
-                None,
-                &jbotci_interrupt::CancellationToken::never(),
-            )
-            .expect("parsed-word lookup uses a token that stays clear");
+            // One lujvo target shares one runtime decomposition across its
+            // windows: the plan runs once per target instead of once per
+            // returned card. Other paths read a runtime only under
+            // `options.decompose_lujvo`, which this walk never sets, so
+            // computing one for them would only add a plan nothing reads.
+            let takes_lujvo_path = target.is_lujvo
+                && !dictionary
+                    .lookup_words(&LookupKey::from_stored(&target.lookup_text))
+                    .any(|entry| !entry.definition.trim().is_empty());
+            let runtime = if takes_lujvo_path {
+                decompose_query(
+                    dictionary,
+                    &target.lookup_text,
+                    Some(&target.lookup_text),
+                    target.word.as_ref(),
+                    None,
+                    &jbotci_interrupt::CancellationToken::never(),
+                )
+                .expect("parsed-word lookup uses a token that stays clear")
+            } else {
+                None
+            };
             let mut skip = 0usize;
             loop {
                 // A single-card window avoids an oversized temporary result.
@@ -1335,9 +1344,10 @@ fn cards_for_valsi<'runtime>(
             .collect::<HashSet<_>>();
         // An exact entry whose word is text this request already parsed
         // reuses that parse for its headword instead of analyzing the
-        // headword again.
-        let exact_headword = |entry_word: &str| -> HeadwordAnalysis {
-            let reused = match lexical_word.as_ref() {
+        // headword again. Anything else parses on first read, so entries
+        // the page never shows cost no parse.
+        let exact_headword = |entry_word: &str| -> Option<HeadwordAnalysis> {
+            match lexical_word.as_ref() {
                 Some(lexical) if own_query_word => match lexical.as_data() {
                     data!(ExactVoteExemption::RawWord(word)) => {
                         headword_for_parsed_text(entry_word, word, raw_query)
@@ -1350,8 +1360,7 @@ fn cards_for_valsi<'runtime>(
                 case_b_word
                     .as_ref()
                     .and_then(|word| headword_for_parsed_text(entry_word, word, query))
-            });
-            reused.unwrap_or_else(|| analyze_headword(entry_word))
+            })
         };
         let candidates = entries
             .into_iter()
@@ -1360,7 +1369,10 @@ fn cards_for_valsi<'runtime>(
                     .into_iter()
                     .filter(|entry| seen.insert(std::ptr::from_ref(*entry))),
             )
-            .map(|entry| VlackuCandidate::entry_with_headword(entry, exact_headword(entry.word)))
+            .map(|entry| match exact_headword(entry.word) {
+                Some(headword) => VlackuCandidate::entry_with_headword(entry, headword),
+                None => VlackuCandidate::entry(entry),
+            })
             .collect::<Vec<_>>();
         let (cards, vote_filter_hid_results) = cards_with_optional_lujvo_sources(
             dictionary,
@@ -1532,20 +1544,24 @@ fn cards_for_lujvo<'runtime>(
             .map(|entry| {
                 // An exact entry for the queried word reuses the query parse
                 // for its headword instead of analyzing the headword again.
+                // Anything else parses on first read, so entries the page
+                // never shows cost no parse.
                 let headword = if own_query_word {
                     plan_word
                         .as_ref()
                         .and_then(|word| headword_for_parsed_text(entry.word, word, raw_query))
-                        .unwrap_or_else(|| analyze_headword(entry.word))
                 } else {
-                    analyze_headword(entry.word)
+                    None
                 };
                 new!(VlackuCandidate::Entry {
                     entry,
                     similarity: Some(1.0),
                     decomposition: EntryDecomposition::Always,
                     ignore_votes: false,
-                    headword,
+                    headword: match headword {
+                        Some(analysis) => std::sync::OnceLock::from(analysis),
+                        None => std::sync::OnceLock::new(),
+                    },
                 })
             })
             .collect();
@@ -1688,9 +1704,12 @@ enum VlackuCandidate<'dictionary> {
         similarity: Option<f32>,
         decomposition: EntryDecomposition,
         ignore_votes: bool,
-        /// The headword parsed once. Card building and source expansion
-        /// read this instead of parsing the headword again.
-        headword: HeadwordAnalysis,
+        /// The headword analysis, parsed on first read. Candidates are
+        /// built before filtering and deduplication, so parsing here
+        /// keeps duplicates and filtered-away entries from costing a
+        /// parse. Card building and source expansion read this instead of
+        /// parsing the headword again.
+        headword: std::sync::OnceLock<HeadwordAnalysis>,
     },
     Missing {
         card: VlackuCard,
@@ -1709,8 +1728,8 @@ enum EntryDecomposition {
 }
 
 impl<'dictionary> VlackuCandidate<'dictionary> {
-    /// An entry as the lookup found it. The headword is parsed once here so
-    /// that card building and source expansion never parse it again.
+    /// An entry as the lookup found it. The headword parses on first read,
+    /// so building more candidates than the page shows costs no parses.
     #[requires(true)]
     #[ensures(true)]
     fn entry(entry: &'dictionary DictionaryEntry<'dictionary>) -> Self {
@@ -1719,7 +1738,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
             similarity: Some(1.0),
             decomposition: EntryDecomposition::AsRequested,
             ignore_votes: false,
-            headword: analyze_headword(entry.word),
+            headword: std::sync::OnceLock::new(),
         })
     }
 
@@ -1736,28 +1755,49 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
             similarity: Some(1.0),
             decomposition: EntryDecomposition::AsRequested,
             ignore_votes: false,
-            headword,
+            headword: std::sync::OnceLock::from(headword),
         })
     }
 
+    /// The analyzed headword, parsed on first read. Candidates are built
+    /// before filtering and deduplication, so an entry the page never
+    /// shows never parses its headword.
     #[requires(true)]
-    #[ensures(match self.as_data() { data!(VlackuCandidate::Entry { ignore_votes, .. }) => *ignore_votes, data!(VlackuCandidate::Missing { .. }) => true })]
-    fn exempt_votes(&mut self) {
-        if let data!(VlackuCandidate::Entry {
-            entry,
-            similarity,
-            decomposition,
-            headword,
-            ..
-        }) = self.as_data()
-        {
-            *self = new!(VlackuCandidate::Entry {
-                entry: *entry,
-                similarity: *similarity,
-                decomposition: *decomposition,
+    #[ensures(true)]
+    fn headword(&self) -> Option<&HeadwordAnalysis> {
+        match self.as_data() {
+            data!(VlackuCandidate::Entry {
+                entry,
+                headword,
+                ..
+            }) => Some(headword.get_or_init(|| analyze_headword(entry.word))),
+            data!(VlackuCandidate::Missing { .. }) => None,
+        }
+    }
+
+    /// The same candidate with votes ignored. The owned form moves the
+    /// headword cell instead of cloning it: a computed analysis keeps its
+    /// single parse, and an empty cell stays empty.
+    #[requires(true)]
+    #[ensures(match ret.as_data() { data!(VlackuCandidate::Entry { ignore_votes, .. }) => *ignore_votes, data!(VlackuCandidate::Missing { .. }) => true })]
+    fn exempted(self) -> Self {
+        match self.into_data() {
+            data!(VlackuCandidate::Entry {
+                entry,
+                similarity,
+                decomposition,
+                headword,
+                ..
+            }) => new!(VlackuCandidate::Entry {
+                entry,
+                similarity,
+                decomposition,
                 ignore_votes: true,
-                headword: headword.clone(),
-            });
+                headword,
+            }),
+            data!(VlackuCandidate::Missing { card }) => {
+                new!(VlackuCandidate::Missing { card })
+            }
         }
     }
 
@@ -1874,7 +1914,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 entry,
                 similarity,
                 decompose_lujvo,
-                &headword,
+                headword.get_or_init(|| analyze_headword(entry.word)),
             ),
             data!(VlackuCandidate::Entry {
                 entry,
@@ -1887,7 +1927,7 @@ impl<'dictionary> VlackuCandidate<'dictionary> {
                 entry,
                 similarity,
                 dictionary_lujvo_decomposition_for_entry(dictionary, entry),
-                &headword,
+                headword.get_or_init(|| analyze_headword(entry.word)),
             ),
             data!(VlackuCandidate::Missing { card }) => card,
         }
@@ -2346,6 +2386,14 @@ fn missing_exact_output<'runtime>(
     parsed_cache: Option<&MorphologyRecognitionCache>,
     runtime: Option<&LujvoDecomposition<'runtime>>,
 ) -> Result<VlackuSearchOutput, jbotci_interrupt::Interrupted> {
+    // A runtime a caller computed for another path answers here only when
+    // the reader asks for decompositions. A gentufa word list never asks,
+    // so an unknown name keeps no composition there, as on main.
+    let runtime = if options.decompose_lujvo {
+        runtime
+    } else {
+        None
+    };
     match classification {
         Some(classification) => {
             let owned_decomposition;
@@ -2422,31 +2470,36 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
     let initial_len = candidates.len();
     let mut any_initial_exempt = false;
     if exemption.is_some() {
-        for candidate in &mut candidates {
+        let mut kept = Vec::with_capacity(candidates.len());
+        for candidate in std::mem::take(&mut candidates) {
             let exempt = if let Some(key_word) = case_b_word {
-                match candidate.as_data() {
-                    data!(VlackuCandidate::Entry { headword, .. }) => headword
+                candidate.headword().is_some_and(|headword| {
+                    headword
                         .single_word()
-                        .is_some_and(|word| word_identity(word) == *key_word),
-                    data!(VlackuCandidate::Missing { .. }) => false,
-                }
+                        .is_some_and(|word| word_identity(word) == *key_word)
+                })
             } else {
                 true
             };
             if exempt {
-                candidate.exempt_votes();
                 any_initial_exempt = true;
             }
+            kept.push(if exempt {
+                candidate.exempted()
+            } else {
+                candidate
+            });
         }
+        candidates = kept;
     }
     // Whether the word has parts is the decomposition's answer to give. A
     // stored headword must also have morphology before its sources can expand.
     let mut should_decompose_sources = false;
     if options.decompose_lujvo {
         for candidate in &candidates {
-            let morphology_allows_sources = match candidate.as_data() {
-                data!(VlackuCandidate::Entry { headword, .. }) => headword.single_word().is_some(),
-                data!(VlackuCandidate::Missing { .. }) => admission == SourceAdmission::Always,
+            let morphology_allows_sources = match candidate.headword() {
+                Some(headword) => headword.single_word().is_some(),
+                None => admission == SourceAdmission::Always,
             };
             if morphology_allows_sources
                 && (admission == SourceAdmission::Always || candidate.passes(options, false))
@@ -2489,9 +2542,8 @@ fn cards_with_optional_lujvo_sources<'dictionary, 'runtime>(
     }
     if any_initial_exempt && exemption.is_some_and(|exemption| exemption.kind() == WordKind::Lujvo)
     {
-        for candidate in &mut candidates[initial_len..] {
-            candidate.exempt_votes();
-        }
+        let tail = candidates.split_off(initial_len);
+        candidates.extend(tail.into_iter().map(VlackuCandidate::exempted));
     }
     let (cards, vote_filter_hid_results) =
         cards_for_candidates(dictionary, candidates, options, false);
@@ -3450,8 +3502,7 @@ mod tests {
     use jbotci_interrupt::assert_exit_check;
     use jbotci_morphology::{
         is_period_character, is_separator_character, lex_single_word_shape,
-        segment_words_with_modifiers,
-        segment_words_with_modifiers_and_coverage_with_options_and_source_id,
+        segment_words_with_modifiers, segment_words_with_modifiers_and_coverage_with_cache,
         with_cmevla_boundary_budget,
     };
 
@@ -5293,10 +5344,11 @@ mod tests {
     #[requires(true)]
     #[ensures(true)]
     fn abandoned_probes_restore_source_coverage() {
-        let segmentation = segment_words_with_modifiers_and_coverage_with_options_and_source_id(
+        let (segmentation, _) = segment_words_with_modifiers_and_coverage_with_cache(
             "mi lo'ai si fa'o .yyy.",
             &MorphologyOptions::default(),
             None,
+            &[],
         )
         .expect("failed replacement is erased");
         assert!(segmentation.faho_terminator.is_some());
@@ -6580,6 +6632,27 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn unknown_name_card_carries_no_decomposition_without_the_option() {
+        // `gentufa --show-defs` lists dictionary cards for the words of the
+        // text with no decomposition option. An unknown name must carry no
+        // composition there: a runtime a lujvo path shares answers only
+        // under `options.decompose_lujvo`.
+        let words = segment_words_with_modifiers("la klabajr.").expect("morphology");
+        let cards = dictionary_cards_for_word_likes(jbotci_dictionary_data::english(), &words);
+        let unknown = cards
+            .iter()
+            .find(|card| card.word == "klabajr")
+            .expect("unknown name card");
+        assert!(!unknown.known, "klabajr is not a dictionary entry");
+        assert!(
+            unknown.decomposition.is_empty(),
+            "no composition without the decomposition option"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn entry_derived_cards_are_marked_known() {
         let entry = jbotci_dictionary_data::english()
             .lookup_word(&LookupKey::from_stored("klama"))
@@ -7635,6 +7708,40 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
+    fn lujvo_lookup_parses_each_headword_once() {
+        // The issue's request builds one candidate per segment occurrence,
+        // but deduplication runs before any read, so the shared headword
+        // parses once instead of once per occurrence.
+        let dictionary = jbotci_dictionary_data::english();
+        let query = format!("{}klama", "ku'arky".repeat(570));
+        let spelling = "ku'arka".chars().collect::<Vec<_>>();
+        let (output, owners) = jbotci_morphology::with_recognition_cache_constructions(|| {
+            search(
+                dictionary,
+                &[VlackuRequest::lujvo(&query)],
+                &VlackuSearchOptions::default(),
+            )
+        });
+        assert_eq!(output.outcome, VlackuOutcome::ValidMissing);
+        // Under expensive contracts the card invariant re-parses every known
+        // headword once as its cross-check, so the headword builds one more
+        // cache there than in a plain build. A real second production parse
+        // would show a third owner instead.
+        let expected = if cfg!(feature = "expensive_contracts") {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            owners.iter().filter(|owner| *owner == &spelling).count(),
+            expected,
+            "one request parses each headword once"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
     fn vote_filter_flag_ignores_a_hidden_request_when_another_request_fills_the_page() {
         // One hidden request must not mark a combined page that another
         // request filled: the flag answers for the page the caller reads.
@@ -7787,6 +7894,143 @@ mod tests {
         assert!(
             mismatches.is_empty(),
             "the flag disagrees with the oracle at {mismatches:?}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_finds_candidates_behind_a_skip() {
+        // A missing lujvo expands into its source entries through
+        // `cards_for_candidates`. Votes hide every source, but the
+        // unfiltered window past the skip still holds a card, so the flag
+        // stays true there and only there.
+        let dictionary = jbotci_dictionary_data::english();
+        // `lojbangirzu` is a stored lujvo with three stored sources, so the
+        // candidates are four known cards and no vote-exempt missing card:
+        // every one of them hides under `i32::MAX`. A missing lujvo cannot
+        // serve here because its missing card carries no votes and the vote
+        // filter keeps voteless cards by design.
+        let mut true_skips = Vec::new();
+        for skip in [0, 1, 2, 3, 4] {
+            let filtered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::lujvo("lojbangirzu")),
+                &VlackuSearchOptions::default().with_data(data! {
+                    min_votes: Some(i32::MAX),
+                    decompose_lujvo: true,
+                    skip: skip,
+                }),
+            );
+            let unfiltered = search(
+                dictionary,
+                std::slice::from_ref(&VlackuRequest::lujvo("lojbangirzu")),
+                &VlackuSearchOptions::default().with_data(data! {
+                    decompose_lujvo: true,
+                    skip: skip,
+                }),
+            );
+            assert!(
+                filtered.cards.is_empty(),
+                "skip {skip}: votes hide every match"
+            );
+            if filtered.vote_filter_hid_results {
+                true_skips.push(skip);
+            }
+            assert_eq!(
+                filtered.vote_filter_hid_results,
+                !unfiltered.cards.is_empty(),
+                "skip {skip}: the flag answers for the unfiltered window"
+            );
+        }
+        assert_eq!(
+            true_skips,
+            [0, 1, 2, 3],
+            "the flag stays true behind every skip with hidden candidates"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_ignores_a_hidden_request_when_the_page_is_not_full() {
+        // A batch whose combined page holds cards but fewer than `count`
+        // still reports no hidden results: the flag answers for the combined
+        // page the caller reads, and that page is not empty.
+        let dictionary = jbotci_dictionary_data::english();
+        let high = VlackuSearchOptions::default()
+            .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
+        let hidden = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::sound("klama")),
+            &high,
+        );
+        assert!(hidden.cards.is_empty(), "votes hide every match");
+        assert!(
+            hidden.vote_filter_hid_results,
+            "the single hidden request reports the filter"
+        );
+        let partial = search(
+            dictionary,
+            std::slice::from_ref(&VlackuRequest::valsi("klama")),
+            &high,
+        );
+        assert_eq!(
+            partial.cards.len(),
+            1,
+            "the exact word is vote-exempt and fills one slot"
+        );
+        let mixed = search(
+            dictionary,
+            &[VlackuRequest::sound("klama"), VlackuRequest::valsi("klama")],
+            &high,
+        );
+        assert_eq!(
+            mixed.cards.len(),
+            1,
+            "the combined page holds one card, fewer than `count`"
+        );
+        assert!(
+            !mixed.vote_filter_hid_results,
+            "a non-empty page reports no hidden results"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn vote_filter_flag_stays_true_when_every_request_hides() {
+        // A batch that ends with an empty page keeps the flag when every
+        // request hid its matches behind the vote filter.
+        let dictionary = jbotci_dictionary_data::english();
+        let high = VlackuSearchOptions::default()
+            .with_data(data! { min_votes: Some(i32::MAX), decompose_lujvo: true });
+        for request in [
+            VlackuRequest::valsi("lojban*"),
+            VlackuRequest::valsi("/^bajra$/"),
+        ] {
+            let single = search(dictionary, std::slice::from_ref(&request), &high);
+            assert!(
+                single.cards.is_empty(),
+                "{request:?}: votes hide every match"
+            );
+            assert!(
+                single.vote_filter_hid_results,
+                "{request:?}: the single hidden request reports the filter"
+            );
+        }
+        let batch = search(
+            dictionary,
+            &[
+                VlackuRequest::valsi("lojban*"),
+                VlackuRequest::valsi("/^bajra$/"),
+            ],
+            &high,
+        );
+        assert!(batch.cards.is_empty(), "both requests hid every match");
+        assert!(
+            batch.vote_filter_hid_results,
+            "an empty combined page reports the filter"
         );
     }
 
