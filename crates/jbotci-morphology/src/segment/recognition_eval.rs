@@ -67,6 +67,14 @@ where
         self.entries.borrow().capacity()
     }
 
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> usize {
+        self.entries.borrow().len()
+    }
+
     #[requires(true)]
     #[ensures(true)]
     pub(super) fn completed(&self, key: Key) -> Option<Value> {

@@ -189,6 +189,15 @@ impl<Text> IndexedNuclei<Text> {
             table.ranks.capacity() + table.letters.capacity() + table.anchors.capacity()
         })
     }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> usize {
+        self.table.get().map_or(0, |table| {
+            table.ranks.len() + table.letters.len() + table.anchors.len()
+        })
+    }
 }
 
 impl<'text> NucleusIndex<'text> {
@@ -203,6 +212,16 @@ impl<'text> NucleusIndex<'text> {
 }
 
 impl IndexedNuclei<Box<[char]>> {
+    /// Take the letters without a copy.
+    #[requires(true)]
+    #[ensures(ret.chars().len() == old(chars.len()))]
+    pub(crate) fn from_boxed(chars: Box<[char]>) -> Self {
+        Self {
+            text: chars,
+            table: OnceCell::new(),
+        }
+    }
+
     #[requires(true)]
     #[ensures(ret.chars().len() == chars.len())]
     #[bityzba::expensive_ensures(ret.chars() == chars)]
@@ -217,7 +236,7 @@ impl IndexedNuclei<Box<[char]>> {
 impl<Text: AsRef<[char]>> IndexedNuclei<Text> {
     #[requires(true)]
     #[ensures(true)]
-    pub(super) fn chars(&self) -> &[char] {
+    pub(crate) fn chars(&self) -> &[char] {
         self.text.as_ref()
     }
 
@@ -252,10 +271,22 @@ struct SelectedNucleus {
 }
 
 /// Successors for the diphthong-first scan in the complete nucleus view.
+///
+/// The nucleus scan from a position `p` reads `first[p]`, then continues at
+/// its end. So the nucleus ends that the scan from `p` reaches are the
+/// ancestors of `p` in the forest where the parent of a position is the end
+/// of its first nucleus. `chain_order` and `chain_size` number that forest in
+/// preorder: `a` is a proper ancestor of `d` when `d` comes after `a` and
+/// inside the subtree of `a`. `first_stressable[p]` is the first stressable
+/// nucleus end that the scan from `p` reaches.
 #[invariant(!first.is_empty() && first.last().unwrap().is_none())]
+#[invariant(first_stressable.len() == first.len() && chain_order.len() == first.len() && chain_size.len() == first.len())]
 #[derive(Debug)]
 pub(super) struct SelectedNuclei {
     first: Box<[Option<SelectedNucleus>]>,
+    first_stressable: Box<[Option<usize>]>,
+    chain_order: Box<[usize]>,
+    chain_size: Box<[usize]>,
 }
 
 impl SelectedNuclei {
@@ -283,9 +314,74 @@ impl SelectedNuclei {
                 None => first[at + 1],
             };
         }
+        // Every parent is after its child, so one pass in each direction
+        // numbers the forest without a stack.
+        let parent = |at: usize| first[at].map(|nucleus| nucleus.end);
+        let mut first_stressable = vec![None; end + 1];
+        for at in (0..end).rev() {
+            super::count_recognition_work!(Nucleus, Read);
+            first_stressable[at] = first[at].and_then(|nucleus| {
+                if nucleus.stressable {
+                    Some(nucleus.end)
+                } else {
+                    first_stressable[nucleus.end]
+                }
+            });
+        }
+        let mut chain_size = vec![1; end + 1];
+        for at in 0..=end {
+            super::count_recognition_work!(Nucleus, Read);
+            if let Some(parent) = parent(at) {
+                chain_size[parent] += chain_size[at];
+            }
+        }
+        let mut chain_order = vec![0; end + 1];
+        // The next free preorder number below each position.
+        let mut next_child = vec![0; end + 1];
+        let mut next_root = 0;
+        for at in (0..=end).rev() {
+            super::count_recognition_work!(Nucleus, Read);
+            let order = match parent(at) {
+                Some(parent) => {
+                    let order = next_child[parent];
+                    next_child[parent] += chain_size[at];
+                    order
+                }
+                None => {
+                    let order = next_root;
+                    next_root += chain_size[at];
+                    order
+                }
+            };
+            chain_order[at] = order;
+            next_child[at] = order + 1;
+        }
         new!(SelectedNuclei {
             first: first.into_boxed_slice(),
+            first_stressable: first_stressable.into_boxed_slice(),
+            chain_order: chain_order.into_boxed_slice(),
+            chain_size: chain_size.into_boxed_slice(),
         })
+    }
+
+    /// Whether the nucleus scan from `start` reaches a nucleus that ends at
+    /// `end`, and that nucleus is not the first stressable one of the scan.
+    ///
+    /// A nucleus that ends at `end` is stressable exactly when the letter
+    /// before `end` is not a `y` letter: a single vowel is stressable unless
+    /// it is a `y` letter, and a diphthong ends in `i` or `u`.
+    #[requires(start < end && end + 1 < self.first.len())]
+    #[requires(chars.len() + 1 == self.first.len())]
+    #[ensures(true)]
+    #[bityzba::expensive_ensures(ret == self.stressable_ends(start, self.first.len() - 1).skip(1).any(|nucleus_end| nucleus_end == end))]
+    pub(super) fn is_later_stressable_end(&self, chars: &[char], start: usize, end: usize) -> bool {
+        super::count_recognition_work!(Nucleus, Evaluate);
+        let order = self.chain_order[start];
+        let ancestor = self.chain_order[end];
+        ancestor < order
+            && order < ancestor + self.chain_size[end]
+            && !is_y(chars[end - 1])
+            && self.first_stressable[start] != Some(end)
     }
 
     #[cfg(test)]
@@ -495,6 +591,13 @@ pub(crate) enum ExplicitStress {
 }
 
 /// Stress at every possible prefix end, with lookahead stopped at that end.
+///
+/// Product code does not use this table. The brivla loops read stress through
+/// `StressMemo` and `PenultimateEnds`. Only reference walks build it: the
+/// contracts compare the product answers with `every_brivla_word_end` in
+/// `grammar.rs`, with `fresh_cvcy_fuhivla_core_before_end` and
+/// `fresh_prefix_brivla_word_before_end` in `segment.rs`, and with the walk in
+/// the contract of `penultimate_stress_ends`. Tests build it too.
 #[invariant(statuses.is_empty() || statuses.len() == *len + 1)]
 #[invariant(statuses.first().is_none_or(|status| *status == ExplicitStress::Unmarked))]
 #[derive(Debug)]
@@ -565,13 +668,6 @@ impl ExplicitStressPrefixes {
     #[ensures(ret == !self.statuses.is_empty())]
     pub(super) fn has_marks(&self) -> bool {
         !self.statuses.is_empty()
-    }
-
-    #[cfg(test)]
-    #[requires(true)]
-    #[ensures(true)]
-    pub(super) fn capacity(&self) -> usize {
-        self.statuses.capacity()
     }
 
     #[requires(end <= self.len)]
@@ -681,7 +777,7 @@ fn acute_vowel(value: char) -> bool {
 }
 
 #[invariant(true)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum StressPosition {
     NoStress,
     Last,
@@ -703,7 +799,7 @@ impl StressPosition {
 }
 
 #[invariant(true)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct StressPath {
     stress: StressPosition,
     /// The previous choice was a diphthong that already consumed this letter.
@@ -711,7 +807,7 @@ struct StressPath {
 }
 
 #[invariant(true)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct StressPaths {
     /// The two keys say whether a nucleus starts at each of the next two
     /// letters. Each path summarizes the same prefix under those assumptions.
@@ -748,6 +844,318 @@ impl StressPaths {
             })
         });
         Self { paths }
+    }
+}
+
+/// The state of the stress walk before a letter.
+///
+/// The walk decides the nucleus at a letter when it reads the two letters
+/// after it. So the state holds up to two letters back, and `held` counts
+/// them. On letters without commas, the held letters are the one or two
+/// letters before the current position, so the count and the position give
+/// them.
+#[invariant(*held <= 2)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct StressState {
+    paths: StressPaths,
+    held: u8,
+}
+
+impl StressState {
+    /// The state before the first letter of a word.
+    #[requires(true)]
+    #[ensures(ret.held == 0)]
+    fn start() -> Self {
+        new!(StressState {
+            paths: StressPaths::EMPTY,
+            held: 0,
+        })
+    }
+
+    /// The state after the letter at `at`, as `ExplicitStressPrefixes::new`
+    /// computes it.
+    #[requires(at < chars.len() && usize::from(self.held) <= at)]
+    #[requires(chars[at] != ',')]
+    #[ensures(ret.held == (self.held + 1).min(2))]
+    fn advance(self, chars: &[char], at: usize) -> Self {
+        super::count_recognition_work!(ExplicitStress, Read);
+        if self.held == 2 {
+            new!(StressState {
+                paths: self
+                    .paths
+                    .advance(chars[at - 2], Some(chars[at - 1]), Some(chars[at])),
+                held: 2,
+            })
+        } else {
+            new!(StressState {
+                paths: self.paths,
+                held: self.held + 1,
+            })
+        }
+    }
+
+    /// Whether the prefix that ends at `end` has penultimate stress. The
+    /// walk closes the prefix as `ExplicitStressPrefixes::new` does, so the
+    /// answer reads no letter at or after `end`.
+    #[requires(end <= chars.len() && usize::from(self.held) <= end)]
+    #[ensures(true)]
+    fn is_penultimate(self, chars: &[char], end: usize) -> bool {
+        let mut closed = self.paths;
+        if self.held == 2 {
+            closed = closed.advance(chars[end - 2], Some(chars[end - 1]), None);
+        }
+        if self.held >= 1 {
+            closed = closed.advance(chars[end - 1], None, None);
+        }
+        closed.paths[0][0].stress == StressPosition::Penultimate
+    }
+}
+
+/// The positions that bound the stress walk, for letters without commas.
+///
+/// An acute letter before a `y` letter is exempt: it can only be the glide
+/// onset of a fu'ivla rafsi hyphen. `next_mark[p]` is the first acute letter at
+/// or after `p` that is not exempt, and `next_y[p]` the first `y` letter at or
+/// after `p`. Both are the letter count when there is none.
+#[invariant(next_mark.len() == next_y.len() && !next_mark.is_empty())]
+#[derive(Debug)]
+pub(super) struct StressWindow {
+    next_mark: Box<[usize]>,
+    next_y: Box<[usize]>,
+}
+
+impl StressWindow {
+    /// The number of table slots, for the slot accounting of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret == self.next_mark.len() + self.next_y.len())]
+    pub(super) fn capacity(&self) -> usize {
+        self.next_mark.len() + self.next_y.len()
+    }
+
+    // The comma check scans every letter, and cheap contracts run in release
+    // builds, so it is an expensive contract (R1-H1 of #1253).
+    #[requires(true)]
+    #[bityzba::expensive_requires(!chars.contains(&','))]
+    #[ensures(ret.next_mark.len() == chars.len() + 1)]
+    pub(super) fn new(chars: &[char]) -> Self {
+        let end = chars.len();
+        let mut next_mark = vec![end; end + 1];
+        let mut next_y = vec![end; end + 1];
+        for at in (0..end).rev() {
+            super::count_recognition_work!(ExplicitStress, Read);
+            let exempt = chars.get(at + 1).copied().is_some_and(is_y);
+            next_mark[at] = if acute_vowel(chars[at]) && !exempt {
+                at
+            } else {
+                next_mark[at + 1]
+            };
+            next_y[at] = if is_y(chars[at]) { at } else { next_y[at + 1] };
+        }
+        new!(StressWindow {
+            next_mark: next_mark.into_boxed_slice(),
+            next_y: next_y.into_boxed_slice(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn len(&self) -> usize {
+        self.next_mark.len() - 1
+    }
+
+    /// The first acute letter at or after `start` that is not exempt.
+    #[requires(start <= self.len())]
+    #[ensures(ret.is_none_or(|mark| mark >= start && mark < self.len()))]
+    pub(super) fn first_mark(&self, start: usize) -> Option<usize> {
+        let mark = self.next_mark[start];
+        (mark < self.len()).then_some(mark)
+    }
+
+    /// The last end that a word with its first unexempt mark at `mark` can
+    /// pass: the next unexempt mark at or after `mark + 3`, the second `y`
+    /// letter after `mark`, or the end of the letters.
+    #[requires(mark < self.len())]
+    #[ensures(ret > mark && ret <= self.len())]
+    pub(super) fn stop(&self, mark: usize) -> usize {
+        let len = self.len();
+        let next_mark = self.next_mark[(mark + 3).min(len)];
+        let first_y = self.next_y[mark + 1];
+        let second_y = if first_y < len {
+            self.next_y[first_y + 1]
+        } else {
+            len
+        };
+        next_mark.min(second_y)
+    }
+}
+
+/// The largest number of penultimate ends after one mark (bound L of #1253).
+pub(super) const MAX_PENULTIMATE_ENDS: usize = 10;
+
+/// The ends in `(mark, stop]` where the stress is penultimate and the last
+/// letter is a vocalic nucleus, in ascending order.
+#[invariant(*len <= MAX_PENULTIMATE_ENDS && mark < stop)]
+#[invariant(ends[..*len].iter().all(|end| mark < end && end <= stop))]
+#[invariant(ends[..*len].windows(2).all(|pair| pair[0] < pair[1]))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PenultimateEnds {
+    mark: usize,
+    stop: usize,
+    ends: [usize; MAX_PENULTIMATE_ENDS],
+    len: usize,
+}
+
+impl PenultimateEnds {
+    /// Walk the letters from `mark` to `stop`. `state` is the state of the
+    /// walk at `mark`.
+    #[requires(mark < stop && stop <= chars.len())]
+    #[requires(usize::from(state.held) <= mark)]
+    #[ensures(ret.mark == mark && ret.stop == stop)]
+    pub(super) fn walk(chars: &[char], mark: usize, stop: usize, state: StressState) -> Self {
+        let mut ends = [0; MAX_PENULTIMATE_ENDS];
+        let mut len = 0;
+        let mut state = state;
+        for at in mark..stop {
+            state = state.advance(chars, at);
+            let end = at + 1;
+            if state.is_penultimate(chars, end)
+                && super::ends_with_vocalic_nucleus(chars, mark, end)
+            {
+                assert!(
+                    len < MAX_PENULTIMATE_ENDS,
+                    "bound L allows at most {MAX_PENULTIMATE_ENDS} penultimate ends"
+                );
+                ends[len] = end;
+                len += 1;
+            }
+        }
+        new!(PenultimateEnds {
+            mark,
+            stop,
+            ends,
+            len,
+        })
+    }
+
+    /// An empty list, for a start with no unexempt mark after it.
+    #[requires(true)]
+    #[ensures(ret.as_slice().is_empty())]
+    pub(super) fn none() -> Self {
+        new!(PenultimateEnds {
+            mark: 0,
+            stop: 1,
+            ends: [0; MAX_PENULTIMATE_ENDS],
+            len: 0,
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.len() == self.len)]
+    pub(crate) fn as_slice(&self) -> &[usize] {
+        &self.ends[..self.len]
+    }
+
+    /// The ends in ascending order, without a borrow of the list.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn into_ends(self) -> impl Iterator<Item = usize> {
+        self.ends.into_iter().take(self.len)
+    }
+}
+
+/// A position and the state of the stress walk before the letter there.
+#[invariant(usize::from(state.held) <= *at)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StressPoint {
+    at: usize,
+    state: StressState,
+}
+
+/// The memos of the stress walk for one spelling.
+///
+/// `at_mark` maps a point before the first unexempt mark at or after it to
+/// the state at that mark. `ends` maps the state at a mark to its penultimate
+/// ends. A state has a constant number of values, so each table has a
+/// constant number of entries for each position.
+#[invariant(true)]
+#[derive(Debug, Default)]
+pub(super) struct StressMemo {
+    at_mark: std::cell::RefCell<std::collections::HashMap<StressPoint, StressState>>,
+    ends: std::cell::RefCell<std::collections::HashMap<StressPoint, PenultimateEnds>>,
+}
+
+impl StressMemo {
+    /// The number of hash slots of both tables, for the slot accounting.
+    #[requires(true)]
+    #[ensures(true)]
+    pub(super) fn capacity(&self) -> u64 {
+        let slots = self.at_mark.borrow().capacity() + self.ends.borrow().capacity();
+        u64::try_from(slots).unwrap_or(u64::MAX)
+    }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.at_mark.borrow().len() + self.ends.borrow().len()) as u64
+    }
+
+    /// The penultimate ends of the words that start at `start`.
+    ///
+    /// The walk runs on the letters from `start` to the first unexempt mark,
+    /// then to the stop of that mark (claims K0, K and K2 of #1253). The walk
+    /// to the mark is a loop with a heap stack, because it can pass many
+    /// letters.
+    ///
+    /// The comma check scans the letters after `start`. A request calls this
+    /// function once for each word start, so a cheap check would read a
+    /// quadratic number of letters in release builds. It is an expensive
+    /// contract (R1-H1 of #1253).
+    #[requires(start <= chars.len() && window.len() == chars.len())]
+    #[bityzba::expensive_requires(!chars[start..].contains(&','))]
+    #[ensures(ret.as_slice().iter().all(|end| *end > start))]
+    pub(super) fn ends(
+        &self,
+        chars: &[char],
+        window: &StressWindow,
+        start: usize,
+    ) -> PenultimateEnds {
+        super::count_recognition_work!(ExplicitStress, Evaluate);
+        let Some(mark) = window.first_mark(start) else {
+            return PenultimateEnds::none();
+        };
+        let mut pending = Vec::new();
+        let mut point = new!(StressPoint {
+            at: start,
+            state: StressState::start(),
+        });
+        let state = loop {
+            if point.at == mark {
+                break point.state;
+            }
+            if let Some(state) = self.at_mark.borrow().get(&point).copied() {
+                break state;
+            }
+            pending.push(point);
+            point = new!(StressPoint {
+                at: point.at + 1,
+                state: point.state.advance(chars, point.at),
+            });
+        };
+        let mut at_mark = self.at_mark.borrow_mut();
+        for point in pending {
+            at_mark.insert(point, state);
+        }
+        drop(at_mark);
+        let key = new!(StressPoint { at: mark, state });
+        if let Some(ends) = self.ends.borrow().get(&key).copied() {
+            return ends;
+        }
+        let ends = PenultimateEnds::walk(chars, mark, window.stop(mark), state);
+        self.ends.borrow_mut().insert(key, ends);
+        ends
     }
 }
 

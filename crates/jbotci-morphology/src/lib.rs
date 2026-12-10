@@ -65,14 +65,14 @@ pub mod tree;
 
 #[cfg(any(test, feature = "cmevla_boundary_counter"))]
 #[doc(hidden)]
-pub use grammar::with_cmevla_boundary_budget;
+pub use grammar::{trip_after_the_first_cmevla_boundary_visit, with_cmevla_boundary_budget};
 pub use grammar::{WordRegionCache, warm_cache_for_span};
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
 pub use segment::with_recognition_cache_constructions;
 #[cfg(any(test, feature = "morphology_work_test_hook"))]
 #[doc(hidden)]
-pub use segment::{compound_boundary_allowance, with_recognition_work};
+pub use segment::{NameSearch, RecognitionWorkCount, with_recognition_work};
 
 #[cfg(any(test, feature = "lujvo_search_counter"))]
 #[doc(hidden)]

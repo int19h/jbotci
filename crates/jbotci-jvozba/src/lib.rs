@@ -668,13 +668,13 @@ fn decompose_word_with_session<'borrow, 'dictionary>(
     .filter(|segment| matches!(segment.segment, LujvoPart::Rafsi(_)))
     .count()
     >= 2)]
-// Quadratic and validation-only, so it is not worth paying for on every
-// decomposition the dictionary build performs.
+// Validation-only and it allocates a set, so it is not worth paying for on
+// every decomposition the dictionary build performs.
 #[expensive_invariant(
-    source_words
-        .iter()
-        .enumerate()
-        .all(|(index, word)| !source_words[..index].contains(word)),
+    {
+        let mut seen = std::collections::HashSet::new();
+        source_words.iter().all(|word| seen.insert(*word))
+    },
     "source words name each word once; per-occurrence work reads the segments"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1915,12 +1915,15 @@ fn decomposition_from_parts<'a>(
         let binding = final_source.filter(|_| role.is_some() && roles.peek().is_none());
         segments.push(segment_with_sources(dictionary, segment, role, binding)?);
     }
-    let source_words = unique_preserving_order(
-        segments
-            .iter()
-            .flat_map(|segment| segment.sources.iter().map(|source| source.word))
-            .collect(),
-    );
+    // A set keeps the first occurrence of each word in input order. A
+    // search of the list for each word would grow with the square of the
+    // number of words.
+    let mut seen = std::collections::HashSet::new();
+    let source_words = segments
+        .iter()
+        .flat_map(|segment| segment.sources.iter().map(|source| source.word))
+        .filter(|word| seen.insert(*word))
+        .collect();
     Some(new!(LujvoDecomposition {
         segments,
         source_words,
@@ -6022,7 +6025,8 @@ mod tests {
     /// 64 copies plus `y` are 321 letters (321 word ends), enough
     /// decomposition work for both `AtFirstWork` and `AfterFirstClear`
     /// triggers while an uncancelled control finishes and fails on the
-    /// stage assertion instead of timing out.
+    /// stage assertion instead of timing out. The cmevla scan visits only
+    /// the end of the run (claims A0 and A1 of #1253).
     const SLOW_ZBASU_COPIES: usize = 64;
 
     #[test]
@@ -6039,6 +6043,33 @@ mod tests {
             |error| matches!(error, JvozbaError::Interrupted),
         );
         assert_eq!(result.word, "jbobau");
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_mid_loop_trip_stops_a_long_zbasu_query() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = [JvozbaInput::Word(format!(
+            "{}y",
+            "zbasu".repeat(SLOW_ZBASU_COPIES)
+        ))];
+        let token = jbotci_morphology::trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, token);
+        });
+        // A lost token lets the query finish or visit a second boundary, and
+        // this budget rejects the second visit.
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(1, || {
+            build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
+        });
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
+        assert!(
+            matches!(result, Err(JvozbaError::Interrupted)),
+            "the early trip must be an interrupt, not a finished refusal"
+        );
     }
 
     /// Cancellation inside the candidate evaluator, through the public

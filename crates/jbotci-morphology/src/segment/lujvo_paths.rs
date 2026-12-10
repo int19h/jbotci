@@ -49,7 +49,7 @@ pub(super) struct LujvoPaths {
     parse: ForwardMemo<LujvoQuery, ParseMemo>,
     paths: RefCell<Vec<PathNode>>,
     #[cfg(test)]
-    ranges_capacity: std::cell::Cell<usize>,
+    range_entries: std::cell::Cell<usize>,
     #[cfg(test)]
     payload: super::recognition_payload::PayloadAllocation,
 }
@@ -62,7 +62,7 @@ impl LujvoPaths {
             parse: ForwardMemo::new(),
             paths: RefCell::new(Vec::new()),
             #[cfg(test)]
-            ranges_capacity: std::cell::Cell::new(0),
+            range_entries: std::cell::Cell::new(0),
             #[cfg(test)]
             payload: super::recognition_payload::PayloadAllocation::new(Default::default()),
         }
@@ -74,6 +74,14 @@ impl LujvoPaths {
         (self.parse.capacity() + self.paths.borrow().capacity()) as u64
     }
 
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.parse.entries() + self.paths.borrow().len()) as u64
+    }
+
     #[requires(!ranges.is_empty())]
     #[requires(tail.is_none_or(|id| id.0 < self.paths.borrow().len()))]
     #[ensures(ret.0 < self.paths.borrow().len())]
@@ -82,13 +90,13 @@ impl LujvoPaths {
         let mut paths = self.paths.borrow_mut();
         let id = PathId(paths.len());
         #[cfg(test)]
-        self.ranges_capacity
-            .set(self.ranges_capacity.get() + ranges.capacity());
+        self.range_entries
+            .set(self.range_entries.get() + ranges.len());
         paths.push(bityzba::new!(PathNode { ranges, tail }));
         #[cfg(test)]
         self.payload
             .resize(super::recognition_payload::PayloadCounts {
-                witness_slots: paths.capacity() + self.ranges_capacity.get(),
+                witness_slots: paths.len() + self.range_entries.get(),
                 ..Default::default()
             });
         id

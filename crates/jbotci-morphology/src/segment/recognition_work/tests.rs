@@ -15,11 +15,13 @@ use crate::segment::{
 };
 use bityzba::{invariant, requires};
 
+/// The input `prefix` + `first`×k + `middle` + `second`×k + `suffix`.
 #[invariant(true)]
 #[derive(Debug)]
 struct SegmentationCase {
     prefix: &'static str,
     first: &'static str,
+    middle: &'static str,
     second: &'static str,
     suffix: &'static str,
 }
@@ -29,9 +31,10 @@ impl SegmentationCase {
     #[ensures(true)]
     fn input(&self, k: usize) -> String {
         format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.prefix,
             self.first.repeat(k),
+            self.middle,
             self.second.repeat(k),
             self.suffix
         )
@@ -41,30 +44,35 @@ impl SegmentationCase {
 const LO_LM: SegmentationCase = SegmentationCase {
     prefix: "mi klama ",
     first: "lo",
+    middle: "",
     second: "lm",
     suffix: "lá",
 };
 const BRA_LM: SegmentationCase = SegmentationCase {
     prefix: "mi klama bra",
     first: "lm",
+    middle: "",
     second: "",
     suffix: "lá",
 };
 const LO_BA: SegmentationCase = SegmentationCase {
     prefix: "mi klama ",
     first: "lo",
+    middle: "",
     second: "ba",
     suffix: "brá",
 };
 const EXTENDED_LUJVO: SegmentationCase = SegmentationCase {
     prefix: "",
     first: "ku'arky",
+    middle: "",
     second: "",
     suffix: "klama",
 };
 const EXTENDED_CMEVLA: SegmentationCase = SegmentationCase {
     prefix: "",
     first: "ku'arky",
+    middle: "",
     second: "",
     suffix: "klam",
 };
@@ -116,84 +124,98 @@ const SEGMENTATION_CASES: &[SegmentationCase] = &[
     SegmentationCase {
         prefix: "mi klama a",
         first: "'a",
+        middle: "",
         second: "",
         suffix: "bt",
     },
     SegmentationCase {
         prefix: "mi klama a",
         first: "'a",
+        middle: "",
         second: "",
         suffix: "ba",
     },
     SegmentationCase {
         prefix: "",
         first: "ba'y",
+        middle: "",
         second: "",
         suffix: "klama",
     },
     SegmentationCase {
         prefix: "",
         first: "bacy",
+        middle: "",
         second: "",
         suffix: "klama",
     },
     SegmentationCase {
         prefix: "bácy",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "'ybrá",
     },
     SegmentationCase {
         prefix: "",
         first: "ba'i",
+        middle: "",
         second: "",
         suffix: "klama",
     },
     SegmentationCase {
         prefix: "",
         first: "bair",
+        middle: "",
         second: "",
         suffix: "bra",
     },
     SegmentationCase {
         prefix: "",
         first: "lo",
+        middle: "",
         second: "",
         suffix: "ba'irklama'y",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "'",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "ii",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "ndj",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "0a",
     },
     SegmentationCase {
         prefix: "",
         first: "ba",
+        middle: "",
         second: "",
         suffix: "mz",
     },
@@ -203,36 +225,42 @@ const STREAM_CASES: &[SegmentationCase] = &[
     SegmentationCase {
         prefix: "",
         first: "mi ",
+        middle: "",
         second: "",
         suffix: "zo si",
     },
     SegmentationCase {
         prefix: "zoi gy ",
         first: "x ",
+        middle: "",
         second: "",
         suffix: "gy",
     },
     SegmentationCase {
         prefix: "",
         first: "mi klama si ",
+        middle: "",
         second: "",
         suffix: "do cadzu",
     },
     SegmentationCase {
         prefix: "",
         first: "mi klama sa ",
+        middle: "",
         second: "",
         suffix: "do cadzu",
     },
     SegmentationCase {
         prefix: "",
         first: "mi klama su ",
+        middle: "",
         second: "",
         suffix: "do cadzu",
     },
     SegmentationCase {
         prefix: "",
         first: "lo",
+        middle: "",
         second: "bráda",
         suffix: "",
     },
@@ -1303,12 +1331,6 @@ fn assert_cmavo_witness(
 ) {
     let fresh = fresh_cmavo_form(cache, start, end, limit);
     let witness = cmavo_tail::form(cache, start, end, limit);
-    assert_eq!(
-        witness.as_ref().map(|witness| witness.canonical_len()),
-        fresh
-            .as_deref()
-            .map(|text| crate::canonical_text_chars(text).count()),
-    );
     assert_eq!(witness.map(|witness| witness.render()), fresh);
 }
 

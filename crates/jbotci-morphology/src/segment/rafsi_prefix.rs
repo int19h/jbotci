@@ -41,6 +41,14 @@ impl RafsiPrefixMemo {
         (self.selected.borrow().capacity() + self.landing.capacity() + self.starts.capacity())
             as u64
     }
+
+    /// The number of stored entries, for the table size checks of the tests.
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(ret <= self.capacity())]
+    pub(super) fn entries(&self) -> u64 {
+        (self.selected.borrow().len() + self.landing.entries() + self.starts.entries()) as u64
+    }
 }
 
 #[requires(at <= limit && limit <= cache.char_count())]

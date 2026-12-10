@@ -342,7 +342,12 @@ impl Drop for RequestWorkGuard {
     }
 }
 
-#[invariant(true)]
+/// The reach of one spelling owner. A window is the positions from the
+/// earliest reached start for a lookahead end to that end.
+// A context has `earliest start <= end <= lookahead`, so the contexts of one
+// lookahead end have distinct ends inside its window.
+#[invariant(*starts <= *length + 1)]
+#[invariant(*pairs as u64 <= *window_slots)]
 #[derive(Debug)]
 struct OwnerWork {
     length: usize,
@@ -350,7 +355,6 @@ struct OwnerWork {
     pairs: usize,
     lookaheads: usize,
     window_slots: u64,
-    bounded_slots: u64,
 }
 
 #[invariant(true)]
@@ -372,18 +376,18 @@ impl WorkSnapshot {
                 .borrow()
                 .iter()
                 .map(|(owner, reached)| {
-                    let widths = reached
+                    let window_slots = reached
                         .earliest_by_lookahead
                         .iter()
-                        .map(|(&lookahead, &start)| (lookahead - start + 1) as u64);
-                    OwnerWork {
+                        .map(|(&lookahead, &start)| (lookahead - start + 1) as u64)
+                        .sum();
+                    bityzba::new!(OwnerWork {
                         length: owner.length,
                         starts: reached.starts.len(),
                         pairs: reached.contexts.len(),
                         lookaheads: reached.earliest_by_lookahead.len(),
-                        window_slots: widths.clone().sum(),
-                        bounded_slots: widths.map(|width| width * (width + 1) / 2).sum(),
-                    }
+                        window_slots,
+                    })
                 })
                 .collect();
             Self { operations, owners }
@@ -398,7 +402,7 @@ impl WorkSnapshot {
 
     #[requires(true)]
     #[ensures(true)]
-    fn assert_local_edges(&self) {
+    fn assert_local_edges(&self, label: &impl std::fmt::Debug) {
         use self::{Operation::*, RecognizerKind::*};
         let work = |recognizer, operation| {
             self.operations
@@ -421,39 +425,61 @@ impl WorkSnapshot {
         ] {
             assert!(
                 work(kind, Follow) <= fan_out * work(kind, Evaluate),
-                "{kind:?}: {self:?}"
+                "{label:?}: {kind:?}: {self:?}"
             );
         }
-        assert!(work(RafsiPrefix, VisitCandidate) <= 8 * work(RafsiPrefix, Evaluate));
-        assert!(work(SyllableEnds, RetainEndpoint) <= 29 * work(SyllableEnds, Evaluate));
+        assert!(
+            work(RafsiPrefix, VisitCandidate) <= 8 * work(RafsiPrefix, Evaluate),
+            "{label:?}: {self:?}"
+        );
+        assert!(
+            work(SyllableEnds, RetainEndpoint) <= 29 * work(SyllableEnds, Evaluate),
+            "{label:?}: {self:?}"
+        );
     }
 }
 
+/// The linear work allowance of one request (#1253).
+///
+/// `positions` is the sum of the widths of the lookahead windows that the
+/// request may reach. `source_positions` is the number of raw source
+/// positions plus one. Each kind and operation has a bound that is a
+/// constant multiple of these two numbers, so the whole allowance is
+/// linear in the input length.
+///
+/// The one exception is `name_pairs`. The name decomposition of a `klam`
+/// cmevla still bonds and emits a quadratic number of joints. Issue #1268
+/// tracks that work. `name_pairs` is 0 for a request that does not search
+/// for a name.
+///
+/// Each bound is at least twice the largest count for each position in the
+/// family matrix of `tests/matrix.rs`. The bounds catch a count that is far
+/// above linear at one size. They do not prove linear growth. The growth
+/// tests do that with the exact second difference of the counts over four
+/// sizes.
 #[invariant(true)]
 #[derive(Clone, Copy, Debug)]
 struct MatrixCapacity {
-    // The sum of the widths of the lookahead windows and the sum of their
-    // triangular bounds for pairs of positions inside each window.
     positions: u64,
-    spans: u64,
-    // Candidate preparation and stream work use raw source positions.
     source_positions: u64,
-    source_pairs: u64,
+    name_pairs: u64,
 }
 
 impl MatrixCapacity {
     #[requires(input_len > 0)]
-    #[ensures(true)]
-    fn compound(input_len: usize) -> Self {
+    #[ensures(ret.name_pairs == 0 || names != NameSearch::Absent)]
+    fn compound(input_len: usize, names: NameSearch) -> Self {
         let n = (input_len + 1) as u64;
         // The supplied spelling and the fixed command prefix use their
         // own source spans. Each can run a strict and a recovery attempt.
         // The successful construction also recognizes the final spelling.
         Self {
             positions: 6 * n,
-            spans: 6 * n * (n + 1) / 2,
             source_positions: n,
-            source_pairs: n * n,
+            name_pairs: match names {
+                NameSearch::Absent => 0,
+                NameSearch::Quadratic | NameSearch::QuadraticWithStateControl => n * n,
+            },
         }
     }
 
@@ -462,9 +488,7 @@ impl MatrixCapacity {
     fn bound(self, kind: RecognizerKind, operation: Operation) -> u64 {
         use self::{Operation::*, RecognizerKind::*};
         let p = self.positions;
-        let t = self.spans;
         let n = self.source_positions;
-        let q = self.source_pairs;
         // The match names each kind. A new kind cannot compile until it
         // has a bound here. Each kind then names the operations that it
         // records. An operation that a kind never records has bound 0.
@@ -473,7 +497,7 @@ impl MatrixCapacity {
             // each of the 29 syllable alternatives, the five head folds, and
             // the exact-end probes, including calls that find a cached state.
             Nucleus => match operation {
-                Evaluate | Read => 5 * 29 * 8 * (p + t + q),
+                Evaluate | Read => 5 * 29 * 8 * (2 * p + n),
                 Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
                 | Bond | Emit => 0,
             },
@@ -484,9 +508,10 @@ impl MatrixCapacity {
             },
             ExplicitStress => match operation {
                 Evaluate => 2 * p,
-                // The reference scan to find a mark and the forward scan each
-                // read at most the length from the start to the view end.
-                Read => 2 * (t + q),
+                // The stress window, the stress automaton steps and the
+                // prefix statuses each read a letter a constant number of
+                // times.
+                Read => 4 * (p + n),
                 Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
                 | Bond | Emit => 0,
             },
@@ -517,10 +542,10 @@ impl MatrixCapacity {
                 Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
                 | Emit => 0,
             },
-            // Each of the two bounded terminals can consume to an E
-            // independent of L. The vowel terminal reads to L.
+            // Each of the two bounded terminals can consume to an end
+            // independent of the lookahead. The vowel terminal reads to it.
             ConsonantalChain => match operation {
-                Evaluate | Follow => p + 2 * t,
+                Evaluate | Follow => 3 * p,
                 Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
                 | Emit => 0,
             },
@@ -535,9 +560,9 @@ impl MatrixCapacity {
                 | AllocatePath | Bond | Emit => 0,
             },
             HeadTail => match operation {
-                Evaluate => 5 * t,
-                Follow => 5 * 29 * t,
-                VisitCandidate => 29 * t,
+                Evaluate => 5 * p,
+                Follow => 5 * 29 * p,
+                VisitCandidate => 29 * p,
                 Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             TwoSyllableLookahead => match operation {
@@ -549,12 +574,12 @@ impl MatrixCapacity {
             // The two extended stem families enumerate each candidate end,
             // and the stressed recognizer has two fixed context policies.
             ExtendedRafsi => match operation {
-                Evaluate => p,
-                VisitCandidate | RetainEndpoint => 2 * t,
+                Evaluate => 2 * p,
+                VisitCandidate | RetainEndpoint => 2 * p,
                 Read | Follow | CompareEndpoint | AllocatePath | Bond | Emit => 0,
             },
             StressedInitialRafsi => match operation {
-                Evaluate | VisitCandidate => 4 * t,
+                Evaluate | VisitCandidate => 4 * p,
                 Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             RafsiPrefix => match operation {
@@ -568,70 +593,73 @@ impl MatrixCapacity {
                 | AllocatePath | Bond | Emit => 0,
             },
             GreedyRafsiLanding => match operation {
-                Evaluate | Follow => t,
+                Evaluate | Follow => 8 * p,
                 Read | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond
                 | Emit => 0,
             },
             LujvoDecomposition => match operation {
-                Evaluate | AllocatePath => 2 * t,
-                VisitCandidate | Follow | Emit => 2 * t,
+                Evaluate | AllocatePath => 2 * p,
+                VisitCandidate | Follow | Emit => 2 * p,
                 Read | CompareEndpoint | RetainEndpoint | Bond => 0,
             },
             NameDecomposition => match operation {
                 Evaluate | VisitCandidate | Follow => 8 * n,
-                Bond | Emit => q,
+                // Issue #1268: quadratic for a name request, 0 otherwise.
+                Bond | Emit => self.name_pairs,
                 Read | CompareEndpoint | RetainEndpoint | AllocatePath => 0,
             },
             CmavoForm => match operation {
-                Evaluate => t,
-                Read => 4 * t,
+                Evaluate => p,
+                Read => 4 * p,
                 Follow | VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath
                 | Bond | Emit => 0,
             },
+            // The tail memo edges follow, and the form end cursor visits
+            // one candidate end for each pass.
             CmavoTail => match operation {
-                Evaluate => t,
-                Read => 4 * t,
-                Follow => 2 * t,
-                VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
+                Evaluate => p,
+                Read => 4 * p,
+                Follow => 2 * p,
+                VisitCandidate => 4 * p,
+                CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             // Word, cmavo, and post-word each use one scalar family per mode.
             WholeWord => match operation {
                 Evaluate => 3 * p,
-                VisitCandidate | Follow => t,
+                VisitCandidate | Follow => p,
                 Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             PrefixWord => match operation {
                 Evaluate => 3 * p,
-                VisitCandidate | Follow => t,
+                VisitCandidate | Follow => p,
                 Read | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             CvcyCore => match operation {
                 Evaluate => p,
-                VisitCandidate => 3 * t,
+                VisitCandidate => 3 * p,
                 Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             WordShape => match operation {
-                Evaluate => 8 * t + n,
-                Follow => 8 * t,
-                Read => 8 * t + 16 * q,
+                Evaluate => 16 * p + n,
+                Follow => 16 * p,
+                Read => 16 * p + 32 * n,
                 VisitCandidate | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             SourceCandidate => match operation {
                 Evaluate => 4 * n,
-                // At each source position, the converter, view comparison, and
-                // suffix compatibility each take at most one suffix pass.
-                Read | CompareEndpoint => 12 * q,
+                // The converter, the view tables and the boundary tables
+                // each read each source position a fixed number of times.
+                Read | CompareEndpoint => 48 * n,
                 Follow | VisitCandidate | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             WordBoundary => match operation {
                 // Strict and relaxed scans each try the three word kinds.
-                VisitCandidate | Read => 12 * q,
+                VisitCandidate | Read => 12 * n,
                 Evaluate => 4 * n,
                 Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             IndicatorBoundary => match operation {
-                Evaluate => 4 * n,
-                VisitCandidate => 4 * q,
+                Evaluate | VisitCandidate => 4 * n,
                 Read | Follow | CompareEndpoint | RetainEndpoint | AllocatePath | Bond | Emit => 0,
             },
             Quote => match operation {
@@ -640,23 +668,22 @@ impl MatrixCapacity {
                 | Bond | Emit => 0,
             },
             Eraser => match operation {
-                Follow => 2 * q,
+                Follow => 2 * n,
                 Evaluate | Read | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
             Emission => match operation {
-                Read | Emit => 8 * q,
+                Read | Emit => 8 * n,
                 Evaluate | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond => 0,
             },
-            // The count over all plain maps. The bounds below give
-            // 17 * p + 6 * t in all, which this bound covers. The count
-            // stays apart from the counts of the single maps. The
-            // polynomial test guard in the cache reads RECOGNITION_BODIES, a
-            // separate counter. This count is for the whole-request
-            // totals here.
+            // The count over all plain maps. The bounds below give 37 * p
+            // in all, which this bound covers. The count stays apart from
+            // the counts of the single maps. The polynomial test guard in
+            // the cache reads RECOGNITION_BODIES, a separate counter. This
+            // count is for the whole-request totals here.
             MemoizedBody => match operation {
-                Evaluate => 2 * 32 * t,
+                Evaluate => 2 * 32 * p,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
@@ -686,16 +713,18 @@ impl MatrixCapacity {
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
-            // Plain maps with a span and one lookahead or context end.
-            // The span varies inside its window, so these keys fit the
-            // span bound.
-            RafsiStringFrom
-            | RafsiStringEnding
-            | StressedExtendedRafsi
+            // Plain maps with a span and one lookahead or context end. The
+            // rafsi string maps can hold several lookahead ends for each start.
+            RafsiStringFrom | RafsiStringEnding => match operation {
+                Evaluate => 8 * p,
+                Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
+                | AllocatePath | Bond | Emit => 0,
+            },
+            StressedExtendedRafsi
             | NucleusIsStressed
             | YLessRafsiUnstressed
             | CvvRafsiUnstressed => match operation {
-                Evaluate => t,
+                Evaluate => p,
                 Read | Follow | VisitCandidate | CompareEndpoint | RetainEndpoint
                 | AllocatePath | Bond | Emit => 0,
             },
@@ -720,19 +749,13 @@ impl WorkSnapshot {
     #[requires(true)]
     #[ensures(true)]
     fn assert_within(&self, label: &impl std::fmt::Debug, capacity: MatrixCapacity) {
-        self.assert_local_edges();
-        let mut positions = 0;
-        let mut spans = 0;
-        for owner in &self.owners {
-            assert!(owner.starts <= owner.length + 1);
-            assert!(owner.pairs <= (owner.length + 1) * owner.lookaheads);
-            positions += owner.window_slots;
-            spans += owner.bounded_slots;
-        }
-        assert!(
-            positions <= capacity.positions && spans <= capacity.spans,
-            "{label:?}: {self:?}"
-        );
+        self.assert_local_edges(label);
+        let positions = self
+            .owners
+            .iter()
+            .map(|owner| owner.window_slots)
+            .sum::<u64>();
+        assert!(positions <= capacity.positions, "{label:?}: {self:?}");
         for (key, &count) in &self.operations {
             assert!(
                 count <= capacity.bound(key.recognizer, key.operation),
@@ -740,6 +763,51 @@ impl WorkSnapshot {
             );
         }
         assert!(self.total() <= capacity.total());
+    }
+
+    /// The work of the name decomposition, which #1268 tracks.
+    #[requires(true)]
+    #[ensures(ret <= self.total())]
+    fn name_decomposition(&self) -> u64 {
+        self.operations
+            .iter()
+            .filter(|(key, _)| key.recognizer == RecognizerKind::NameDecomposition)
+            .map(|(_, &count)| count)
+            .sum()
+    }
+}
+
+/// Whether a request may search for a name, and how the test checks it.
+#[invariant(true)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameSearch {
+    /// The request does not decompose a name. Its name joints have no
+    /// allowance.
+    Absent,
+    /// The request may decompose a name. Its joints get the quadratic
+    /// allowance of #1268.
+    Quadratic,
+    /// As `Quadratic`. The test also checks that the name search visits at
+    /// least one state and at most one state for each letter.
+    QuadraticWithStateControl,
+}
+
+/// The counted work of one request.
+#[invariant(*name_decomposition <= *total)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecognitionWorkCount {
+    /// All counted operations.
+    pub total: u64,
+    /// The operations of the name decomposition, which #1268 tracks.
+    pub name_decomposition: u64,
+}
+
+impl RecognitionWorkCount {
+    /// The work outside the name decomposition. It must grow linearly.
+    #[requires(true)]
+    #[ensures(ret <= self.total)]
+    pub fn linear(&self) -> u64 {
+        self.total - self.name_decomposition
     }
 }
 
@@ -750,15 +818,15 @@ impl WorkSnapshot {
 pub fn with_recognition_work<T>(
     label: &str,
     input_len: usize,
-    name_search_control: bool,
+    names: NameSearch,
     run: impl FnOnce() -> T,
-) -> (T, u64) {
-    let capacity = MatrixCapacity::compound(input_len);
+) -> (T, RecognitionWorkCount) {
+    let capacity = MatrixCapacity::compound(input_len, names);
     let work = RequestWorkGuard::begin(capacity.total());
     let result = run();
     let snapshot = WorkSnapshot::read();
     snapshot.assert_within(&label, capacity);
-    if name_search_control {
+    if names == NameSearch::QuadraticWithStateControl {
         let visits = snapshot
             .operations
             .get(&WorkKey {
@@ -774,21 +842,11 @@ pub fn with_recognition_work<T>(
     }
     assert_eq!(snapshot.total(), work.total());
     eprintln!("{label} total={} work={snapshot:?}", work.total());
-    (result, work.total())
-}
-
-/// The work for interactions between a fixed boundary and a repeated body.
-#[requires(true)]
-#[ensures(true)]
-pub fn compound_boundary_allowance(stride: usize, fixed: usize) -> u64 {
-    let outside = (fixed * (2 * stride + fixed)) as u64;
-    MatrixCapacity {
-        positions: 6 * fixed as u64,
-        spans: 6 * outside,
-        source_positions: fixed as u64,
-        source_pairs: outside,
-    }
-    .total()
+    let count = bityzba::new!(RecognitionWorkCount {
+        total: snapshot.total(),
+        name_decomposition: snapshot.name_decomposition(),
+    });
+    (result, count)
 }
 
 #[cfg(test)]

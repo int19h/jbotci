@@ -29,6 +29,11 @@ pub(super) struct PrefixWordQuery {
     mode: WordMode,
 }
 
+/// A cmavo form end of `origin` that the search tries next.
+///
+/// `rest` is the form cursor after `next_end`. It is a function of the
+/// other fields, so it adds no new key: two queries with the same origin,
+/// end, context end and mode have the same cursor.
 #[invariant(origin < next_end && next_end <= context_end)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct CandidateEndQuery {
@@ -36,6 +41,7 @@ pub(super) struct CandidateEndQuery {
     next_end: RecognitionPos,
     context_end: RecognitionPos,
     mode: WordMode,
+    rest: cmavo_tail::FormEndCursor,
 }
 
 #[invariant(::Word(_) => true)]
@@ -148,7 +154,7 @@ pub(super) fn recognize(cache: &MorphologyRecognitionCache, root: Query) -> bool
                 let accepted = recognize();
                 Step::Complete(accepted)
             }
-            Continuation::NextCandidate(query) if !child => next_candidate(query),
+            Continuation::NextCandidate(query) if !child => next_candidate(cache, query),
             Continuation::Brivla(_) | Continuation::NextCandidate(_) => Step::Complete(true),
         },
     );
@@ -179,14 +185,22 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
             {
                 Step::Complete(false)
             } else {
-                Step::Read {
-                    child: Query::Candidate(new!(CandidateEndQuery {
-                        origin: query.at,
-                        next_end: RecognitionPos(query.at.0 + 1),
-                        context_end: query.context_end,
-                        mode: query.mode,
-                    })),
-                    continuation: Continuation::Return,
+                // The cursor yields only the ends where a cmavo form ends,
+                // in ascending order, so the search skips the other ends.
+                match cmavo_tail::FormEndCursor::new(cache, query.at.0, query.context_end.0)
+                    .next(cache)
+                {
+                    Some((found, rest)) => Step::Read {
+                        child: Query::Candidate(new!(CandidateEndQuery {
+                            origin: query.at,
+                            next_end: RecognitionPos(found.end),
+                            context_end: query.context_end,
+                            mode: query.mode,
+                            rest: rest,
+                        })),
+                        continuation: Continuation::Return,
+                    },
+                    None => Step::Complete(false),
                 }
             }
         }
@@ -202,18 +216,10 @@ fn step(cache: &MorphologyRecognitionCache, query: Query) -> WordStep {
                 continuation: Continuation::Return,
             },
         },
-        Query::Candidate(query) => {
-            if cmavo_tail::form(cache, query.origin.0, query.next_end.0, query.context_end.0)
-                .is_some()
-            {
-                Step::Read {
-                    child: Query::post_word(query.next_end.0, query.context_end.0, query.mode),
-                    continuation: Continuation::NextCandidate(query),
-                }
-            } else {
-                next_candidate(query)
-            }
-        }
+        Query::Candidate(query) => Step::Read {
+            child: Query::post_word(query.next_end.0, query.context_end.0, query.mode),
+            continuation: Continuation::NextCandidate(query),
+        },
     }
 }
 
@@ -227,18 +233,18 @@ fn count_state(cache: &MorphologyRecognitionCache, query: PrefixWordQuery) {
     }
 }
 
-#[requires(true)]
+#[requires(query.context_end.0 <= cache.char_count())]
 #[ensures(true)]
-fn next_candidate(query: CandidateEndQuery) -> WordStep {
-    if query.next_end == query.context_end {
-        Step::Complete(false)
-    } else {
-        Step::Read {
+fn next_candidate(cache: &MorphologyRecognitionCache, query: CandidateEndQuery) -> WordStep {
+    match query.rest.next(cache) {
+        Some((found, rest)) => Step::Read {
             child: Query::Candidate(query.with_data(bityzba::data! {
-                next_end: RecognitionPos(query.next_end.0 + 1),
+                next_end: RecognitionPos(found.end),
+                rest: rest,
             })),
             continuation: Continuation::Return,
-        }
+        },
+        None => Step::Complete(false),
     }
 }
 
@@ -351,11 +357,13 @@ fn reference_candidates(
 ) -> bool {
     // Cmavo forms have a separate reference check. These grammar facts
     // can be reused by each candidate without reading a word-start answer.
+    // The fresh reader leaves the form memo alone, so that the ordinary
+    // path still counts each form that it evaluates.
     for candidate in first_end..=end {
         if cache.is_cancelled() {
             return false;
         }
-        if cmavo_tail::form(cache, start, candidate, end).is_some()
+        if super::fresh_cmavo_form(cache, start, candidate, end).is_some()
             && reference(cache, Query::post_word(candidate, end, mode))
         {
             return true;
