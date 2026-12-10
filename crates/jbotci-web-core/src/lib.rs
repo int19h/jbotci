@@ -3065,21 +3065,13 @@ fn build_vlacku_web_result_with_dictionary(
         }),
     )
     .expect("a caller with no deadline holds a token that stays clear");
+    // The search reports whether the vote filter hid every result, so a
+    // second lookup with the filter off is unnecessary. Each lookup parses
+    // its query once either way.
     let hidden_by_vote_filter = output.cards.is_empty()
         && output.outcome != jbotci_search::vlacku::VlackuOutcome::Invalid
         && normalized_state.min_votes.as_search_min_votes().is_some()
-        && !run_vlacku_requests(
-            dictionary,
-            std::slice::from_ref(&request),
-            &VlackuSearchOptions::default().with_data(data! {
-                count: 1,
-                word_types: vlacku_search_word_type_filters(&normalized_state.word_types),
-                decompose_lujvo: true,
-            }),
-        )
-        .expect("a caller with no deadline holds a token that stays clear")
-        .cards
-        .is_empty();
+        && output.vote_filter_hid_results;
     let has_more = output.cards.len() > normalized_state.count;
     let cards = output
         .cards

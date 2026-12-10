@@ -96,6 +96,74 @@ pub(crate) fn lex_single_word_shape(
     Segmenter::new(input, options, None).lex_one()
 }
 
+/// One word region's recognition cache, keyed by its byte span in the input.
+///
+/// A later pass over the same word adopts the cache instead of recognizing
+/// the text again. The cache is shared, not copied. Every region holds at
+/// least one character, so the byte span is never empty.
+#[invariant(*byte_start < *byte_end)]
+#[derive(Debug, Clone)]
+pub struct WordRegionCache {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub cache: MorphologyRecognitionCache,
+}
+
+/// The warm cache of the smallest region holding a byte span, if any.
+///
+/// A later pass over one word adopts its own region's cache instead of
+/// recognizing the text again. The smallest holding region is that word's
+/// own tables; a wider region holds another span's tables and never serves.
+#[requires(byte_start <= byte_end)]
+#[expensive_ensures(
+    ret.is_none()
+        || ret.is_some_and(|cache| {
+            regions.iter().any(|region| {
+                region.byte_start <= byte_start
+                    && byte_end <= region.byte_end
+                    && std::ptr::eq(&region.cache, cache)
+            })
+        })
+)]
+pub fn warm_cache_for_span(
+    regions: &[WordRegionCache],
+    byte_start: usize,
+    byte_end: usize,
+) -> Option<&MorphologyRecognitionCache> {
+    regions
+        .iter()
+        .filter(|region| region.byte_start <= byte_start && byte_end <= region.byte_end)
+        .min_by_key(|region| region.byte_end - region.byte_start)
+        .map(|region| &region.cache)
+}
+
+/// Read one word shape and keep every recognition cache the read filled.
+///
+/// A later pass over the same text adopts a matching region's cache instead
+/// of recognizing it again. Regions are keyed by byte span: the caller hands
+/// them to the next pass, which reuses the one whose spelling it reads.
+/// Reads that a later top-level read cleared stay here.
+/// An empty vector means no word region opened, so there is no cache to keep.
+#[requires(true)]
+#[ensures(
+    ret.0.as_ref().is_ok()
+        || ret
+            .0
+            .as_ref()
+            .err()
+            .is_some_and(MorphologyError::is_interrupted)
+)]
+#[expensive_ensures(ret.1.iter().all(|region| region.cache.polls(&options.cancellation)))]
+pub(crate) fn lex_single_word_shape_with_cache(
+    input: &str,
+    options: &MorphologyOptions,
+) -> (Result<Option<Word>, MorphologyError>, Vec<WordRegionCache>) {
+    let mut segmenter = Segmenter::new(input, options, None);
+    segmenter.retain_regions = true;
+    let result = segmenter.lex_one();
+    (result, segmenter.past_regions.take())
+}
+
 #[requires(true)]
 #[ensures(true)]
 pub(crate) fn lex_words_attempt(
@@ -121,18 +189,33 @@ pub(crate) fn segment_words_with_modifiers_attempt(
     cache: Option<MorphologyRecognitionCache>,
 ) -> MorphologySegmentAttempt {
     let mut segmenter = Segmenter::new(input, options, source_id);
-    segmenter.recognition_cache = cache;
+    segmenter.warm_caches = cache.into_iter().collect();
     segmenter.segment_attempt()
 }
 
+/// Segment with coverage, reusing the caches a previous read filled wherever
+/// a region's spelling matches. Also returns every region cache the read
+/// filled keyed by byte span, so a later pass over one of those words can
+/// adopt it instead of recognizing the text again. Reads that a later
+/// top-level read cleared stay here: only the live vector is cleared.
 #[requires(true)]
-#[ensures(true)]
-pub(crate) fn segment_words_with_modifiers_and_coverage(
+#[expensive_ensures(
+    ret.as_ref().is_ok_and(|ok| {
+        ok.1
+            .iter()
+            .all(|region| region.cache.polls(&options.cancellation))
+    }) || ret.is_err()
+)]
+pub(crate) fn segment_words_with_modifiers_and_coverage_with_cache(
     input: &str,
     options: &MorphologyOptions,
     source_id: Option<SourceId>,
-) -> Result<ModifierSegmentation, MorphologyError> {
-    Segmenter::new(input, options, source_id).segment_coverage()
+    warm: &[WordRegionCache],
+) -> Result<(ModifierSegmentation, Vec<WordRegionCache>), MorphologyError> {
+    let mut segmenter = Segmenter::new(input, options, source_id);
+    segmenter.warm_caches = warm.iter().map(|region| region.cache.clone()).collect();
+    segmenter.retain_regions = true;
+    segmenter.segment_coverage()
 }
 
 /// Try strict segmentation and dialect application first.
@@ -312,7 +395,12 @@ struct Segmenter<'a> {
     options: &'a MorphologyOptions,
     source_id: Option<SourceId>,
     source_index: SourceRecognitionIndex,
-    recognition_cache: Option<MorphologyRecognitionCache>,
+    /// Caches a previous read filled, matched to each new region by spelling.
+    ///
+    /// One cache cannot serve every region of a longer text, so the previous
+    /// pass hands over all of its regions and each new region reuses the one
+    /// whose spelling it reads.
+    warm_caches: Vec<MorphologyRecognitionCache>,
     index: usize,
     pending: Option<SaReplacement>,
     warnings: Vec<MorphologyWarning>,
@@ -337,6 +425,21 @@ struct Segmenter<'a> {
     /// repeats that suffix at every later word start. The region holds one
     /// cache for the span and the word found at each source index.
     word_regions: RefCell<Vec<ActiveWordRegion>>,
+    /// Every region cache this read filled, in opening order.
+    ///
+    /// A new top-level read clears `word_regions`, so the live vector never
+    /// holds every region. A later pass still reuses each region's tables,
+    /// so a read that hands its regions over keeps every pushed region's
+    /// cache here until the read ends. Each entry shares its tables instead
+    /// of copying them. Reads that hand nothing over keep this empty, so
+    /// region caches still die with their regions.
+    past_regions: RefCell<Vec<WordRegionCache>>,
+    /// Whether pushed regions are also kept in `past_regions`.
+    ///
+    /// Only reads whose regions travel to a later pass set this. Every other
+    /// read frees each region cache when its region pops, which is what the
+    /// payload lifetime accounting relies on.
+    retain_regions: bool,
     word_region_depth: Cell<usize>,
     /// The nucleus check starts the converter anew at a source position.
     /// The two maps keep strict and permissive word boundaries separate.
@@ -660,7 +763,7 @@ impl<'a> Segmenter<'a> {
             options,
             source_id,
             source_index,
-            recognition_cache: None,
+            warm_caches: Vec::new(),
             index: 0,
             pending: None,
             warnings: Vec::new(),
@@ -671,6 +774,8 @@ impl<'a> Segmenter<'a> {
             source_spans: None,
             faho_terminator: None,
             word_regions: RefCell::new(Vec::new()),
+            past_regions: RefCell::new(Vec::new()),
+            retain_regions: false,
             word_region_depth: Cell::new(0),
             pause_required_nuclei: Default::default(),
         }
@@ -707,7 +812,9 @@ impl<'a> Segmenter<'a> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn segment_coverage(mut self) -> Result<ModifierSegmentation, MorphologyError> {
+    fn segment_coverage(
+        mut self,
+    ) -> Result<(ModifierSegmentation, Vec<WordRegionCache>), MorphologyError> {
         self.source_spans = Some(Vec::new());
         let result = self.segment_words();
         self.push_ignored_characters_advice();
@@ -723,11 +830,14 @@ impl<'a> Segmenter<'a> {
             )
         });
         source_spans.dedup();
-        Ok(new!(ModifierSegmentation {
-            words,
-            source_spans: self.source_spans.take().expect("coverage was enabled"),
-            faho_terminator: self.faho_terminator,
-        }))
+        Ok((
+            new!(ModifierSegmentation {
+                words,
+                source_spans: self.source_spans.take().expect("coverage was enabled"),
+                faho_terminator: self.faho_terminator,
+            }),
+            self.past_regions.take(),
+        ))
     }
 
     #[requires(true)]
@@ -2023,12 +2133,23 @@ impl<'a> Segmenter<'a> {
             source: query,
             recognition: candidate::RegionRecognition::new(
                 normalized,
-                self.recognition_cache.as_ref(),
+                &self.warm_caches,
                 &self.options.cancellation,
             ),
             memo: RefCell::new(HashMap::new()),
             indicators: RefCell::new(HashMap::new()),
         });
+        if self.retain_regions {
+            // `SourceQuery` positions index characters, while region spans
+            // are byte offsets, so convert before storing. Callers of
+            // `warm_cache_for_span` pass UTF-8 spans; storing character
+            // indices here would miss the cache on any non-ASCII query.
+            self.past_regions.borrow_mut().push(new!(WordRegionCache {
+                byte_start: self.byte_offset(query.start.0),
+                byte_end: self.byte_offset(query.end.0),
+                cache: region.recognition.cache().clone(),
+            }));
+        }
         self.word_regions.borrow_mut().push(region);
     }
 
@@ -4310,14 +4431,15 @@ mod candidate {
         #[ensures(ret.cache().polls(cancellation))]
         pub(super) fn new(
             normalized: &NormalizedCandidate,
-            shared: Option<&MorphologyRecognitionCache>,
+            warm: &[MorphologyRecognitionCache],
             cancellation: &jbotci_interrupt::CancellationToken,
         ) -> Self {
             let chars = normalized.stripped_chars();
             // A shared cache keeps its stored results. It must still poll
             // the token of this request, so reuse always rebinds the token.
-            let cache = shared
-                .filter(|cache| cache.chars() == chars)
+            let cache = warm
+                .iter()
+                .find(|cache| cache.chars() == chars)
                 .map(|cache| cache.with_cancellation_of(cancellation.clone()))
                 .unwrap_or_else(|| {
                     MorphologyRecognitionCache::with_cancellation(chars, cancellation.clone())
@@ -5817,7 +5939,7 @@ mod tests {
         let request = jbotci_interrupt::CancellationSource::new();
         let options = MorphologyOptions::default().with_cancellation(&request.token());
         let mut segmenter = Segmenter::new("klama", &options, None);
-        segmenter.recognition_cache = Some(shared);
+        segmenter.warm_caches = vec![shared];
         let normalized = segmenter.checked_normalized_candidate(0, 5).unwrap();
         let region = segmenter.open_word_region(0, 5, &normalized);
         request.cancel();

@@ -97,7 +97,7 @@ impl HeadMemo {
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.heads.checked_two_syllables, LookaheadPoint::new(start, limit), || {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().heads.checked_two_syllables, LookaheadPoint::new(start, limit), || {
     let nuclei = cache.nuclei();
     ret == super::syllable_ends(nuclei, start, limit, limit)
         .into_iter()
@@ -112,7 +112,14 @@ pub(super) fn two_syllables(
         return false;
     }
     let key = LookaheadPoint::new(start, limit);
-    if let Some(value) = cache.heads.two_syllables.borrow().get(&key).copied() {
+    if let Some(value) = cache
+        .storage()
+        .heads
+        .two_syllables
+        .borrow()
+        .get(&key)
+        .copied()
+    {
         return value;
     }
     count_recognition_work!(TwoSyllableLookahead, Evaluate);
@@ -124,7 +131,12 @@ pub(super) fn two_syllables(
             syllables::chain(cache, next, limit, limit, ChainTerminal::VowelSyllable)
         });
     if !cache.is_cancelled() {
-        cache.heads.two_syllables.borrow_mut().insert(key, value);
+        cache
+            .storage()
+            .heads
+            .two_syllables
+            .borrow_mut()
+            .insert(key, value);
         cache.sync_accounted();
     }
     value
@@ -132,7 +144,7 @@ pub(super) fn two_syllables(
 
 #[requires(start <= limit && limit <= cache.char_count())]
 #[ensures(true)]
-#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.heads.checked_eligible, Eligibility {
+#[bityzba::expensive_ensures(super::reference_checks::once(cache, &cache.storage().heads.checked_eligible, Eligibility {
     point: LookaheadPoint::new(start, limit), kind,
 }, || {
     let excludes_rafsi = kind == HeadKind::Brivla
@@ -156,7 +168,7 @@ pub(super) fn eligible(
         point: LookaheadPoint::new(start, limit),
         kind,
     };
-    if let Some(value) = cache.heads.eligible.borrow().get(&key).copied() {
+    if let Some(value) = cache.storage().heads.eligible.borrow().get(&key).copied() {
         return value;
     }
     count_recognition_work!(HeadEligibility, Evaluate);
@@ -174,7 +186,12 @@ pub(super) fn eligible(
         }
     };
     if !cache.is_cancelled() {
-        cache.heads.eligible.borrow_mut().insert(key, value);
+        cache
+            .storage()
+            .heads
+            .eligible
+            .borrow_mut()
+            .insert(key, value);
         cache.sync_accounted();
     }
     value
@@ -183,7 +200,7 @@ pub(super) fn eligible(
 #[requires(start <= end && end <= limit && limit <= cache.char_count())]
 #[ensures(true)]
 #[bityzba::expensive_ensures(
-    super::reference_checks::once(cache, &cache.heads.checked, (kind, bityzba::new!(HeadTailQuery {
+    super::reference_checks::once(cache, &cache.storage().heads.checked, (kind, bityzba::new!(HeadTailQuery {
             point: LookaheadPoint::new(start, limit), end: RecognitionPos(end), tail,
         })), || ret == {
         let endpoints = match kind {
@@ -256,7 +273,7 @@ fn fold(
         end: RecognitionPos(end),
         tail
     });
-    let value = cache.heads.folds.evaluate(
+    let value = cache.storage().heads.folds.evaluate(
         root,
         || cache.is_cancelled(),
         |query| {

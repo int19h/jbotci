@@ -41,7 +41,10 @@ type JointKey = (
 );
 
 /// Recognition shared by the readers and builder for one compound request.
-#[invariant(true)]
+///
+/// Every stored cache polls this session's token: `adopt_cache` and
+/// `for_plan` rebind each cache with `with_cancellation_of`.
+#[bityzba::expensive_invariant(inputs.borrow().values().all(|cache| cache.polls(cancellation)))]
 #[derive(Debug)]
 pub struct RafsiSpellingSession<'token> {
     pub(super) cancellation: &'token CancellationToken,
@@ -52,10 +55,10 @@ impl<'token> RafsiSpellingSession<'token> {
     #[requires(true)]
     #[ensures(ret.inputs.borrow().is_empty())]
     pub fn new(cancellation: &'token CancellationToken) -> Self {
-        Self {
+        new!(RafsiSpellingSession {
             cancellation,
             inputs: RefCell::new(HashMap::new()),
-        }
+        })
     }
 
     #[requires(true)]
@@ -74,6 +77,29 @@ impl<'token> RafsiSpellingSession<'token> {
             .clone();
         drop(inputs);
         crate::lujvo::single_bare_word_with_cache(text, self.cancellation, Some(cache))
+    }
+
+    /// Adopt a recognition cache a query parse filled, keyed by its spelling.
+    ///
+    /// A later plan over the same spelling reuses the warm tables instead of
+    /// parsing the text again. The cache is shared, not copied: plans fill
+    /// the same tables the parse started. Adoption rebinds the cache to this
+    /// session's cancellation token with `with_cancellation_of`, so the plan
+    /// polls this session's token and no token from an earlier parse.
+    #[requires(true)]
+    #[bityzba::expensive_ensures(self.inputs.borrow().contains_key(cache.chars()))]
+    #[bityzba::expensive_ensures(
+        self.inputs
+            .borrow()
+            .get(cache.chars())
+            .is_some_and(|stored| stored.polls(self.cancellation))
+    )]
+    pub fn adopt_cache(&self, cache: &MorphologyRecognitionCache) {
+        let cache = cache.with_cancellation_of(self.cancellation.clone());
+        self.inputs
+            .borrow_mut()
+            .entry(cache.chars().to_vec())
+            .or_insert(cache);
     }
 
     /// The token of this session. Each helper takes the session, so
