@@ -444,7 +444,34 @@ fn parse_stop(
     cancellation: &CancellationToken,
     time_limit: Option<ContinuationTimeLimit>,
 ) -> ParseStop {
-    let cancelled = cancellation.is_cancelled();
+    parse_stop_load(cancellation.is_cancelled(), time_limit)
+}
+
+/// The entry form of [`parse_stop`]: the load is an entry poll, so it
+/// never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(true)]
+fn parse_stop_entry(
+    cancellation: &CancellationToken,
+    time_limit: Option<ContinuationTimeLimit>,
+) -> ParseStop {
+    parse_stop_load(cancellation.is_cancelled_entry(), time_limit)
+}
+
+/// The exit form of [`parse_stop`]: the load is an exit poll, so it
+/// never fires a work trigger and never records work.
+#[requires(true)]
+#[ensures(true)]
+fn parse_stop_exit(
+    cancellation: &CancellationToken,
+    time_limit: Option<ContinuationTimeLimit>,
+) -> ParseStop {
+    parse_stop_load(cancellation.is_cancelled_exit(), time_limit)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn parse_stop_load(cancelled: bool, time_limit: Option<ContinuationTimeLimit>) -> ParseStop {
     // `is_some_and` does not read the clock when no completion limit is armed.
     // A server parse passes None, so this stays one acquire load.
     let timed_out = time_limit.is_some_and(ContinuationTimeLimit::exhausted);
@@ -476,6 +503,28 @@ fn observe_parse_stop(
     cancelled: &mut bool,
 ) -> bool {
     match parse_stop(cancellation, time_limit) {
+        ParseStop::Continue => false,
+        ParseStop::TimeLimit => {
+            *time_exhausted = true;
+            true
+        }
+        ParseStop::Cancelled => {
+            *cancelled = true;
+            true
+        }
+    }
+}
+
+/// Exit-boundary form of [`observe_parse_stop`].
+#[requires(true)]
+#[ensures(true)]
+fn observe_parse_stop_exit(
+    cancellation: &CancellationToken,
+    time_limit: Option<ContinuationTimeLimit>,
+    time_exhausted: &mut bool,
+    cancelled: &mut bool,
+) -> bool {
+    match parse_stop_exit(cancellation, time_limit) {
         ParseStop::Continue => false,
         ParseStop::TimeLimit => {
             *time_exhausted = true;
@@ -4340,11 +4389,16 @@ pub(crate) fn parse_generated_model_syntax_entry_attempt(
             };
         }
     };
-    let parsed = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
-    // No completion limit is armed here. `parse_stop` still owns the read so a
+    let parsed = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.plain-parse",
+        ));
+        generated::generated_model::parse_entry_attempt(entry, &tokens, options)
+    };
+    // No completion limit is armed here. `parse_stop_exit` still owns the read so a
     // later limit cannot disagree with this discard.
     if matches!(
-        parse_stop(&options.cancellation, None),
+        parse_stop_exit(&options.cancellation, None),
         ParseStop::Cancelled
     ) {
         return SyntaxParseAttempt {
@@ -4418,7 +4472,7 @@ pub(crate) fn expected_continuations(
         return Err(ContinuationError::TimedOut);
     }
     let time_limit = time_limit.map(ContinuationTimeLimit::new);
-    match parse_stop(&options.cancellation, time_limit) {
+    match parse_stop_entry(&options.cancellation, time_limit) {
         ParseStop::TimeLimit => return Err(ContinuationError::TimedOut),
         ParseStop::Cancelled => return Err(ContinuationError::Interrupted),
         ParseStop::Continue => {}
@@ -4427,16 +4481,20 @@ pub(crate) fn expected_continuations(
         .map_err(ContinuationError::InvalidPreparedTokenOrder)?;
     let (tokens, cut) = prepare_continuation_tokens(words);
 
-    let tracked_attempt =
+    let tracked_attempt = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.continuations",
+        ));
         generated::generated_model::parse_text_detailed_tracked_attempt_for_expected_continuations(
             &tokens, options, cut, time_limit,
-        );
+        )
+    };
     let data!(generated::generated_model::GeneratedParsedTextDetailedAttempt {
         result,
         trace,
         mut continuation_expectations,
     }) = tracked_attempt.into_data();
-    match parse_stop(&options.cancellation, time_limit) {
+    match parse_stop_exit(&options.cancellation, time_limit) {
         ParseStop::TimeLimit => return Err(ContinuationError::TimedOut),
         ParseStop::Cancelled => return Err(ContinuationError::Interrupted),
         ParseStop::Continue => {}
@@ -4585,9 +4643,13 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
 ) -> SyntaxRecoveryParseAttempt {
     #[cfg(any(test, feature = "fixture-test-support"))]
     record_captured_prepared_tokens(&tokens);
-    let strict_attempt = generated::generated_model::parse_entry_attempt(entry, &tokens, options);
+    let strict_attempt = {
+        let _stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.parse"));
+        generated::generated_model::parse_entry_attempt(entry, &tokens, options)
+    };
     if matches!(
-        parse_stop(&options.cancellation, None),
+        parse_stop_exit(&options.cancellation, None),
         ParseStop::Cancelled
     ) {
         // No retry ran, so interruption keeps the strict attempt report.
@@ -4602,8 +4664,12 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
     }
 
     // The checkpoint-producing retry replaces the failed strict report.
-    let tracked_attempt =
-        generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options);
+    let tracked_attempt = {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "syntax.tracked-parse",
+        ));
+        generated::generated_model::parse_entry_detailed_tracked_attempt(entry, &tokens, options)
+    };
     let data!(
         generated::generated_model::GeneratedParsedTextDetailedAttempt {
             result,
@@ -4612,7 +4678,7 @@ fn parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
         }
     ) = tracked_attempt.into_data();
     if matches!(
-        parse_stop(&options.cancellation, None),
+        parse_stop_exit(&options.cancellation, None),
         ParseStop::Cancelled
     ) {
         // The tracked retry now owns the report, even when it stops.
@@ -4707,6 +4773,8 @@ fn recover_after_strict_failure(
     let reachability_filter_enabled =
         recovery_reachability_filter_enabled(options, continuation_time_limit);
 
+    let recovery_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("syntax.recovery"));
     'recovery_errors: while errors.len() < global_hard_cap {
         if observe_parse_stop(
             &options.cancellation,
@@ -5166,18 +5234,21 @@ fn recover_after_strict_failure(
         ) {
             return recovered;
         }
-        let _ = observe_parse_stop(
+        drop(recovery_stage);
+        let _ = observe_parse_stop_exit(
             &options.cancellation,
             continuation_time_limit,
             &mut continuation_time_limit_exhausted,
             &mut cancelled,
         );
+    } else {
+        drop(recovery_stage);
     }
 
     // One more shared check. A flag set after the last trial must not become a
     // degraded syntax error. A completion timeout still keeps today's tree,
     // which the completion caller discards.
-    match parse_stop(&options.cancellation, continuation_time_limit) {
+    match parse_stop_exit(&options.cancellation, continuation_time_limit) {
         ParseStop::TimeLimit => continuation_time_limit_exhausted = true,
         ParseStop::Cancelled => cancelled = true,
         ParseStop::Continue => {}

@@ -22,7 +22,7 @@ impl Drop for ReferenceCheck {
 
 #[requires(true)]
 #[ensures(true)]
-pub(super) fn checking() -> bool {
+pub(crate) fn checking() -> bool {
     CHECKING.get()
 }
 
@@ -30,7 +30,7 @@ pub(super) fn checking() -> bool {
 /// checks already run on the ordinary path and must not start another comparison.
 #[requires(true)]
 #[ensures(checking() == old(checking()))]
-pub(super) fn compare(check: impl FnOnce() -> bool) -> bool {
+pub(crate) fn compare(check: impl FnOnce() -> bool) -> bool {
     if checking() {
         return true;
     }
@@ -58,11 +58,11 @@ pub(super) fn once<Key: Eq + Hash>(
 ) -> bool {
     #[cfg(feature = "expensive_contracts")]
     {
-        if checking() || checked.borrow().contains(&key) || cache.is_cancelled() {
+        if checking() || checked.borrow().contains(&key) || cache.is_cancelled_uninstrumented() {
             return true;
         }
         let matches = compare(check);
-        if cache.is_cancelled() {
+        if cache.is_cancelled_uninstrumented() {
             return true;
         }
         if matches {

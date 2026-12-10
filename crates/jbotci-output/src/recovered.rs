@@ -869,7 +869,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(OutputError::Interrupted);
     }
     // The conversion takes the tree by value. Each token is a shared pointer.
@@ -890,7 +890,7 @@ pub fn pretty_recovered_syntax_text_with_limit(
         recovered.parse_tree.as_ref(),
         &mut visitor,
     );
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_exit() {
         return Err(OutputError::Interrupted);
     }
     let value = sexpr::flatten(visitor.finish()?);
@@ -3485,7 +3485,9 @@ pub fn pretty_recovered_morphology_raw_with_limit(
 ) -> Result<String, OutputError> {
     // Debug formatting of an already-built list has no inner checkpoint.
     // The load after it is the one a late flag must turn into an interrupt.
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_entry()
+        .map_err(|_| OutputError::Interrupted)?;
     let rendered = if recovered.errors.is_empty() {
         raw_with_limit(&recovered.words, indent, limit)?
     } else {
@@ -3497,7 +3499,9 @@ pub fn pretty_recovered_morphology_raw_with_limit(
         )?;
         raw_with_limit(&items, indent, limit)?
     };
-    cancellation.check().map_err(|_| OutputError::Interrupted)?;
+    cancellation
+        .check_exit()
+        .map_err(|_| OutputError::Interrupted)?;
     Ok(rendered)
 }
 

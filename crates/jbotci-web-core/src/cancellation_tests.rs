@@ -80,3 +80,170 @@ fn a_late_trip_stops_inside_web_svg_export() {
     let text = std::str::from_utf8(&svg.bytes).expect("svg export is utf-8");
     assert!(text.contains("<svg"));
 }
+
+/// Cancellation inside each stage of the web parse, through the entry.
+///
+/// The stage observer cancels the real source inside a named stage of
+/// `parse_gentufa_for_web_with_limits`, both at the first work
+/// checkpoint and immediately after the first clear work checkpoint.
+/// Each case asserts that the trigger fired, that a work checkpoint in
+/// that stage saw the root flag, and that the parse returned its
+/// interrupted error.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stage_trigger_stops_inside_each_web_parse_stage() {
+    let text = "lo prenu cu broda i ".repeat(40);
+    let request = GentufaWebRequest {
+        text,
+        options: GentufaWebOptions::default(),
+    };
+    for stage_name in [
+        "morphology.segment",
+        "syntax.parse",
+        "semantics.discourse",
+        "output.document-build",
+    ] {
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let stopped = parse_gentufa_for_web_with_limits(&request, None, &token);
+            let error = stopped.expect_err("each stage case must stop the web parse");
+            assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "{stage_name} work must see the root flag"
+            );
+            assert!(error.is_interrupted(), "{stage_name}: {error}");
+        }
+    }
+
+    // Recovered path: syntax recovery and the recovered brackets writer run after strict syntax fails.
+    let bad_request = GentufaWebRequest {
+        text: "mi klama le ".repeat(24),
+        options: GentufaWebOptions::default(),
+    };
+    for stage_name in ["syntax.recovery", "output.write"] {
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+            let source = CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let stopped = parse_gentufa_for_web_with_limits(&bad_request, None, &token);
+            let error = stopped.expect_err("the recovered-stage case must stop the web parse");
+            assert!(
+                observer.trigger_fired(),
+                "{stage_name} recovered trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "{stage_name} recovered work must see the root flag"
+            );
+            assert!(error.is_interrupted(), "{stage_name}: {error}");
+        }
+    }
+}
+
+/// Cancellation inside the morphology scan of the web parse.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stage_trigger_stops_inside_web_morphology() {
+    let request = GentufaWebRequest {
+        text: format!("{}y", "zbasu".repeat(64)),
+        options: GentufaWebOptions::default(),
+    };
+    for after_first_clear in [false, true] {
+        let stage = jbotci_interrupt::CancellationStage::new("morphology.segment");
+        let source = CancellationSource::new();
+        let token = source.token();
+        let observer = jbotci_interrupt::StageObserver::begin();
+        if after_first_clear {
+            observer.arm_after_first_clear(&source, stage);
+        } else {
+            observer.arm_at_first_work(&source, stage);
+        }
+        let result = parse_gentufa_for_web_with_limits(&request, None, &token);
+        let error = result.expect_err("the morphology case must stop the web parse");
+        assert!(observer.trigger_fired(), "the morphology trigger must fire");
+        assert!(
+            observer.work_saw(stage, &token),
+            "morphology work must see the root flag"
+        );
+        assert!(error.is_interrupted(), "{error}");
+    }
+}
+
+/// Cancellation inside the gentufa render stages, through the web
+/// export entry, for both document formats.
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn a_stage_trigger_stops_inside_web_svg_and_png_export() {
+    use crate::{
+        GentufaExportFormat, GentufaScript, GentufaSuccess, GentufaWebResult,
+        render_gentufa_blocks_web_export_with_limits,
+    };
+    let request = GentufaWebRequest {
+        text: "mi klama le zarci .i ".repeat(24),
+        options: GentufaWebOptions::default(),
+    };
+    let GentufaWebResult::Success(GentufaSuccess { blocks_layout, .. }) =
+        parse_gentufa_for_web_with_limits(
+            &request,
+            None,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("parse")
+    else {
+        panic!("expected a layout");
+    };
+    let limits = bityzba::new!(jbotci_gentufa::GentufaRenderLimits {
+        max_blocks: 4096,
+        max_columns: 4096,
+        max_pixels: 4_000_000,
+        max_bytes: 4_000_000,
+    });
+    for format in [GentufaExportFormat::Svg, GentufaExportFormat::Png] {
+        for stage_name in ["gentufa.layout", "gentufa.document"] {
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let result = render_gentufa_blocks_web_export_with_limits(
+                    &blocks_layout,
+                    false,
+                    GentufaScript::Latin,
+                    format,
+                    Some(limits),
+                    &token,
+                );
+                let error = result.expect_err("each export stage case must stop the web export");
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(error.is_interrupted(), "{error}");
+            }
+        }
+    }
+}

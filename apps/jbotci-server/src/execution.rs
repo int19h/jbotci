@@ -113,7 +113,7 @@ pub(crate) struct AdmittedWorkContext {
 impl AdmittedWorkContext {
     /// The flag this admission's jobs check. It stays clear until the deadline.
     #[requires(true)]
-    #[ensures(!ret.is_cancelled() || self.cancellation.source.is_cancelled())]
+    #[ensures(!ret.is_cancelled_uninstrumented() || self.cancellation.source.is_cancelled())]
     pub(crate) fn token(&self) -> jbotci_interrupt::CancellationToken {
         self.cancellation.source.token()
     }

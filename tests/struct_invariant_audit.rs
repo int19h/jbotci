@@ -22,8 +22,16 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The guard holds the exclusive path borrow and removes its last piece when it drops.",
     ),
     (
-        "crates/jbotci-morphology/src/grammar.rs:SuffixMatch",
-        "The match result applies to the stored candidate view.",
+        "crates/jbotci-morphology/src/grammar.rs:IndicatorQuery",
+        "The source position and the shared letter offset are keys in different coordinates.",
+    ),
+    (
+        "crates/jbotci-morphology/src/segment/nucleus.rs:StressMemo",
+        "The tables memoize the stress walk, which computes every stored entry.",
+    ),
+    (
+        "crates/jbotci-morphology/tests/recognition_generator.rs:Random",
+        "Every state of the generator is valid.",
     ),
     (
         "crates/jbotci-morphology/src/segment/nucleus.rs:IndexedNuclei",
@@ -60,10 +68,6 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-morphology/src/segment/recognition_work/tests/matrix.rs:Family",
         "The table selects a generator, its optional decorations, and the reader to call.",
-    ),
-    (
-        "crates/jbotci-morphology/src/segment/recognition_work.rs:OwnerWork",
-        "The tests compare the observed counts with the generator bounds.",
     ),
     (
         "crates/jbotci-morphology/src/segment/recognition_work.rs:WorkSnapshot",
@@ -1376,6 +1380,14 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
     (
         "crates/jbotci-interrupt/src/lib.rs:Interrupted",
         "The value has no fields. It names one cancelled computation.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:ObserverGuard",
+        "The guard pops its observer from the thread-local observer stack when it drops.",
+    ),
+    (
+        "crates/jbotci-interrupt/src/stage.rs:StageGuard",
+        "With cancellation_test_hook enabled, the Drop guard holds its optional StageRegistration; without the hook it holds no state. StageRegistration carries its own invariant and StageGuard::drop removes its exact entry by id.",
     ),
     (
         "crates/jbotci-ide/src/snapshot/completion.rs:CompletionCancellationToken",

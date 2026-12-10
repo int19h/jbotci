@@ -70,51 +70,58 @@ fn find_blocked_kept_joints(
     let mut observations = (0..inputs.len())
         .map(|_| JointObservations::default())
         .collect::<Vec<_>>();
-    visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, selected| {
-        let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
-        budget.charge(
-            inputs.len(),
-            plan.phonemes.len().saturating_add(usize::from(added_s)),
-        )?;
-        if !inputs.iter().zip(selected).all(|(input, selection)| {
-            form_names_input(
-                dictionary,
-                input,
-                selection.kind,
-                selection.candidate.as_text(),
-            )
-        }) {
-            // A source failure cannot authorize a change at any joint.
-            return Ok(());
-        }
-        let session = recognition.for_plan(plan.phonemes);
-        for (index, input) in inputs
-            .iter()
-            .enumerate()
-            .take(inputs.len().saturating_sub(1))
-        {
-            let ExpandedInput::FinalPart(part) = input else {
-                continue;
-            };
-            if changed.contains(&index)
-                || part.source.is_none()
-                || !matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)
-            {
-                continue;
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "jvozba.diagnosis",
+        ));
+        visit_rafsi_realizations(mode.into(), choices, cancellation, |plan, selected| {
+            let added_s = mode == JvozbaMode::Cmevla && plan.domain == RafsiDomain::Brivla;
+            budget.charge(
+                inputs.len(),
+                plan.phonemes.len().saturating_add(usize::from(added_s)),
+            )?;
+            if !inputs.iter().zip(selected).all(|(input, selection)| {
+                form_names_input(
+                    dictionary,
+                    input,
+                    selection.kind,
+                    selection.candidate.as_text(),
+                )
+            }) {
+                // A source failure cannot authorize a change at any joint.
+                return Ok(());
             }
-            let observation = &mut observations[index];
-            match plan
-                .diagnose_joint(index, &session)
-                .map_err(|_| JvozbaError::Interrupted)?
-                .as_data()
+            let session = recognition.for_plan(plan.phonemes);
+            for (index, input) in inputs
+                .iter()
+                .enumerate()
+                .take(inputs.len().saturating_sub(1))
             {
-                data!(JointDecision::Joined { .. }) => observation.joined = true,
-                data!(JointDecision::Blocked { .. }) => observation.blocked += 1,
-                data!(JointDecision::ContextFailure { .. }) => observation.context_failure = true,
+                let ExpandedInput::FinalPart(part) = input else {
+                    continue;
+                };
+                if changed.contains(&index)
+                    || part.source.is_none()
+                    || !matches!(part.kind, FinalPartKind::Rafsi | FinalPartKind::NameRafsi)
+                {
+                    continue;
+                }
+                let observation = &mut observations[index];
+                match plan
+                    .diagnose_joint(index, &session)
+                    .map_err(|_| JvozbaError::Interrupted)?
+                    .as_data()
+                {
+                    data!(JointDecision::Joined { .. }) => observation.joined = true,
+                    data!(JointDecision::Blocked { .. }) => observation.blocked += 1,
+                    data!(JointDecision::ContextFailure { .. }) => {
+                        observation.context_failure = true;
+                    }
+                }
             }
-        }
-        Ok::<_, JvozbaError>(())
-    })?;
+            Ok::<_, JvozbaError>(())
+        })?;
+    }
     Ok(observations
         .into_iter()
         .enumerate()
@@ -225,9 +232,19 @@ fn search_context(
         return Ok(None);
     }
     check_spelling_limit(choices, limits)?;
-    if let Some(candidate) =
+    // Scope the evaluator or retry stage strictly around candidate evaluation
+    // so downstream diagnosis and recursive retries never inherit the guard.
+    let candidate = {
+        let stage_name = if changed.is_empty() {
+            "jvozba.evaluate"
+        } else {
+            "jvozba.search"
+        };
+        let _stage =
+            jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(stage_name));
         evaluate_candidates(mode, dictionary, inputs, choices, budget, recognition)?
-    {
+    };
+    if let Some(candidate) = candidate {
         return Ok(Some(candidate));
     }
     let blocked = find_blocked_kept_joints(
@@ -284,20 +301,46 @@ fn search_context(
 mod tests {
     use super::*;
 
+    /// The exact second difference of a work count at k0, 2 k0, 4 k0 and
+    /// 8 k0. A linear count has d(k) = f(2k) - 2 f(k) equal at all three
+    /// sizes. See `assert_linear_growth` in `jbotci-morphology` for why a
+    /// count above linear cannot pass.
+    #[requires(k0 % 4 == 0 && k0 >= 16)]
+    #[ensures(true)]
+    fn assert_linear_growth(label: &str, k0: usize, mut observe: impl FnMut(usize) -> u64) {
+        let sizes = [k0, 2 * k0, 4 * k0, 8 * k0];
+        let work = sizes.map(&mut observe);
+        let second = [0, 1, 2].map(|at| work[at + 1] as i128 - 2 * work[at] as i128);
+        assert!(
+            second[0] == second[1] && second[1] == second[2],
+            "{label}: work {work:?} at {sizes:?}, second differences {second:?}"
+        );
+    }
+
     #[test]
     #[ignore = "complete compound request work-count gate"]
     #[requires(true)]
     #[ensures(true)]
-    fn compounds_keep_quadratic_request_work() {
-        use jbotci_morphology::{with_recognition_cache_constructions, with_recognition_work};
+    fn compounds_keep_linear_request_work() {
+        use jbotci_morphology::{
+            NameSearch, with_recognition_cache_constructions, with_recognition_work,
+        };
 
         let dictionary = jbotci_dictionary_data::english();
         let cancellation = CancellationToken::never();
-        for (body, ending, build_mode) in [
-            ("ku'arky", "klama", JvozbaMode::Cmevla),
-            ("ku'arky", "klam", JvozbaMode::Cmevla),
-            ("bacy", "klam", JvozbaMode::Cmevla),
-            ("klamy", "klama", JvozbaMode::Lujvo),
+        // A `klam` row decomposes a name. Its name joints grow as the
+        // square of the length until #1268, so the growth check leaves
+        // them out.
+        for (body, ending, build_mode, names) in [
+            ("ku'arky", "klama", JvozbaMode::Cmevla, NameSearch::Absent),
+            ("ku'arky", "klam", JvozbaMode::Cmevla, NameSearch::Quadratic),
+            (
+                "bacy",
+                "klam",
+                JvozbaMode::Cmevla,
+                NameSearch::QuadraticWithStateControl,
+            ),
+            ("klamy", "klama", JvozbaMode::Lujvo, NameSearch::Absent),
         ] {
             let lead = match build_mode {
                 JvozbaMode::Cmevla => vec![JvozbaInput::Word("se".to_owned())],
@@ -305,7 +348,9 @@ mod tests {
             };
             let fixed = ending.len() + 3 * lead.len();
             let stride = body.len();
-            let largest = (3999 - fixed) / (2 * stride);
+            // The largest k0 with `4 | k0` such that 8 k0 copies fit in
+            // 4000 letters.
+            let largest = (3999 - fixed) / (8 * stride) / 4 * 4;
             let observe = |k: usize, build: bool| {
                 let supplied = format!("{}{ending}", body.repeat(k));
                 let mut inputs = lead.clone();
@@ -313,7 +358,7 @@ mod tests {
                 let n = supplied.encode_utf16().count() + if build { 3 * lead.len() } else { 0 };
                 let description =
                     format!("body={body} suffix={ending} k={k} utf16={n} build={build}");
-                let (owners, work) = with_recognition_work(&description, n, body == "bacy", || {
+                let (owners, work) = with_recognition_work(&description, n, names, || {
                     let (_, owners) = with_recognition_cache_constructions(|| {
                         if build {
                             let result = build_best_jvozba_detailed(
@@ -337,22 +382,113 @@ mod tests {
                     "{description} owners={:?}",
                     owners.iter().map(Vec::len).collect::<Vec<_>>()
                 );
-                work
+                work.linear()
             };
             for build in [false, true] {
-                // Charge fixed leading words and suffixes against each new
-                // position of the repeated body.
-                let boundary = jbotci_morphology::compound_boundary_allowance(stride, fixed + 1);
-                for k in [8, 16, 32, 64, 128, largest] {
-                    let lower = observe(k, build);
-                    let upper = observe(2 * k, build);
-                    assert!(upper <= 4 * lower + boundary * (2 * k as u64 + 1));
+                let label = format!("body={body} suffix={ending} build={build}");
+                for k0 in [16, largest] {
+                    assert_linear_growth(&label, k0, |k| observe(k, build));
                 }
                 if body == "ku'arky" {
                     let _ = observe(570, build);
                 }
             }
         }
+    }
+
+    /// CVC rafsi of distinct gismu other than `broda`, in a fixed order.
+    /// Each one decomposes with `y` and `broda` into its gismu and
+    /// `broda`.
+    ///
+    /// The vowels are only `a`, `e` and `o`. An `i` or a `u` can start a
+    /// diphthong, so a rafsi with one of them reads more nucleus states than
+    /// the others. With one vowel class, each rafsi adds the same counted
+    /// work, so the exact second difference applies to distinct rafsi.
+    #[requires(count > 0)]
+    #[ensures(ret.len() == count)]
+    fn distinct_cvc_rafsi(dictionary: &Dictionary<'_>, count: usize) -> Vec<String> {
+        const CONSONANTS: &str = "bcdfgjklmnprstvxz";
+        const VOWELS: &str = "aeo";
+        let cancellation = CancellationToken::never();
+        let mut seen = std::collections::HashSet::new();
+        let mut rafsi = Vec::new();
+        for first in CONSONANTS.chars() {
+            for vowel in VOWELS.chars() {
+                for last in CONSONANTS.chars() {
+                    if rafsi.len() == count {
+                        return rafsi;
+                    }
+                    let text = format!("{first}{vowel}{last}");
+                    let Ok(Some(decomposition)) =
+                        decompose_lujvo_like(dictionary, &format!("{text}ybroda"), &cancellation)
+                    else {
+                        continue;
+                    };
+                    if let [word, "broda"] = decomposition.source_words.as_slice()
+                        && *word != "broda"
+                        && seen.insert(word.to_string())
+                    {
+                        rafsi.push(text);
+                    }
+                }
+            }
+        }
+        panic!("only {} distinct CVC rafsi", rafsi.len());
+    }
+
+    /// The decomposition of k distinct CVC rafsi, each with `y`, and a
+    /// final `broda` (L9). Every source word is new, so the source word
+    /// list grows by one word for each rafsi.
+    #[test]
+    #[ignore = "complete compound request work-count gate"]
+    #[requires(true)]
+    #[ensures(true)]
+    fn distinct_source_words_keep_linear_request_work() {
+        use jbotci_morphology::{NameSearch, with_recognition_work};
+
+        let dictionary = jbotci_dictionary_data::english();
+        let cancellation = CancellationToken::never();
+        let k0 = 16;
+        let rafsi = distinct_cvc_rafsi(dictionary, 8 * k0);
+        assert_linear_growth("distinct rafsi", k0, |k| {
+            let supplied = format!(
+                "{}broda",
+                rafsi[..k]
+                    .iter()
+                    .map(|text| format!("{text}y"))
+                    .collect::<String>()
+            );
+            let n = supplied.encode_utf16().count();
+            let (decomposition, work) = with_recognition_work(
+                &format!("distinct rafsi k={k}"),
+                n,
+                NameSearch::Absent,
+                || decompose_lujvo_like(dictionary, &supplied, &cancellation),
+            );
+            let decomposition = decomposition.unwrap().unwrap();
+            assert_eq!(decomposition.source_words.len(), k + 1);
+            work.linear()
+        });
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn spageti_and_onji_build_with_the_apostrophe_y_joint() {
+        // The joint hyphen `'y'` has three letters, the most that the
+        // suffix buffer reserves for one joint.
+        let dictionary = jbotci_dictionary_data::english();
+        let result = build_best_jvozba_detailed(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &[
+                JvozbaInput::Word("spageti".to_owned()),
+                JvozbaInput::Word("onji".to_owned()),
+            ],
+            &CancellationToken::never(),
+        )
+        .unwrap();
+        assert_eq!(result.word, "spageti'y'onji");
     }
 
     #[test]

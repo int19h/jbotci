@@ -813,21 +813,6 @@ pub fn parse_weight(value: &str) -> Result<u16, GimfihiError> {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static CANDIDATE_VISITS: jbotci_budget::WorkCounter =
-        const { jbotci_budget::WorkCounter::new("candidate visit") };
-}
-
-/// Run one test with a limit on candidate visits.
-/// Return the result and the number of visits.
-#[cfg(test)]
-#[requires(true)]
-#[ensures(ret.1 <= limit)]
-pub(crate) fn with_candidate_visit_budget<R>(limit: usize, run: impl FnOnce() -> R) -> (R, usize) {
-    jbotci_budget::WorkCounter::with_usize_budget(&CANDIDATE_VISITS, limit, run)
-}
-
 #[requires(true)]
 #[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
 pub fn compose_gismu(
@@ -864,64 +849,68 @@ pub fn compose_gismu(
     let mut winner: Option<ScoredGimfihiCandidate> = None;
     let mut requested_highlight_candidate = None;
     let mut retained = BinaryHeap::with_capacity(wanted.saturating_add(1));
-    for word in generate_candidates(
-        &resolved_sources,
-        &shapes,
-        request.all_letters || request.scorer == GimfihiScorer::Phonetic,
-    ) {
-        // `valid_gismu_candidate` loads this token. A load before that call
-        // only skips one segmentation after the flag is already set.
-        // Count that call. The test budget fails when the call receives a
-        // token that stays clear.
-        #[cfg(test)]
-        CANDIDATE_VISITS.with(jbotci_budget::WorkCounter::charge);
-        if !valid_gismu_candidate(&word, cancellation) {
-            // A rejected shape is "not a gismu" only while the flag is clear.
-            // Segmentation reports a set flag the same way it reports a bad word.
-            if cancellation.is_cancelled() {
-                return Err(GimfihiError::Interrupted);
+    if cancellation.is_cancelled_entry() {
+        return Err(GimfihiError::Interrupted);
+    }
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "gimfihi.compose",
+        ));
+        for word in generate_candidates(
+            &resolved_sources,
+            &shapes,
+            request.all_letters || request.scorer == GimfihiScorer::Phonetic,
+        ) {
+            // `valid_gismu_candidate` loads this token. A load before that call
+            // only skips one segmentation after the flag is already set.
+            if !valid_gismu_candidate(&word, cancellation) {
+                // A rejected shape is "not a gismu" only while the flag is clear.
+                // Segmentation reports a set flag the same way it reports a bad word.
+                if cancellation.is_cancelled() {
+                    return Err(GimfihiError::Interrupted);
+                }
+                continue;
             }
-            continue;
-        }
-        candidate_count += 1;
-        let candidate = score_candidate_for_ranking_with_scratch(
-            dictionary,
-            &collision_index,
-            &prepared_sources,
-            word,
-            request.require_free_short_rafsi,
-            phonetic_scorer.as_ref(),
-            &mut scratch,
-        );
-        if !scored_candidate_passes_filters(&candidate, request) {
-            continue;
-        }
-        filtered_count += 1;
-        // The short rafsi were worked out to test the free-rafsi filter, and
-        // that is all they were for: through the ranking a candidate is a
-        // word and a score, so they are dropped here and worked out again for
-        // the window's own candidates when those are built.
-        let candidate = candidate.with_data(data! { rafsi: None });
-        if candidate.collision.is_none()
-            && winner
+            candidate_count += 1;
+            let candidate = score_candidate_for_ranking_with_scratch(
+                dictionary,
+                &collision_index,
+                &prepared_sources,
+                word,
+                request.require_free_short_rafsi,
+                phonetic_scorer.as_ref(),
+                &mut scratch,
+            );
+            if !scored_candidate_passes_filters(&candidate, request) {
+                continue;
+            }
+            filtered_count += 1;
+            // The short rafsi were worked out to test the free-rafsi filter, and
+            // that is all they were for: through the ranking a candidate is a
+            // word and a score, so they are dropped here and worked out again for
+            // the window's own candidates when those are built.
+            let candidate = candidate.with_data(data! { rafsi: None });
+            if candidate.collision.is_none()
+                && winner
+                    .as_ref()
+                    .is_none_or(|current| compare_scored_candidates(&candidate, current).is_lt())
+            {
+                winner = Some(candidate.clone());
+            }
+            if requested_highlight
                 .as_ref()
-                .is_none_or(|current| compare_scored_candidates(&candidate, current).is_lt())
-        {
-            winner = Some(candidate.clone());
-        }
-        if requested_highlight
-            .as_ref()
-            .is_some_and(|word| word == &candidate.word)
-        {
-            requested_highlight_candidate = Some(candidate.clone());
-        }
-        if retained_count > 0 {
-            retain_top_candidate(&mut retained, candidate, retained_count);
+                .is_some_and(|word| word == &candidate.word)
+            {
+                requested_highlight_candidate = Some(candidate.clone());
+            }
+            if retained_count > 0 {
+                retain_top_candidate(&mut retained, candidate, retained_count);
+            }
         }
     }
     // The last candidate can set the flag inside its own check. The words
     // kept so far are not a result until this load says the flag is clear.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_exit() {
         return Err(GimfihiError::Interrupted);
     }
     let winner_word = winner.as_ref().map(|candidate| candidate.word.clone());
@@ -3279,20 +3268,6 @@ mod tests {
         assert!(uncovered.is_empty(), "uncovered letters: {uncovered:?}");
     }
 
-    /// Clear loads the trip allows before the next load reports cancellation.
-    const SLOW_LOOP_TRIP: usize = 1_000;
-
-    /// Candidate visits allowed for this trip.
-    ///
-    /// Each candidate calls `valid_gismu_candidate` once.
-    /// That call loads the token once for each morphology check.
-    /// A recorded run stopped after 37 visits, so those 1,000 loads were
-    /// about 27 checks per candidate.
-    /// The budget is one visit above the trip.
-    /// One check per candidate still stops at this budget.
-    /// A token that stays clear walks the full shape set and goes past this budget.
-    const CANDIDATE_VISIT_BUDGET: usize = SLOW_LOOP_TRIP + 1;
-
     #[requires(true)]
     #[ensures(true)]
     fn small_scoring_request() -> GimfihiRequest {
@@ -3331,21 +3306,40 @@ mod tests {
     #[test]
     #[requires(true)]
     #[ensures(true)]
-    fn a_mid_loop_trip_stops_the_full_shape_set() {
+    fn a_stage_trigger_stops_the_full_shape_set() {
         let dictionary = jbotci_dictionary_data::english();
+        // Both default shapes over two source words give hundreds of
+        // candidates: productive work for the stage trigger, while an
+        // uncancelled control finishes and fails on the stage assertion.
         let request = GimfihiRequest {
+            sources: vec![
+                parse_source_spec("eng:1:klama").expect("source"),
+                parse_source_spec("zho:1:zarci").expect("source"),
+            ],
             shapes: default_shapes(),
-            all_letters: true,
+            all_letters: false,
             ..small_scoring_request()
         };
-        let token = CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let (result, visits) = with_candidate_visit_budget(CANDIDATE_VISIT_BUDGET, || {
-            compose_gismu(dictionary, &request, &token)
-        });
-        assert!(visits > 0, "the trip must reach a candidate");
-        assert!(
-            matches!(result, Err(GimfihiError::Interrupted)),
-            "the early trip must be an interrupt, not a finished score"
-        );
+        let stage = jbotci_interrupt::CancellationStage::new("gimfihi.compose");
+        for after_first_clear in [false, true] {
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = compose_gismu(dictionary, &request, &token);
+            assert!(observer.trigger_fired(), "the compose trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "compose work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(GimfihiError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished score"
+            );
+        }
     }
 }

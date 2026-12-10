@@ -338,12 +338,14 @@ fn build_best_jvozba_with_evaluator(
     ) -> Result<Option<jbotci_morphology::LujvoCandidate>, JvozbaError>,
 ) -> Result<JvozbaBuildResult, JvozbaError> {
     let recognition = RafsiSpellingSession::new(cancellation);
+    let plan_stage =
+        jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new("jvozba.plan"));
     let mut plans = Vec::with_capacity(raw_inputs.len().min(limits.max_pieces));
     let mut count = Some(0usize);
     for input in raw_inputs {
         // One piece can be long enough that morphology, not the piece cap,
         // is the work. Stop before that segmentation when the flag is already set.
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled_entry() {
             return Err(JvozbaError::Interrupted);
         }
         let plan = match plan_expansion_with_session(
@@ -369,6 +371,12 @@ fn build_best_jvozba_with_evaluator(
                 ));
             }
         };
+        // One input is planned. Stop before counting it when the flag
+        // was set during its planning; as a post-item boundary poll it
+        // must not claim productive work of its own.
+        if cancellation.is_cancelled_exit() {
+            return Err(JvozbaError::Interrupted);
+        }
         count = count.and_then(|count| count.checked_add(plan.piece_count()));
         // Count every occurrence for the exact refusal reason. Retain a plan
         // only while the eventual expansion can still fit the piece limit.
@@ -376,6 +384,7 @@ fn build_best_jvozba_with_evaluator(
             plans.push(plan);
         }
     }
+    drop(plan_stage);
     let Some(count) = count.filter(|count| *count <= limits.max_pieces) else {
         return Err(JvozbaError::TooMuchWork {
             measure: JvozbaWorkMeasure::Pieces,
@@ -406,7 +415,7 @@ fn build_best_jvozba_with_evaluator(
     }
     // The piece loop already loaded the flag. This load covers the search
     // that scores every spelling, which is the work the piece cap does not bound.
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled_entry() {
         return Err(JvozbaError::Interrupted);
     }
     let candidate = evaluate(
@@ -599,13 +608,13 @@ fn decompose_lujvo_like_with_session<'a>(
     .filter(|segment| matches!(segment.segment, LujvoPart::Rafsi(_)))
     .count()
     >= 2)]
-// Quadratic and validation-only, so it is not worth paying for on every
-// decomposition the dictionary build performs.
+// Validation-only and it allocates a set, so it is not worth paying for on
+// every decomposition the dictionary build performs.
 #[expensive_invariant(
-    source_words
-        .iter()
-        .enumerate()
-        .all(|(index, word)| !source_words[..index].contains(word)),
+    {
+        let mut seen = std::collections::HashSet::new();
+        source_words.iter().all(|word| seen.insert(*word))
+    },
     "source words name each word once; per-occurrence work reads the segments"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1846,12 +1855,15 @@ fn decomposition_from_parts<'a>(
         let binding = final_source.filter(|_| role.is_some() && roles.peek().is_none());
         segments.push(segment_with_sources(dictionary, segment, role, binding)?);
     }
-    let source_words = unique_preserving_order(
-        segments
-            .iter()
-            .flat_map(|segment| segment.sources.iter().map(|source| source.word))
-            .collect(),
-    );
+    // A set keeps the first occurrence of each word in input order. A
+    // search of the list for each word would grow with the square of the
+    // number of words.
+    let mut seen = std::collections::HashSet::new();
+    let source_words = segments
+        .iter()
+        .flat_map(|segment| segment.sources.iter().map(|source| source.word))
+        .filter(|word| seen.insert(*word))
+        .collect();
     Some(new!(LujvoDecomposition {
         segments,
         source_words,
@@ -5901,14 +5913,14 @@ mod tests {
         }
     }
 
-    /// Copies of `zbasu` before the closing `y` in the mid-loop test.
+    /// Copies of `zbasu` before the closing `y` in the plan stage test.
     ///
-    /// 500 copies plus `y` are 2,501 letters. Each letter is one word end.
-    /// Decomposition scans those ends before it can ask for a second piece.
-    /// A missing poll visits every end. 2,501 ends exceed `SLOW_LOOP_TRIP`,
-    /// so the visit budget fails.
-    const SLOW_ZBASU_COPIES: usize = 500;
-    const SLOW_LOOP_TRIP: usize = 1_000;
+    /// 64 copies plus `y` are 321 letters (321 word ends), enough
+    /// decomposition work for both `AtFirstWork` and `AfterFirstClear`
+    /// triggers while an uncancelled control finishes and fails on the
+    /// stage assertion instead of timing out. The cmevla scan visits only
+    /// the end of the run (claims A0 and A1 of #1253).
+    const SLOW_ZBASU_COPIES: usize = 64;
 
     #[test]
     #[requires(true)]
@@ -5935,15 +5947,143 @@ mod tests {
             "{}y",
             "zbasu".repeat(SLOW_ZBASU_COPIES)
         ))];
-        let token = jbotci_interrupt::CancellationToken::trip_after_checks(SLOW_LOOP_TRIP);
-        let (result, visits) =
-            jbotci_morphology::with_cmevla_boundary_budget(SLOW_LOOP_TRIP, || {
-                build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
-            });
-        assert!(visits > 0, "the query must reach the boundary scan");
+        let token = jbotci_morphology::trip_after_the_first_cmevla_boundary_visit(|token| {
+            let _ = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, token);
+        });
+        // A lost token lets the query finish or visit a second boundary, and
+        // this budget rejects the second visit.
+        let (result, visits) = jbotci_morphology::with_cmevla_boundary_budget(1, || {
+            build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token)
+        });
+        assert_eq!(
+            visits, 1,
+            "the trip must land after the first boundary visit"
+        );
         assert!(
             matches!(result, Err(JvozbaError::Interrupted)),
             "the early trip must be an interrupt, not a finished refusal"
         );
+    }
+
+    /// Cancellation inside the candidate evaluator, through the public
+    /// entry. The stage observer cancels the real source inside the
+    /// evaluator stage, so the handoff in
+    /// `build_best_jvozba_detailed_within` is the one under test: if it
+    /// passed a fresh flag to the evaluator, the search would finish and
+    /// return a word instead.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_inside_the_candidate_evaluator() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = vec![JvozbaInput::Word("klama".to_owned()); 8];
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new("jvozba.evaluate");
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(observer.trigger_fired(), "the evaluate trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "evaluate work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(JvozbaError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished word"
+            );
+        }
+    }
+
+    /// Cancellation inside the blocked-joint diagnosis and the second
+    /// search pass, through the public entry.
+    ///
+    /// `jbobau` before `onji` fails the first candidate pass, so the
+    /// search diagnoses blocked kept joints and searches again with a
+    /// switched joint. The stage observer cancels the real source inside
+    /// each of those stages in turn, both at the first work checkpoint
+    /// and immediately after the first clear work checkpoint.
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_inside_blocked_joint_stages() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = [
+            JvozbaInput::Word("jbobau".to_owned()),
+            JvozbaInput::Word("onji".to_owned()),
+        ];
+        let clear = build_best_jvozba_detailed(
+            JvozbaMode::Lujvo,
+            dictionary,
+            &inputs,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("clear flag builds the switched word");
+        assert_eq!(clear.word, "jbobany'onji");
+        for stage_name in ["jvozba.diagnosis", "jvozba.search"] {
+            for after_first_clear in [false, true] {
+                let stage = jbotci_interrupt::CancellationStage::new(stage_name);
+                let source = jbotci_interrupt::CancellationSource::new();
+                let token = source.token();
+                let observer = jbotci_interrupt::StageObserver::begin();
+                if after_first_clear {
+                    observer.arm_after_first_clear(&source, stage);
+                } else {
+                    observer.arm_at_first_work(&source, stage);
+                }
+                let stopped =
+                    build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+                assert!(observer.trigger_fired(), "{stage_name} trigger must fire");
+                assert!(
+                    observer.work_saw(stage, &token),
+                    "{stage_name} work must see the root flag"
+                );
+                assert!(
+                    matches!(stopped, Err(JvozbaError::Interrupted)),
+                    "{stage_name} must return the interrupted result"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn a_stage_trigger_stops_a_long_zbasu_query() {
+        let dictionary = jbotci_dictionary_data::english();
+        let inputs = [
+            JvozbaInput::FixedRafsi("kla".to_owned()),
+            JvozbaInput::Word(format!("{}y", "zbasu".repeat(SLOW_ZBASU_COPIES))),
+        ];
+        // The first input is a fixed rafsi, so the decomposition runs on
+        // the second plan-loop item behind the typed Entry poll. Both
+        // trigger kinds are exercised: at first work, and right after
+        // the first clear work poll inside the decomposition.
+        for after_first_clear in [false, true] {
+            let stage = jbotci_interrupt::CancellationStage::new("jvozba.plan");
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = build_best_jvozba_detailed(JvozbaMode::Lujvo, dictionary, &inputs, &token);
+            assert!(observer.trigger_fired(), "the plan trigger must fire");
+            assert!(
+                observer.work_saw(stage, &token),
+                "plan work must see the root flag"
+            );
+            assert!(
+                matches!(result, Err(JvozbaError::Interrupted)),
+                "the stage trip must be an interrupt, not a finished refusal"
+            );
+        }
     }
 }

@@ -67,19 +67,26 @@ pub fn pretty_valsi_brackets_with_limit(
     limit: ByteLimit,
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<String, OutputError> {
-    render_word_brackets(words, options, limit, cancellation, |unit, context| {
-        Ok(match unit.as_data() {
-            data!(ValsiUnit::PlainWord(word)) => word_leaf(word, context),
-            data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
-            data!(ValsiUnit::Hesitation { phonemes, .. }) => sexpr::leaf_with_range(
-                format!(
-                    "[{} {}]",
-                    unit.category().name(),
-                    phonemes.render(context.options.phonemes)
-                ),
-                None,
+    render_word_brackets(words, options, limit, cancellation, valsi_unit_brackets)
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn valsi_unit_brackets(
+    unit: &ValsiUnit,
+    context: &BracketContext,
+) -> Result<sexpr::SExpr, OutputError> {
+    Ok(match unit.as_data() {
+        data!(ValsiUnit::PlainWord(word)) => word_leaf(word, context),
+        data!(ValsiUnit::YLetterWord { word, .. }) => return word_like_brackets(word, context),
+        data!(ValsiUnit::Hesitation { phonemes, .. }) => sexpr::leaf_with_range(
+            format!(
+                "[{} {}]",
+                unit.category().name(),
+                phonemes.render(context.options.phonemes)
             ),
-        })
+            None,
+        ),
     })
 }
 
@@ -98,10 +105,15 @@ fn render_word_brackets<T>(
         leaf_budget: leaves,
     };
     let mut children = Vec::with_capacity(words.len());
-    for word in words {
-        // One load per word. A cancelled segmentation render is not a bracket string.
-        cancellation.check().map_err(|_| OutputError::Interrupted)?;
-        children.push(render_word(word, &context)?);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.word-loop",
+        ));
+        for word in words {
+            // One load per word. A cancelled segmentation render is not a bracket string.
+            cancellation.check().map_err(|_| OutputError::Interrupted)?;
+            children.push(render_word(word, &context)?);
+        }
     }
     let sexpr = sexpr::node(children);
     sexpr::render_text_with_limit(
@@ -250,7 +262,12 @@ pub(crate) fn generated_model_bracket_sexpr(
         leaf_budget: leaf_budget.clone(),
     };
     let mut visitor = GeneratedBracketVisitor::with_cancellation(&context, cancellation);
-    tree.visit_in_order(&mut visitor);
+    {
+        let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+            "output.sexpr-build",
+        ));
+        tree.visit_in_order(&mut visitor);
+    }
     // The visitor keeps walking so the frame stack stays balanced, but a
     // cancelled walk has no bracket document to return.
     if visitor.cancelled {
