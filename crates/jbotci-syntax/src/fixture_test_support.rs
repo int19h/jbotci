@@ -217,7 +217,7 @@ struct ActiveNodeFrame {
 
 #[invariant(::Node => !frame.constructor.is_empty())]
 #[invariant(::Field => !enclosing_constructor.is_empty())]
-#[invariant(::Sequence => true)]
+#[invariant(::Sequence => attached_field_frame_idx.is_none_or(|idx| idx > 0))]
 #[derive(Debug, Clone)]
 enum IndependentVisitFrame {
     Node {

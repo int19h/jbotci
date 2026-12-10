@@ -1797,6 +1797,7 @@ pub(crate) trait RecoveredSyntaxSlot: Sized {
 
     #[requires(true)]
     #[ensures(true)]
+    #[allow(dead_code)]
     fn replacement_sequence_index() -> Option<usize> {
         None
     }

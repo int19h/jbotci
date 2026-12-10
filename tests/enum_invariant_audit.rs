@@ -3618,6 +3618,18 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "xtask command enum delegates validation to clap and option structs",
     ),
     (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::CallerStruct",
+        "Unit variant marking an emission owned by the caller's enclosing active struct occurrence.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::InternalOffset",
+        "0-based relative index into the memoized rule's own occurrences slice; every usize offset is representable.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoEmissionOwner::None",
+        "Unit variant marking an emission without an active struct-rule owner.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:SyntaxDiagnosticObservation::Preserved",
         "preserved candidates delegate validity to the private copy-on-write SyntaxParseError payload",
     ),

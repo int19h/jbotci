@@ -3406,8 +3406,28 @@ const ALLOWED_PLACEHOLDERS: &[(&str, &str)] = &[
         "The session stores a typed parser and memo state with optional time and sentinel settings.",
     ),
     (
+        "crates/jbotci-gentufa/src/lib.rs:MetadataChunk",
+        "Private chunk node inside MetadataBag; iterative Drop drains children via mem::take while MetadataBag enforces the outer non-empty-head invariant.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/generated_runtime.rs:AcceptedConstructionTraceStart",
+        "Rule-entry trace cursor stores two 0-based vector lengths and whether the entered rule is a struct rule; every combination is valid.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedParserConstructionTrace",
+        "Construction trace pairs zero or more validated rule occurrences with zero or more validated recovery emissions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:AcceptedRuleParentLink",
+        "Parent link stores a 0-based parent occurrence index, 0-based parser field step index, and optional 0-based sequence index.",
+    ),
+    (
         "crates/jbotci-syntax/src/grammar/mod.rs:ActiveConstructionTraceCapture",
         "The thread-local capture buffer accumulates zero or more prepared tokens and recovery emissions.",
+    ),
+    (
+        "crates/jbotci-syntax/src/grammar/mod.rs:MemoAcceptedConstructionTrace",
+        "Memoized construction trace stores shared slices of validated relative rule occurrences and recovery emissions.",
     ),
     (
         "crates/jbotci-syntax/src/grammar/replacement.rs:QuoteNode",
