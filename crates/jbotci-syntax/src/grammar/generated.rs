@@ -6711,7 +6711,7 @@ pub mod generated_model {
         pub text: generated_runtime::SharedSyntaxOutput<recovered::TextSyntax>,
         pub warnings: Vec<SyntaxWarning>,
         #[cfg(any(test, feature = "fixture-test-support"))]
-        pub accepted_recovery_emissions: Vec<crate::grammar::AcceptedParserRecoveryEmission>,
+        pub accepted_construction_trace: crate::grammar::AcceptedParserConstructionTrace,
     }
 
     #[bityzba::invariant(continuation_expectations.iter().all(|expectation| !expectation.tokens.is_empty()))]
@@ -6973,7 +6973,7 @@ pub mod generated_model {
                 text,
                 warnings: finish.warnings,
                 #[cfg(any(test, feature = "fixture-test-support"))]
-                accepted_recovery_emissions: finish.accepted_recovery_emissions,
+                accepted_construction_trace: finish.accepted_construction_trace,
             }),
             Err(errors) => {
                 let (diagnostic_candidate, diagnostic_candidates, candidate_frame_ranks) =
@@ -7143,12 +7143,17 @@ pub mod generated_model {
             SyntaxParseEntry::NihoParagraphs => {
                 let parser = recovered_generated_text_niho_paragraphs_shared_parser();
                 custom::<_, _>(move |input: &mut InputRef<'tokens, '_>| {
-                    let paragraphs = input.parse(&parser)?;
-                    input.parse(end()).map(|()| {
-                        generated_runtime::SharedSyntaxOutput::new(
-                            recovered_text_of_niho_paragraphs(paragraphs.into_owned()),
-                        )
-                    })
+                    generated_runtime::with_synthetic_root_text_paragraphs_occurrence(
+                        input,
+                        |input| {
+                            let paragraphs = input.parse(&parser)?;
+                            input.parse(end()).map(|()| {
+                                generated_runtime::SharedSyntaxOutput::new(
+                                    recovered_text_of_niho_paragraphs(paragraphs.into_owned()),
+                                )
+                            })
+                        },
+                    )
                 })
                 .boxed()
             }

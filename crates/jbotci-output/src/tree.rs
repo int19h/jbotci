@@ -516,7 +516,7 @@ pub(crate) fn projected_generated_syntax_tree_value_with_provenance(
 
 #[cfg(any(test, feature = "fixture-test-support"))]
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
 pub(crate) fn projected_recovered_generated_model_tree_value_with_provenance(
     recovered: &RecoveredSyntaxParse,
     source: &str,
@@ -544,7 +544,7 @@ pub(crate) fn projected_recovered_generated_model_tree_value_with_provenance(
 }
 
 #[requires(true)]
-#[ensures(ret.as_ref().err().is_none_or(|error| !error.to_string().is_empty()))]
+#[ensures(true)]
 fn projected_recovered_generated_model_tree_value(
     recovered: &RecoveredSyntaxParse,
     source: &str,

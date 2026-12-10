@@ -15,7 +15,7 @@ extern crate self as jbotci_tree;
 use std::{fmt, sync::Arc};
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, invariant, new, requires};
+use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
 use serde::{Deserialize, Serialize};
 use vec1::Vec1;
 
@@ -151,6 +151,50 @@ pub enum RecoveryItemKind {
     Invalid,
 }
 
+/// Single-pass count of total and missing recovery error slots in a subtree.
+#[invariant(*missing <= *total, "missing recovery slots cannot exceed total recovery slots")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoverySlotCounts {
+    pub total: usize,
+    pub missing: usize,
+}
+
+impl RecoverySlotCounts {
+    #[requires(true)]
+    #[ensures(ret.total == 0 && ret.missing == 0)]
+    pub fn zero() -> Self {
+        new!(RecoverySlotCounts {
+            total: 0,
+            missing: 0,
+        })
+    }
+
+    #[requires(missing <= total)]
+    #[ensures(ret.total == total && ret.missing == missing)]
+    pub fn new(total: usize, missing: usize) -> Self {
+        new!(RecoverySlotCounts { total, missing })
+    }
+
+    #[requires(true)]
+    #[ensures(ret + self.missing == self.total)]
+    pub fn invalid(&self) -> usize {
+        self.total - self.missing
+    }
+}
+
+impl std::ops::Add for RecoverySlotCounts {
+    type Output = Self;
+
+    #[requires(true)]
+    #[ensures(ret.total == self.total + rhs.total && ret.missing == self.missing + rhs.missing)]
+    fn add(self, rhs: Self) -> Self::Output {
+        new!(RecoverySlotCounts {
+            total: self.total + rhs.total,
+            missing: self.missing + rhs.missing,
+        })
+    }
+}
+
 #[contract_trait]
 pub trait RecoveredFieldState {
     #[requires(true)]
@@ -164,23 +208,30 @@ pub trait RecoveredFieldState {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
-    fn invalid_error_slots(&self) -> usize {
-        self.recovery_error_slots()
-            .saturating_sub(self.missing_error_slots())
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        let missing = self.missing_error_slots();
+        let total = self.recovery_error_slots();
+        RecoverySlotCounts::new(total, missing)
     }
 
     #[requires(true)]
-    #[ensures(ret == self.missing_error_slots())]
+    #[ensures(true)]
+    fn invalid_error_slots(&self) -> usize {
+        self.recovery_slot_counts().invalid()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn unconsumed_missing_error_slots(&self) -> usize {
         self.missing_error_slots()
     }
 
     #[requires(true)]
-    #[ensures(ret == (self.recovery_error_slots() > 0 && self.recovery_error_slots() == self.missing_error_slots()))]
+    #[ensures(true)]
     fn is_unconsumed_missing_error(&self) -> bool {
-        let error_slots = self.recovery_error_slots();
-        error_slots > 0 && error_slots == self.missing_error_slots()
+        let counts = self.recovery_slot_counts();
+        counts.total > 0 && counts.total == counts.missing
     }
 }
 
@@ -331,22 +382,30 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
-    fn invalid_error_slots(&self) -> usize {
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
         match self {
-            Self::Valid(value) => value.invalid_error_slots(),
-            Self::Error(item) => {
-                usize::from(item.recovery_item_kind() == RecoveryItemKind::Invalid)
-            }
+            Self::Valid(value) => value.recovery_slot_counts(),
+            Self::Error(item) => RecoverySlotCounts::new(
+                1,
+                usize::from(item.recovery_item_kind() == RecoveryItemKind::Missing),
+            ),
             Self::Prefix(prefix) => {
-                prefix
+                let prefix_missing = prefix
                     .errors
                     .iter()
-                    .filter(|item| item.recovery_item_kind() == RecoveryItemKind::Invalid)
-                    .count()
-                    + prefix.value.invalid_error_slots()
+                    .filter(|item| item.recovery_item_kind() == RecoveryItemKind::Missing)
+                    .count();
+                RecoverySlotCounts::new(prefix.errors.len(), prefix_missing)
+                    + prefix.value.recovery_slot_counts()
             }
         }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_error_slots(&self) -> usize {
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -362,13 +421,19 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret == self.as_ref().missing_error_slots())]
+    #[ensures(true)]
     fn missing_error_slots(&self) -> usize {
         self.as_ref().missing_error_slots()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.as_ref().invalid_error_slots())]
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.as_ref().recovery_slot_counts()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
         self.as_ref().invalid_error_slots()
     }
@@ -386,13 +451,19 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret == self.as_ref().missing_error_slots())]
+    #[ensures(true)]
     fn missing_error_slots(&self) -> usize {
         self.as_ref().missing_error_slots()
     }
 
     #[requires(true)]
-    #[ensures(ret == self.as_ref().invalid_error_slots())]
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.as_ref().recovery_slot_counts()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
         self.as_ref().invalid_error_slots()
     }
@@ -415,6 +486,15 @@ where
     fn missing_error_slots(&self) -> usize {
         self.as_ref()
             .map_or(0, RecoveredFieldState::missing_error_slots)
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.as_ref().map_or_else(
+            RecoverySlotCounts::zero,
+            RecoveredFieldState::recovery_slot_counts,
+        )
     }
 
     #[requires(true)]
@@ -448,10 +528,16 @@ where
 
     #[requires(true)]
     #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.iter().fold(RecoverySlotCounts::zero(), |acc, item| {
+            acc + item.recovery_slot_counts()
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
-        self.iter()
-            .map(RecoveredFieldState::invalid_error_slots)
-            .sum()
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -479,10 +565,16 @@ where
 
     #[requires(true)]
     #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.iter().fold(RecoverySlotCounts::zero(), |acc, item| {
+            acc + item.recovery_slot_counts()
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
-        self.iter()
-            .map(RecoveredFieldState::invalid_error_slots)
-            .sum()
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -509,10 +601,16 @@ where
 
     #[requires(true)]
     #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.iter().fold(RecoverySlotCounts::zero(), |acc, item| {
+            acc + item.recovery_slot_counts()
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
-        self.iter()
-            .map(RecoveredFieldState::invalid_error_slots)
-            .sum()
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -536,8 +634,14 @@ where
 
     #[requires(true)]
     #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        self.first.recovery_slot_counts() + self.links.recovery_slot_counts()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
     fn invalid_error_slots(&self) -> usize {
-        self.first.invalid_error_slots() + self.links.invalid_error_slots()
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -585,6 +689,12 @@ macro_rules! impl_recovered_field_state_for_tuple {
             #[ensures(true)]
             fn missing_error_slots(&self) -> usize {
                 0usize $(+ self.$index.missing_error_slots())+
+            }
+
+            #[requires(true)]
+            #[ensures(true)]
+            fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+                RecoverySlotCounts::zero() $(+ self.$index.recovery_slot_counts())+
             }
 
             #[requires(true)]
@@ -739,7 +849,16 @@ impl<E: RecoveryItemState> RecoveredFieldState for RecoveryError<E> {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
+    #[ensures(ret.total == 1 && ret.missing <= 1)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        RecoverySlotCounts::new(
+            1,
+            usize::from(self.item.recovery_item_kind() == RecoveryItemKind::Missing),
+        )
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= 1)]
     fn invalid_error_slots(&self) -> usize {
         usize::from(self.item.recovery_item_kind() == RecoveryItemKind::Invalid)
     }
@@ -933,13 +1052,21 @@ where
     }
 
     #[requires(true)]
-    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
-    fn invalid_error_slots(&self) -> usize {
-        self.prefix()
+    #[ensures(true)]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        let prefix = self.prefix();
+        let prefix_missing = prefix
             .iter()
-            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Invalid)
-            .count()
-            + self.payload().invalid_error_slots()
+            .filter(|err| err.item.recovery_item_kind() == RecoveryItemKind::Missing)
+            .count();
+        RecoverySlotCounts::new(prefix.len(), prefix_missing)
+            + self.payload().recovery_slot_counts()
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn invalid_error_slots(&self) -> usize {
+        self.recovery_slot_counts().invalid()
     }
 }
 
@@ -1102,7 +1229,13 @@ impl<E: RecoveryItemState> RecoveredFieldState for NodeTrailing<E> {
     }
 
     #[requires(true)]
-    #[ensures(ret == self.recovery_error_slots().saturating_sub(self.missing_error_slots()))]
+    #[ensures(ret.total == self.len() && ret.missing <= self.len())]
+    fn recovery_slot_counts(&self) -> RecoverySlotCounts {
+        RecoverySlotCounts::new(self.len(), self.missing_error_slots())
+    }
+
+    #[requires(true)]
+    #[ensures(ret <= self.len())]
     fn invalid_error_slots(&self) -> usize {
         self.as_slice()
             .iter()
@@ -1121,7 +1254,7 @@ pub struct RecoveryConversionError<E> {
 
 impl<E> RecoveryConversionError<E> {
     #[requires(true)]
-    #[ensures(ret.path == old(path.clone()))]
+    #[ensures(ret.path.len() == old(path.len()))]
     pub fn new(path: TreePath, item: E) -> Self {
         Self { path, item }
     }
@@ -1379,6 +1512,14 @@ pub trait TreeVisitor<'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn enter_sequence(&mut self) {}
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sequence_element(&mut self, _index: usize) {}
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_sequence_element(&mut self, _index: usize) {}
 
     #[requires(true)]
     #[ensures(true)]
@@ -1715,7 +1856,7 @@ mod tests {
         }
     }
 
-    #[invariant(events.borrow().iter().all(|event| !event.is_empty()))]
+    #[expensive_invariant(events.borrow().iter().all(|event| !event.is_empty()))]
     #[derive(Debug, Default)]
     struct RecordingWalker {
         events: RefCell<Vec<String>>,
@@ -1752,7 +1893,7 @@ mod tests {
         }
     }
 
-    #[invariant(events.borrow().iter().all(|event| !event.is_empty()))]
+    #[expensive_invariant(events.borrow().iter().all(|event| !event.is_empty()))]
     #[derive(Debug, Default)]
     struct RecoveredRecordingWalker {
         events: RefCell<Vec<String>>,

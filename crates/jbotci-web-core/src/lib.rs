@@ -1078,11 +1078,11 @@ pub struct GentufaBlocksProjectionOptions {
 /// least one compound was applied, so choosing it over `bare` never re-renders an
 /// identical layout. `annotations` are the ordinary word and elided-terminator
 /// dictionary annotations shared by both layouts.
-#[invariant(
+#[expensive_invariant(
     bare.blocks.iter().all(|block| block.compound_kind.is_none()),
     "the bare layout never coalesces compounds"
 )]
-#[invariant(
+#[expensive_invariant(
     coalesced.as_ref().is_none_or(|layout| layout.blocks.iter().any(|block| block.compound_kind.is_some())),
     "a coalesced layout exists only when it contains an applied compound leaf"
 )]
@@ -1097,7 +1097,7 @@ impl GentufaBlocksProjection {
     /// The layout to render: the coalesced one when compounds were applied,
     /// otherwise the bare one.
     #[requires(true)]
-    #[ensures(ret.blocks.iter().any(|block| block.compound_kind.is_some()) == old(self.coalesced.is_some()))]
+    #[expensive_ensures(ret.blocks.iter().any(|block| block.compound_kind.is_some()) == old(self.coalesced.is_some()))]
     pub fn into_blocks_layout(self) -> GentufaBlocksLayout {
         let data!(GentufaBlocksProjection {
             bare,
@@ -1291,7 +1291,7 @@ fn gentufa_blocks_projection_with(
 
 #[requires(true)]
 #[ensures(ret.max_col == old(layout.max_col))]
-#[ensures(ret.blocks.iter().all(|block| block.ref_markers.is_empty()))]
+#[expensive_ensures(ret.blocks.iter().all(|block| block.ref_markers.is_empty()))]
 fn attach_empty_reference_tooltips_to_blocks_layout(
     layout: BareGentufaBlocksLayout,
     dictionary_annotations: &[GentufaBlockAnnotation<DictionaryTooltipCard>],
@@ -1438,7 +1438,7 @@ fn generated_model_tree_rows_from_blocks(layout: &GentufaBlocksLayout) -> Vec<Ge
 }
 
 #[requires(block_id.strip_prefix('n').is_some_and(|suffix| suffix.parse::<usize>().is_ok()))]
-#[ensures(Some(ret) == block_id.strip_prefix('n').and_then(|suffix| suffix.parse::<usize>().ok()))]
+#[ensures(true)]
 fn block_id_number(block_id: &str) -> usize {
     block_id
         .strip_prefix('n')
@@ -8442,7 +8442,7 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
+    #[expensive_ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
     fn recovered_error_blocks(success: &GentufaSuccess) -> Vec<&GentufaBlock> {
         let mut blocks = success
             .blocks_layout

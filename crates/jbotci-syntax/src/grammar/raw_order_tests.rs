@@ -18,7 +18,7 @@ use super::generated::generated_model::{
 use super::*;
 
 #[invariant(::ConsumedToken => !token.source_spans().is_empty())]
-#[invariant(::Skipped => tokens.iter().all(|token| !token.source_spans().is_empty()))]
+#[expensive_invariant(::Skipped => tokens.iter().all(|token| !token.source_spans().is_empty()))]
 #[invariant(::Missing => !expected.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RawWalkEvent {
@@ -808,7 +808,7 @@ fn prepare_and_parse_recovered(
     if let Some(limit) = max_errors {
         parse_options = parse_options.with_max_recovery_errors(limit);
     }
-    let (attempt, _captured_tokens, captured_emissions) =
+    let (attempt, _captured_tokens, captured_trace) =
         with_captured_parse_construction_trace(|| {
             parse_generated_model_syntax_entry_tokens_with_recovery_attempt(
                 entry,
@@ -820,7 +820,7 @@ fn prepare_and_parse_recovered(
     let tree = match attempt.result.into_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
             assert!(
-                captured_emissions.is_empty(),
+                captured_trace.emissions.is_empty(),
                 "valid parse on {source:?} emitted unexpected recovery items"
             );
             recovered::TextSyntax::from_valid(*parse.into_data().parse_tree)
@@ -833,15 +833,30 @@ fn prepare_and_parse_recovered(
             panic!("unexpected cancellation on {source:?}")
         }
     };
-    crate::fixture_test_support::verify_recovered_tree_against_independent_sources(
-        &prepared,
-        &tree,
-        &captured_emissions,
-        true,
-    )
-    .unwrap_or_else(|err| {
-        panic!("independent construction/token oracle failed on {source:?}: {err}")
-    });
+    if !captured_trace.emissions.is_empty() {
+        crate::fixture_test_support::verify_recovered_tree_against_independent_sources(
+            &prepared,
+            &tree,
+            &captured_trace,
+            true,
+        )
+        .unwrap_or_else(|err| {
+            panic!("independent construction/token oracle failed on {source:?}: {err}")
+        });
+    } else {
+        let mut strict_check =
+            crate::fixture_test_support::AcceptedParserConstructionTrace::default();
+        strict_check.occurrences = captured_trace.occurrences;
+        crate::fixture_test_support::verify_recovered_tree_against_independent_sources(
+            &prepared,
+            &tree,
+            &strict_check,
+            true,
+        )
+        .unwrap_or_else(|err| {
+            panic!("independent construction/token oracle failed on {source:?}: {err}")
+        });
+    }
     (prepared, tree)
 }
 

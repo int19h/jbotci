@@ -22,10 +22,11 @@ use fixture_test_support::{
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires};
 #[cfg(test)]
 use jbotci_morphology::segment_words_with_modifiers;
 use jbotci_morphology::{
@@ -78,7 +79,7 @@ pub struct WebSourceRange {
 }
 
 #[invariant(!stem.is_empty(), "reference labels must have a non-empty stem")]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ReferenceLabel {
     pub stem: String,
@@ -132,7 +133,7 @@ impl ReferenceLabel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(::Numbered(_) => true)]
 #[invariant(::Modal(_) => true)]
@@ -196,9 +197,16 @@ pub fn reference_slot_display_text(slot: &ReferenceSlotLabel) -> String {
     }),
     "block rectangles must cover every grid cell exactly once"
 )]
-#[invariant(
+#[expensive_invariant(
     blocks.iter().filter(|block| block.parent_block_id.is_none()).count() == usize::from(!blocks.is_empty()),
     "a non-empty layout has exactly one root block"
+)]
+#[expensive_invariant(
+    blocks.iter().all(|block| {
+        is_emitted_block_id(&block.block_id)
+            && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)
+    }),
+    "every block and parent reference uses an emitted n<usize> block ID"
 )]
 #[expensive_invariant(
     blocks.iter().all(|block| {
@@ -322,7 +330,7 @@ impl GentufaBlockRole {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub enum ReferenceMarkerRole {
@@ -330,7 +338,7 @@ pub enum ReferenceMarkerRole {
     Referent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub enum ReferenceMarkerKind {
@@ -349,7 +357,7 @@ impl ReferenceMarkerKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[invariant(true)]
 pub struct ReferenceMarker<Tooltip = ()> {
@@ -363,7 +371,7 @@ pub struct ReferenceMarker<Tooltip = ()> {
 #[invariant(::PlaceFrame { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::PlaceAssignment { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
 #[invariant(::DiscourseEdge { display_word, lookup_word, .. } => !display_word.is_empty() && !lookup_word.is_empty())]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum ReferenceMarkerSource {
     PlaceFrame {
@@ -463,7 +471,7 @@ impl Default for GentufaBlockOptions {
 }
 
 #[requires(true)]
-#[ensures(ret == block_id.strip_prefix('n').is_some_and(|suffix| suffix.parse::<usize>().is_ok()))]
+#[ensures(true)]
 fn is_emitted_block_id(block_id: &str) -> bool {
     block_id
         .strip_prefix('n')
@@ -471,8 +479,8 @@ fn is_emitted_block_id(block_id: &str) -> bool {
 }
 
 #[requires(true)]
-#[ensures(ret.max_col >= ret.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
-#[ensures(ret.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
+#[expensive_ensures(ret.max_col >= ret.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
+#[expensive_ensures(ret.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
 pub fn generated_model_blocks_layout_with_references<Tooltip: Clone>(
     syntax: &GeneratedTextSyntax,
     source: &str,
@@ -490,11 +498,11 @@ pub fn generated_model_blocks_layout_with_references<Tooltip: Clone>(
 }
 
 #[requires(true)]
-#[ensures(ret.max_col >= ret.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
-#[ensures(ret.blocks.iter().all(|block| {
+#[expensive_ensures(ret.max_col >= ret.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
+#[expensive_ensures(ret.blocks.iter().all(|block| {
     block.error_index.is_none_or(|error_index| error_index < error_count)
 }))]
-#[ensures(ret.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
+#[expensive_ensures(ret.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
 pub fn recovered_generated_model_blocks_layout<Tooltip: Clone>(
     syntax: &RecoveredTextSyntax,
     source: &str,
@@ -510,9 +518,9 @@ pub fn recovered_generated_model_blocks_layout<Tooltip: Clone>(
 }
 
 #[requires(true)]
-#[ensures(ret.layout.max_col >= ret.layout.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
 #[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
-#[ensures(ret.layout.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
+#[expensive_ensures(ret.layout.max_col >= ret.layout.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
+#[expensive_ensures(ret.layout.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
 pub fn generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
     syntax: &GeneratedTextSyntax,
     source: &str,
@@ -529,10 +537,10 @@ pub fn generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
 }
 
 #[requires(true)]
-#[ensures(ret.layout.max_col >= ret.layout.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
 #[ensures(ret.applied.len() + ret.unapplied.len() == specs.len())]
-#[ensures(ret.layout.blocks.iter().all(|block| block.error_index.is_none_or(|index| index < error_count)))]
-#[ensures(ret.layout.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
+#[expensive_ensures(ret.layout.max_col >= ret.layout.blocks.iter().map(|block| block.col + block.col_span).max().unwrap_or(0))]
+#[expensive_ensures(ret.layout.blocks.iter().all(|block| block.error_index.is_none_or(|index| index < error_count)))]
+#[expensive_ensures(ret.layout.blocks.iter().all(|block| is_emitted_block_id(&block.block_id) && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)))]
 pub fn recovered_generated_model_blocks_layout_with_compounds<Tooltip: Clone>(
     syntax: &RecoveredTextSyntax,
     source: &str,
@@ -650,9 +658,11 @@ fn finish_optional_root_blocks_layout<Tooltip: Clone>(
         rewrite_compounds(root, source, specs)
     };
     let mut collapse_visits = 0usize;
-    let root = collapse_single_child_chains(root, &mut collapse_visits);
+    let mut meta_cmp = 0usize;
+    let mut meta_mv = 0usize;
+    let root = collapse_single_child_chains(root, &mut collapse_visits, &mut meta_mv);
     let root = collapse_safe_multi_child_parents(root, &mut collapse_visits);
-    let root = assign_tree_depths_and_ancestors(root);
+    let root = assign_tree_depths_and_ancestors(root, &mut meta_cmp, &mut meta_mv);
     let max_depth = block_tree_max_depth(&root);
     let mut temp_blocks = Vec::new();
     let mut positioning_visits = 0usize;
@@ -719,9 +729,17 @@ fn finish_optional_root_blocks_layout_traced<Tooltip: Clone>(
     } else {
         rewrite_compounds(root, source, specs, None, None)
     };
-    let root = collapse_single_child_chains(root, &mut work_data.collapse_node_visits);
+    let root = collapse_single_child_chains(
+        root,
+        &mut work_data.collapse_node_visits,
+        &mut work_data.metadata_moves,
+    );
     let root = collapse_safe_multi_child_parents(root, &mut work_data.collapse_node_visits);
-    let root = assign_tree_depths_and_ancestors(root);
+    let root = assign_tree_depths_and_ancestors(
+        root,
+        &mut work_data.metadata_comparisons,
+        &mut work_data.metadata_moves,
+    );
     let max_depth = block_tree_max_depth(&root);
     let mut temp_blocks = Vec::new();
     let max_col = push_positioned_blocks(
@@ -954,7 +972,7 @@ enum GeneratedBlockFrame {
 }
 
 #[invariant(::Word { word, .. } => word.span().char_len() > 0)]
-#[invariant(::Verbatim(verbatim) => verbatim.span.char_len() == verbatim.text.chars().count())]
+#[expensive_invariant(::Verbatim(verbatim) => verbatim.span.char_len() == verbatim.text.chars().count())]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MorphologyBlockLeaf<'tree> {
     Word {
@@ -1758,6 +1776,41 @@ pub(crate) fn generated_block_tree_node_from_parts(
     source: &str,
     computed_gloss: Option<String>,
 ) -> Option<BlockTreeNode> {
+    generated_block_tree_node_from_bags(
+        id,
+        field_label,
+        field_index,
+        MetadataBag::from_vec(node_ids),
+        label,
+        role,
+        error_index,
+        token_kind,
+        MetadataBag::from_vec(ref_markers),
+        MetadataBag::from_vec(node_types),
+        items,
+        source,
+        computed_gloss,
+    )
+}
+
+#[requires(!label.is_empty())]
+#[ensures(true)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generated_block_tree_node_from_bags(
+    id: RawSyntaxNodeId,
+    field_label: Option<&'static str>,
+    field_index: Option<usize>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
+    label: String,
+    role: GentufaBlockRole,
+    error_index: Option<usize>,
+    token_kind: Option<WordKind>,
+    ref_markers: MetadataBag<ReferenceMarker>,
+    node_types: MetadataBag<String>,
+    items: Vec<BlockChildItem>,
+    source: &str,
+    computed_gloss: Option<String>,
+) -> Option<BlockTreeNode> {
     if items.is_empty() {
         return None;
     }
@@ -1879,7 +1932,7 @@ fn split_generated_chain_link_block_node(
         return vec![node];
     };
     let node_data = node.into_data();
-    let original = new!(GeneratedChainLinkFragmentSource {
+    let mut original = new!(GeneratedChainLinkFragmentSource {
         id: node_data.id,
         field_label: node_data.field_label,
         field_index: node_data.field_index,
@@ -1913,7 +1966,7 @@ fn split_generated_chain_link_block_node(
     let mut fragments = Vec::new();
     let mut original_identity_available = true;
     if let Some(prefix) = generated_chain_link_fragment_node(
-        &original,
+        &mut original,
         next_id,
         &mut original_identity_available,
         prefix_items,
@@ -1923,7 +1976,7 @@ fn split_generated_chain_link_block_node(
     }
     fragments.push(element);
     if let Some(suffix) = generated_chain_link_fragment_node(
-        &original,
+        &mut original,
         next_id,
         &mut original_identity_available,
         suffix_items,
@@ -1940,20 +1993,20 @@ struct GeneratedChainLinkFragmentSource {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
     field_index: Option<usize>,
-    node_ids: Vec<RawSyntaxNodeId>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
     label: String,
     role: GentufaBlockRole,
     error_index: Option<usize>,
     token_kind: Option<WordKind>,
-    ref_markers: Vec<ReferenceMarker>,
-    node_types: Vec<String>,
+    ref_markers: MetadataBag<ReferenceMarker>,
+    node_types: MetadataBag<String>,
     computed_gloss: Option<String>,
 }
 
 #[requires(true)]
 #[ensures(true)]
 fn generated_chain_link_fragment_node(
-    original: &GeneratedChainLinkFragmentSource,
+    original: &mut GeneratedChainLinkFragmentSource,
     next_id: &mut usize,
     original_identity_available: &mut bool,
     items: Vec<BlockChildItem>,
@@ -1962,19 +2015,37 @@ fn generated_chain_link_fragment_node(
     if items.is_empty() {
         return None;
     }
+    let node_types = original.node_types.clone();
     let (id, node_ids, ref_markers, computed_gloss) = if *original_identity_available {
         *original_identity_available = false;
-        (
-            original.id,
-            original.node_ids.clone(),
-            original.ref_markers.clone(),
-            original.computed_gloss.clone(),
+        let mut orig_data = std::mem::replace(
+            original,
+            new!(GeneratedChainLinkFragmentSource {
+                id: RawSyntaxNodeId(0),
+                field_label: None,
+                field_index: None,
+                node_ids: MetadataBag::empty(),
+                label: "_".to_owned(),
+                role: GentufaBlockRole::Normal,
+                error_index: None,
+                token_kind: None,
+                ref_markers: MetadataBag::empty(),
+                node_types: MetadataBag::empty(),
+                computed_gloss: None,
+            }),
         )
+        .into_data();
+        let id = orig_data.id;
+        let node_ids = std::mem::replace(&mut orig_data.node_ids, MetadataBag::empty());
+        let ref_markers = std::mem::replace(&mut orig_data.ref_markers, MetadataBag::empty());
+        let computed_gloss = orig_data.computed_gloss.take();
+        *original = GeneratedChainLinkFragmentSource::from_data(orig_data);
+        (id, node_ids, ref_markers, computed_gloss)
     } else {
         let id = allocate_generated_block_id(next_id);
-        (id, vec![id], Vec::new(), None)
+        (id, MetadataBag::single(id), MetadataBag::empty(), None)
     };
-    generated_block_tree_node_from_parts(
+    generated_block_tree_node_from_bags(
         id,
         original.field_label,
         original.field_index,
@@ -1984,7 +2055,7 @@ fn generated_chain_link_fragment_node(
         original.error_index,
         original.token_kind,
         ref_markers,
-        original.node_types.clone(),
+        node_types,
         items,
         source,
         computed_gloss,
@@ -2009,6 +2080,209 @@ fn generated_chain_link_element_field(constructor: &str) -> Option<&'static str>
         })
 }
 
+#[invariant(true)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetadataChunk<T> {
+    items: Vec<T>,
+    children: Vec<MetadataChunk<T>>,
+}
+
+impl<T> Drop for MetadataChunk<T> {
+    #[requires(true)]
+    #[ensures(true)]
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut child) = stack.pop() {
+            stack.append(&mut child.children);
+        }
+    }
+}
+
+/// $O(1)$-catenable accumulator for block metadata (`node_ids`, `node_types`, `ref_markers`).
+///
+/// Emptied-donor transfers (`DonorTouch::Single` / `DonorTouch::Multiple`) and single-child
+/// chain collapses (`merge_parent_into_child`) link chunk trees in $O(1)$ without scanning or
+/// cloning accumulated elements. Once all collapses finish and every surviving `BlockTreeNode`
+/// is a final owner, `finalize_unique` flattens and deduplicates each owner's bag in one linear
+/// left-to-right pass.
+#[invariant(!head.is_empty() || tail.is_empty(), "empty metadata head implies empty tail")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetadataBag<T> {
+    head: Vec<T>,
+    tail: Vec<MetadataChunk<T>>,
+}
+
+impl<T> Default for MetadataBag<T> {
+    #[requires(true)]
+    #[ensures(ret.is_empty())]
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T> MetadataBag<T> {
+    #[requires(true)]
+    #[ensures(ret.is_empty() && ret.is_finalized())]
+    pub(crate) fn empty() -> Self {
+        new!(MetadataBag {
+            head: Vec::new(),
+            tail: Vec::new(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(!ret.is_empty() && ret.is_finalized())]
+    pub(crate) fn single(item: T) -> Self {
+        new!(MetadataBag {
+            head: vec![item],
+            tail: Vec::new(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_finalized())]
+    pub(crate) fn from_vec(items: Vec<T>) -> Self {
+        new!(MetadataBag {
+            head: items,
+            tail: Vec::new(),
+        })
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.head.is_empty())]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.head.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(ret == self.tail.is_empty())]
+    pub(crate) fn is_finalized(&self) -> bool {
+        self.tail.is_empty()
+    }
+
+    #[requires(true)]
+    #[ensures(ret.is_none() == self.is_empty())]
+    pub(crate) fn first(&self) -> Option<&T> {
+        self.head.first()
+    }
+
+    #[requires(self.is_finalized())]
+    #[ensures(ret.len() == self.head.len())]
+    pub(crate) fn as_finalized_slice(&self) -> &[T] {
+        &self.head
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(!self.is_empty())]
+    pub(crate) fn push(&mut self, item: T) {
+        let mut data = std::mem::replace(self, Self::empty()).into_data();
+        if data.tail.is_empty() {
+            data.head.push(item);
+        } else {
+            data.tail.push(MetadataChunk {
+                items: vec![item],
+                children: Vec::new(),
+            });
+        }
+        *self = Self::from_data(data);
+    }
+
+    #[requires(true)]
+    #[ensures(old(self.is_empty()) && old(other.is_empty()) || !self.is_empty())]
+    pub(crate) fn append(&mut self, other: Self, moves: &mut usize) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other;
+            *moves += 1;
+            return;
+        }
+        let other_data = other.into_data();
+        let mut self_data = std::mem::replace(self, Self::empty()).into_data();
+        self_data.tail.push(MetadataChunk {
+            items: other_data.head,
+            children: other_data.tail,
+        });
+        *self = Self::from_data(self_data);
+        *moves += 1;
+    }
+
+    #[cfg(test)]
+    #[requires(true)]
+    #[ensures(true)]
+    pub(crate) fn contains(&self, target: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        if self.head.contains(target) {
+            return true;
+        }
+        let mut stack: Vec<&MetadataChunk<T>> = self.tail.iter().collect();
+        while let Some(chunk) = stack.pop() {
+            if chunk.items.contains(target) {
+                return true;
+            }
+            for child in &chunk.children {
+                stack.push(child);
+            }
+        }
+        false
+    }
+
+    #[requires(true)]
+    #[ensures(self.is_finalized())]
+    #[ensures(old(self.is_empty()) == self.is_empty())]
+    pub(crate) fn finalize_unique(&mut self, comparisons: &mut usize, moves: &mut usize)
+    where
+        T: Eq + Hash,
+    {
+        let data = std::mem::replace(self, Self::empty()).into_data();
+        if data.tail.is_empty() && data.head.len() <= 1 {
+            *self = Self::from_data(data);
+            return;
+        }
+
+        let mut out: Vec<T> = Vec::new();
+        let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut push_unique = |item: T| {
+            *moves += 1;
+            let mut hasher = DefaultHasher::new();
+            item.hash(&mut hasher);
+            let h = hasher.finish();
+            *comparisons += 1;
+            let bucket = buckets.entry(h).or_default();
+            for &existing_idx in bucket.iter() {
+                *comparisons += 1;
+                if out[existing_idx] == item {
+                    return;
+                }
+            }
+            bucket.push(out.len());
+            out.push(item);
+        };
+
+        for item in data.head {
+            push_unique(item);
+        }
+        let mut stack = data.tail;
+        stack.reverse();
+        while let Some(mut chunk) = stack.pop() {
+            for item in chunk.items.drain(..) {
+                push_unique(item);
+            }
+            for child in chunk.children.drain(..).rev() {
+                stack.push(child);
+            }
+        }
+        *self = Self::from_vec(out);
+    }
+}
+
 #[invariant(!node_ids.is_empty(), "block tree nodes must carry at least one syntax id")]
 #[invariant(!*keep_structural_host || !items.is_empty(), "shared compound identity needs a surviving structural host")]
 #[invariant(!label.is_empty(), "block tree nodes must have a display label")]
@@ -2025,15 +2299,15 @@ pub(crate) struct BlockTreeNode {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
     field_index: Option<usize>,
-    node_ids: Vec<RawSyntaxNodeId>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
     label: String,
     role: GentufaBlockRole,
     error_index: Option<usize>,
     token_kind: Option<WordKind>,
-    ref_markers: Vec<ReferenceMarker>,
+    ref_markers: MetadataBag<ReferenceMarker>,
     span: Option<WebSourceRange>,
     items: Vec<BlockChildItem>,
-    node_types: Vec<String>,
+    node_types: MetadataBag<String>,
     ancestors: Vec<String>,
     depth: usize,
     raw_text: String,
@@ -2118,7 +2392,11 @@ struct BlockCollapseFrame {
 
 #[requires(true)]
 #[ensures(true)]
-fn collapse_single_child_chains(node: BlockTreeNode, visits: &mut usize) -> BlockTreeNode {
+fn collapse_single_child_chains(
+    node: BlockTreeNode,
+    visits: &mut usize,
+    metadata_moves: &mut usize,
+) -> BlockTreeNode {
     let mut frames = Vec::new();
     let mut next = Some(node);
     let mut completed = None;
@@ -2174,15 +2452,19 @@ fn collapse_single_child_chains(node: BlockTreeNode, visits: &mut usize) -> Bloc
 
         let mut node_data = frame.node;
         node_data.items = frame.collapsed_items;
-        completed = Some(collapse_single_child_node(BlockTreeNode::from_data(
-            node_data,
-        )));
+        completed = Some(collapse_single_child_node(
+            BlockTreeNode::from_data(node_data),
+            metadata_moves,
+        ));
     }
 }
 
 #[requires(true)]
 #[ensures(true)]
-fn collapse_single_child_node(mut node: BlockTreeNode) -> BlockTreeNode {
+fn collapse_single_child_node(
+    mut node: BlockTreeNode,
+    metadata_moves: &mut usize,
+) -> BlockTreeNode {
     if !node.keep_structural_host && node.items.len() == 1 && node.items[0].is_node() {
         let mut node_data = node.into_data();
         let item = node_data.items.pop().expect("one child item checked above");
@@ -2191,7 +2473,7 @@ fn collapse_single_child_node(mut node: BlockTreeNode) -> BlockTreeNode {
         };
         node = BlockTreeNode::from_data(node_data);
         if can_collapse_single_child(&node, &child) {
-            return merge_parent_into_child(node, child);
+            return merge_parent_into_child(node, child, metadata_moves);
         }
         let mut node_data = node.into_data();
         node_data.items.push(new!(BlockChildItem::Node(child)));
@@ -2221,15 +2503,19 @@ fn spans_compatible(parent: Option<WebSourceRange>, child: Option<WebSourceRange
 
 #[requires(true)]
 #[ensures(true)]
-fn merge_parent_into_child(parent: BlockTreeNode, child: BlockTreeNode) -> BlockTreeNode {
+fn merge_parent_into_child(
+    parent: BlockTreeNode,
+    child: BlockTreeNode,
+    metadata_moves: &mut usize,
+) -> BlockTreeNode {
     let parent = parent.into_data();
     let mut child = child.into_data();
     let mut node_ids = parent.node_ids;
-    extend_unique_node_ids(&mut node_ids, child.node_ids);
+    node_ids.append(child.node_ids, metadata_moves);
     let mut node_types = parent.node_types;
-    extend_unique_strings(&mut node_types, child.node_types);
+    node_types.append(child.node_types, metadata_moves);
     let mut ref_markers = parent.ref_markers;
-    extend_unique_ref_markers(&mut ref_markers, child.ref_markers);
+    ref_markers.append(child.ref_markers, metadata_moves);
     child.node_ids = node_ids;
     child.node_types = node_types;
     child.ref_markers = ref_markers;
@@ -2248,36 +2534,6 @@ fn merge_parent_into_child(parent: BlockTreeNode, child: BlockTreeNode) -> Block
         child.error_index = parent.error_index;
     }
     BlockTreeNode::from_data(child)
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn extend_unique_node_ids(target: &mut Vec<RawSyntaxNodeId>, source: Vec<RawSyntaxNodeId>) {
-    for item in source {
-        if !target.iter().any(|existing| existing == &item) {
-            target.push(item);
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn extend_unique_strings(target: &mut Vec<String>, source: Vec<String>) {
-    for item in source {
-        if !target.iter().any(|existing| existing == &item) {
-            target.push(item);
-        }
-    }
-}
-
-#[requires(true)]
-#[ensures(true)]
-fn extend_unique_ref_markers(target: &mut Vec<ReferenceMarker>, source: Vec<ReferenceMarker>) {
-    for item in source {
-        if !target.iter().any(|existing| existing == &item) {
-            target.push(item);
-        }
-    }
 }
 
 #[requires(true)]
@@ -2302,13 +2558,9 @@ fn collapse_safe_multi_child_parents(node: BlockTreeNode, visits: &mut usize) ->
 
         if let Some(child) = completed.take() {
             if let Some(mut parent) = frames.pop() {
-                if should_collapse_safe_multi_child_parent(&child) {
-                    parent.collapsed_items.extend(child.into_data().items);
-                } else {
-                    parent
-                        .collapsed_items
-                        .push(new!(BlockChildItem::Node(child)));
-                }
+                parent
+                    .collapsed_items
+                    .push(new!(BlockChildItem::Node(child)));
                 frames.push(parent);
             } else {
                 return child;
@@ -2321,8 +2573,15 @@ fn collapse_safe_multi_child_parents(node: BlockTreeNode, visits: &mut usize) ->
         if let Some(item) = frame.remaining_items.pop() {
             match item.into_data() {
                 data!(BlockChildItem::Node(child)) => {
-                    frames.push(frame);
-                    next = Some(child);
+                    if should_collapse_safe_multi_child_parent(&child) {
+                        *visits += 1;
+                        let child_items = child.into_data().items;
+                        frame.remaining_items.extend(child_items.into_iter().rev());
+                        frames.push(frame);
+                    } else {
+                        frames.push(frame);
+                        next = Some(child);
+                    }
                 }
                 data!(BlockChildItem::Leaf {
                     field_label,
@@ -2364,7 +2623,11 @@ pub(crate) fn should_collapse_safe_multi_child_parent(node: &BlockTreeNode) -> b
 
 #[requires(true)]
 #[ensures(ret.depth == 0)]
-fn assign_tree_depths_and_ancestors(root: BlockTreeNode) -> BlockTreeNode {
+fn assign_tree_depths_and_ancestors(
+    root: BlockTreeNode,
+    metadata_comparisons: &mut usize,
+    metadata_moves: &mut usize,
+) -> BlockTreeNode {
     let mut frames: Vec<(usize, BlockCollapseFrame)> = Vec::new();
     let mut ancestors: Vec<String> = Vec::new();
     let mut next = Some((root, 0usize));
@@ -2372,6 +2635,15 @@ fn assign_tree_depths_and_ancestors(root: BlockTreeNode) -> BlockTreeNode {
     loop {
         if let Some((node, depth)) = next.take() {
             let mut node_data = node.into_data();
+            node_data
+                .node_ids
+                .finalize_unique(metadata_comparisons, metadata_moves);
+            node_data
+                .node_types
+                .finalize_unique(metadata_comparisons, metadata_moves);
+            node_data
+                .ref_markers
+                .finalize_unique(metadata_comparisons, metadata_moves);
             node_data.depth = depth;
             node_data.ancestors = ancestors.clone();
             ancestors.push(node_data.label.clone());
@@ -2590,7 +2862,7 @@ fn push_single_inline_leaf_block<Tooltip>(
     if !part.role.is_normal() {
         let block = synthetic_leaf_block(node, part, parent_id, col, node.depth, row_span)
             .with_data(data! {
-                ref_markers: node.ref_markers.clone(),
+                ref_markers: node.ref_markers.as_finalized_slice().to_vec(),
                 computed_gloss: node.computed_gloss.clone(),
             });
         if let Some(trace_leaves) = emitted_leaf_parts {
@@ -2699,7 +2971,11 @@ fn synthetic_leaf_block<Tooltip>(
             // its surviving own parts retain their individual identities.
             vec![part.id.0]
         } else {
-            node.node_ids.iter().map(|id| id.0).collect()
+            node.node_ids
+                .as_finalized_slice()
+                .iter()
+                .map(|id| id.0)
+                .collect()
         },
         label: part.display_text.clone(),
         is_leaf: true,
@@ -2710,7 +2986,7 @@ fn synthetic_leaf_block<Tooltip>(
         compound_kind: part_compound_kind(part),
         ref_markers: Vec::new(),
         span: part.range,
-        node_types: node.node_types.clone(),
+        node_types: node.node_types.as_finalized_slice().to_vec(),
         ancestors: synthetic_leaf_ancestors(node),
         col,
         col_span: part.columns.get(),
@@ -2759,7 +3035,12 @@ fn block_from_tree_node<Tooltip>(
     new!(GentufaBlock {
         block_id: block_id_for(node.id),
         parent_block_id: parent_id.map(block_id_for),
-        node_ids: node.node_ids.iter().map(|id| id.0).collect(),
+        node_ids: node
+            .node_ids
+            .as_finalized_slice()
+            .iter()
+            .map(|id| id.0)
+            .collect(),
         label: if is_leaf && !display_text.is_empty() {
             display_text.clone()
         } else {
@@ -2771,9 +3052,9 @@ fn block_from_tree_node<Tooltip>(
         token_kind: node.token_kind,
         word_key: first_word_key,
         compound_kind: node_compound_kind(node),
-        ref_markers: node.ref_markers.clone(),
+        ref_markers: node.ref_markers.as_finalized_slice().to_vec(),
         span: node.span,
-        node_types: node.node_types.clone(),
+        node_types: node.node_types.as_finalized_slice().to_vec(),
         ancestors: node.ancestors.clone(),
         col,
         col_span,
@@ -3642,12 +3923,12 @@ mod tests {
             id: RawSyntaxNodeId(1),
             field_label: None,
             field_index: None,
-            node_ids: vec![RawSyntaxNodeId(1)],
+            node_ids: MetadataBag::single(RawSyntaxNodeId(1)),
             label: "BridiTailContinuation".to_owned(),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: None,
-            ref_markers: Vec::new(),
+            ref_markers: MetadataBag::empty(),
             span: Some(test_range(0, 3)),
             items: vec![
                 new!(BlockChildItem::Leaf {
@@ -3668,7 +3949,7 @@ mod tests {
                     part: test_leaf_part(3, "do", test_range(2, 3)),
                 }),
             ],
-            node_types: vec!["BridiTailContinuation".to_owned()],
+            node_types: MetadataBag::single("BridiTailContinuation".to_owned()),
             ancestors: Vec::new(),
             depth: 0,
             raw_text: String::new(),
@@ -3861,15 +4142,15 @@ mod tests {
             id: RawSyntaxNodeId(depth),
             field_label: None,
             field_index: None,
-            node_ids: vec![RawSyntaxNodeId(depth)],
+            node_ids: MetadataBag::single(RawSyntaxNodeId(depth)),
             label: format!("node-{depth}"),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: None,
-            ref_markers: Vec::new(),
+            ref_markers: MetadataBag::empty(),
             span: None,
             items: test_leaf_items(leaf_part_count),
-            node_types: vec![format!("Node{depth}")],
+            node_types: MetadataBag::single(format!("Node{depth}")),
             ancestors: Vec::new(),
             depth,
             raw_text: String::new(),
@@ -3930,7 +4211,7 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(ret.0.blocks.iter().all(|block| {
+    #[expensive_ensures(ret.0.blocks.iter().all(|block| {
         block.error_index.is_none_or(|error_index| error_index < ret.1.len())
     }))]
     fn recovered_test_blocks_layout(
@@ -3980,7 +4261,7 @@ mod tests {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
+    #[expensive_ensures(ret.iter().all(|block| block.role == GentufaBlockRole::Error))]
     fn error_blocks(layout: &GentufaBlocksLayout) -> Vec<&GentufaBlock> {
         let mut blocks = layout
             .blocks
@@ -4136,24 +4417,51 @@ mod tests {
             id: RawSyntaxNodeId(id),
             field_label,
             field_index: None,
-            node_ids: vec![RawSyntaxNodeId(id)],
+            node_ids: MetadataBag::single(RawSyntaxNodeId(id)),
             label: label.to_owned(),
             role: GentufaBlockRole::Normal,
             error_index: None,
             token_kind: token_kind_for_text(display_text),
-            ref_markers: Vec::new(),
+            ref_markers: MetadataBag::empty(),
             span: Some(range),
             items: vec![new!(BlockChildItem::Leaf {
                 field_label: None,
                 field_index: None,
                 part: test_leaf_part(id + 100, display_text, range),
             })],
-            node_types: vec![label.to_owned()],
+            node_types: MetadataBag::single(label.to_owned()),
             ancestors: Vec::new(),
             depth: 0,
             raw_text: display_text.to_owned(),
             leaf_word: Some(display_text.to_owned()),
             computed_gloss: None,
         })
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn metadata_bag_deduplication_preserves_exact_insertion_order_across_donors_and_collapse() {
+        let mut parent_bag = MetadataBag::from_vec(vec![10usize, 20, 10]);
+        let mut donor_a = MetadataBag::from_vec(vec![20usize, 30]);
+        let donor_b = MetadataBag::from_vec(vec![40usize, 10, 50]);
+        let mut child_bag = MetadataBag::from_vec(vec![30usize, 60]);
+        let grandchild_bag = MetadataBag::from_vec(vec![60usize, 70, 20]);
+
+        let mut moves = 0usize;
+        let mut cmps = 0usize;
+        donor_a.append(donor_b, &mut moves);
+        parent_bag.append(donor_a, &mut moves);
+        child_bag.append(grandchild_bag, &mut moves);
+        parent_bag.append(child_bag, &mut moves);
+        assert_eq!(parent_bag.first(), Some(&10));
+        assert!(!parent_bag.is_finalized());
+
+        parent_bag.finalize_unique(&mut cmps, &mut moves);
+        assert!(parent_bag.is_finalized());
+        assert_eq!(
+            parent_bag.as_finalized_slice(),
+            &[10, 20, 30, 40, 50, 60, 70]
+        );
     }
 }

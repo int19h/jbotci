@@ -1247,6 +1247,13 @@ fn recovered_field_state_impls(
                     ::jbotci_tree::RecoveredFieldState::missing_error_slots(&self.value)
                         + ::jbotci_tree::RecoveredFieldState::missing_error_slots(&self.free_modifiers)
                 }
+
+                #[::bityzba::requires(true)]
+                #[::bityzba::ensures(true)]
+                fn recovery_slot_counts(&self) -> ::jbotci_tree::RecoverySlotCounts {
+                    ::jbotci_tree::RecoveredFieldState::recovery_slot_counts(&self.value)
+                        + ::jbotci_tree::RecoveredFieldState::recovery_slot_counts(&self.free_modifiers)
+                }
             }
         }
     });
@@ -1357,6 +1364,16 @@ fn recovered_struct_field_state_impl(item: &ItemStruct) -> syn::Result<proc_macr
                     quote!(&self.#index)
                 })
         })?;
+    let counts_sum = recovered_field_state_counts_sum(&item.fields, |index, field| {
+        field
+            .ident
+            .as_ref()
+            .map(|ident| quote!(&self.#ident))
+            .unwrap_or_else(|| {
+                let index = syn::Index::from(index);
+                quote!(&self.#index)
+            })
+    })?;
     Ok(quote! {
         #[::bityzba::contract_trait]
         impl ::jbotci_tree::RecoveredFieldState for #ident {
@@ -1371,6 +1388,12 @@ fn recovered_struct_field_state_impl(item: &ItemStruct) -> syn::Result<proc_macr
             fn missing_error_slots(&self) -> usize {
                 #missing_sum
             }
+
+            #[::bityzba::requires(true)]
+            #[::bityzba::ensures(true)]
+            fn recovery_slot_counts(&self) -> ::jbotci_tree::RecoverySlotCounts {
+                #counts_sum
+            }
         }
     })
 }
@@ -1381,6 +1404,7 @@ fn recovered_enum_field_state_impl(item: &ItemEnum) -> syn::Result<proc_macro2::
     let enum_ident = &item.ident;
     let mut error_slot_arms = Vec::new();
     let mut missing_slot_arms = Vec::new();
+    let mut counts_slot_arms = Vec::new();
     for variant in &item.variants {
         let variant_ident = &variant.ident;
         match &variant.fields {
@@ -1402,12 +1426,21 @@ fn recovered_enum_field_state_impl(item: &ItemEnum) -> syn::Result<proc_macro2::
                         quote!(#ident)
                     },
                 )?;
+                let counts_sum =
+                    recovered_field_state_counts_sum(&variant.fields, |_index, field| {
+                        let ident = field.ident.as_ref().unwrap();
+                        quote!(#ident)
+                    })?;
                 error_slot_arms.push(quote! {
                     Self::#variant_ident { #(#pattern_bindings,)* } => #sum
                 });
-                let pattern_bindings = bindings;
+                let pattern_bindings = bindings.clone();
                 missing_slot_arms.push(quote! {
                     Self::#variant_ident { #(#pattern_bindings,)* } => #missing_sum
+                });
+                let pattern_bindings = bindings;
+                counts_slot_arms.push(quote! {
+                    Self::#variant_ident { #(#pattern_bindings,)* } => #counts_sum
                 });
             }
             Fields::Unnamed(fields) => {
@@ -1426,17 +1459,29 @@ fn recovered_enum_field_state_impl(item: &ItemEnum) -> syn::Result<proc_macro2::
                         quote!(#ident)
                     },
                 )?;
+                let counts_sum =
+                    recovered_field_state_counts_sum(&variant.fields, |index, _field| {
+                        let ident = &bindings[index];
+                        quote!(#ident)
+                    })?;
                 error_slot_arms.push(quote! {
                     Self::#variant_ident(#(#pattern_bindings,)*) => #sum
                 });
-                let pattern_bindings = bindings;
+                let pattern_bindings = bindings.clone();
                 missing_slot_arms.push(quote! {
                     Self::#variant_ident(#(#pattern_bindings,)*) => #missing_sum
+                });
+                let pattern_bindings = bindings;
+                counts_slot_arms.push(quote! {
+                    Self::#variant_ident(#(#pattern_bindings,)*) => #counts_sum
                 });
             }
             Fields::Unit => {
                 error_slot_arms.push(quote!(Self::#variant_ident => 0));
                 missing_slot_arms.push(quote!(Self::#variant_ident => 0));
+                counts_slot_arms.push(quote!(
+                    Self::#variant_ident => ::jbotci_tree::RecoverySlotCounts::zero()
+                ));
             }
         }
     }
@@ -1456,6 +1501,14 @@ fn recovered_enum_field_state_impl(item: &ItemEnum) -> syn::Result<proc_macro2::
             fn missing_error_slots(&self) -> usize {
                 match self {
                     #(#missing_slot_arms,)*
+                }
+            }
+
+            #[::bityzba::requires(true)]
+            #[::bityzba::ensures(true)]
+            fn recovery_slot_counts(&self) -> ::jbotci_tree::RecoverySlotCounts {
+                match self {
+                    #(#counts_slot_arms,)*
                 }
             }
         }
@@ -1483,6 +1536,32 @@ where
         })
         .collect::<syn::Result<Vec<_>>>()?;
     Ok(quote!(0 #(#terms)*))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn recovered_field_state_counts_sum<F>(
+    fields: &Fields,
+    access: F,
+) -> syn::Result<proc_macro2::TokenStream>
+where
+    F: Fn(usize, &syn::Field) -> proc_macro2::TokenStream,
+{
+    let terms = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| match tree_child_flags(&field.attrs) {
+            Ok(flags) if flags.skip => None,
+            Ok(_) => {
+                let access = access(index, field);
+                Some(Ok(quote! {
+                    + ::jbotci_tree::RecoveredFieldState::recovery_slot_counts(#access)
+                }))
+            }
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote!(::jbotci_tree::RecoverySlotCounts::zero() #(#terms)*))
 }
 
 #[requires(true)]
@@ -3297,8 +3376,12 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
+                    visitor.enter_sequence_element(0);
                     self.0.visit_in_order(visitor);
+                    visitor.exit_sequence_element(0);
+                    visitor.enter_sequence_element(1);
                     self.1.visit_in_order(visitor);
+                    visitor.exit_sequence_element(1);
                     visitor.exit_sequence();
                 })
             }
@@ -3341,9 +3424,13 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_chain();
+                    visitor.enter_sequence_element(0);
                     self.first.visit_in_order(visitor);
-                    for link in &self.links {
+                    visitor.exit_sequence_element(0);
+                    for (index, link) in self.links.iter().enumerate() {
+                        visitor.enter_sequence_element(index + 1);
                         link.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index + 1);
                     }
                     visitor.exit_chain();
                 })
@@ -3390,9 +3477,13 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_chain();
+                    visitor.enter_sequence_element(0);
                     self.first.visit_in_order(visitor);
-                    for link in &self.links {
+                    visitor.exit_sequence_element(0);
+                    for (index, link) in self.links.iter().enumerate() {
+                        visitor.enter_sequence_element(index + 1);
                         link.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index + 1);
                     }
                     visitor.exit_chain();
                 })
@@ -3439,8 +3530,10 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
-                    for value in self {
+                    for (index, value) in self.iter().enumerate() {
+                        visitor.enter_sequence_element(index);
                         value.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index);
                     }
                     visitor.exit_sequence();
                 })
@@ -3478,8 +3571,10 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
-                    for value in self {
+                    for (index, value) in self.iter().enumerate() {
+                        visitor.enter_sequence_element(index);
                         value.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index);
                     }
                     visitor.exit_sequence();
                 })
@@ -3521,8 +3616,10 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
-                    for value in self {
+                    for (index, value) in self.iter().enumerate() {
+                        visitor.enter_sequence_element(index);
                         value.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index);
                     }
                     visitor.exit_sequence();
                 })
@@ -3564,8 +3661,10 @@ fn wrapper_trait_impls(
             {
                 ::jbotci_tree::with_tree_stack_unit(|| {
                     visitor.enter_sequence();
-                    for value in self {
+                    for (index, value) in self.iter().enumerate() {
+                        visitor.enter_sequence_element(index);
                         value.visit_in_order(visitor);
+                        visitor.exit_sequence_element(index);
                     }
                     visitor.exit_sequence();
                 })

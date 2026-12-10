@@ -19,13 +19,17 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{WordLike, WordLikeData};
 use jbotci_tree::{FieldRef, RecoveryItemState, TreeVisitor};
 use vec1::Vec1;
 
 use crate::generated_model::{self as model, SYNTAX_GRAMMAR_RULES, SyntaxGrammarRule, recovered};
-pub use crate::grammar::{AcceptedParserRecoveryEmission, ParserRecoveryEmissionSite};
+pub use crate::grammar::{
+    AcceptedParserConstructionTrace, AcceptedParserRecoveryEmission,
+    AcceptedParserRecoveryEmissionData, AcceptedRuleOccurrence, AcceptedRuleOccurrenceData,
+    AcceptedRuleParentLink, ParserRecoveryEmissionSite,
+};
 use crate::grammar::{replacement, with_captured_parse_construction_trace};
 use crate::tree::SyntaxRecoveryItemData;
 use crate::{
@@ -42,14 +46,36 @@ pub enum IndependentOwnerSlotKind {
     NodeTrailing,
 }
 
+/// Parent link of an observed grammar struct node occurrence in the final recovered AST.
+#[invariant(!parent_constructor.is_empty())]
+#[invariant(parent_field_name.is_none_or(|name| !name.is_empty()))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AstObservedParentLink {
+    pub parent_ast_occurrence_id: usize,
+    pub parent_constructor: &'static str,
+    pub parent_field_name: Option<&'static str>,
+    pub parent_field_index: usize,
+    pub parent_sequence_index: Option<usize>,
+}
+
+/// Observed grammar struct node occurrence in the final recovered AST.
+#[invariant(!constructor.is_empty())]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AstObservedNodeOccurrence {
+    pub constructor: &'static str,
+    pub parent: Option<AstObservedParentLink>,
+}
+
 /// Recovery error owner observed on the final recovered AST.
 #[invariant(!node_constructor.is_empty())]
 #[invariant(field_name.is_none_or(|name| !name.is_empty()))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AstObservedRecoveryOwner {
+    pub owner_ast_occurrence_id: Option<usize>,
     pub node_constructor: &'static str,
     pub field_name: Option<&'static str>,
     pub field_index: Option<usize>,
+    pub sequence_index: Option<usize>,
     pub slot: IndependentOwnerSlotKind,
     pub item: SyntaxRecoveryItem,
 }
@@ -138,7 +164,7 @@ fn build_struct_rule_schema(rule: &'static SyntaxGrammarRule) -> GrammarStructRu
 }
 
 #[invariant(::ConsumedToken => !token.source_spans().is_empty())]
-#[invariant(::Skipped => tokens.iter().all(|token| !token.source_spans().is_empty()))]
+#[expensive_invariant(::Skipped => tokens.iter().all(|token| !token.source_spans().is_empty()))]
 #[invariant(::Missing => !expected.is_empty())]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IndependentTokenEvent {
@@ -182,24 +208,32 @@ impl IndependentTokenEvent {
 #[invariant(!constructor.is_empty())]
 #[derive(Debug, Clone)]
 struct ActiveNodeFrame {
+    ast_occurrence_id: Option<usize>,
     constructor: &'static str,
     is_grammar_struct: bool,
+    is_with_free_modifiers: bool,
     visited_fields: Vec<(Option<&'static str>, usize)>,
 }
 
 #[invariant(::Node => !frame.constructor.is_empty())]
 #[invariant(::Field => !enclosing_constructor.is_empty())]
+#[invariant(::Sequence => true)]
 #[derive(Debug, Clone)]
 enum IndependentVisitFrame {
     Node {
         frame: ActiveNodeFrame,
     },
     Field {
+        owner_ast_occurrence_id: Option<usize>,
         enclosing_constructor: &'static str,
         is_direct_grammar_field: bool,
+        is_free_modifiers_wrapper_field: bool,
         field: FieldRef,
+        direct_sequence_index: Option<usize>,
     },
-    Sequence,
+    Sequence {
+        attached_field_frame_idx: Option<usize>,
+    },
 }
 
 #[invariant(field_order_error.borrow().as_ref().is_none_or(|err| !err.is_empty()))]
@@ -246,8 +280,11 @@ impl<'tree> TreeVisitor<'tree> for StrictTokenAndFieldVisitor {
             .borrow_mut()
             .push(new!(IndependentVisitFrame::Node {
                 frame: new!(ActiveNodeFrame {
+                    ast_occurrence_id: None,
                     constructor,
                     is_grammar_struct,
+                    is_with_free_modifiers: !node.is_variant()
+                        && constructor == "WithFreeModifiers",
                     visited_fields: Vec::new(),
                 }),
             }));
@@ -314,9 +351,12 @@ impl<'tree> TreeVisitor<'tree> for StrictTokenAndFieldVisitor {
             });
         }
         frames.push(new!(IndependentVisitFrame::Field {
+            owner_ast_occurrence_id: None,
             enclosing_constructor,
             is_direct_grammar_field,
+            is_free_modifiers_wrapper_field: false,
             field,
+            direct_sequence_index: None,
         }));
     }
 
@@ -331,7 +371,9 @@ impl<'tree> TreeVisitor<'tree> for StrictTokenAndFieldVisitor {
     fn enter_sequence(&mut self) {
         self.frames
             .borrow_mut()
-            .push(new!(IndependentVisitFrame::Sequence));
+            .push(new!(IndependentVisitFrame::Sequence {
+                attached_field_frame_idx: None,
+            }));
     }
 
     #[requires(true)]
@@ -369,6 +411,7 @@ struct RecoveredOracleVisitor<'tree> {
     exact_items: Vec<&'tree SyntaxRecoveryItem>,
     next_exact_item: std::cell::Cell<usize>,
     frames: RefCell<Vec<IndependentVisitFrame>>,
+    ast_occurrences: RefCell<Vec<AstObservedNodeOccurrence>>,
     events: RefCell<Vec<IndependentTokenEvent>>,
     owners: RefCell<Vec<AstObservedRecoveryOwner>>,
     structural_error: RefCell<Option<String>>,
@@ -382,6 +425,7 @@ impl<'tree> RecoveredOracleVisitor<'tree> {
             exact_items,
             next_exact_item: std::cell::Cell::new(0),
             frames: RefCell::new(Vec::new()),
+            ast_occurrences: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             owners: RefCell::new(Vec::new()),
             structural_error: RefCell::new(None),
@@ -422,31 +466,41 @@ impl<'tree> RecoveredOracleVisitor<'tree> {
 
     #[requires(true)]
     #[ensures(true)]
-    fn innermost_grammar_field(&self) -> Option<(&'static str, FieldRef)> {
+    fn innermost_grammar_field(
+        &self,
+    ) -> Option<(Option<usize>, &'static str, FieldRef, Option<usize>)> {
         self.frames
             .borrow()
             .iter()
             .rev()
             .find_map(|frame| match frame.as_data() {
                 data!(IndependentVisitFrame::Field {
+                    owner_ast_occurrence_id,
                     enclosing_constructor,
                     is_direct_grammar_field,
                     field,
-                }) if *is_direct_grammar_field => Some((*enclosing_constructor, *field)),
+                    direct_sequence_index,
+                    ..
+                }) if *is_direct_grammar_field => Some((
+                    *owner_ast_occurrence_id,
+                    *enclosing_constructor,
+                    *field,
+                    *direct_sequence_index,
+                )),
                 _ => None,
             })
     }
 
     #[requires(true)]
     #[ensures(true)]
-    fn innermost_grammar_node(&self) -> Option<&'static str> {
+    fn innermost_grammar_node(&self) -> Option<(Option<usize>, &'static str)> {
         self.frames
             .borrow()
             .iter()
             .rev()
             .find_map(|frame| match frame.as_data() {
                 data!(IndependentVisitFrame::Node { frame }) if frame.is_grammar_struct => {
-                    Some(frame.constructor)
+                    Some((frame.ast_occurrence_id, frame.constructor))
                 }
                 _ => None,
             })
@@ -465,12 +519,39 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             && grammar_rule_schema_index()
                 .by_ast_constructor
                 .contains_key(constructor);
+        let is_with_free_modifiers = !node.is_variant() && constructor == "WithFreeModifiers";
+        let ast_occurrence_id = if is_grammar_struct {
+            let parent = self.innermost_grammar_field().and_then(
+                |(owner_occ_id, parent_ctor, field, seq_idx)| {
+                    owner_occ_id.map(|parent_ast_occurrence_id| {
+                        new!(AstObservedParentLink {
+                            parent_ast_occurrence_id,
+                            parent_constructor: parent_ctor,
+                            parent_field_name: field.name,
+                            parent_field_index: field.index,
+                            parent_sequence_index: seq_idx,
+                        })
+                    })
+                },
+            );
+            let mut occs = self.ast_occurrences.borrow_mut();
+            let occ_id = occs.len();
+            occs.push(new!(AstObservedNodeOccurrence {
+                constructor,
+                parent,
+            }));
+            Some(occ_id)
+        } else {
+            None
+        };
         self.frames
             .borrow_mut()
             .push(new!(IndependentVisitFrame::Node {
                 frame: new!(ActiveNodeFrame {
+                    ast_occurrence_id,
                     constructor,
                     is_grammar_struct,
+                    is_with_free_modifiers,
                     visited_fields: Vec::new(),
                 }),
             }));
@@ -529,6 +610,13 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
         let is_direct_grammar_field = direct_parent
             .as_ref()
             .is_some_and(|parent| parent.is_grammar_struct);
+        let owner_ast_occurrence_id = direct_parent
+            .as_ref()
+            .and_then(|parent| parent.ast_occurrence_id);
+        let is_free_modifiers_wrapper_field = direct_parent
+            .as_ref()
+            .is_some_and(|parent| parent.is_with_free_modifiers)
+            && field.name == Some("free_modifiers");
         if let Some(parent) = direct_parent {
             let mut parent_data = parent.into_data();
             parent_data.visited_fields.push((field.name, field.index));
@@ -537,9 +625,12 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             });
         }
         frames.push(new!(IndependentVisitFrame::Field {
+            owner_ast_occurrence_id,
             enclosing_constructor,
             is_direct_grammar_field,
+            is_free_modifiers_wrapper_field,
             field,
+            direct_sequence_index: None,
         }));
     }
 
@@ -552,9 +643,104 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
     #[requires(true)]
     #[ensures(true)]
     fn enter_sequence(&mut self) {
-        self.frames
-            .borrow_mut()
-            .push(new!(IndependentVisitFrame::Sequence));
+        let mut frames = self.frames.borrow_mut();
+        let mut attached_field_frame_idx = None;
+        for (idx, frame) in frames.iter().enumerate().rev() {
+            match frame.as_data() {
+                data!(IndependentVisitFrame::Node { frame }) if frame.is_grammar_struct => {
+                    break;
+                }
+                data!(IndependentVisitFrame::Field {
+                    is_free_modifiers_wrapper_field: true,
+                    ..
+                }) => {
+                    break;
+                }
+                data!(IndependentVisitFrame::Sequence {
+                    attached_field_frame_idx: Some(_),
+                }) => {
+                    break;
+                }
+                data!(IndependentVisitFrame::Field {
+                    is_direct_grammar_field: true,
+                    direct_sequence_index: None,
+                    ..
+                }) => {
+                    attached_field_frame_idx = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        frames.push(new!(IndependentVisitFrame::Sequence {
+            attached_field_frame_idx,
+        }));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_sequence_element(&mut self, index: usize) {
+        let mut frames = self.frames.borrow_mut();
+        let Some(target_idx) = frames.last().and_then(|top| match top.as_data() {
+            data!(IndependentVisitFrame::Sequence {
+                attached_field_frame_idx,
+            }) => *attached_field_frame_idx,
+            _ => None,
+        }) else {
+            return;
+        };
+        let prev = frames[target_idx].clone();
+        if let data!(IndependentVisitFrame::Field {
+            owner_ast_occurrence_id,
+            enclosing_constructor,
+            is_direct_grammar_field,
+            is_free_modifiers_wrapper_field,
+            field,
+            ..
+        }) = prev.as_data()
+        {
+            frames[target_idx] = new!(IndependentVisitFrame::Field {
+                owner_ast_occurrence_id: *owner_ast_occurrence_id,
+                enclosing_constructor: *enclosing_constructor,
+                is_direct_grammar_field: *is_direct_grammar_field,
+                is_free_modifiers_wrapper_field: *is_free_modifiers_wrapper_field,
+                field: *field,
+                direct_sequence_index: Some(index),
+            });
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_sequence_element(&mut self, _index: usize) {
+        let mut frames = self.frames.borrow_mut();
+        let Some(target_idx) = frames.last().and_then(|top| match top.as_data() {
+            data!(IndependentVisitFrame::Sequence {
+                attached_field_frame_idx,
+            }) => *attached_field_frame_idx,
+            _ => None,
+        }) else {
+            return;
+        };
+        let prev = frames[target_idx].clone();
+        if let data!(IndependentVisitFrame::Field {
+            owner_ast_occurrence_id,
+            enclosing_constructor,
+            is_direct_grammar_field,
+            is_free_modifiers_wrapper_field,
+            field,
+            ..
+        }) = prev.as_data()
+        {
+            frames[target_idx] = new!(IndependentVisitFrame::Field {
+                owner_ast_occurrence_id: *owner_ast_occurrence_id,
+                enclosing_constructor: *enclosing_constructor,
+                is_direct_grammar_field: *is_direct_grammar_field,
+                is_free_modifiers_wrapper_field: *is_free_modifiers_wrapper_field,
+                field: *field,
+                direct_sequence_index: None,
+            });
+        }
     }
 
     #[requires(true)]
@@ -580,23 +766,28 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
         let Some(decoded) = self.take_exact_recovery_item(item) else {
             return;
         };
-        let (node_constructor, field_name, field_index) = match self.innermost_grammar_field() {
-            Some((ctor, field)) => (ctor, field.name, Some(field.index)),
-            None => (
-                self.innermost_grammar_node().unwrap_or("<unknown>"),
-                None,
-                None,
-            ),
-        };
+        let (owner_ast_occurrence_id, node_constructor, field_name, field_index, sequence_index) =
+            match self.innermost_grammar_field() {
+                Some((occ_id, ctor, field, seq_idx)) => {
+                    (occ_id, ctor, field.name, Some(field.index), seq_idx)
+                }
+                None => {
+                    let (occ_id, ctor) =
+                        self.innermost_grammar_node().unwrap_or((None, "<unknown>"));
+                    (occ_id, ctor, None, None, None)
+                }
+            };
         self.events
             .borrow_mut()
             .push(IndependentTokenEvent::from_recovery_item(&decoded));
         self.owners
             .borrow_mut()
             .push(new!(AstObservedRecoveryOwner {
+                owner_ast_occurrence_id,
                 node_constructor,
                 field_name,
                 field_index,
+                sequence_index,
                 slot: IndependentOwnerSlotKind::Payload,
                 item: decoded,
             }));
@@ -619,6 +810,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             return;
         };
         let data!(IndependentVisitFrame::Field {
+            owner_ast_occurrence_id,
             enclosing_constructor,
             field,
             ..
@@ -629,6 +821,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             self.record_error(msg);
             return;
         };
+        let occ_id = *owner_ast_occurrence_id;
         let ctor = *enclosing_constructor;
         let fname = field.name;
         let fidx = Some(field.index);
@@ -639,9 +832,11 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
         self.owners
             .borrow_mut()
             .push(new!(AstObservedRecoveryOwner {
+                owner_ast_occurrence_id: occ_id,
                 node_constructor: ctor,
                 field_name: fname,
                 field_index: fidx,
+                sequence_index: None,
                 slot: IndependentOwnerSlotKind::FieldPrefix,
                 item: decoded,
             }));
@@ -669,6 +864,7 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
             self.record_error(msg);
             return;
         };
+        let occ_id = frame.ast_occurrence_id;
         let ctor = frame.constructor;
         drop(frames);
         self.events
@@ -677,9 +873,11 @@ impl<'tree> TreeVisitor<'tree> for RecoveredOracleVisitor<'tree> {
         self.owners
             .borrow_mut()
             .push(new!(AstObservedRecoveryOwner {
+                owner_ast_occurrence_id: occ_id,
                 node_constructor: ctor,
                 field_name: None,
                 field_index: None,
+                sequence_index: None,
                 slot: IndependentOwnerSlotKind::NodeTrailing,
                 item: decoded,
             }));
@@ -808,14 +1006,163 @@ fn verify_events_partition_prepared_tokens(
     Ok(())
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn resolve_stored_parser_step<'a>(
+    index: &'a GrammarRuleSchemaIndex,
+    rule_name: &str,
+    parser_field_index: usize,
+    context: &str,
+) -> Result<(&'a GrammarStructRuleSchema, Option<&'static str>, usize), String> {
+    let Some(schema) = index.by_rule_name.get(rule_name) else {
+        return Err(format!(
+            "{context} references unknown struct rule `{rule_name}` in SYNTAX_GRAMMAR_RULES"
+        ));
+    };
+    let Some(&(field_name_str, is_stored)) = schema.parser_steps.get(parser_field_index) else {
+        return Err(format!(
+            "{context} parser_field_index {parser_field_index} out of bounds ({}) on rule `{rule_name}`",
+            schema.parser_steps.len()
+        ));
+    };
+    if !is_stored {
+        return Err(format!(
+            "{context} targeted non-stored require step {parser_field_index} on rule `{rule_name}`"
+        ));
+    }
+    let model_idx = schema.parser_steps[..parser_field_index]
+        .iter()
+        .filter(|(_, stored)| *stored)
+        .count();
+    let is_newtype = schema.stored_fields.len() == 1;
+    Ok((schema, (!is_newtype).then_some(field_name_str), model_idx))
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn verify_occurrence_ancestor_spine(
+    pos: usize,
+    trace: &AcceptedParserConstructionTrace,
+    ast_occurrences: &[AstObservedNodeOccurrence],
+    mut trace_occ_id: usize,
+    mut ast_occ_id: usize,
+    index: &GrammarRuleSchemaIndex,
+    trace_to_ast: &mut HashMap<usize, usize>,
+    ast_to_trace: &mut HashMap<usize, usize>,
+) -> Result<(), String> {
+    loop {
+        if let Some(&prev_ast) = trace_to_ast.get(&trace_occ_id)
+            && prev_ast != ast_occ_id
+        {
+            return Err(format!(
+                "occurrence identity bijection violation at emission #{pos}: trace occurrence #{trace_occ_id} mapped to both AST occurrence #{prev_ast} and #{ast_occ_id}"
+            ));
+        }
+        if let Some(&prev_trace) = ast_to_trace.get(&ast_occ_id)
+            && prev_trace != trace_occ_id
+        {
+            return Err(format!(
+                "occurrence identity bijection violation at emission #{pos}: AST occurrence #{ast_occ_id} mapped to both trace occurrence #{prev_trace} and #{trace_occ_id}"
+            ));
+        }
+        trace_to_ast.insert(trace_occ_id, ast_occ_id);
+        ast_to_trace.insert(ast_occ_id, trace_occ_id);
+
+        let Some(trace_occ) = trace.occurrences.get(trace_occ_id) else {
+            return Err(format!(
+                "emission #{pos} references out-of-bounds trace occurrence #{trace_occ_id} (len {})",
+                trace.occurrences.len()
+            ));
+        };
+        let Some(ast_occ) = ast_occurrences.get(ast_occ_id) else {
+            return Err(format!(
+                "emission #{pos} references out-of-bounds AST occurrence #{ast_occ_id} (len {})",
+                ast_occurrences.len()
+            ));
+        };
+        let Some(schema) = index.by_rule_name.get(trace_occ.rule) else {
+            return Err(format!(
+                "trace occurrence #{trace_occ_id} references unknown struct rule `{}`",
+                trace_occ.rule
+            ));
+        };
+        if !schema
+            .allowed_ast_constructors
+            .contains(&ast_occ.constructor)
+        {
+            return Err(format!(
+                "occurrence constructor mismatch at emission #{pos}: trace occurrence #{trace_occ_id} (`{}`) expected {:?}, found AST occurrence #{ast_occ_id} (`{}`)",
+                trace_occ.rule, schema.allowed_ast_constructors, ast_occ.constructor
+            ));
+        }
+
+        match (trace_occ.parent, ast_occ.parent) {
+            (None, None) => return Ok(()),
+            (Some(tp), Some(ap)) => {
+                let Some(parent_trace_occ) = trace.occurrences.get(tp.parent_occurrence_id) else {
+                    return Err(format!(
+                        "trace occurrence #{trace_occ_id} references out-of-bounds parent #{}",
+                        tp.parent_occurrence_id
+                    ));
+                };
+                let (parent_schema, expected_p_fname, expected_p_fidx) =
+                    resolve_stored_parser_step(
+                        index,
+                        parent_trace_occ.rule,
+                        tp.parent_parser_field_index,
+                        &format!("emission #{pos} ancestor parent link"),
+                    )?;
+                if !parent_schema
+                    .allowed_ast_constructors
+                    .contains(&ap.parent_constructor)
+                    || ap.parent_field_name != expected_p_fname
+                    || ap.parent_field_index != expected_p_fidx
+                    || ap.parent_sequence_index != tp.parent_sequence_index
+                {
+                    return Err(format!(
+                        "ancestor occurrence link mismatch at emission #{pos}: trace parent #{} (`{}`, field={:?}, idx={}, seq={:?}) != AST parent #{} (`{}`, field={:?}, idx={}, seq={:?})",
+                        tp.parent_occurrence_id,
+                        parent_trace_occ.rule,
+                        expected_p_fname,
+                        expected_p_fidx,
+                        tp.parent_sequence_index,
+                        ap.parent_ast_occurrence_id,
+                        ap.parent_constructor,
+                        ap.parent_field_name,
+                        ap.parent_field_index,
+                        ap.parent_sequence_index,
+                    ));
+                }
+                trace_occ_id = tp.parent_occurrence_id;
+                ast_occ_id = ap.parent_ast_occurrence_id;
+            }
+            (Some(tp), None) => {
+                return Err(format!(
+                    "ancestor depth mismatch at emission #{pos}: trace occurrence #{trace_occ_id} has parent #{}, but AST occurrence #{ast_occ_id} (`{}`) is root",
+                    tp.parent_occurrence_id, ast_occ.constructor
+                ));
+            }
+            (None, Some(ap)) => {
+                return Err(format!(
+                    "ancestor depth mismatch at emission #{pos}: trace occurrence #{trace_occ_id} (`{}`) is root, but AST occurrence #{ast_occ_id} has parent #{}",
+                    trace_occ.rule, ap.parent_ast_occurrence_id
+                ));
+            }
+        }
+    }
+}
+
 /// Resolve each `AcceptedParserRecoveryEmission` purely from `SYNTAX_GRAMMAR_RULES` and verify
-/// 1-to-1 agreement with the recovery error owners observed in the final AST.
+/// 1-to-1 agreement (including enclosing rule-occurrence identity, ancestor parent links, and
+/// repeated-field sequence index) with the recovery error owners observed in the final AST.
 #[requires(true)]
 #[ensures(true)]
 pub fn verify_recovered_owners_against_construction_trace(
-    emissions: &[AcceptedParserRecoveryEmission],
+    trace: &AcceptedParserConstructionTrace,
+    ast_occurrences: &[AstObservedNodeOccurrence],
     actual_owners: &[AstObservedRecoveryOwner],
 ) -> Result<(), String> {
+    let emissions = &trace.emissions;
     if emissions.len() != actual_owners.len() {
         return Err(format!(
             "parser construction trace recorded {} recovery emissions, but AST contains {} recovery errors",
@@ -824,6 +1171,8 @@ pub fn verify_recovered_owners_against_construction_trace(
         ));
     }
     let index = grammar_rule_schema_index();
+    let mut trace_to_ast = HashMap::new();
+    let mut ast_to_trace = HashMap::new();
     for (pos, (emission, actual)) in emissions.iter().zip(actual_owners.iter()).enumerate() {
         if emission.item != actual.item {
             return Err(format!(
@@ -831,10 +1180,34 @@ pub fn verify_recovered_owners_against_construction_trace(
                 emission.item, actual.item
             ));
         }
+        let Some(trace_occ_id) = emission.owner_occurrence_id else {
+            return Err(format!(
+                "emission #{pos} on rule `{}` is missing owner_occurrence_id",
+                emission.rule
+            ));
+        };
+        let Some(ast_occ_id) = actual.owner_ast_occurrence_id else {
+            return Err(format!(
+                "AST owner #{pos} on `{}` is missing owner_ast_occurrence_id",
+                actual.node_constructor
+            ));
+        };
+        verify_occurrence_ancestor_spine(
+            pos,
+            trace,
+            ast_occurrences,
+            trace_occ_id,
+            ast_occ_id,
+            index,
+            &mut trace_to_ast,
+            &mut ast_to_trace,
+        )?;
+
         if emission.site == ParserRecoveryEmissionSite::DegradedRootTrailing {
             if actual.node_constructor != "TextSyntax"
                 || actual.field_name.is_some()
                 || actual.field_index.is_some()
+                || actual.sequence_index.is_some()
                 || actual.slot != IndependentOwnerSlotKind::NodeTrailing
             {
                 return Err(format!(
@@ -843,81 +1216,68 @@ pub fn verify_recovered_owners_against_construction_trace(
             }
             continue;
         }
-        let Some(schema) = index.by_rule_name.get(emission.rule) else {
-            return Err(format!(
-                "emission #{pos} references unknown struct rule `{}` in SYNTAX_GRAMMAR_RULES",
-                emission.rule
-            ));
-        };
-        let Some(&(field_name_str, is_stored)) =
-            schema.parser_steps.get(emission.parser_field_index)
-        else {
-            return Err(format!(
-                "emission #{pos} parser_field_index {} out of bounds ({}) on rule `{}`",
-                emission.parser_field_index,
-                schema.parser_steps.len(),
-                emission.rule
-            ));
-        };
-        if !is_stored {
-            return Err(format!(
-                "emission #{pos} targeted non-stored require step {} on rule `{}`",
-                emission.parser_field_index, emission.rule
-            ));
-        }
-        let model_idx = schema.parser_steps[..emission.parser_field_index]
-            .iter()
-            .filter(|(_, stored)| *stored)
-            .count();
-        let is_newtype = schema.stored_fields.len() == 1;
+        let (schema, direct_field_name, model_idx) = resolve_stored_parser_step(
+            index,
+            emission.rule,
+            emission.parser_field_index,
+            &format!("emission #{pos}"),
+        )?;
 
-        let (expected_field_name, expected_field_index, expected_slot) = match emission.site {
-            ParserRecoveryEmissionSite::PreFieldPrefix => (
-                (!is_newtype).then_some(field_name_str),
-                Some(model_idx),
-                IndependentOwnerSlotKind::FieldPrefix,
-            ),
-            ParserRecoveryEmissionSite::PayloadReplacement => (
-                (!is_newtype).then_some(field_name_str),
-                Some(model_idx),
-                IndependentOwnerSlotKind::Payload,
-            ),
-            ParserRecoveryEmissionSite::AfterFieldTrailing => {
-                if model_idx + 1 < schema.stored_fields.len() {
-                    let next_name = schema.stored_fields[model_idx + 1];
-                    (
-                        Some(next_name),
-                        Some(model_idx + 1),
-                        IndependentOwnerSlotKind::FieldPrefix,
-                    )
-                } else {
-                    (None, None, IndependentOwnerSlotKind::NodeTrailing)
+        let (expected_field_name, expected_field_index, expected_seq_idx, expected_slot) =
+            match emission.site {
+                ParserRecoveryEmissionSite::PreFieldPrefix => (
+                    direct_field_name,
+                    Some(model_idx),
+                    None,
+                    IndependentOwnerSlotKind::FieldPrefix,
+                ),
+                ParserRecoveryEmissionSite::PayloadReplacement => (
+                    direct_field_name,
+                    Some(model_idx),
+                    emission.sequence_index,
+                    IndependentOwnerSlotKind::Payload,
+                ),
+                ParserRecoveryEmissionSite::AfterFieldTrailing => {
+                    if model_idx + 1 < schema.stored_fields.len() {
+                        let next_name = schema.stored_fields[model_idx + 1];
+                        (
+                            Some(next_name),
+                            Some(model_idx + 1),
+                            None,
+                            IndependentOwnerSlotKind::FieldPrefix,
+                        )
+                    } else {
+                        (None, None, None, IndependentOwnerSlotKind::NodeTrailing)
+                    }
                 }
-            }
-            ParserRecoveryEmissionSite::DegradedRootTrailing => unreachable!("handled above"),
-        };
+                ParserRecoveryEmissionSite::DegradedRootTrailing => unreachable!("handled above"),
+            };
 
         if !schema
             .allowed_ast_constructors
             .contains(&actual.node_constructor)
             || actual.field_name != expected_field_name
             || actual.field_index != expected_field_index
+            || actual.sequence_index != expected_seq_idx
             || actual.slot != expected_slot
         {
             return Err(format!(
-                "recovery owner mismatch at emission #{pos} (rule `{}`, parser_step={}, site={:?}): \
-                 independent SYNTAX_GRAMMAR_RULES oracle expected ({:?}, field={:?}, idx={:?}, slot={:?}), \
-                 but AST had (`{}`, field={:?}, idx={:?}, slot={:?})",
+                "recovery owner mismatch at emission #{pos} (rule `{}`, parser_step={}, seq={:?}, site={:?}): \
+                 independent SYNTAX_GRAMMAR_RULES oracle expected ({:?}, field={:?}, idx={:?}, seq={:?}, slot={:?}), \
+                 but AST had (`{}`, field={:?}, idx={:?}, seq={:?}, slot={:?})",
                 emission.rule,
                 emission.parser_field_index,
+                emission.sequence_index,
                 emission.site,
                 schema.allowed_ast_constructors,
                 expected_field_name,
                 expected_field_index,
+                expected_seq_idx,
                 expected_slot,
                 actual.node_constructor,
                 actual.field_name,
                 actual.field_index,
+                actual.sequence_index,
                 actual.slot,
             ));
         }
@@ -956,13 +1316,13 @@ pub fn verify_strict_tree_against_prepared_tokens(
 }
 
 /// Verify a recovered parse tree against prepared morphology tokens, `SYNTAX_GRAMMAR_RULES` field
-/// order, and the accepted parser-construction recovery-emission trace.
+/// order, and the accepted parser-construction occurrence & recovery-emission trace.
 #[requires(true)]
 #[ensures(true)]
 pub fn verify_recovered_tree_against_independent_sources(
     prepared_tokens: &[Token],
     recovered_tree: &recovered::TextSyntax,
-    construction_emissions: &[AcceptedParserRecoveryEmission],
+    construction_trace: &AcceptedParserConstructionTrace,
     check_identity: bool,
 ) -> Result<(), String> {
     let mut collector = ExactRecoveryItemCollector { items: Vec::new() };
@@ -988,28 +1348,36 @@ pub fn verify_recovered_tree_against_independent_sources(
             open_frames.len()
         ));
     }
+    let ast_occurrences = visitor_data.ast_occurrences.into_inner();
     let events = visitor_data.events.into_inner();
     let owners = visitor_data.owners.into_inner();
     verify_events_partition_prepared_tokens(prepared_tokens, &events, check_identity)?;
-    verify_recovered_owners_against_construction_trace(construction_emissions, &owners)
+    verify_recovered_owners_against_construction_trace(
+        construction_trace,
+        &ast_occurrences,
+        &owners,
+    )
 }
 
-/// Parse `words` with recovery while capturing the accepted parser-construction trace, and verify
-/// both independent sources before returning [`SyntaxRecoveryParse`]:
-/// 1. Prepared morphology token-stream 1-to-1 partition (`jbotci_syntax::syntax_tokens`) +
-///    `SYNTAX_GRAMMAR_RULES` per-node field-sequence check (proves field & token order).
-/// 2. `AcceptedParserRecoveryEmission` trace + `SYNTAX_GRAMMAR_RULES` forward-skip/trailing
-///    resolution (proves skip & replacement ownership).
+/// Parse `words` with recovery and return `(parse_result, captured_tokens, captured_trace)` after
+/// verifying that `captured_tokens` matches `jbotci_syntax::syntax_tokens(words)`.
 #[requires(true)]
 #[ensures(true)]
-pub fn parse_syntax_tree_with_recovery_and_verify_independent_oracles(
+pub fn parse_syntax_tree_with_recovery_and_captured_trace(
     words: &[WordLike],
     source: &str,
     options: &ParseOptions,
-) -> Result<SyntaxRecoveryParse, String> {
+) -> Result<
+    (
+        SyntaxRecoveryParse,
+        Vec<Token>,
+        AcceptedParserConstructionTrace,
+    ),
+    String,
+> {
     let independent_tokens = crate::syntax_tokens(words)
         .map_err(|err| format!("prepare morphology syntax_tokens failed: {err}"))?;
-    let (parse_result, captured_tokens, captured_emissions) =
+    let (parse_result, captured_tokens, captured_trace) =
         with_captured_parse_construction_trace(|| {
             parse_syntax_tree_with_recovery_with_source_and_options_attempt(words, source, options)
                 .result
@@ -1021,12 +1389,48 @@ pub fn parse_syntax_tree_with_recovery_and_verify_independent_oracles(
             independent_tokens.len()
         ));
     }
+    Ok((parse_result, captured_tokens, captured_trace))
+}
+
+/// Verify only the 1-to-1 prepared morphology token-stream partition of `recovered_tree` (without
+/// checking the construction-trace owner oracle).
+#[requires(true)]
+#[ensures(true)]
+pub fn verify_recovered_tree_token_partition_only(
+    prepared_tokens: &[Token],
+    recovered_tree: &recovered::TextSyntax,
+    check_identity: bool,
+) -> Result<(), String> {
+    let mut collector = ExactRecoveryItemCollector { items: Vec::new() };
+    recovered::TreeWalkable::walk_with(recovered_tree, &mut collector);
+    let mut visitor = RecoveredOracleVisitor::new(collector.items);
+    recovered::TreeNode::visit_in_order(recovered_tree, &mut visitor);
+    let events: Vec<IndependentTokenEvent> = visitor.into_data().events.into_inner();
+    verify_events_partition_prepared_tokens(prepared_tokens, &events, check_identity)
+}
+
+/// Parse `words` with recovery while capturing the accepted parser-construction trace, and verify
+/// both independent sources before returning [`SyntaxRecoveryParse`]:
+/// 1. Prepared morphology token-stream 1-to-1 partition (`jbotci_syntax::syntax_tokens`) +
+///    `SYNTAX_GRAMMAR_RULES` per-node field-sequence check (proves field & token order).
+/// 2. `AcceptedParserConstructionTrace` (with rule-occurrence identity, parent links, and
+///    sequence position) + `SYNTAX_GRAMMAR_RULES` forward-skip/trailing resolution (proves skip
+///    & replacement ownership).
+#[requires(true)]
+#[ensures(true)]
+pub fn parse_syntax_tree_with_recovery_and_verify_independent_oracles(
+    words: &[WordLike],
+    source: &str,
+    options: &ParseOptions,
+) -> Result<SyntaxRecoveryParse, String> {
+    let (parse_result, captured_tokens, captured_trace) =
+        parse_syntax_tree_with_recovery_and_captured_trace(words, source, options)?;
     match parse_result.as_data() {
         data!(SyntaxRecoveryParse::Valid { parse }) => {
-            if !captured_emissions.is_empty() {
+            if !captured_trace.emissions.is_empty() {
                 return Err(format!(
                     "valid strict parse recorded {} unexpected recovery emissions",
-                    captured_emissions.len()
+                    captured_trace.emissions.len()
                 ));
             }
             verify_strict_tree_against_prepared_tokens(
@@ -1039,7 +1443,7 @@ pub fn parse_syntax_tree_with_recovery_and_verify_independent_oracles(
             verify_recovered_tree_against_independent_sources(
                 &captured_tokens,
                 parse.parse_tree.as_ref(),
-                &captured_emissions,
+                &captured_trace,
                 true,
             )?;
         }
@@ -1051,4 +1455,264 @@ pub fn parse_syntax_tree_with_recovery_and_verify_independent_oracles(
         }
     }
     Ok(parse_result)
+}
+
+#[cfg(test)]
+mod occurrence_oracle_tests {
+    use std::sync::Arc;
+
+    #[allow(unused_imports)]
+    use bityzba::{data, ensures, invariant, new, requires};
+    use jbotci_morphology::segment_words_with_modifiers;
+    use jbotci_source::SourceSpan;
+
+    use super::{
+        AcceptedParserRecoveryEmission, ExactRecoveryItemCollector, IndependentTokenEvent,
+        ParserRecoveryEmissionSite, RecoveredOracleVisitor, SyntaxRecoveryItemData,
+        parse_syntax_tree_with_recovery_with_source_and_options_attempt,
+        verify_events_partition_prepared_tokens, verify_recovered_tree_against_independent_sources,
+        with_captured_parse_construction_trace,
+    };
+    use crate::generated_model::recovered;
+    use crate::{ParseOptions, SyntaxRecoveryItem, syntax_tokens};
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn get_niho_paragraphs_mut(
+        t: &mut recovered::TextSyntax,
+    ) -> &mut vec1::Vec1<Arc<recovered::Recovered<recovered::NihoParagraphSyntax>>> {
+        let Some(paragraphs_arc) = t.paragraphs.payload_mut() else {
+            panic!("expected Some(TextParagraphsSyntax)");
+        };
+        let recovered::Recovered::Valid(text_paragraphs) = Arc::make_mut(paragraphs_arc) else {
+            panic!("expected Valid TextParagraphsSyntax");
+        };
+        let recovered::TextParagraphsSyntax::TextNihoParagraphs(niho_list_arc) =
+            &mut **text_paragraphs
+        else {
+            panic!("expected TextNihoParagraphs");
+        };
+        let recovered::Recovered::Valid(niho_list) = Arc::make_mut(niho_list_arc) else {
+            panic!("expected Valid TextNihoParagraphsSyntax");
+        };
+        niho_list.0.payload_mut()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn oracle_rejects_moving_missing_item_past_valid_item_in_same_sequence() {
+        let source = "sei broda se'u mi klama vau vau";
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let prepared = syntax_tokens(&words).expect("prepared tokens");
+        let (parse_result, captured_tokens, mut trace) =
+            with_captured_parse_construction_trace(|| {
+                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    source,
+                    &ParseOptions::default(),
+                )
+                .result
+            });
+        assert_eq!(captured_tokens, prepared);
+        let data!(crate::SyntaxRecoveryParse::Recovered { parse }) = parse_result.into_data()
+        else {
+            panic!("expected Recovered parse");
+        };
+        let mut tree = *parse.into_data().parse_tree;
+        assert_eq!(tree.leading_free_modifiers.payload().len(), 1);
+        let text_occ_id = trace
+            .occurrences
+            .iter()
+            .position(|occ| occ.rule == "text")
+            .expect("parser construction trace must record root `text` occurrence");
+
+        let missing = new!(SyntaxRecoveryItem::MissingRequiredField {
+            error_index: 99,
+            span: Arc::new(SourceSpan::new(None, 0, 0, 0, 0).expect("empty span")),
+            expected: "free modifier".to_owned(),
+        });
+        tree.leading_free_modifiers
+            .payload_mut()
+            .insert(0, Arc::new(recovered::Recovered::error(missing.clone())));
+        trace.emissions.insert(
+            0,
+            new!(AcceptedParserRecoveryEmission {
+                owner_occurrence_id: Some(text_occ_id),
+                rule: "text",
+                parser_field_index: 3, // `leading_free_modifiers`
+                sequence_index: Some(0),
+                site: ParserRecoveryEmissionSite::PayloadReplacement,
+                item: missing,
+            }),
+        );
+
+        verify_recovered_tree_against_independent_sources(&captured_tokens, &tree, &trace, true)
+            .expect("unmutated `[Missing(e), Valid(item)]` at seq=Some(0) passes oracle");
+
+        // Mutant: move the zero-token `Missing` item past the `Valid` item in the same sequence
+        // (`[Missing(e), Valid(item)] -> [Valid(item), Missing(e)]`), keeping the token stream,
+        // enclosing occurrence, constructor, field, slot, and error list unchanged.
+        tree.leading_free_modifiers.payload_mut().swap(0, 1);
+
+        let mut mut_collector = ExactRecoveryItemCollector { items: Vec::new() };
+        recovered::TreeWalkable::walk_with(&tree, &mut mut_collector);
+        let mut mut_visitor = RecoveredOracleVisitor::new(mut_collector.items);
+        recovered::TreeNode::visit_in_order(&tree, &mut mut_visitor);
+        let mut_events: Vec<IndependentTokenEvent> = mut_visitor.into_data().events.into_inner();
+        verify_events_partition_prepared_tokens(&captured_tokens, &mut_events, true)
+            .expect("zero-token Missing swap leaves prepared morphology token stream unchanged");
+
+        let err = verify_recovered_tree_against_independent_sources(
+            &captured_tokens,
+            &tree,
+            &trace,
+            true,
+        )
+        .expect_err("moving Missing past Valid in the same sequence must fail owner oracle");
+        println!("[MUTATION CAUGHT: sequence_move_missing_past_valid] {err}");
+        assert!(
+            err.contains("seq=Some(0)") && err.contains("seq=Some(1)"),
+            "expected sequence-index mismatch error, got: {err}"
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn oracle_rejects_moving_missing_item_to_isomorphic_sibling_occurrence_at_same_sequence_index()
+    {
+        let source = "ni'o sei broda se'u mi klama ni'o sei brode se'u do cadzu vau vau";
+        let words = segment_words_with_modifiers(source).expect("valid morphology");
+        let prepared = syntax_tokens(&words).expect("prepared tokens");
+        let (parse_result, captured_tokens, mut trace) =
+            with_captured_parse_construction_trace(|| {
+                parse_syntax_tree_with_recovery_with_source_and_options_attempt(
+                    &words,
+                    source,
+                    &ParseOptions::default(),
+                )
+                .result
+            });
+        assert_eq!(captured_tokens, prepared);
+        let data!(crate::SyntaxRecoveryParse::Recovered { parse }) = parse_result.into_data()
+        else {
+            panic!("expected Recovered parse");
+        };
+        let mut tree = *parse.into_data().parse_tree;
+
+        // Collect the final two accepted `niho_paragraph` occurrences whose parent is the
+        // accepted `text_niho_paragraphs` occurrence.
+        let text_occ_id = trace
+            .occurrences
+            .iter()
+            .rposition(|occ| occ.rule == "text")
+            .expect("parser construction trace must record root `text` occurrence");
+        let niho_list_occ_id = trace
+            .occurrences
+            .iter()
+            .enumerate()
+            .rfind(|(_, occ)| {
+                occ.rule == "text_niho_paragraphs"
+                    && occ.parent.map(|p| p.parent_occurrence_id) == Some(text_occ_id)
+            })
+            .map(|(idx, _)| idx)
+            .expect("parser construction trace must record `text_niho_paragraphs` occurrence");
+        let niho_occ_ids: Vec<usize> = trace
+            .occurrences
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, occ)| {
+                (occ.rule == "niho_paragraph"
+                    && occ.parent.map(|p| p.parent_occurrence_id) == Some(niho_list_occ_id))
+                .then_some(idx)
+            })
+            .collect();
+        assert_eq!(
+            niho_occ_ids.len(),
+            2,
+            "parser construction trace must record two distinct `niho_paragraph` occurrences"
+        );
+        assert_eq!(
+            trace.occurrences[niho_occ_ids[0]]
+                .parent
+                .map(|p| p.parent_sequence_index),
+            Some(Some(0))
+        );
+        assert_eq!(
+            trace.occurrences[niho_occ_ids[1]]
+                .parent
+                .map(|p| p.parent_sequence_index),
+            Some(Some(1))
+        );
+
+        let missing = new!(SyntaxRecoveryItem::MissingRequiredField {
+            error_index: 99,
+            span: Arc::new(SourceSpan::new(None, 0, 0, 0, 0).expect("empty span")),
+            expected: "free modifier".to_owned(),
+        });
+
+        {
+            let nihos = get_niho_paragraphs_mut(&mut tree);
+            assert_eq!(nihos.len(), 2);
+            let recovered::Recovered::Valid(p0) = Arc::make_mut(&mut nihos[0]) else {
+                panic!("expected Valid niho 0");
+            };
+            p0.free_modifiers
+                .payload_mut()
+                .insert(0, Arc::new(recovered::Recovered::error(missing.clone())));
+        }
+        trace.emissions.insert(
+            0,
+            new!(AcceptedParserRecoveryEmission {
+                owner_occurrence_id: Some(niho_occ_ids[0]),
+                rule: "niho_paragraph",
+                parser_field_index: 1, // `free_modifiers` on `niho_paragraph`
+                sequence_index: Some(0),
+                site: ParserRecoveryEmissionSite::PayloadReplacement,
+                item: missing,
+            }),
+        );
+
+        verify_recovered_tree_against_independent_sources(&captured_tokens, &tree, &trace, true)
+            .expect("unmutated sibling #0 Missing at seq=Some(0) passes oracle");
+
+        // Mutant: move `Missing` from `niho_paragraph` #0's `free_modifiers[0]` to
+        // `niho_paragraph` #1's `free_modifiers[0]` (leaving token stream, constructor,
+        // field, slot, AND local `sequence_index == Some(0)` unchanged!).
+        {
+            let nihos = get_niho_paragraphs_mut(&mut tree);
+            let recovered::Recovered::Valid(p0) = Arc::make_mut(&mut nihos[0]) else {
+                panic!("expected Valid niho 0");
+            };
+            let removed = p0.free_modifiers.payload_mut().remove(0);
+            let recovered::Recovered::Valid(p1) = Arc::make_mut(&mut nihos[1]) else {
+                panic!("expected Valid niho 1");
+            };
+            p1.free_modifiers.payload_mut().insert(0, removed);
+        }
+
+        let mut mut_collector = ExactRecoveryItemCollector { items: Vec::new() };
+        recovered::TreeWalkable::walk_with(&tree, &mut mut_collector);
+        let mut mut_visitor = RecoveredOracleVisitor::new(mut_collector.items);
+        recovered::TreeNode::visit_in_order(&tree, &mut mut_visitor);
+        let mut_events: Vec<IndependentTokenEvent> = mut_visitor.into_data().events.into_inner();
+        verify_events_partition_prepared_tokens(&captured_tokens, &mut_events, true)
+            .expect("zero-token sibling Missing move leaves prepared token stream unchanged");
+
+        let err = verify_recovered_tree_against_independent_sources(
+            &captured_tokens,
+            &tree,
+            &trace,
+            true,
+        )
+        .expect_err("moving Missing to sibling occurrence at same local seq=Some(0) must fail");
+        println!("[MUTATION CAUGHT: occurrence_move_missing_to_isomorphic_sibling] {err}");
+        assert!(
+            err.contains("ancestor occurrence link mismatch")
+                && err.contains("seq=Some(0)")
+                && err.contains("seq=Some(1)"),
+            "expected ancestor occurrence sequence mismatch error, got: {err}"
+        );
+    }
 }

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 #[allow(unused_imports)]
-use bityzba::{data, ensures, invariant, new, requires};
+use bityzba::{data, ensures, expensive_invariant, invariant, new, requires};
 use jbotci_morphology::{LeadingPauseContext, TreeNode as MorphologyTreeNode, WordKind};
 use jbotci_output::ReferenceDisplayModel;
 use jbotci_semantics::references::{GeneratedSyntaxIndex, RawSyntaxNodeId};
@@ -46,6 +46,8 @@ pub struct BlocksWorkCounts {
     pub positioning_item_visits: usize,
     pub span_assignment_leaf_visits: usize,
     pub annotation_recipient_lookups: usize,
+    pub metadata_comparisons: usize,
+    pub metadata_moves: usize,
 }
 
 impl BlocksWorkCounts {
@@ -64,6 +66,8 @@ impl BlocksWorkCounts {
             positioning_item_visits: 0,
             span_assignment_leaf_visits: 0,
             annotation_recipient_lookups: 0,
+            metadata_comparisons: 0,
+            metadata_moves: 0,
         })
     }
 }
@@ -102,7 +106,7 @@ pub struct BareLeafTraceRecord {
 }
 
 /// Full private trace captured during one bare or grouped block projection.
-#[invariant(bare_leaves.iter().enumerate().all(|(idx, leaf)| leaf.occurrence_index == idx))]
+#[expensive_invariant(bare_leaves.iter().enumerate().all(|(idx, leaf)| leaf.occurrence_index == idx))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlocksProjectionTrace {
     pub bare_nodes: Vec<BareNodeTraceRecord>,
@@ -1523,13 +1527,17 @@ mod linearity_tests {
                 + w.surviving_edge_links
                 + w.collapse_node_visits
                 + w.positioning_item_visits
-                + w.span_assignment_leaf_visits;
+                + w.span_assignment_leaf_visits
+                + w.metadata_comparisons
+                + w.metadata_moves;
             println!(
-                "depth={depth:4} | nodes={total_nodes:4} | flatten_n={} | links={} | collapse_n={} | pos_items={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
+                "depth={depth:4} | nodes={total_nodes:4} | flatten_n={} | links={} | collapse_n={} | pos_items={} | meta_cmp={} | meta_mv={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
                 w.flatten_node_visits,
                 w.surviving_edge_links,
                 w.collapse_node_visits,
                 w.positioning_item_visits,
+                w.metadata_comparisons,
+                w.metadata_moves,
                 w.lca_lifting_steps,
             );
             if let Some((prev_d, prev_w)) = prev_depth_work {
@@ -1671,13 +1679,17 @@ mod linearity_tests {
                 + w.surviving_edge_links
                 + w.collapse_node_visits
                 + w.positioning_item_visits
-                + w.span_assignment_leaf_visits;
+                + w.span_assignment_leaf_visits
+                + w.metadata_comparisons
+                + w.metadata_moves;
             println!(
-                "depth={depth:4} | flatten_n={} | links={} | collapse_n={} | pos_items={} | lookups={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
+                "depth={depth:4} | flatten_n={} | links={} | collapse_n={} | pos_items={} | meta_cmp={} | meta_mv={} | lookups={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
                 w.flatten_node_visits,
                 w.surviving_edge_links,
                 w.collapse_node_visits,
                 w.positioning_item_visits,
+                w.metadata_comparisons,
+                w.metadata_moves,
                 w.spec_member_lookups,
                 w.lca_lifting_steps,
             );
@@ -1768,14 +1780,18 @@ mod linearity_tests {
                 + w.surviving_edge_links
                 + w.collapse_node_visits
                 + w.positioning_item_visits
-                + w.span_assignment_leaf_visits;
+                + w.span_assignment_leaf_visits
+                + w.metadata_comparisons
+                + w.metadata_moves;
             println!(
-                "stmts={n_stmts:3} | collect_n={} | flatten_n={} | links={} | collapse_n={} | pos_items={} | lookups={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
+                "stmts={n_stmts:3} | collect_n={} | flatten_n={} | links={} | collapse_n={} | pos_items={} | meta_cmp={} | meta_mv={} | lookups={} | lca_hops={} | total_work={total_work} | elapsed_us={elapsed_us}",
                 w.collect_node_visits,
                 w.flatten_node_visits,
                 w.surviving_edge_links,
                 w.collapse_node_visits,
                 w.positioning_item_visits,
+                w.metadata_comparisons,
+                w.metadata_moves,
                 w.spec_member_lookups,
                 w.lca_lifting_steps,
             );
@@ -1789,6 +1805,279 @@ mod linearity_tests {
                 );
             }
             prev_f3 = Some((n_stmts, total_work));
+        }
+
+        // -----------------------------------------------------------------
+        // Family 4: Emptied-donor unary chain of depth `depth` (compound `[ro da]`
+        // empties the entire `ro` donor chain when no elided leaf survives inside
+        // it, transferring every donor's distinct `node_ids`, `node_types`, and
+        // `ref_markers` into the compound group).
+        // -----------------------------------------------------------------
+        println!("=== [WORK_COUNT_TABLE: Family 4 - Emptied-Donor Unary Chain] ===");
+        let mut prev_f4: Option<(usize, usize)> = None;
+        for depth in [32usize, 64, 128, 256, 512] {
+            let mut donor = generated_block_tree_node_from_parts(
+                RawSyntaxNodeId(10),
+                Some("quantifier"),
+                None,
+                vec![RawSyntaxNodeId(10)],
+                "Quantifier".to_owned(),
+                GentufaBlockRole::Normal,
+                None,
+                None,
+                vec![crate::ReferenceMarker {
+                    role: crate::ReferenceMarkerRole::Referent,
+                    kind: crate::ReferenceMarkerKind::Sumti,
+                    label: crate::ReferenceLabel::new("d", NonZeroUsize::new(10), None),
+                    source: None,
+                    tooltip: None,
+                }],
+                vec!["Quantifier".to_owned()],
+                vec![cmavo_leaf_item(1, "ro", r_ro)],
+                source_1,
+                None,
+            )
+            .expect("non-empty donor");
+            for d in 0..depth {
+                let raw_id = 100 + d;
+                donor = generated_block_tree_node_from_parts(
+                    RawSyntaxNodeId(raw_id),
+                    Some("inner"),
+                    None,
+                    vec![RawSyntaxNodeId(raw_id)],
+                    format!("EmptiedDonor_{d}"),
+                    GentufaBlockRole::Normal,
+                    None,
+                    None,
+                    vec![crate::ReferenceMarker {
+                        role: crate::ReferenceMarkerRole::Referent,
+                        kind: crate::ReferenceMarkerKind::Sumti,
+                        label: crate::ReferenceLabel::new("d", NonZeroUsize::new(raw_id), None),
+                        source: None,
+                        tooltip: None,
+                    }],
+                    vec![format!("EmptiedDonorType_{d}")],
+                    vec![new!(BlockChildItem::Node(donor))],
+                    source_1,
+                    None,
+                )
+                .expect("non-empty donor wrapper");
+            }
+            let sibling_da = synthetic_node(
+                20,
+                "ProSumti",
+                Some("head_terms"),
+                vec![cmavo_leaf_item(3, "da", r_da)],
+                source_1,
+            );
+            let sibling_broda = synthetic_node(
+                21,
+                "Gismu",
+                Some("selbri"),
+                vec![new!(BlockChildItem::Leaf {
+                    field_label: None,
+                    field_index: None,
+                    part: new!(BlockLeafPart {
+                        id: RawSyntaxNodeId(4),
+                        range: Some(r_broda),
+                        role: GentufaBlockRole::Normal,
+                        error_index: None,
+                        token_kind: Some(WordKind::Gismu),
+                        word_key: None,
+                        raw_text: "broda".to_owned(),
+                        display_text: "bróda".to_owned(),
+                        origin: new!(BlockLeafOrigin::PlainOther),
+                        columns: NonZeroUsize::MIN,
+                    }),
+                })],
+                source_1,
+            );
+            let root = synthetic_node(
+                0,
+                "SimpleBridi",
+                None,
+                vec![
+                    new!(BlockChildItem::Node(donor)),
+                    new!(BlockChildItem::Node(sibling_da)),
+                    new!(BlockChildItem::Node(sibling_broda)),
+                ],
+                source_1,
+            );
+
+            let t0 = Instant::now();
+            let (res, trace) = finish_raw_root_blocks_layout_with_trace::<()>(
+                root,
+                source_1,
+                &[],
+                std::slice::from_ref(&spec_ro_da),
+            );
+            let elapsed_us = t0.elapsed().as_micros();
+            verify_blocks_layout_grammar_order(&res.layout, &trace, None, false)
+                .expect("emptied-donor unary chain passes blocks oracle");
+
+            let w = trace.work;
+            let total_work = w.flatten_node_visits
+                + w.flatten_leaf_visits
+                + w.surviving_edge_links
+                + w.collapse_node_visits
+                + w.positioning_item_visits
+                + w.span_assignment_leaf_visits
+                + w.metadata_comparisons
+                + w.metadata_moves;
+            println!(
+                "depth={depth:4} | nodes={:4} | flatten_n={} | links={} | collapse_n={} | pos_items={} | meta_cmp={} | meta_mv={} | total_work={total_work} | elapsed_us={elapsed_us}",
+                trace.bare_nodes.len(),
+                w.flatten_node_visits,
+                w.surviving_edge_links,
+                w.collapse_node_visits,
+                w.positioning_item_visits,
+                w.metadata_comparisons,
+                w.metadata_moves,
+            );
+            assert!(
+                w.metadata_comparisons <= 4 * (depth + 4),
+                "emptied-donor metadata comparisons {} exceeded linear bound {}",
+                w.metadata_comparisons,
+                4 * (depth + 4),
+            );
+            assert!(
+                w.metadata_moves <= 8 * (depth + 4),
+                "emptied-donor metadata moves {} exceeded linear bound {}",
+                w.metadata_moves,
+                8 * (depth + 4),
+            );
+            if let Some((pd, pw)) = prev_f4 {
+                let per_level_prev = (pw as f64) / (pd as f64);
+                let per_level_curr = (total_work as f64) / (depth as f64);
+                assert!(
+                    per_level_curr <= per_level_prev * 1.08,
+                    "super-linear growth in emptied-donor chain: {pd} ({per_level_prev:.2}/lvl) -> {depth} ({per_level_curr:.2}/lvl)"
+                );
+            }
+            prev_f4 = Some((depth, total_work));
+        }
+
+        // -----------------------------------------------------------------
+        // Family 5: Collapsible single-child unary chain of depth `depth`
+        // (`keep_structural_host = false`, identical span, distinct `node_ids`,
+        // `node_types`, and `ref_markers` at every level collapsing into one leaf).
+        // -----------------------------------------------------------------
+        let source_5 = "broda";
+        let words_5 = segment_words_with_modifiers(source_5).unwrap();
+        let r_only_broda = range_from_span(words_5[0].bare_word().unwrap().span());
+        println!("=== [WORK_COUNT_TABLE: Family 5 - Collapsible Single-Child Unary Chain] ===");
+        let mut prev_f5: Option<(usize, usize)> = None;
+        for depth in [32usize, 64, 128, 256, 512] {
+            let mut chain = generated_block_tree_node_from_parts(
+                RawSyntaxNodeId(1),
+                None,
+                None,
+                vec![RawSyntaxNodeId(1)],
+                "Gismu".to_owned(),
+                GentufaBlockRole::Normal,
+                None,
+                None,
+                vec![crate::ReferenceMarker {
+                    role: crate::ReferenceMarkerRole::Referent,
+                    kind: crate::ReferenceMarkerKind::Reference,
+                    label: crate::ReferenceLabel::new("b", NonZeroUsize::new(1), None),
+                    source: None,
+                    tooltip: None,
+                }],
+                vec!["Gismu".to_owned()],
+                vec![new!(BlockChildItem::Leaf {
+                    field_label: None,
+                    field_index: None,
+                    part: new!(BlockLeafPart {
+                        id: RawSyntaxNodeId(2),
+                        range: Some(r_only_broda),
+                        role: GentufaBlockRole::Normal,
+                        error_index: None,
+                        token_kind: Some(WordKind::Gismu),
+                        word_key: None,
+                        raw_text: "broda".to_owned(),
+                        display_text: "bróda".to_owned(),
+                        origin: new!(BlockLeafOrigin::PlainOther),
+                        columns: NonZeroUsize::MIN,
+                    }),
+                })],
+                source_5,
+                None,
+            )
+            .expect("non-empty leaf host");
+            for d in 0..depth {
+                let raw_id = 1000 + d;
+                chain = generated_block_tree_node_from_parts(
+                    RawSyntaxNodeId(raw_id),
+                    Some("inner"),
+                    None,
+                    vec![RawSyntaxNodeId(raw_id)],
+                    format!("CollapsibleLayer_{d}"),
+                    GentufaBlockRole::Normal,
+                    None,
+                    None,
+                    vec![crate::ReferenceMarker {
+                        role: crate::ReferenceMarkerRole::Referent,
+                        kind: crate::ReferenceMarkerKind::Reference,
+                        label: crate::ReferenceLabel::new("b", NonZeroUsize::new(raw_id), None),
+                        source: None,
+                        tooltip: None,
+                    }],
+                    vec![format!("CollapsibleType_{d}")],
+                    vec![new!(BlockChildItem::Node(chain))],
+                    source_5,
+                    None,
+                )
+                .expect("non-empty collapsible wrapper");
+            }
+
+            let t0 = Instant::now();
+            let (res, trace) =
+                finish_raw_root_blocks_layout_with_trace::<()>(chain, source_5, &[], &[]);
+            let elapsed_us = t0.elapsed().as_micros();
+            assert_eq!(res.layout.blocks.len(), 1);
+            assert_eq!(res.layout.blocks[0].node_ids.len(), depth + 1);
+            assert_eq!(res.layout.blocks[0].node_types.len(), depth + 1);
+            assert_eq!(res.layout.blocks[0].ref_markers.len(), depth + 1);
+
+            let w = trace.work;
+            let total_work = w.flatten_node_visits
+                + w.flatten_leaf_visits
+                + w.surviving_edge_links
+                + w.collapse_node_visits
+                + w.positioning_item_visits
+                + w.span_assignment_leaf_visits
+                + w.metadata_comparisons
+                + w.metadata_moves;
+            println!(
+                "depth={depth:4} | emitted_blocks={} | collapse_n={} | pos_items={} | meta_cmp={} | meta_mv={} | total_work={total_work} | elapsed_us={elapsed_us}",
+                res.layout.blocks.len(),
+                w.collapse_node_visits,
+                w.positioning_item_visits,
+                w.metadata_comparisons,
+                w.metadata_moves,
+            );
+            assert!(
+                w.metadata_comparisons <= 4 * (depth + 2),
+                "collapsible-chain metadata comparisons {} exceeded linear bound {}",
+                w.metadata_comparisons,
+                4 * (depth + 2),
+            );
+            assert!(
+                w.metadata_moves <= 8 * (depth + 2),
+                "collapsible-chain metadata moves {} exceeded linear bound {}",
+                w.metadata_moves,
+                8 * (depth + 2),
+            );
+            if let Some((pd, pw)) = prev_f5 {
+                let per_level_prev = (pw as f64) / (pd as f64);
+                let per_level_curr = (total_work as f64) / (depth as f64);
+                assert!(
+                    per_level_curr <= per_level_prev * 1.08,
+                    "super-linear growth in collapsible unary chain: {pd} ({per_level_prev:.2}/lvl) -> {depth} ({per_level_curr:.2}/lvl)"
+                );
+            }
+            prev_f5 = Some((depth, total_work));
         }
     }
 }

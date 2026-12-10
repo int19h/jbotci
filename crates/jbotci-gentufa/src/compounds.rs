@@ -177,13 +177,13 @@ struct FlatNodeRecord {
     id: RawSyntaxNodeId,
     field_label: Option<&'static str>,
     field_index: Option<usize>,
-    node_ids: Vec<RawSyntaxNodeId>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
     label: String,
     role: GentufaBlockRole,
     error_index: Option<usize>,
     token_kind: Option<WordKind>,
-    ref_markers: Vec<ReferenceMarker>,
-    node_types: Vec<String>,
+    ref_markers: MetadataBag<ReferenceMarker>,
+    node_types: MetadataBag<String>,
     computed_gloss: Option<String>,
     keep_structural_host: bool,
     direct_children: Vec<FlatNodeId>,
@@ -307,9 +307,9 @@ struct PreparedCompound<'a> {
     inherited_field_index: Option<usize>,
     id: RawSyntaxNodeId,
     member_stream_indices: Vec<usize>,
-    node_ids: Vec<RawSyntaxNodeId>,
-    node_types: Vec<String>,
-    ref_markers: Vec<ReferenceMarker>,
+    node_ids: MetadataBag<RawSyntaxNodeId>,
+    node_types: MetadataBag<String>,
+    ref_markers: MetadataBag<ReferenceMarker>,
 }
 
 /// Summary of which compound groups consumed leaves inside a node's subtree.
@@ -533,13 +533,13 @@ fn placeholder_flat_node() -> FlatNodeRecord {
         id: RawSyntaxNodeId(0),
         field_label: None,
         field_index: None,
-        node_ids: vec![RawSyntaxNodeId(0)],
+        node_ids: MetadataBag::single(RawSyntaxNodeId(0)),
         label: "_".to_owned(),
         role: GentufaBlockRole::Normal,
         error_index: None,
         token_kind: None,
-        ref_markers: Vec::new(),
-        node_types: Vec::new(),
+        ref_markers: MetadataBag::empty(),
+        node_types: MetadataBag::empty(),
         computed_gloss: None,
         keep_structural_host: false,
         direct_children: Vec::new(),
@@ -661,9 +661,9 @@ pub(super) fn rewrite_compounds(
                     inherited_field_index,
                     id: compound_id,
                     member_stream_indices,
-                    node_ids: vec![compound_id],
-                    node_types: Vec::new(),
-                    ref_markers: Vec::new(),
+                    node_ids: MetadataBag::single(compound_id),
+                    node_types: MetadataBag::empty(),
+                    ref_markers: MetadataBag::empty(),
                 });
                 applied.push(new!(AppliedGentufaCompound {
                     block_id: block_id_for(compound_id),
@@ -740,9 +740,15 @@ pub(super) fn rewrite_compounds(
         }
     }
 
+    let mut metadata_comparisons = 0usize;
+    let mut metadata_moves = 0usize;
     let mut shared_donors: HashMap<
         FlatNodeId,
-        Vec<(Vec<RawSyntaxNodeId>, Vec<String>, Vec<ReferenceMarker>)>,
+        Vec<(
+            MetadataBag<RawSyntaxNodeId>,
+            MetadataBag<String>,
+            MetadataBag<ReferenceMarker>,
+        )>,
     > = HashMap::new();
     for nid in &postorder {
         if survives[nid.index] {
@@ -750,9 +756,9 @@ pub(super) fn rewrite_compounds(
                 let mut rec_data =
                     std::mem::replace(&mut nodes[nid.index], placeholder_flat_node()).into_data();
                 for (d_ids, d_types, d_refs) in donors {
-                    extend_unique_node_ids(&mut rec_data.node_ids, d_ids);
-                    extend_unique_strings(&mut rec_data.node_types, d_types);
-                    extend_unique_ref_markers(&mut rec_data.ref_markers, d_refs);
+                    rec_data.node_ids.append(d_ids, &mut metadata_moves);
+                    rec_data.node_types.append(d_types, &mut metadata_moves);
+                    rec_data.ref_markers.append(d_refs, &mut metadata_moves);
                 }
                 rec_data.keep_structural_host = true;
                 nodes[nid.index] = FlatNodeRecord::from_data(rec_data);
@@ -760,28 +766,34 @@ pub(super) fn rewrite_compounds(
             continue;
         }
         if let Some(touch) = touches[nid.index] {
+            let mut rec_data =
+                std::mem::replace(&mut nodes[nid.index], placeholder_flat_node()).into_data();
+            let donor_ids =
+                std::mem::replace(&mut rec_data.node_ids, MetadataBag::single(rec_data.id));
+            let donor_types = std::mem::replace(&mut rec_data.node_types, MetadataBag::empty());
+            let donor_refs = std::mem::replace(&mut rec_data.ref_markers, MetadataBag::empty());
+            nodes[nid.index] = FlatNodeRecord::from_data(rec_data);
             match touch.as_data() {
                 data!(DonorTouch::Single { group_idx }) => {
-                    let rec = &nodes[nid.index];
                     let group = &mut groups[*group_idx];
-                    extend_unique_node_ids(&mut group.node_ids, rec.node_ids.clone());
-                    extend_unique_strings(&mut group.node_types, rec.node_types.clone());
-                    extend_unique_ref_markers(&mut group.ref_markers, rec.ref_markers.clone());
+                    group.node_ids.append(donor_ids, &mut metadata_moves);
+                    group.node_types.append(donor_types, &mut metadata_moves);
+                    group.ref_markers.append(donor_refs, &mut metadata_moves);
                 }
                 data!(DonorTouch::Multiple {
                     shallowest_anchor,
                     ..
                 }) => {
-                    let rec = &nodes[nid.index];
                     shared_donors.entry(*shallowest_anchor).or_default().push((
-                        rec.node_ids.clone(),
-                        rec.node_types.clone(),
-                        rec.ref_markers.clone(),
+                        donor_ids,
+                        donor_types,
+                        donor_refs,
                     ));
                 }
             }
         }
     }
+    let _ = &mut metadata_comparisons;
     assert!(
         shared_donors.is_empty(),
         "every shared donor reached its surviving insertion ancestor"
@@ -901,7 +913,7 @@ pub(super) fn rewrite_compounds(
                 part,
             });
             Some(
-                generated_block_tree_node_from_parts(
+                generated_block_tree_node_from_bags(
                     group.id,
                     group.inherited_field_label,
                     group.inherited_field_index,
@@ -992,6 +1004,8 @@ pub(super) fn rewrite_compounds(
         lca_lifting_steps,
         spec_member_lookups,
         surviving_edge_links,
+        metadata_comparisons,
+        metadata_moves,
         built_compounds.len(),
     );
     #[cfg(not(any(test, feature = "fixture-test-support")))]
@@ -1003,6 +1017,8 @@ pub(super) fn rewrite_compounds(
         work.lca_lifting_steps += lca_lifting_steps;
         work.spec_member_lookups += spec_member_lookups;
         work.surviving_edge_links += surviving_edge_links;
+        work.metadata_comparisons += metadata_comparisons;
+        work.metadata_moves += metadata_moves;
     }
 
     let rebuilt_root = built_nodes[0]

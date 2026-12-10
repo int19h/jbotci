@@ -56,7 +56,9 @@ use std::{
 };
 
 #[allow(unused_imports)]
-use bityzba::{contract_trait, data, ensures, expensive_invariant, invariant, new, requires};
+use bityzba::{
+    contract_trait, data, ensures, expensive_ensures, expensive_invariant, invariant, new, requires,
+};
 use bityzba_contract_syntax::{ident_from_name, path_is_ident, token_key, unraw};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -3840,7 +3842,7 @@ impl<'a> NodeRuleFieldPlan<'a> {
     }
 
     #[requires(true)]
-    #[ensures(ret.iter().all(|entry| entry.model_field_index.is_some()))]
+    #[expensive_ensures(ret.iter().all(|entry| entry.model_field_index.is_some()))]
     fn model_entries(&self) -> Vec<&NodeRuleFieldPlanEntry<'a>> {
         self.entries
             .iter()
@@ -6209,21 +6211,13 @@ fn recovered_chain_parser_expr_tokens(
         free_modifier_parser,
         mode,
     )?;
-    let links = match expr.links_kind {
-        ChainLinksKind::ZeroOrMore => quote!(generated_runtime::recovered_greedy_many_parser(
-            #link.boxed()
-        )),
-        ChainLinksKind::OneOrMore => quote! {
-            generated_runtime::recovered_greedy_many1_parser(#link.boxed()).map(|__links| {
-                vec1::Vec1::try_from_vec(__links)
-                    .expect("chain parser expression has statically non-zero link cardinality")
-            })
+    Ok(match expr.links_kind {
+        ChainLinksKind::ZeroOrMore => quote! {
+            generated_runtime::recovered_chain_zero_or_more_parser(#first.boxed(), #link.boxed())
         },
-    };
-    Ok(quote! {
-        #first
-            .then(#links)
-            .map(|(first, links)| ::jbotci_tree::Chain::new(first, links))
+        ChainLinksKind::OneOrMore => quote! {
+            generated_runtime::recovered_chain_one_or_more_parser(#first.boxed(), #link.boxed())
+        },
     })
 }
 
@@ -8095,6 +8089,12 @@ fn recovered_tuple_parser_expr_tokens(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    if parts.len() == 2 {
+        let mut iter = parts.into_iter();
+        let left = iter.next().expect("checked length 2");
+        let right = iter.next().expect("checked length 2");
+        return Ok(quote!(generated_runtime::recovered_pair_parser(#left, #right)));
+    }
     strict_sequence_expr_chain(parts)
 }
 
@@ -10879,7 +10879,8 @@ impl<'a> RecoveryAnchorAnalyzer<'a> {
     }
 
     #[requires(start_decl_index < plan.entries.len())]
-    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(entries, field)| *field > start_decl_index && entries.iter().all(|entry| !entry.tokens.is_empty())))]
+    #[ensures(ret.is_err() || ret.as_ref().is_ok_and(|(_, field)| *field > start_decl_index))]
+    #[expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|(entries, _)| entries.iter().all(|entry| !entry.tokens.is_empty())))]
     fn literal_run_first_entries(
         &self,
         plan: &NodeRuleFieldPlan<'_>,

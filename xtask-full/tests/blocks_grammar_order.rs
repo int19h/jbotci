@@ -650,3 +650,84 @@ fn representative_corpus_fixtures_pass_independent_order_and_owner_gate() {
     assert!(summary.damaged_fixture >= 4);
     assert!(summary.dialect_fixture >= 2);
 }
+
+#[test]
+#[requires(true)]
+#[ensures(true)]
+fn corpus_gate_oracle_rejects_moving_missing_item_past_valid_item_in_same_sequence() {
+    use std::sync::Arc;
+
+    use jbotci_morphology::segment_words_with_modifiers;
+    use jbotci_source::SourceSpan;
+    use jbotci_syntax::SyntaxRecoveryItem;
+    use jbotci_syntax::fixture_test_support::{
+        AcceptedParserRecoveryEmission, ParserRecoveryEmissionSite,
+        parse_syntax_tree_with_recovery_and_captured_trace,
+        verify_recovered_tree_against_independent_sources,
+        verify_recovered_tree_token_partition_only,
+    };
+    use jbotci_syntax::tree::SyntaxRecoveryItemData;
+
+    let source = "sei broda se'u mi klama vau vau";
+    let words = segment_words_with_modifiers(source).expect("valid morphology");
+    let (parse_result, captured_tokens, mut trace) =
+        parse_syntax_tree_with_recovery_and_captured_trace(
+            &words,
+            source,
+            &ParseOptions::default(),
+        )
+        .expect("captured recovery trace");
+    let data!(SyntaxRecoveryParse::Recovered { parse }) = parse_result.into_data() else {
+        panic!("expected Recovered parse");
+    };
+    let mut tree = *parse.into_data().parse_tree;
+    let text_occ_id = trace
+        .occurrences
+        .iter()
+        .position(|occ| occ.rule == "text")
+        .expect("root `text` occurrence");
+
+    let missing = new!(SyntaxRecoveryItem::MissingRequiredField {
+        error_index: 99,
+        span: Arc::new(SourceSpan::new(None, 0, 0, 0, 0).expect("empty span")),
+        expected: "free modifier".to_owned(),
+    });
+    tree.leading_free_modifiers.payload_mut().insert(
+        0,
+        Arc::new(generated_model::recovered::Recovered::error(
+            missing.clone(),
+        )),
+    );
+    trace.emissions.insert(
+        0,
+        new!(AcceptedParserRecoveryEmission {
+            owner_occurrence_id: Some(text_occ_id),
+            rule: "text",
+            parser_field_index: 3,
+            sequence_index: Some(0),
+            site: ParserRecoveryEmissionSite::PayloadReplacement,
+            item: missing,
+        }),
+    );
+
+    verify_recovered_tree_against_independent_sources(&captured_tokens, &tree, &trace, true)
+        .expect("unmutated `[Missing(e), Valid(item)]` at seq=Some(0) passes corpus gate oracle");
+
+    // Planted mutant: move the zero-token `Missing` item past the `Valid` item in the same
+    // sequence (`[Missing(e), Valid(item)] -> [Valid(item), Missing(e)]`), leaving the prepared
+    // morphology token stream 100% unchanged.
+    tree.leading_free_modifiers.payload_mut().swap(0, 1);
+    verify_recovered_tree_token_partition_only(&captured_tokens, &tree, true)
+        .expect("zero-token Missing swap leaves prepared morphology token stream unchanged");
+
+    let err =
+        verify_recovered_tree_against_independent_sources(&captured_tokens, &tree, &trace, true)
+            .expect_err(
+                "moving Missing past Valid in the same sequence must fail corpus gate oracle",
+            );
+    println!("[MUTATION CAUGHT: corpus_gate_sequence_move_missing_past_valid] {err}");
+    assert!(
+        err.contains("seq=Some(0)") && err.contains("seq=Some(1)"),
+        "expected sequence-index mismatch error, got: {err}"
+    );
+}
