@@ -192,18 +192,25 @@ fn poll_lookup_transcribe_work(
     work: &mut usize,
     delta: usize,
     cancellation: &jbotci_interrupt::CancellationToken,
-) -> Result<(), jbotci_interrupt::Interrupted> {
+) -> Result<bool, jbotci_interrupt::Interrupted> {
     *work = work.saturating_add(delta);
     if *work >= LOOKUP_TRANSCRIBE_CHUNK {
         *work %= LOOKUP_TRANSCRIBE_CHUNK;
         cancellation.check()?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
 thread_local! {
     static LOOKUP_CONVERTER_UNITS_CONSUMED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static LOOKUP_MARK_SORTS_STARTED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static LOOKUP_MARK_SORT_CHUNKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static LOOKUP_MARK_SORTS_FINISHED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
 
@@ -219,6 +226,48 @@ fn record_lookup_converter_unit_consumed() {
 #[ensures(LOOKUP_CONVERTER_UNITS_CONSUMED.with(std::cell::Cell::get) == 0)]
 fn take_lookup_converter_units_consumed() -> usize {
     LOOKUP_CONVERTER_UNITS_CONSUMED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_lookup_mark_sort_started() {
+    LOOKUP_MARK_SORTS_STARTED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(LOOKUP_MARK_SORTS_STARTED.with(std::cell::Cell::get) == 0)]
+fn take_lookup_mark_sorts_started() -> usize {
+    LOOKUP_MARK_SORTS_STARTED.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_lookup_mark_sort_chunk() {
+    LOOKUP_MARK_SORT_CHUNKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(LOOKUP_MARK_SORT_CHUNKS.with(std::cell::Cell::get) == 0)]
+fn take_lookup_mark_sort_chunks() -> usize {
+    LOOKUP_MARK_SORT_CHUNKS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_lookup_mark_sort_finished() {
+    LOOKUP_MARK_SORTS_FINISHED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(LOOKUP_MARK_SORTS_FINISHED.with(std::cell::Cell::get) == 0)]
+fn take_lookup_mark_sorts_finished() -> usize {
+    LOOKUP_MARK_SORTS_FINISHED.with(|count| count.replace(0))
 }
 
 #[requires(true)]
@@ -243,7 +292,7 @@ fn transcribe_lookup_run_with_cancellable(
         |_unit| {
             #[cfg(test)]
             record_lookup_converter_unit_consumed();
-            poll_lookup_transcribe_work(&mut work, 1, cancellation)
+            poll_lookup_transcribe_work(&mut work, 1, cancellation).map(|_| ())
         },
         |step| {
             match step.into_data() {
@@ -447,19 +496,35 @@ fn sort_combining_mark_run_cancellable(
     if run.len() <= 1 {
         return Ok(());
     }
+    let _stage = jbotci_interrupt::enter_stage(jbotci_interrupt::CancellationStage::new(
+        "morphology.lookup-mark-sort",
+    ));
+    #[cfg(test)]
+    record_lookup_mark_sort_started();
     if run.len() == 2 {
-        poll_lookup_transcribe_work(work, 2, cancellation)?;
+        if poll_lookup_transcribe_work(work, 2, cancellation)? {
+            #[cfg(test)]
+            record_lookup_mark_sort_chunk();
+        }
         if canonical_combining_class(run[0].value) > canonical_combining_class(run[1].value) {
             run.swap(0, 1);
         }
+        #[cfg(test)]
+        record_lookup_mark_sort_finished();
         return Ok(());
     }
     let mut counts = [0usize; 256];
     for piece in run.iter() {
-        poll_lookup_transcribe_work(work, 1, cancellation)?;
+        if poll_lookup_transcribe_work(work, 1, cancellation)? {
+            #[cfg(test)]
+            record_lookup_mark_sort_chunk();
+        }
         counts[usize::from(canonical_combining_class(piece.value))] += 1;
     }
-    poll_lookup_transcribe_work(work, 256, cancellation)?;
+    if poll_lookup_transcribe_work(work, 256, cancellation)? {
+        #[cfg(test)]
+        record_lookup_mark_sort_chunk();
+    }
     let mut offsets = [0usize; 256];
     let mut total = 0usize;
     for class in 0..256 {
@@ -470,11 +535,17 @@ fn sort_combining_mark_run_cancellable(
     let mut sorted = Vec::with_capacity(run.len().min(LOOKUP_TRANSCRIBE_CHUNK));
     for chunk_start in (0..run.len()).step_by(LOOKUP_TRANSCRIBE_CHUNK) {
         let chunk_len = (run.len() - chunk_start).min(LOOKUP_TRANSCRIBE_CHUNK);
-        poll_lookup_transcribe_work(work, chunk_len, cancellation)?;
+        if poll_lookup_transcribe_work(work, chunk_len, cancellation)? {
+            #[cfg(test)]
+            record_lookup_mark_sort_chunk();
+        }
         sorted.extend(std::iter::repeat_n(placeholder, chunk_len));
     }
     for &piece in run.iter() {
-        poll_lookup_transcribe_work(work, 1, cancellation)?;
+        if poll_lookup_transcribe_work(work, 1, cancellation)? {
+            #[cfg(test)]
+            record_lookup_mark_sort_chunk();
+        }
         let class = usize::from(canonical_combining_class(piece.value));
         sorted[offsets[class]] = piece;
         offsets[class] += 1;
@@ -483,9 +554,14 @@ fn sort_combining_mark_run_cancellable(
         .chunks_mut(LOOKUP_TRANSCRIBE_CHUNK)
         .zip(sorted.chunks(LOOKUP_TRANSCRIBE_CHUNK))
     {
-        poll_lookup_transcribe_work(work, dst.len(), cancellation)?;
+        if poll_lookup_transcribe_work(work, dst.len(), cancellation)? {
+            #[cfg(test)]
+            record_lookup_mark_sort_chunk();
+        }
         dst.copy_from_slice(src);
     }
+    #[cfg(test)]
+    record_lookup_mark_sort_finished();
     Ok(())
 }
 
@@ -10413,15 +10489,67 @@ mod tests {
         let actual_units = super::canonical_converter_units(input.chars().enumerate(), &options);
         assert_eq!(actual_units.len(), input.chars().count());
 
-        let source = jbotci_interrupt::CancellationSource::new();
-        source.cancel();
-        let mut cancelled_work = 0usize;
-        let cancelled = super::canonical_converter_units_cancellable(
-            input.chars().enumerate(),
-            &options,
-            &source.token(),
-            &mut cancelled_work,
-        );
-        assert!(matches!(cancelled, Err(jbotci_interrupt::Interrupted)));
+        // Arm cancellation strictly inside `morphology.lookup-mark-sort` so
+        // canonical decomposition and run discovery finish with a clear token,
+        // and require interruption inside `sort_combining_mark_run_cancellable`
+        // before sorting finishes.
+        let stage = jbotci_interrupt::CancellationStage::new("morphology.lookup-mark-sort");
+        for after_first_clear in [false, true] {
+            let _ = super::take_lookup_mark_sorts_started();
+            let _ = super::take_lookup_mark_sort_chunks();
+            let _ = super::take_lookup_mark_sorts_finished();
+            let _ = super::take_lookup_converter_units_consumed();
+
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let mut emitted_steps = Vec::new();
+            let cancelled = super::transcribe_lookup_run_cancellable(&input, &token, |step| {
+                emitted_steps.push(step);
+            });
+            let started = super::take_lookup_mark_sorts_started();
+            let chunks = super::take_lookup_mark_sort_chunks();
+            let finished = super::take_lookup_mark_sorts_finished();
+            let consumed = super::take_lookup_converter_units_consumed();
+
+            assert!(
+                matches!(cancelled, Err(jbotci_interrupt::Interrupted)),
+                "combining-mark sort must stop when cancelled inside morphology.lookup-mark-sort"
+            );
+            assert!(
+                observer.trigger_fired(),
+                "mark-sort stage trigger must fire"
+            );
+            assert!(
+                observer.work_saw(stage, &token),
+                "mark-sort work poll must observe the cancelled token"
+            );
+            assert_eq!(started, 1, "must enter sort_combining_mark_run_cancellable");
+            assert_eq!(
+                finished, 0,
+                "must interrupt inside sort_combining_mark_run_cancellable before sorting finishes"
+            );
+            assert_eq!(
+                consumed, 0,
+                "must stop before composition and converter walking begin"
+            );
+            assert!(emitted_steps.is_empty());
+            if after_first_clear {
+                assert_eq!(
+                    chunks, 1,
+                    "after-first-clear completes one sort chunk and stops before sort finishes"
+                );
+            } else {
+                assert_eq!(
+                    chunks, 0,
+                    "at-first-work stops at the first sort poll before completing a chunk"
+                );
+            }
+        }
     }
 }

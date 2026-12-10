@@ -1473,6 +1473,26 @@ fn poll_lookup_key_work(
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static PLAIN_LOJBAN_KEY_BYTES_SCANNED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_plain_lojban_key_byte_scanned() {
+    PLAIN_LOJBAN_KEY_BYTES_SCANNED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(PLAIN_LOJBAN_KEY_BYTES_SCANNED.with(std::cell::Cell::get) == 0)]
+fn take_plain_lojban_key_bytes_scanned() -> usize {
+    PLAIN_LOJBAN_KEY_BYTES_SCANNED.with(|count| count.replace(0))
+}
+
 #[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 #[bityzba::expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|opt| opt.as_ref().is_none_or(|key| !key.starts_with(' ') && !key.ends_with(' ') && !key.contains("  "))))]
@@ -1484,6 +1504,8 @@ fn plain_lojban_key_cancellable(
     let mut key = String::with_capacity(raw.len().min(LOOKUP_KEY_CHUNK));
     let mut in_word = false;
     for byte in raw.bytes() {
+        #[cfg(test)]
+        record_plain_lojban_key_byte_scanned();
         poll_lookup_key_work(&mut work, 1, cancellation)?;
         if byte == b'.' || byte.is_ascii_whitespace() {
             in_word = false;
@@ -4179,13 +4201,16 @@ mod tests {
         }
 
         let long_word = "a".repeat(1024);
+        let _ = super::take_plain_lojban_key_bytes_scanned();
         assert_eq!(
             super::plain_lojban_key(&long_word).as_deref(),
             Some(long_word.as_str())
         );
+        assert_eq!(super::take_plain_lojban_key_bytes_scanned(), 1024);
 
         let stage = jbotci_interrupt::CancellationStage::new("dictionary.plain-key-test");
         for after_first_clear in [false, true] {
+            let _ = super::take_plain_lojban_key_bytes_scanned();
             let source = jbotci_interrupt::CancellationSource::new();
             let token = source.token();
             let observer = jbotci_interrupt::StageObserver::begin();
@@ -4198,8 +4223,23 @@ mod tests {
                 let _guard = jbotci_interrupt::enter_stage(stage);
                 super::plain_lojban_key_cancellable(&long_word, &token)
             };
+            let scanned = super::take_plain_lojban_key_bytes_scanned();
             assert!(observer.trigger_fired());
             assert!(observer.work_saw(stage, &token));
+            if after_first_clear {
+                assert_eq!(
+                    scanned,
+                    2 * super::LOOKUP_KEY_CHUNK,
+                    "after-first-clear stops at the second chunk boundary inside the single word"
+                );
+            } else {
+                assert_eq!(
+                    scanned,
+                    super::LOOKUP_KEY_CHUNK,
+                    "at-first-work stops at the first chunk boundary inside the single word"
+                );
+            }
+            assert!(scanned < long_word.len());
             assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
         }
     }
