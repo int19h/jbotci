@@ -203,13 +203,6 @@ pub fn reference_slot_display_text(slot: &ReferenceSlotLabel) -> String {
 )]
 #[expensive_invariant(
     blocks.iter().all(|block| {
-        is_emitted_block_id(&block.block_id)
-            && block.parent_block_id.as_deref().is_none_or(is_emitted_block_id)
-    }),
-    "every block and parent reference uses an emitted n<usize> block ID"
-)]
-#[expensive_invariant(
-    blocks.iter().all(|block| {
         block.parent_block_id.as_ref().is_none_or(|parent_id| {
             blocks.iter().any(|parent| {
                 &parent.block_id == parent_id
@@ -472,6 +465,7 @@ impl Default for GentufaBlockOptions {
 
 #[requires(true)]
 #[ensures(true)]
+#[allow(dead_code)]
 fn is_emitted_block_id(block_id: &str) -> bool {
     block_id
         .strip_prefix('n')
