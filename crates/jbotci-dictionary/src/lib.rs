@@ -14,13 +14,15 @@ pub use compounds::{
 use std::collections::BTreeMap;
 
 use bityzba::{data, expensive_invariant, invariant, new, requires};
+#[cfg(test)]
+use jbotci_morphology::transcribe_lookup_run;
 use jbotci_morphology::{
     GLIDE_PARTNER_MARK, LookupStep, LookupStepData, MorphologyOptions, MorphologyWarningKind,
     ShortRafsiShape, awaits_next_unit, canonicalize_text, ends_with_vowel, fold_lojban_diacritic,
     is_fuhivla_rafsi_form, normalize_lojban_input_text, possible_short_rafsi_forms,
     segment_words_with_modifiers_with_options_and_source_id,
     segment_words_with_modifiers_with_options_and_source_id_attempt, strip_lojban_diacritic,
-    transcribe_lookup_run,
+    transcribe_lookup_run_cancellable,
 };
 use jbotci_phonetic::{IpaTokenSequenceView, PronunciationTargetSequenceView};
 use serde::{Deserialize, Serialize};
@@ -265,6 +267,32 @@ impl<'a> Dictionary<'a> {
         raw: &'lookup str,
     ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
         let key = LookupKey::from_stored(raw);
+        self.words_with_stored_spelling_for_key(raw, key)
+    }
+
+    /// Return entries whose stored headword is exactly `raw`, polling
+    /// `cancellation` while building the lookup key.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn words_with_stored_spelling_cancellable<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Result<
+        impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup,
+        jbotci_interrupt::Interrupted,
+    > {
+        let key = LookupKey::from_stored_cancellable(raw, cancellation)?;
+        Ok(self.words_with_stored_spelling_for_key(raw, key))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn words_with_stored_spelling_for_key<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+        key: LookupKey,
+    ) -> impl Iterator<Item = &'lookup DictionaryEntry<'a>> + 'lookup {
         let mut targets = self
             .word_index_entry(key.as_str())
             .map(|entry| entry.targets)
@@ -495,6 +523,32 @@ impl<'a> Dictionary<'a> {
         raw: &'lookup str,
     ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
         let key = LookupKey::from_stored(raw);
+        self.rafsi_with_stored_spelling_for_key(raw, key)
+    }
+
+    /// Return listed rafsi matches whose stored form is exactly `raw`,
+    /// polling `cancellation` while building the lookup key.
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn rafsi_with_stored_spelling_cancellable<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Result<
+        impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup,
+        jbotci_interrupt::Interrupted,
+    > {
+        let key = LookupKey::from_stored_cancellable(raw, cancellation)?;
+        Ok(self.rafsi_with_stored_spelling_for_key(raw, key))
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn rafsi_with_stored_spelling_for_key<'lookup>(
+        &'lookup self,
+        raw: &'lookup str,
+        key: LookupKey,
+    ) -> impl Iterator<Item = RafsiMatch<'lookup, 'a>> + 'lookup {
         let mut targets = self
             .rafsi_index_entry(key.as_str())
             .map(|entry| entry.targets)
@@ -1361,13 +1415,30 @@ fn rafsi_targets_ranked_by_entry_score(
     "the short path gives the converter's key"
 )]
 pub fn normalize_lookup_query(raw: &str) -> String {
-    if let Some(key) = plain_lojban_key(raw) {
-        return key;
-    }
-    let keyed = build_lookup_key::<()>(&[LookupPatternPart::Literal(raw)], LookupKeyMode::Index)
-        .expect("an index key leaves out what a lookup rejects");
-    key_text_of(&keyed)
+    normalize_lookup_query_cancellable(raw, &jbotci_interrupt::CancellationToken::never())
+        .expect("a never-cancelled token never interrupts lookup normalization")
 }
+
+/// Cooperatively cancellable form of [`normalize_lookup_query`].
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+pub fn normalize_lookup_query_cancellable(
+    raw: &str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, jbotci_interrupt::Interrupted> {
+    if let Some(key) = plain_lojban_key_cancellable(raw, cancellation)? {
+        return Ok(key);
+    }
+    let keyed = build_lookup_key_cancellable::<()>(
+        &[LookupPatternPart::Literal(raw)],
+        LookupKeyMode::Index,
+        cancellation,
+    )?
+    .expect("an index key leaves out what a lookup rejects");
+    key_text_of_cancellable(&keyed, cancellation)
+}
+
+const LOOKUP_KEY_CHUNK: usize = 256;
 
 /// The key of text that the converter reads letter by letter as itself, or
 /// `None` for any other text.
@@ -1378,29 +1449,57 @@ pub fn normalize_lookup_query(raw: &str) -> String {
 /// no implicit apostrophe, a comma is a mark inside a word, and a period or a
 /// space is a word break. `h` is an apostrophe spelling, and `q` and `w` are
 /// no Lojban letters, so they take the full path.
+#[cfg(test)]
 #[requires(true)]
-#[ensures(ret.as_ref().is_none_or(|key| !key.starts_with(' ') && !key.ends_with(' ') && !key.contains("  ")))]
+#[ensures(true)]
 fn plain_lojban_key(raw: &str) -> Option<String> {
-    let plain = raw.bytes().all(|byte| {
-        matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'' | b',' | b'.')
-            && !matches!(byte, b'h' | b'q' | b'w')
-            || byte.is_ascii_whitespace()
-    });
-    if !plain {
-        return None;
+    plain_lojban_key_cancellable(raw, &jbotci_interrupt::CancellationToken::never())
+        .expect("a never-cancelled token never interrupts plain key normalization")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[bityzba::expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|opt| opt.as_ref().is_none_or(|key| !key.starts_with(' ') && !key.ends_with(' ') && !key.contains("  "))))]
+fn plain_lojban_key_cancellable(
+    raw: &str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Option<String>, jbotci_interrupt::Interrupted> {
+    let mut work = 0usize;
+    for byte in raw.bytes() {
+        work += 1;
+        if work >= LOOKUP_KEY_CHUNK {
+            work = 0;
+            cancellation.check()?;
+        }
+        let allowed = (matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'' | b',' | b'.')
+            && !matches!(byte, b'h' | b'q' | b'w'))
+            || byte.is_ascii_whitespace();
+        if !allowed {
+            return Ok(None);
+        }
     }
     let mut key = String::with_capacity(raw.len());
     for word in raw.split(|value: char| value == '.' || value.is_ascii_whitespace()) {
-        let mut letters = word.chars().filter(|value| *value != ',').peekable();
-        if letters.peek().is_none() {
-            continue;
+        let mut word_started = false;
+        for letter in word.chars() {
+            work += 1;
+            if work >= LOOKUP_KEY_CHUNK {
+                work = 0;
+                cancellation.check()?;
+            }
+            if letter == ',' {
+                continue;
+            }
+            if !word_started {
+                if !key.is_empty() {
+                    key.push(' ');
+                }
+                word_started = true;
+            }
+            key.push(letter);
         }
-        if !key.is_empty() {
-            key.push(' ');
-        }
-        key.extend(letters);
     }
-    Some(key)
+    Ok(Some(key))
 }
 
 /// A key of the word index or the rafsi index.
@@ -1498,26 +1597,62 @@ impl LookupKey {
     #[requires(true)]
     #[ensures(ret.as_ref().is_ok_and(|key| !key.is_empty()) || text.trim().is_empty() || ret.is_err())]
     pub fn from_typed(text: &str) -> Result<Self, LookupPatternError> {
-        let keyed =
-            build_lookup_key::<()>(&[LookupPatternPart::Literal(text)], LookupKeyMode::Lookup)?;
-        let normalized = key_text_of(&keyed);
-        let source_spelling = normalized.is_empty().then(|| text.into());
-        Ok(new!(LookupKey {
+        Self::from_typed_cancellable(text, &jbotci_interrupt::CancellationToken::never())
+            .expect("a never-cancelled token never interrupts typed key normalization")
+    }
+
+    /// Cooperatively cancellable form of [`Self::from_typed`].
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn from_typed_cancellable(
+        text: &str,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Result<Result<Self, LookupPatternError>, jbotci_interrupt::Interrupted> {
+        let keyed = match build_lookup_key_cancellable::<()>(
+            &[LookupPatternPart::Literal(text)],
+            LookupKeyMode::Lookup,
+            cancellation,
+        )? {
+            Ok(keyed) => keyed,
+            Err(error) => return Ok(Err(error)),
+        };
+        let normalized = key_text_of_cancellable(&keyed, cancellation)?;
+        let source_spelling = if normalized.is_empty() {
+            Some(copy_boxed_str_cancellable(text, cancellation)?)
+        } else {
+            None
+        };
+        Ok(Ok(new!(LookupKey {
             text: normalized,
             source_spelling,
-        }))
+        })))
     }
 
     /// The key of stored text: a headword, a canonical rafsi, or phonemes.
     #[requires(true)]
     #[ensures(ret.source_spelling.as_deref() == (ret.text.is_empty()).then_some(text))]
     pub fn from_stored(text: &str) -> Self {
-        let normalized = normalize_lookup_query(text);
-        let source_spelling = normalized.is_empty().then(|| text.into());
-        new!(LookupKey {
+        Self::from_stored_cancellable(text, &jbotci_interrupt::CancellationToken::never())
+            .expect("a never-cancelled token never interrupts stored key normalization")
+    }
+
+    /// Cooperatively cancellable form of [`Self::from_stored`].
+    #[requires(true)]
+    #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+    pub fn from_stored_cancellable(
+        text: &str,
+        cancellation: &jbotci_interrupt::CancellationToken,
+    ) -> Result<Self, jbotci_interrupt::Interrupted> {
+        let normalized = normalize_lookup_query_cancellable(text, cancellation)?;
+        let source_spelling = if normalized.is_empty() {
+            Some(copy_boxed_str_cancellable(text, cancellation)?)
+        } else {
+            None
+        };
+        Ok(new!(LookupKey {
             text: normalized,
             source_spelling,
-        })
+        }))
     }
 
     #[requires(true)]
@@ -1807,6 +1942,18 @@ pub fn normalize_lookup_pattern<T: Clone>(
     build_lookup_key(parts, LookupKeyMode::Lookup)
 }
 
+/// Cooperatively cancellable form of [`normalize_lookup_pattern`], polling
+/// `cancellation` in bounded chunks across literal accumulation and converter
+/// transcription.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+pub fn normalize_lookup_pattern_cancellable<T: Clone>(
+    parts: &[LookupPatternPart<'_, T>],
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Result<Vec<LookupKeyPart<T>>, LookupPatternError>, jbotci_interrupt::Interrupted> {
+    build_lookup_key_cancellable(parts, LookupKeyMode::Lookup, cancellation)
+}
+
 /// Return v0-compatible universal rafsi forms for a gismu-like word.
 #[requires(true)]
 #[ensures(true)]
@@ -1888,13 +2035,67 @@ fn lookup_key_char(step: LookupStep) -> LookupKeyChar {
 #[requires(true)]
 #[ensures(true)]
 fn key_text_of<T>(parts: &[LookupKeyPart<T>]) -> String {
+    key_text_of_cancellable(parts, &jbotci_interrupt::CancellationToken::never())
+        .expect("a never-cancelled token never interrupts key text assembly")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn key_text_of_cancellable<T>(
+    parts: &[LookupKeyPart<T>],
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<String, jbotci_interrupt::Interrupted> {
     let mut text = String::new();
+    let mut work = 0usize;
     for part in parts {
+        work += 1;
+        if work >= LOOKUP_KEY_CHUNK {
+            work = 0;
+            cancellation.check()?;
+        }
         if let data!(LookupKeyPart::Text(value)) = part.as_data() {
-            text.push_str(value);
+            push_str_chunked_cancellable(&mut text, value, cancellation, &mut work)?;
         }
     }
-    text
+    Ok(text)
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn push_str_chunked_cancellable(
+    target: &mut String,
+    source: &str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    work: &mut usize,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    let mut start = 0usize;
+    while start < source.len() {
+        let remaining_budget = LOOKUP_KEY_CHUNK.saturating_sub(*work).max(1);
+        let mut end = (start + remaining_budget).min(source.len());
+        while end < source.len() && !source.is_char_boundary(end) {
+            end += 1;
+        }
+        target.push_str(&source[start..end]);
+        *work += end - start;
+        if *work >= LOOKUP_KEY_CHUNK {
+            *work = 0;
+            cancellation.check()?;
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn copy_boxed_str_cancellable(
+    source: &str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Box<str>, jbotci_interrupt::Interrupted> {
+    let mut out = String::with_capacity(source.len().min(LOOKUP_KEY_CHUNK));
+    let mut work = 0usize;
+    push_str_chunked_cancellable(&mut out, source, cancellation, &mut work)?;
+    Ok(out.into_boxed_str())
 }
 
 /// Key one literal run and add it to `current`.
@@ -1908,53 +2109,61 @@ fn key_text_of<T>(parts: &[LookupKeyPart<T>]) -> String {
 /// searchable parts: the pending space of a word break, when a wildcard
 /// follows (`before_wildcard`). So `*!*` and `* , *` key as `* *`, while
 /// `*,*`, `!*` and a trailing `*!` add nothing.
-#[requires(!current.ends_with(' '))]
-#[ensures(!current.ends_with(' '))]
-#[ensures(*pending_space -> (started || !current.is_empty()))]
-fn key_literal_run(
+#[requires(current.as_bytes().last() != Some(&b' '))]
+#[ensures(ret.is_err() || current.as_bytes().last() != Some(&b' '))]
+#[ensures(ret.is_err() || (*pending_space -> (started || !current.is_empty())))]
+fn key_literal_run_cancellable(
     run: &str,
     mode: LookupKeyMode,
     before_wildcard: bool,
     started: bool,
     current: &mut String,
     pending_space: &mut bool,
-) -> Result<(), LookupPatternError> {
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Result<(), LookupPatternError>, jbotci_interrupt::Interrupted> {
     let mut started = started;
     let mut kept = false;
     let mut invalid = None;
-    transcribe_lookup_run(run, |step| match lookup_key_char(step).into_data() {
-        data!(LookupKeyChar::WordBreak) => {
-            if started {
-                *pending_space = true;
+    transcribe_lookup_run_cancellable(run, cancellation, |step| {
+        match lookup_key_char(step).into_data() {
+            data!(LookupKeyChar::WordBreak) => {
+                if started {
+                    *pending_space = true;
+                }
+            }
+            data!(LookupKeyChar::Removed) => {}
+            data!(LookupKeyChar::Invalid(value)) => {
+                invalid.get_or_insert(value);
+            }
+            data!(LookupKeyChar::Letter(letter)) => {
+                if *pending_space {
+                    current.push(' ');
+                    *pending_space = false;
+                }
+                current.push(letter);
+                started = true;
+                kept = true;
             }
         }
-        data!(LookupKeyChar::Removed) => {}
-        data!(LookupKeyChar::Invalid(value)) => {
-            invalid.get_or_insert(value);
-        }
-        data!(LookupKeyChar::Letter(letter)) => {
-            if *pending_space {
-                current.push(' ');
-                *pending_space = false;
-            }
-            current.push(letter);
-            started = true;
-            kept = true;
-        }
-    });
+    })?;
     if mode == LookupKeyMode::Lookup {
         if let Some(character) = invalid {
-            return Err(new!(LookupPatternError::InvalidCharacter { character }));
+            return Ok(Err(new!(LookupPatternError::InvalidCharacter {
+                character
+            })));
         }
         let adds_space = before_wildcard && *pending_space;
         let trimmed = run.trim();
         if !kept && !adds_space && !trimmed.is_empty() {
-            return Err(new!(LookupPatternError::NoLookupCharacter {
-                text: trimmed.to_owned(),
-            }));
+            let mut copied = String::with_capacity(trimmed.len().min(LOOKUP_KEY_CHUNK));
+            let mut work = 0usize;
+            push_str_chunked_cancellable(&mut copied, trimmed, cancellation, &mut work)?;
+            return Ok(Err(new!(LookupPatternError::NoLookupCharacter {
+                text: copied,
+            })));
         }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// Key a lookup pattern: literal runs between wildcards, in order.
@@ -1969,16 +2178,46 @@ fn build_lookup_key<T: Clone>(
     parts: &[LookupPatternPart<'_, T>],
     mode: LookupKeyMode,
 ) -> Result<Vec<LookupKeyPart<T>>, LookupPatternError> {
+    build_lookup_key_cancellable(parts, mode, &jbotci_interrupt::CancellationToken::never())
+        .expect("a never-cancelled token never interrupts lookup key construction")
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[ensures(mode == LookupKeyMode::Index -> ret.as_ref().is_err() || ret.as_ref().is_ok_and(Result::is_ok))]
+fn build_lookup_key_cancellable<T: Clone>(
+    parts: &[LookupPatternPart<'_, T>],
+    mode: LookupKeyMode,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<Result<Vec<LookupKeyPart<T>>, LookupPatternError>, jbotci_interrupt::Interrupted> {
     let mut keyed = Vec::new();
     let mut current = String::new();
     let mut pending_space = false;
     let mut run = String::new();
+    let mut work = 0usize;
     for part in parts {
+        work += 1;
+        if work >= LOOKUP_KEY_CHUNK {
+            work = 0;
+            cancellation.check()?;
+        }
         match part {
-            LookupPatternPart::Literal(text) => run.push_str(text),
+            LookupPatternPart::Literal(text) => {
+                push_str_chunked_cancellable(&mut run, text, cancellation, &mut work)?;
+            }
             LookupPatternPart::Wildcard(token) => {
                 let started = !keyed.is_empty() || !current.is_empty();
-                key_literal_run(&run, mode, true, started, &mut current, &mut pending_space)?;
+                if let Err(error) = key_literal_run_cancellable(
+                    &run,
+                    mode,
+                    true,
+                    started,
+                    &mut current,
+                    &mut pending_space,
+                    cancellation,
+                )? {
+                    return Ok(Err(error));
+                }
                 run.clear();
                 if pending_space {
                     current.push(' ');
@@ -1992,11 +2231,21 @@ fn build_lookup_key<T: Clone>(
         }
     }
     let started = !keyed.is_empty() || !current.is_empty();
-    key_literal_run(&run, mode, false, started, &mut current, &mut pending_space)?;
+    if let Err(error) = key_literal_run_cancellable(
+        &run,
+        mode,
+        false,
+        started,
+        &mut current,
+        &mut pending_space,
+        cancellation,
+    )? {
+        return Ok(Err(error));
+    }
     if !current.is_empty() {
         keyed.push(new!(LookupKeyPart::Text(current)));
     }
-    Ok(keyed)
+    Ok(Ok(keyed))
 }
 
 #[requires(true)]
