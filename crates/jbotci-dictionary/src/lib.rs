@@ -1458,6 +1458,22 @@ fn plain_lojban_key(raw: &str) -> Option<String> {
 }
 
 #[requires(true)]
+#[ensures(ret.is_ok() -> *work < LOOKUP_KEY_CHUNK)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn poll_lookup_key_work(
+    work: &mut usize,
+    delta: usize,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    *work = work.saturating_add(delta);
+    if *work >= LOOKUP_KEY_CHUNK {
+        *work %= LOOKUP_KEY_CHUNK;
+        cancellation.check()?;
+    }
+    Ok(())
+}
+
+#[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 #[bityzba::expensive_ensures(ret.as_ref().is_err() || ret.as_ref().is_ok_and(|opt| opt.as_ref().is_none_or(|key| !key.starts_with(' ') && !key.ends_with(' ') && !key.contains("  "))))]
 fn plain_lojban_key_cancellable(
@@ -1465,39 +1481,29 @@ fn plain_lojban_key_cancellable(
     cancellation: &jbotci_interrupt::CancellationToken,
 ) -> Result<Option<String>, jbotci_interrupt::Interrupted> {
     let mut work = 0usize;
+    let mut key = String::with_capacity(raw.len().min(LOOKUP_KEY_CHUNK));
+    let mut in_word = false;
     for byte in raw.bytes() {
-        work += 1;
-        if work >= LOOKUP_KEY_CHUNK {
-            work = 0;
-            cancellation.check()?;
+        poll_lookup_key_work(&mut work, 1, cancellation)?;
+        if byte == b'.' || byte.is_ascii_whitespace() {
+            in_word = false;
+            continue;
         }
-        let allowed = (matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'' | b',' | b'.')
-            && !matches!(byte, b'h' | b'q' | b'w'))
-            || byte.is_ascii_whitespace();
-        if !allowed {
+        if byte == b',' {
+            continue;
+        }
+        let is_plain_letter = matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'\'')
+            && !matches!(byte, b'h' | b'q' | b'w');
+        if !is_plain_letter {
             return Ok(None);
         }
-    }
-    let mut key = String::with_capacity(raw.len());
-    for word in raw.split(|value: char| value == '.' || value.is_ascii_whitespace()) {
-        let mut word_started = false;
-        for letter in word.chars() {
-            work += 1;
-            if work >= LOOKUP_KEY_CHUNK {
-                work = 0;
-                cancellation.check()?;
+        if !in_word {
+            if !key.is_empty() {
+                key.push(' ');
             }
-            if letter == ',' {
-                continue;
-            }
-            if !word_started {
-                if !key.is_empty() {
-                    key.push(' ');
-                }
-                word_started = true;
-            }
-            key.push(letter);
+            in_word = true;
         }
+        key.push(char::from(byte));
     }
     Ok(Some(key))
 }
@@ -2048,11 +2054,7 @@ fn key_text_of_cancellable<T>(
     let mut text = String::new();
     let mut work = 0usize;
     for part in parts {
-        work += 1;
-        if work >= LOOKUP_KEY_CHUNK {
-            work = 0;
-            cancellation.check()?;
-        }
+        poll_lookup_key_work(&mut work, 1, cancellation)?;
         if let data!(LookupKeyPart::Text(value)) = part.as_data() {
             push_str_chunked_cancellable(&mut text, value, cancellation, &mut work)?;
         }
@@ -2076,14 +2078,39 @@ fn push_str_chunked_cancellable(
             end += 1;
         }
         target.push_str(&source[start..end]);
-        *work += end - start;
-        if *work >= LOOKUP_KEY_CHUNK {
-            *work = 0;
-            cancellation.check()?;
-        }
+        poll_lookup_key_work(work, end - start, cancellation)?;
         start = end;
     }
     Ok(())
+}
+
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[bityzba::expensive_ensures(ret.is_err() || ret.as_ref().is_ok_and(|trimmed| *trimmed == source.trim()))]
+fn trim_str_cancellable<'a>(
+    source: &'a str,
+    cancellation: &jbotci_interrupt::CancellationToken,
+    work: &mut usize,
+) -> Result<&'a str, jbotci_interrupt::Interrupted> {
+    let mut start = None;
+    for (index, ch) in source.char_indices() {
+        poll_lookup_key_work(work, 1, cancellation)?;
+        if !ch.is_whitespace() {
+            start = Some(index);
+            break;
+        }
+    }
+    let Some(first) = start else {
+        return Ok("");
+    };
+    let tail = &source[first..];
+    for (offset, ch) in tail.char_indices().rev() {
+        poll_lookup_key_work(work, 1, cancellation)?;
+        if !ch.is_whitespace() {
+            return Ok(&tail[..offset + ch.len_utf8()]);
+        }
+    }
+    Ok("")
 }
 
 #[requires(true)]
@@ -2153,14 +2180,16 @@ fn key_literal_run_cancellable(
             })));
         }
         let adds_space = before_wildcard && *pending_space;
-        let trimmed = run.trim();
-        if !kept && !adds_space && !trimmed.is_empty() {
-            let mut copied = String::with_capacity(trimmed.len().min(LOOKUP_KEY_CHUNK));
+        if !kept && !adds_space {
             let mut work = 0usize;
-            push_str_chunked_cancellable(&mut copied, trimmed, cancellation, &mut work)?;
-            return Ok(Err(new!(LookupPatternError::NoLookupCharacter {
-                text: copied,
-            })));
+            let trimmed = trim_str_cancellable(run, cancellation, &mut work)?;
+            if !trimmed.is_empty() {
+                let mut copied = String::with_capacity(trimmed.len().min(LOOKUP_KEY_CHUNK));
+                push_str_chunked_cancellable(&mut copied, trimmed, cancellation, &mut work)?;
+                return Ok(Err(new!(LookupPatternError::NoLookupCharacter {
+                    text: copied,
+                })));
+            }
         }
     }
     Ok(Ok(()))
@@ -4121,5 +4150,57 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .leak()
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn plain_lojban_key_pass_matches_word_boundaries_and_polls_inside_single_long_word() {
+        for (raw, expected) in [
+            ("", Some("")),
+            ("...", Some("")),
+            (",,,", Some("")),
+            (" , . , ", Some("")),
+            ("klama", Some("klama")),
+            ("k,l,a,m,a", Some("klama")),
+            ("mi.klama", Some("mi klama")),
+            ("mi.,klama", Some("mi klama")),
+            ("mi , . , klama", Some("mi klama")),
+            (" .mi,  klama. ", Some("mi klama")),
+            ("co'i", Some("co'i")),
+            ("cohi", None),
+            ("klâma", None),
+        ] {
+            assert_eq!(
+                super::plain_lojban_key(raw).as_deref(),
+                expected,
+                "raw={raw:?}"
+            );
+        }
+
+        let long_word = "a".repeat(1024);
+        assert_eq!(
+            super::plain_lojban_key(&long_word).as_deref(),
+            Some(long_word.as_str())
+        );
+
+        let stage = jbotci_interrupt::CancellationStage::new("dictionary.plain-key-test");
+        for after_first_clear in [false, true] {
+            let source = jbotci_interrupt::CancellationSource::new();
+            let token = source.token();
+            let observer = jbotci_interrupt::StageObserver::begin();
+            if after_first_clear {
+                observer.arm_after_first_clear(&source, stage);
+            } else {
+                observer.arm_at_first_work(&source, stage);
+            }
+            let result = {
+                let _guard = jbotci_interrupt::enter_stage(stage);
+                super::plain_lojban_key_cancellable(&long_word, &token)
+            };
+            assert!(observer.trigger_fired());
+            assert!(observer.work_saw(stage, &token));
+            assert!(matches!(result, Err(jbotci_interrupt::Interrupted)));
+        }
     }
 }

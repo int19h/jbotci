@@ -186,6 +186,42 @@ pub fn transcribe_lookup_run_cancellable(
 }
 
 #[requires(true)]
+#[ensures(ret.is_ok() -> *work < LOOKUP_TRANSCRIBE_CHUNK)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+fn poll_lookup_transcribe_work(
+    work: &mut usize,
+    delta: usize,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    *work = work.saturating_add(delta);
+    if *work >= LOOKUP_TRANSCRIBE_CHUNK {
+        *work %= LOOKUP_TRANSCRIBE_CHUNK;
+        cancellation.check()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOOKUP_CONVERTER_UNITS_CONSUMED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(true)]
+fn record_lookup_converter_unit_consumed() {
+    LOOKUP_CONVERTER_UNITS_CONSUMED.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+#[requires(true)]
+#[ensures(LOOKUP_CONVERTER_UNITS_CONSUMED.with(std::cell::Cell::get) == 0)]
+fn take_lookup_converter_units_consumed() -> usize {
+    LOOKUP_CONVERTER_UNITS_CONSUMED.with(|count| count.replace(0))
+}
+
+#[requires(true)]
 #[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
 fn transcribe_lookup_run_with_cancellable(
     run: &str,
@@ -200,26 +236,37 @@ fn transcribe_lookup_run_with_cancellable(
         cancellation,
         &mut work,
     )?;
-    walk_converter_units::<jbotci_interrupt::Interrupted>(&units, options, true, |step| {
-        work += 1;
-        if work >= LOOKUP_TRANSCRIBE_CHUNK {
-            work = 0;
-            cancellation.check()?;
-        }
-        match step.into_data() {
-            data!(ConverterStep::Letter { value, .. }) => on_step(new!(LookupStep::Letter(value))),
-            data!(ConverterStep::Stress { .. }) => {}
-            data!(ConverterStep::Separator { value }) => on_step(new!(LookupStep::WordBreak(
-                if crate::is_period_character(value) {
-                    '.'
-                } else {
-                    value
+    walk_converter_units::<jbotci_interrupt::Interrupted>(
+        &units,
+        options,
+        true,
+        |_unit| {
+            #[cfg(test)]
+            record_lookup_converter_unit_consumed();
+            poll_lookup_transcribe_work(&mut work, 1, cancellation)
+        },
+        |step| {
+            match step.into_data() {
+                data!(ConverterStep::Letter { value, .. }) => {
+                    on_step(new!(LookupStep::Letter(value)));
                 }
-            ))),
-            data!(ConverterStep::Unread { value, .. }) => on_step(new!(LookupStep::Unread(value))),
-        }
-        Ok(())
-    })
+                data!(ConverterStep::Stress { .. }) => {}
+                data!(ConverterStep::Separator { value }) => {
+                    on_step(new!(LookupStep::WordBreak(
+                        if crate::is_period_character(value) {
+                            '.'
+                        } else {
+                            value
+                        }
+                    )));
+                }
+                data!(ConverterStep::Unread { value, .. }) => {
+                    on_step(new!(LookupStep::Unread(value)));
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 /// One converter input character and the source characters it covers.
@@ -291,13 +338,9 @@ fn canonical_converter_units_cancellable(
     let mut pieces = Vec::new();
     let mut parts = Vec::new();
     for (index, source_value) in chars {
-        *work += 1;
-        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
-            *work = 0;
-            cancellation.check()?;
-        }
         parts.clear();
         decompose_canonical(source_value, |value| parts.push(value));
+        poll_lookup_transcribe_work(work, parts.len().max(1), cancellation)?;
         let decompose =
             is_letter_or_mark(source_value) && parts.iter().all(|part| is_letter_or_mark(*part));
         if decompose {
@@ -320,52 +363,37 @@ fn canonical_converter_units_cancellable(
     }
     let mut run_start = 0;
     while run_start < pieces.len() {
-        *work += 1;
-        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
-            *work = 0;
-            cancellation.check()?;
-        }
+        poll_lookup_transcribe_work(work, 1, cancellation)?;
         if canonical_combining_class(pieces[run_start].value) == 0 {
             run_start += 1;
             continue;
         }
         let mut run_end = run_start + 1;
         while run_end < pieces.len() {
-            *work += 1;
-            if *work >= LOOKUP_TRANSCRIBE_CHUNK {
-                *work = 0;
-                cancellation.check()?;
-            }
+            poll_lookup_transcribe_work(work, 1, cancellation)?;
             if canonical_combining_class(pieces[run_end].value) == 0 {
                 break;
             }
             run_end += 1;
         }
-        pieces[run_start..run_end].sort_by_key(|piece| canonical_combining_class(piece.value));
+        sort_combining_mark_run_cancellable(&mut pieces[run_start..run_end], work, cancellation)?;
         run_start = run_end;
     }
-    let mut units = Vec::with_capacity(pieces.len());
+    let mut units = Vec::with_capacity(pieces.len().min(LOOKUP_TRANSCRIBE_CHUNK));
+    let mut kept = Vec::new();
     let mut cursor = 0;
     while cursor < pieces.len() {
-        *work += 1;
-        if *work >= LOOKUP_TRANSCRIBE_CHUNK {
-            *work = 0;
-            cancellation.check()?;
-        }
+        poll_lookup_transcribe_work(work, 1, cancellation)?;
         let mut base = pieces[cursor];
         cursor += 1;
         if canonical_combining_class(base.value) != 0 {
             units.push(base);
             continue;
         }
-        let mut kept = Vec::new();
+        kept.clear();
         let mut last_kept_class = 0;
         while cursor < pieces.len() && canonical_combining_class(pieces[cursor].value) != 0 {
-            *work += 1;
-            if *work >= LOOKUP_TRANSCRIBE_CHUNK {
-                *work = 0;
-                cancellation.check()?;
-            }
+            poll_lookup_transcribe_work(work, 1, cancellation)?;
             let mark = pieces[cursor];
             cursor += 1;
             let class = canonical_combining_class(mark.value);
@@ -390,9 +418,75 @@ fn canonical_converter_units_cancellable(
             }
         }
         units.push(base);
-        units.extend(kept);
+        for chunk in kept.chunks(LOOKUP_TRANSCRIBE_CHUNK) {
+            poll_lookup_transcribe_work(work, chunk.len(), cancellation)?;
+            units.extend_from_slice(chunk);
+        }
     }
     Ok(units)
+}
+
+/// Stable linear counting sort by Unicode canonical combining class (`u8`)
+/// that polls `cancellation` across counting, buffer setup, scatter, and
+/// copy-back.
+#[requires(true)]
+#[ensures(ret.is_ok() || cancellation.is_cancelled_uninstrumented())]
+#[bityzba::expensive_ensures(
+    ret.is_err()
+        || run.windows(2).all(|pair| {
+            unicode_normalization::char::canonical_combining_class(pair[0].value)
+                <= unicode_normalization::char::canonical_combining_class(pair[1].value)
+        })
+)]
+fn sort_combining_mark_run_cancellable(
+    run: &mut [ConverterUnit],
+    work: &mut usize,
+    cancellation: &jbotci_interrupt::CancellationToken,
+) -> Result<(), jbotci_interrupt::Interrupted> {
+    use unicode_normalization::char::canonical_combining_class;
+    if run.len() <= 1 {
+        return Ok(());
+    }
+    if run.len() == 2 {
+        poll_lookup_transcribe_work(work, 2, cancellation)?;
+        if canonical_combining_class(run[0].value) > canonical_combining_class(run[1].value) {
+            run.swap(0, 1);
+        }
+        return Ok(());
+    }
+    let mut counts = [0usize; 256];
+    for piece in run.iter() {
+        poll_lookup_transcribe_work(work, 1, cancellation)?;
+        counts[usize::from(canonical_combining_class(piece.value))] += 1;
+    }
+    poll_lookup_transcribe_work(work, 256, cancellation)?;
+    let mut offsets = [0usize; 256];
+    let mut total = 0usize;
+    for class in 0..256 {
+        offsets[class] = total;
+        total += counts[class];
+    }
+    let placeholder = run[0];
+    let mut sorted = Vec::with_capacity(run.len().min(LOOKUP_TRANSCRIBE_CHUNK));
+    for chunk_start in (0..run.len()).step_by(LOOKUP_TRANSCRIBE_CHUNK) {
+        let chunk_len = (run.len() - chunk_start).min(LOOKUP_TRANSCRIBE_CHUNK);
+        poll_lookup_transcribe_work(work, chunk_len, cancellation)?;
+        sorted.extend(std::iter::repeat_n(placeholder, chunk_len));
+    }
+    for &piece in run.iter() {
+        poll_lookup_transcribe_work(work, 1, cancellation)?;
+        let class = usize::from(canonical_combining_class(piece.value));
+        sorted[offsets[class]] = piece;
+        offsets[class] += 1;
+    }
+    for (dst, src) in run
+        .chunks_mut(LOOKUP_TRANSCRIBE_CHUNK)
+        .zip(sorted.chunks(LOOKUP_TRANSCRIBE_CHUNK))
+    {
+        poll_lookup_transcribe_work(work, dst.len(), cancellation)?;
+        dst.copy_from_slice(src);
+    }
+    Ok(())
 }
 
 /// The combining mark that changes the unit before it: the breve marks a
@@ -489,6 +583,7 @@ pub(crate) fn walk_converter_units<E>(
     units: &[ConverterUnit],
     options: &MorphologyOptions,
     pass_separators: bool,
+    mut on_unit: impl FnMut(ConverterUnit) -> Result<(), E>,
     mut on_step: impl FnMut(ConverterStep) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut previous_implicit_apostrophe_vowel = false;
@@ -528,6 +623,7 @@ pub(crate) fn walk_converter_units<E>(
     let mut cursor = 0;
     while cursor < units.len() {
         let unit = units[cursor];
+        on_unit(unit)?;
         if pass_separators && is_separator(unit.value) {
             on_step(new!(ConverterStep::Separator { value: unit.value }))?;
             previous_implicit_apostrophe_vowel = false;
@@ -538,6 +634,7 @@ pub(crate) fn walk_converter_units<E>(
             if let Some(payload_unit) = units.get(cursor + 1).copied()
                 && let Some(payload) = normalize_zbalermorna_shorthand_payload(payload_unit.value)
             {
+                on_unit(payload_unit)?;
                 // The shorthand and its payload are one atomic unit with one
                 // source range, and the apostrophe is its last letter.
                 for value in payload.chars() {
@@ -725,48 +822,54 @@ fn normalize_source_chars_with_mode(
 ) -> Result<Vec<NormalizedSourceChar>, NormalizationError> {
     let units = canonical_converter_units(chars, options);
     let mut normalized = Vec::new();
-    walk_converter_units(&units, options, false, |step| {
-        match step.into_data() {
-            data!(ConverterStep::Letter {
-                source_start,
-                source_end,
-                source_value,
-                value,
-                ends_unit,
-            }) => normalized.push(new!(NormalizedSourceChar {
-                source_start: source_start,
-                source_end: source_end,
-                source_value: source_value,
-                value: value,
-                ends_unit: ends_unit,
-            })),
-            data!(ConverterStep::Stress {
-                vowel,
-                source_end,
-                ..
-            }) => {
-                if vowel {
-                    stress_last_normalized_vowel_char(&mut normalized);
-                } else {
-                    stress_last_normalized_char(&mut normalized);
+    walk_converter_units(
+        &units,
+        options,
+        false,
+        |_| Ok(()),
+        |step| {
+            match step.into_data() {
+                data!(ConverterStep::Letter {
+                    source_start,
+                    source_end,
+                    source_value,
+                    value,
+                    ends_unit,
+                }) => normalized.push(new!(NormalizedSourceChar {
+                    source_start: source_start,
+                    source_end: source_end,
+                    source_value: source_value,
+                    value: value,
+                    ends_unit: ends_unit,
+                })),
+                data!(ConverterStep::Stress {
+                    vowel,
+                    source_end,
+                    ..
+                }) => {
+                    if vowel {
+                        stress_last_normalized_vowel_char(&mut normalized);
+                    } else {
+                        stress_last_normalized_char(&mut normalized);
+                    }
+                    // A postfix stress mark belongs to its word: the last unit's
+                    // range covers it, so the word ends after the mark, in every
+                    // canonically equivalent spelling.
+                    extend_last_normalized_unit_end(&mut normalized, source_end);
                 }
-                // A postfix stress mark belongs to its word: the last unit's
-                // range covers it, so the word ends after the mark, in every
-                // canonically equivalent spelling.
-                extend_last_normalized_unit_end(&mut normalized, source_end);
-            }
-            data!(ConverterStep::Separator { .. }) => {}
-            data!(ConverterStep::Unread { index, value }) => {
-                if checked {
-                    return Err(NormalizationError {
-                        source_index: index,
-                        source_value: value,
-                    });
+                data!(ConverterStep::Separator { .. }) => {}
+                data!(ConverterStep::Unread { index, value }) => {
+                    if checked {
+                        return Err(NormalizationError {
+                            source_index: index,
+                            source_value: value,
+                        });
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok(normalized)
 }
 
@@ -10214,5 +10317,111 @@ mod tests {
         ] {
             assert!(classify_word(word).is_none(), "{word}");
         }
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn lookup_transcription_stops_before_scanning_an_ignored_suffix() {
+        let input = format!("a{}", "\u{ed8c}".repeat(1024));
+        let _ = super::take_lookup_converter_units_consumed();
+
+        let mut clear_steps = Vec::new();
+        super::transcribe_lookup_run_cancellable(
+            &input,
+            &jbotci_interrupt::CancellationToken::never(),
+            |step| clear_steps.push(step),
+        )
+        .expect("clear token finishes ignored-suffix transcription");
+        assert_eq!(clear_steps, vec![new!(LookupStep::Letter('a'))]);
+        assert_eq!(super::take_lookup_converter_units_consumed(), 1025);
+
+        let source = jbotci_interrupt::CancellationSource::new();
+        let token = source.token();
+        let mut tripped_steps = Vec::new();
+        let result = super::transcribe_lookup_run_cancellable(&input, &token, |step| {
+            tripped_steps.push(step);
+            // Cancel inside the first emitted callback (`a`), after all three
+            // canonicalization passes have completed and right before the
+            // 1,024-unit U+ED8C ignored suffix is walked.
+            source.cancel();
+        });
+        let consumed = super::take_lookup_converter_units_consumed();
+        assert_eq!(tripped_steps, vec![new!(LookupStep::Letter('a'))]);
+        assert!(
+            matches!(result, Err(jbotci_interrupt::Interrupted)),
+            "expected Err(Interrupted) across ignored suffix, got {result:?}"
+        );
+        assert!(
+            (1..=super::LOOKUP_TRANSCRIBE_CHUNK + 1).contains(&consumed),
+            "expected <= {} consumed converter units after tripping on `a`, got {consumed}",
+            super::LOOKUP_TRANSCRIBE_CHUNK + 1
+        );
+    }
+
+    #[test]
+    #[requires(true)]
+    #[ensures(true)]
+    fn combining_mark_counting_sort_preserves_stable_canonical_order_and_stops_when_cancelled() {
+        // Alternate marks with ccc 232 (U+0315), ccc 230 (U+0301 and U+0306,
+        // testing relative stability within equal combining classes), and
+        // ccc 220 (U+0323).
+        let marks = ['\u{0315}', '\u{0306}', '\u{0323}', '\u{0301}'];
+        let mut input = String::from("a");
+        for idx in 0..700 {
+            input.push(marks[idx % marks.len()]);
+        }
+
+        let options = MorphologyOptions::default();
+        let mut expected = input
+            .chars()
+            .enumerate()
+            .map(|(idx, ch)| {
+                new!(super::ConverterUnit {
+                    start: idx,
+                    end: idx + 1,
+                    value: ch,
+                    source_value: ch,
+                })
+            })
+            .collect::<Vec<_>>();
+        expected[1..].sort_by_key(|piece| {
+            unicode_normalization::char::canonical_combining_class(piece.value)
+        });
+
+        let mut actual = input
+            .chars()
+            .enumerate()
+            .map(|(idx, ch)| {
+                new!(super::ConverterUnit {
+                    start: idx,
+                    end: idx + 1,
+                    value: ch,
+                    source_value: ch,
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut work = 0usize;
+        super::sort_combining_mark_run_cancellable(
+            &mut actual[1..],
+            &mut work,
+            &jbotci_interrupt::CancellationToken::never(),
+        )
+        .expect("clear token sorts combining marks");
+        assert_eq!(actual, expected);
+
+        let actual_units = super::canonical_converter_units(input.chars().enumerate(), &options);
+        assert_eq!(actual_units.len(), input.chars().count());
+
+        let source = jbotci_interrupt::CancellationSource::new();
+        source.cancel();
+        let mut cancelled_work = 0usize;
+        let cancelled = super::canonical_converter_units_cancellable(
+            input.chars().enumerate(),
+            &options,
+            &source.token(),
+            &mut cancelled_work,
+        );
+        assert!(matches!(cancelled, Err(jbotci_interrupt::Interrupted)));
     }
 }
