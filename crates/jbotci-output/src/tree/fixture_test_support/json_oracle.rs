@@ -873,7 +873,7 @@ impl<'tree> TreeVisitor<'tree> for ExpectedOrderedJsonBuilder {
                     .map(|(_, name, val)| (name, val))
                     .collect();
                 if let Some(pos) = entries.iter().position(|(k, _)| k == "leading_indicators") {
-                    let li = entries.swap_remove(pos);
+                    let li = entries.remove(pos);
                     entries.push(li);
                 }
                 if !trailing.is_empty() {
@@ -1546,9 +1546,19 @@ struct WireErrorSlotRecord {
 }
 
 #[invariant(*max_slots > 0)]
+struct ModelErrorSlotFrame {
+    max_slots: usize,
+    is_text_node: bool,
+    in_leading_indicators: bool,
+    deferred_leading_indicator_slots: Vec<WireErrorSlotRecord>,
+    flushed_leading_indicators: bool,
+}
+
+#[invariant(*max_slots > 0)]
 struct ModelErrorSlotExtractor {
     max_slots: usize,
     options: JsonRenderOptions,
+    frames: RefCell<Vec<ModelErrorSlotFrame>>,
     slots: RefCell<Vec<WireErrorSlotRecord>>,
     error: RefCell<Option<String>>,
 }
@@ -1560,9 +1570,38 @@ impl ModelErrorSlotExtractor {
         new!(ModelErrorSlotExtractor {
             max_slots: u32::MAX as usize,
             options,
+            frames: RefCell::new(Vec::new()),
             slots: RefCell::new(Vec::new()),
             error: RefCell::new(None),
         })
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn flush_top_deferred_leading_indicators(&self) {
+        let mut frames = self.frames.borrow_mut();
+        let Some(top) = frames.last_mut() else {
+            return;
+        };
+        let mut f_data = std::mem::replace(
+            top,
+            new!(ModelErrorSlotFrame {
+                max_slots: 1,
+                is_text_node: false,
+                in_leading_indicators: false,
+                deferred_leading_indicator_slots: Vec::new(),
+                flushed_leading_indicators: false,
+            }),
+        )
+        .into_data();
+        let _ = f_data.max_slots;
+        if f_data.is_text_node && !f_data.flushed_leading_indicators {
+            self.slots
+                .borrow_mut()
+                .append(&mut f_data.deferred_leading_indicator_slots);
+            f_data.flushed_leading_indicators = true;
+        }
+        *top = ModelErrorSlotFrame::from_data(f_data);
     }
 
     #[requires(true)]
@@ -1587,9 +1626,29 @@ impl ModelErrorSlotExtractor {
         };
         if entries.len() == 1 && entries[0].0 == "Error" {
             let (_, payload) = entries.pop().expect("single Error entry");
-            self.slots
-                .borrow_mut()
-                .push(new!(WireErrorSlotRecord { role, payload }));
+            let record = new!(WireErrorSlotRecord { role, payload });
+            let mut frames = self.frames.borrow_mut();
+            if let Some(pos) = frames
+                .iter()
+                .rposition(|f| f.is_text_node && f.in_leading_indicators)
+            {
+                let mut f_data = std::mem::replace(
+                    &mut frames[pos],
+                    new!(ModelErrorSlotFrame {
+                        max_slots: 1,
+                        is_text_node: false,
+                        in_leading_indicators: false,
+                        deferred_leading_indicator_slots: Vec::new(),
+                        flushed_leading_indicators: false,
+                    }),
+                )
+                .into_data();
+                f_data.deferred_leading_indicator_slots.push(record);
+                frames[pos] = ModelErrorSlotFrame::from_data(f_data);
+                return;
+            }
+            drop(frames);
+            self.slots.borrow_mut().push(record);
         }
     }
 }
@@ -1597,6 +1656,75 @@ impl ModelErrorSlotExtractor {
 impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
     type Node = recovered::NodeRef<'tree>;
     type Atom = recovered::AtomRef<'tree>;
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_node(&mut self, node: Self::Node) {
+        self.frames.borrow_mut().push(new!(ModelErrorSlotFrame {
+            max_slots: u32::MAX as usize,
+            is_text_node: node.constructor_name() == "TextSyntax",
+            in_leading_indicators: false,
+            deferred_leading_indicator_slots: Vec::new(),
+            flushed_leading_indicators: false,
+        }));
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_node(&mut self, _node: Self::Node) {
+        self.flush_top_deferred_leading_indicators();
+        self.frames.borrow_mut().pop();
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn enter_field(&mut self, field: FieldRef) {
+        if field.name == Some("leading_indicators") {
+            let mut frames = self.frames.borrow_mut();
+            if let Some(top) = frames.last_mut()
+                && top.is_text_node
+            {
+                let mut f_data = std::mem::replace(
+                    top,
+                    new!(ModelErrorSlotFrame {
+                        max_slots: 1,
+                        is_text_node: false,
+                        in_leading_indicators: false,
+                        deferred_leading_indicator_slots: Vec::new(),
+                        flushed_leading_indicators: false,
+                    }),
+                )
+                .into_data();
+                f_data.in_leading_indicators = true;
+                *top = ModelErrorSlotFrame::from_data(f_data);
+            }
+        }
+    }
+
+    #[requires(true)]
+    #[ensures(true)]
+    fn exit_field(&mut self, field: FieldRef) {
+        if field.name == Some("leading_indicators") {
+            let mut frames = self.frames.borrow_mut();
+            if let Some(top) = frames.last_mut()
+                && top.is_text_node
+            {
+                let mut f_data = std::mem::replace(
+                    top,
+                    new!(ModelErrorSlotFrame {
+                        max_slots: 1,
+                        is_text_node: false,
+                        in_leading_indicators: false,
+                        deferred_leading_indicator_slots: Vec::new(),
+                        flushed_leading_indicators: false,
+                    }),
+                )
+                .into_data();
+                f_data.in_leading_indicators = false;
+                *top = ModelErrorSlotFrame::from_data(f_data);
+            }
+        }
+    }
 
     #[requires(true)]
     #[ensures(true)]
@@ -1620,6 +1748,7 @@ impl<'tree> TreeVisitor<'tree> for ModelErrorSlotExtractor {
         index: usize,
         item: &'tree E,
     ) {
+        self.flush_top_deferred_leading_indicators();
         self.push_slot(
             new!(WireErrorSlotRole::NodeTrailing {
                 trailing_index: index

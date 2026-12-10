@@ -611,9 +611,14 @@ fn compact_json_shape(value: Value) -> Value {
         ),
         Value::Object(mut object) => {
             // A word's typed serde form keeps its expansion origin for readback.
-            // Rendered JSON only shows its current source span.
-            if object.contains_key("span") {
-                object.remove("dialect_origin");
+            // Rendered JSON only shows its current source span. Filter without
+            // `Map::remove`, which uses `IndexMap::swap_remove` under `preserve_order`
+            // and would scramble the remaining key order.
+            if object.contains_key("span") && object.contains_key("dialect_origin") {
+                object = object
+                    .into_iter()
+                    .filter(|(key, _)| key != "dialect_origin")
+                    .collect();
             }
             if let Some(span) = compact_span_object(&object) {
                 return span;
@@ -626,10 +631,12 @@ fn compact_json_shape(value: Value) -> Value {
                 .and_then(Value::as_str)
                 .and_then(compact_constructor_name)
             {
-                object.remove("kind");
                 let payload = object
                     .into_iter()
                     .filter_map(|(key, value)| {
+                        if key == "kind" {
+                            return None;
+                        }
                         let value = compact_json_shape(value);
                         (!is_omitted_compact_value(&value)).then_some((key, value))
                     })
@@ -650,19 +657,29 @@ fn compact_json_shape(value: Value) -> Value {
                 }
                 return Value::Object(compacted);
             }
-            let mut compacted = object
-                .into_iter()
-                .filter_map(|(key, value)| {
-                    let value = compact_json_shape(value);
-                    (!is_omitted_compact_value(&value)).then_some((key, value))
-                })
-                .collect::<serde_json::Map<_, _>>();
-            let trailing = compacted.remove("trailing");
-            if let Some(leading_indicators) = compacted.remove("leading_indicators") {
-                let leading_indicators = compact_leading_indicators(leading_indicators);
-                if !is_omitted_compact_value(&leading_indicators) {
-                    compacted.insert("leading_indicators".to_owned(), leading_indicators);
+            let mut compacted = serde_json::Map::new();
+            let mut leading_indicators = None;
+            let mut trailing = None;
+            for (key, value) in object {
+                let value = compact_json_shape(value);
+                if key == "leading_indicators" {
+                    let value = compact_leading_indicators(value);
+                    if !is_omitted_compact_value(&value) {
+                        leading_indicators = Some(value);
+                    }
+                    continue;
                 }
+                if is_omitted_compact_value(&value) {
+                    continue;
+                }
+                if key == "trailing" {
+                    trailing = Some(value);
+                } else {
+                    compacted.insert(key, value);
+                }
+            }
+            if let Some(leading_indicators) = leading_indicators {
+                compacted.insert("leading_indicators".to_owned(), leading_indicators);
             }
             if let Some(trailing) = trailing {
                 compacted.insert("trailing".to_owned(), trailing);

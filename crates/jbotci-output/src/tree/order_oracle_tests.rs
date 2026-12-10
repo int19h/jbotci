@@ -1398,6 +1398,7 @@ fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
         for source in [
             "bu si",
             "ui mi klama",
+            "ui to coi toi mi klama",
             "lu ui mi klama li'u",
             "na'i .i mi na djuno",
             "do tolci'o doi paf uiliam sei le citnau cu cusku",
@@ -1418,8 +1419,46 @@ fn leading_indicators_preserves_strict_compaction_and_keeps_trailing_last() {
                 };
                 verify_strict_and_recovered_json_parity(&strict, &recovered, opts)
                     .expect("strict/recovered parity with leading_indicators");
+                verify_recovered_json_round_trip(&recovered, opts)
+                    .expect("round-trip with leading_indicators");
             }
         }
+
+        // Regression test for `Map::remove("leading_indicators")` (`IndexMap::swap_remove`)
+        // scrambling remaining `TextSyntax` field order when `leading_indicators` coexists
+        // with >=2 other fields (such as `.iu is love` and `ui to coi toi mi klama`).
+        let iu_is_love = parse_recovered_default(".iu is love");
+        assert_eq!(iu_is_love.errors.len(), 2);
+        let iu_json = compact_recovered_syntax_json_string_with_options(
+            &iu_is_love,
+            ".iu is love",
+            JsonRenderOptions {
+                indent: Indentation::compact(),
+                ..JsonRenderOptions::default()
+            },
+        )
+        .expect(".iu is love JSON");
+        let free_pos = iu_json
+            .find(r#""leading_free_modifiers":"#)
+            .expect("leading_free_modifiers key");
+        let conn_pos = iu_json
+            .find(r#""leading_connective":"#)
+            .expect("leading_connective key");
+        let ind_pos = iu_json
+            .find(r#""leading_indicators":"#)
+            .expect("leading_indicators key");
+        assert!(
+            free_pos < conn_pos && conn_pos < ind_pos,
+            "TextSyntax keys must preserve field order before trailing leading_indicators: {iu_json}"
+        );
+        verify_recovered_json_round_trip(
+            &iu_is_love,
+            JsonRenderOptions {
+                indent: Indentation::compact(),
+                ..JsonRenderOptions::default()
+            },
+        )
+        .expect(".iu is love round-trip");
 
         // Also check skipped `LerfuWord` (`.abu`) inside `SyntaxRecoveryItem::SkippedTokens`:
         let skipped_lerfu = parse_recovered_default("mi klama cu .abu");
